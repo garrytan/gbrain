@@ -16,6 +16,7 @@
  */
 import { createHash } from 'node:crypto';
 import { opError } from './ops/contract.ts';
+import { indexOutsideMarkers, inMarker } from './secret-scan-marker.ts';
 import { applyRedaction, NAMED_SECRET_RULES, planRedaction, type EchoDictionary, type RedactionPlan, type ScanOpts } from './secret-scan.ts';
 
 /** The opt-in heuristics: selectable by name, never part of the default rule set. */
@@ -83,7 +84,7 @@ const markerOf = (rule: string) => `<REDACTED:${rule}>`;
  */
 function spansOf(text: string, claimed: RedactionPlan['claimed'], echo: EchoDictionary): SecretSpan[] {
   const values = [...echo].sort((a, b) => b[0].length - a[0].length);
-  const next = values.map(([value]) => text.indexOf(value));
+  const next = values.map(([value]) => indexOutsideMarkers(text, value));
   const out: SecretSpan[] = [];
   const gap = (from: number, to: number) => {
     let at = from;
@@ -92,7 +93,7 @@ function spansOf(text: string, claimed: RedactionPlan['claimed'], echo: EchoDict
       for (let k = 0; k < values.length; k++) {
         let p = next[k]!;
         if (p === -1) continue;
-        if (p < at) { p = text.indexOf(values[k]![0], at); next[k] = p; if (p === -1) continue; }
+        if (p < at) { p = indexOutsideMarkers(text, values[k]![0], at); next[k] = p; if (p === -1) continue; }
         if (p >= bestPos || p + values[k]![0].length > to) continue;
         best = k; bestPos = p;
       }
@@ -131,7 +132,7 @@ export function copySpans(text: string, own: ReadonlyArray<{ start: number; end:
     if (!head) return;
     for (let at = from; at + head <= to;) {
       const hit = firsts.has(text.charCodeAt(at))
-        ? byHead.get(text.slice(at, at + head))?.find(([value]) => at + value.length <= to && text.startsWith(value, at)) : undefined;
+        ? byHead.get(text.slice(at, at + head))?.find(([value]) => at + value.length <= to && text.startsWith(value, at) && !inMarker(text, at, at + value.length)) : undefined;
       if (!hit) { at++; continue; }
       out.push({ start: at, end: at + hit[0].length, rule: hit[1] });
       at += hit[0].length;

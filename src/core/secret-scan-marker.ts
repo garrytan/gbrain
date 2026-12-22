@@ -23,19 +23,24 @@ const URL_SEPARATOR_RE = /[/?#&<>:,=@|]|%[0-9A-Fa-f]{2}/g;
 const VALUE_CUT_RE = /[/?#&<>:.,=@|]|%[0-9A-Fa-f]{2}/g;
 /** A word that reads as a typed password: both cases, then digits, 12+ characters. */
 const PASSWORD_WORD_RE = /^(?=.{12})(?=[A-Za-z]*[a-z])(?=[A-Za-z]*[A-Z])[A-Za-z]+[0-9]+$/;
+/** The secret of an `<id>:<secret>` or `<secret>:<id>` pair: a letter with a digit or a symbol, and not a port. */
+const PAIR_SECRET_RE = /^(?:[:|;](?!\d{2,5}(?:[/?#]|$)|\/\/)|(?=.*[:|;]$))(?=.{5})(?=.*[A-Za-z])(?=.*[^A-Za-z\s_./:|;-])/;
+const OWN_LABEL_RE = /^[\w-]{0,64}(?:key|token|secret|passw?or?d|passwd|passphrase|credential)[\w-]{0,64}["']?\s?[:=]/i;
 const HOST_RE = /^@?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*(?=[/?#%:]|$)/;
 /** A Bot API parameter whose value is an opaque id, not a credential. */
 const FILE_ID_RE = /(?:\?|&|%3F|%26)file_id(?:=|%3D)$/i;
 const FILE_ID_MAX_CHARS = 16;
+/** A bot token, or its marker, in a Bot API URL or a Bearer header: the path after it is a method or a file, never a credential. */
+const BOT_URL_RE = /(?:(?:\/|%2F)bot|bearer\s{1,8})(?:<REDACTED:telegram_bot_token(?::ss_[0-9a-f]{12})?>|\d{6,12}:[\w-]{35})$/i;
+const BOT_PATH_RE = /^(?:\\?\/|%2F)(?:(?!%3F|%23|%26)[^?#&\s"'])*/i;
 /** A file name with its extension, and an id, in a URL's path. */
-const FILE_NAME_RE = /^[\w%.-]+\.(?:jpe?g|png|gif|webp|svg|heic|pdf|mp[34]|m4a|og[agv]|wav|webm|mov|zip|gz|tgs|txt|csv|jsonl?|md|html?|xml|docx?|xlsx?|pptx?|ya?ml|log|[jt]sx?|css|py)$/i;
+const FILE_NAME_RE = /^[\w%-]+(?:\.[a-z][a-z0-9]{1,4}){1,2}$/i;
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** A Bot API method or a page name, acronyms included (`getHTTPResponse2027`). */
+const PATH_NAME_RE = /^[A-Za-z]+[0-9]{1,4}$/;
 const TEMPLATE_RE = /^\$[{(]/;
 /** How many places a value's end is looked for. */
 const MAX_CUTS = 8;
-
-/** A marker's id as a value of its own: searching for its copies would change the marker. */
-export const MARKER_ID_RE = /(?:^|:)ss_[0-9a-f]{12}>?$/;
 
 export interface MarkerBitmaps { stored: Uint8Array; all: Uint8Array }
 
@@ -54,6 +59,21 @@ export function markerBitmaps(line: string): MarkerBitmaps | null {
 /** The markers `rule` may not reach into: all of them for the URL userinfo rules, which read a plain marker's colon as `user:password`. */
 export const markersFor = (rule: string, maps: MarkerBitmaps): Uint8Array => USERINFO_RULE_RE.test(rule) ? maps.all : maps.stored;
 
+/** True when [start, end) of `text` overlaps a store-backed marker. */
+export function inMarker(text: string, start: number, end: number): boolean {
+  const from = Math.max(0, start - MARKER_MAX_CHARS), around = text.slice(from, end + MARKER_MAX_CHARS);
+  if (!around.includes('<REDACTED:')) return false;
+  for (const { index, 0: marker } of around.matchAll(MARKER_RE)) if (marker.includes(':ss_') && from + index < end && from + index + marker.length > start) return true;
+  return false;
+}
+
+/** `text.indexOf(value, from)`, past every occurrence that overlaps a store-backed marker (a value can equal its id). */
+export function indexOutsideMarkers(text: string, value: string, from = 0): number {
+  let at = text.indexOf(value, from);
+  while (at !== -1 && inMarker(text, at, at + value.length)) at = text.indexOf(value, at + 1);
+  return at;
+}
+
 /** The sub-ranges of [start, end) that no claim and no marker covers. */
 export function* freeRanges(taken: Uint8Array | null, markers: Uint8Array | null, start: number, end: number): Generator<[number, number]> {
   for (let a = start, k = start; k <= end; k++) {
@@ -67,6 +87,8 @@ export interface LeftoverRule {
   name: string;
   /** The entropy gates every generic rule shares. */
   looksRandom: (text: string) => boolean;
+  /** A label outside every marker names one closed value (quoted, labeled or a cookie), which can be an `<id>:<secret>` pair. */
+  pair: boolean;
   /** The labeled rules' own check. */
   validate?: (text: string) => boolean;
 }
@@ -82,7 +104,7 @@ export function leftoverClaims(line: string, start: number, end: number, rule: L
   const before = after ?? MARKER_BEFORE_RE.exec(line.slice(Math.max(0, start - MARKER_MAX_CHARS), start))?.[1];
   const trim = (part: string) => part.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
   const isRandom = (part: string) => part.length >= LEFTOVER_MIN_CHARS && !TEMPLATE_RE.test(part) && !FILE_NAME_RE.test(part) && !UUID_RE.test(trim(part)) && !isWords(trim(part)) && rule.looksRandom(part);
-  const isOpaque = (segment: string) => segment !== '' && !isWords(segment) && !FILE_NAME_RE.test(segment) && !UUID_RE.test(segment);
+  const isOpaque = (segment: string) => segment !== '' && !isWords(segment) && !(before === 'telegram_bot_token' && PATH_NAME_RE.test(segment)) && !FILE_NAME_RE.test(segment) && !UUID_RE.test(segment);
   const looksSecret = (part: string) => isRandom(part) || (PASSWORD_WORD_RE.test(trim(part)) && !TEMPLATE_RE.test(part));
   if (USERINFO_RULE_RE.test(rule.name)) {
     // An earlier vendor claim keeps its own characters and this rule takes the rest of the userinfo, separators too.
@@ -94,15 +116,18 @@ export function leftoverClaims(line: string, start: number, end: number, rule: L
     return from < to ? [{ start: from, end: to }] : [];
   }
   if (!GENERIC_RULES.has(rule.name)) return /[A-Za-z0-9]/.test(text) ? [{ start, end }] : [];
-  // One labeled password, whose first part an entropy rule with a narrower value class already claimed.
-  if (rule.name === 'labeled_credential' && rule.validate && after === 'high_entropy_assignment') return [{ start, end }];
+  // The label names the whole value, so what another claim left of it is secret too (`API_KEY="<id>:<secret>"`). Beside
+  // a marker or a bot token that holds only for the other half of such a pair.
+  if (rule.name !== 'bearer' && (!exact || (rule.pair && PAIR_SECRET_RE.test(text)))) return /[A-Za-z0-9]/.test(text) ? [{ start: start + (/^[/:|,;]/.test(text) ? 1 : 0), end: end - (exact && /[:|;]$/.test(text) ? 1 : 0) }] : [];
   // `<token>:<password>` or `<token>/<password>` after a credential label: the label names the last part too.
   if (rule.name === 'labeled_credential' && before && /^[/:][^/]+$/.test(text) && rule.validate?.(text.slice(1))) return [{ start: start + 1, end }];
+  // A credential label of its own right after a marker (`<marker>TOKEN=...`): the rules read it from there.
+  if (before && OWN_LABEL_RE.test(text)) return [];
   const host = HOST_RE.exec(text);
   const hostEnd = host && (text[0] === '@' || (before && USERINFO_RULE_RE.test(before))) && (host[1] !== undefined || !looksSecret(host[0])) ? host[0].length : 0;
   const out: Array<{ start: number; end: number }> = [];
-  let from = hostEnd;
-  if (!hostEnd && !URL_START_RE.test(text)) {
+  let from = hostEnd || (before === 'telegram_bot_token' && BOT_URL_RE.test(line.slice(Math.max(0, start - MARKER_MAX_CHARS), start)) && BOT_PATH_RE.exec(text)?.[0].length) || 0;
+  if (!from && !URL_START_RE.test(text)) {
     // Written directly against the claim or marker: one value, up to where the rest of the match is plain text.
     let cuts = 0;
     from = text.length;
@@ -124,13 +149,14 @@ export function leftoverClaims(line: string, start: number, end: number, rule: L
   };
   const part = (to: number) => {
     if (before === 'telegram_bot_token' && FILE_ID_RE.test(rest.slice(Math.max(0, at - FILE_ID_MAX_CHARS), at))) return;
-    if (rest[at - 1] !== '/') {
+    const inPath = /(?:\/|%2F)$/i.test(rest.slice(Math.max(0, at - 3), at));
+    if (!inPath && !rest.slice(at, to).includes('/')) {
       if (looksSecret(rest.slice(at, to))) out.push({ start: base + at, end: base + to });
       else typedWords(at, to);
       return;
     }
-    // Path segments: neighbours that are no words are one value, because base64 may hold a `/`. A word with digits in
-    // the path after a marker or bot token is a name (`/GetUserProfile2026`).
+    // Segments between slashes: neighbours that are no words are one value, because base64 may hold a `/`. A word with
+    // digits in the path after a marker or bot token is a name (`/GetUserProfile2026`).
     const segments: Array<[number, number]> = [];
     for (let a = at; a <= to;) {
       const slash = rest.indexOf('/', a), b = slash < 0 || slash > to ? to : slash;
@@ -143,12 +169,12 @@ export function leftoverClaims(line: string, start: number, end: number, rule: L
       last = Math.max(k, last - 1);
       const [a, b] = [segments[k]![0], segments[last]![1]];
       if (isOpaque(rest.slice(...segments[k]!)) && isRandom(rest.slice(a, b))) out.push({ start: base + a, end: base + b });
-      else if (!exact) typedWords(a, b);
+      else if (!exact || (k === 0 && !inPath)) typedWords(a, b);
       k = last;
     }
   };
   for (const { index, 0: separator } of rest.matchAll(URL_SEPARATOR_RE)) {
-    if (index < at || (separator === '/' && rest[at - 1] === '/')) continue;
+    if (index < at || (separator === '/' && index > at)) continue;
     part(index);
     at = index + separator.length;
   }

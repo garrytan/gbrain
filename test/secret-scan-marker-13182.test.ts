@@ -7,6 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { TRANSCRIPT_LANE_SCAN_OPTS, planRedaction, redactFindings, type ScanOpts } from '../src/core/secret-scan.ts';
+import { copySpans } from '../src/core/secret-spans.ts';
 import { FAKE_TELEGRAM_TOKEN } from './helpers/telegram-tokens.ts';
 
 const BROAD: ScanOpts = { highEntropy: true, labeledCredentials: true };
@@ -21,8 +22,8 @@ const HEADS = ['', 'Bearer ', 'TOKEN=', 'TOKEN="', 'api_key: ', 'password: ', 'l
 const FILE = 'file_1234567890abcdef.jpg';
 const ORDINARY = ['', '/', '.', ',', '/api/v1/users/profile', '/sendMessage', `/photos/${FILE}`, '/GetUserProfile2026', '/items/3f2b8c1e-9a4d-4e21-8b7c-5d6e7f8a9b0c', '/getFile?chat_id=1234567890', ':error_invalid_token_401', '.example.com/v1/health', '@db1.example.com/prod2', '"}', ' and more'];
 
-/** `login: <user>/<word>` and `password: <token>:<word>` name a password, so the word is one. */
-const isPair = (head: string, after: string) => /^(?:login|credentials|password): $/.test(head) && /^[/:][^/\s]+$/.test(after);
+/** `login: <user>/<word>`, `password: <token>:<word>` and `TOKEN="<token>:<word>"` name a secret, so the word is one. */
+const isPair = (head: string, after: string) => (/^(?:login|credentials|password): $/.test(head) && /^[/:][^/\s]+$/.test(after)) || (/^TOKEN="$|^Cookie|^\{"/.test(head) && after.startsWith(':'));
 
 describe('#13182 a store-backed marker and the ordinary text beside it stay', () => {
   for (const rule of RULES) {
@@ -91,17 +92,62 @@ describe('#13182 text beside a claimed credential', () => {
     expect(redactFindings(`login: ${FAKE_TELEGRAM_TOKEN}:${passwords[2]}\ncredentials: ${FAKE_TELEGRAM_TOKEN}/sendMessage\n${prose}`, BROAD).text).toEndWith(prose);
   });
 
-  test('a base64 secret with slashes after a claimed id is claimed whole', () => {
-    const secret = ['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYq8zT4kLm2'].join('/');
-    for (const [, opts] of OPTION_SETS.slice(1)) for (const user of [stored('aws_access_key'), stored('github_token'), GITHUB]) {
-      const { text } = redactFindings(`API_KEY="${user}/${secret}"`, opts);
-      for (const part of secret.split('/')) expect(text).not.toContain(part);
+  test('both halves of an id and secret pair the label names are claimed, whatever the secret holds', () => {
+    const ids = [['AKIA', 'Q7RZ00X3M9P2K4W8'].join(''), ['AC', '0123456789abcdef'.repeat(2)].join(''), GITHUB, FAKE_TELEGRAM_TOKEN];
+    const uuid = ['3f2b8c1e', '9a4d', '4e21', '8b7c', '5d6e7f8a9b0c'].join('-');
+    const secrets = [['My', 'Pass@2026!'], ['Admin', 'Pass99!'], ['mysecret', 'pass2026'], [uuid], ['a#b?c=d', '&e77Z']].map((parts) => parts.join(''));
+    for (const [, opts] of OPTION_SETS.slice(1)) for (const id of [...ids, ...RULES.map((rule) => stored(rule))]) for (const secret of secrets) {
+      for (const pair of [`${id}:${secret}`, `${id}|${secret}`, `${secret}:${id}`]) for (const [head, tail] of [['{"api_key":"', '"}'], ['export AUTH_TOKEN="', '"'], ...(opts.transcriptRules ? [['Cookie: auth=', '']] : [])] as const) {
+        if (head.startsWith('Cookie') && pair.startsWith('<')) continue; // a cookie value that opens with `<` is a placeholder
+        const { text } = redactFindings(`${head}${pair}${tail}\n${secret} stays`, opts);
+        expect(text.split('\n')[0]).not.toContain(secret);
+        expect(text).toEndWith(`${tail}\n${secret} stays`);
+        if (id.startsWith('<')) expect(text).toContain(id);
+      }
+    }
+    for (const plain of [':8443', ':8443/health', ':status']) expect(redactFindings(`TOKEN="${FAKE_TELEGRAM_TOKEN}${plain}"`, BROAD).text).toBe(`TOKEN="<REDACTED:telegram_bot_token>${plain}"`);
+  });
+
+  test('text right after a marker is read as it is after any other character', () => {
+    for (const rule of RULES) {
+      const [marker, body] = [stored(rule), ['AbstractBeanFactory', 'ClassNameProvide'].join('')];
+      for (const plain of ['Basic AuthenticationMode', `bot12345:${body}`]) expect(redactFindings(`${marker}${plain}`).text).toBe(`${marker}${plain}`);
+      expect(redactFindings(`${marker}password: ${SHORT}`, BROAD).text).toBe(`${marker}password: <REDACTED:labeled_credential>`);
+      expect(redactFindings(`${marker}TOKEN=${RANDOM}\nRepeat: ${RANDOM}`, BROAD).text).toBe(`${marker}TOKEN=<REDACTED:high_entropy_assignment>\nRepeat: <REDACTED:high_entropy_assignment>`);
+      const url = `token="https://cdn.example.com/assets/${RANDOM}/${marker}"`;
+      expect(redactFindings(url, BROAD).text).toBe(url);
     }
   });
 
-  test('a value that looks like a marker id is never searched for inside a marker', () => {
-    const line = `api_key="${['ss', '0123456789ab'].join('_')}"\nBearer ${stored('bearer')}`;
-    expect(redactFindings(line, BROAD).text).toEndWith(`Bearer ${stored('bearer')}`);
+  test('a base64 secret with slashes after a claimed id is claimed whole', () => {
+    const secret = ['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYq8zT4kLm2'].join('/');
+    for (const [, opts] of OPTION_SETS.slice(1)) for (const user of [stored('aws_access_key'), stored('github_token'), stored('telegram_bot_token'), FAKE_TELEGRAM_TOKEN, GITHUB]) {
+      for (const between of ['/', ':', '|']) {
+        const { text } = redactFindings(`API_KEY="${user}${between}${secret}"`, opts);
+        for (const part of secret.split('/')) expect(text).not.toContain(part);
+      }
+    }
+  });
+
+  test('a value equal to a marker id, or its hex, is searched for everywhere but inside a marker', () => {
+    for (const id of [['ss', '0123456789ab'].join('_'), ['0123456', '789ab'].join('')]) {
+      const { text } = redactFindings(`api_key="${id}"\nBearer ${stored('bearer')} then ${id}.`, BROAD);
+      expect(text).toEndWith(`Bearer ${stored('bearer')} then <REDACTED:high_entropy_assignment>.`);
+      const known = new Map([[id, 'high_entropy_assignment']]), copy = `${stored('bearer')} ${id}`;
+      expect(copySpans(copy, [], known).map(({ start, end }) => copy.slice(start, end))).toEqual([id]);
+    }
+  });
+
+  test('the path after a bot token or its marker stays: any in a URL or a Bearer header, names and files in an assignment', () => {
+    const names = ['/album/report_2a91d507ced3b1ff.avif', '/DownloadZIPArchive2027', '/getHTTPResponse2027', '%2FgetHTTPResponse2027', '%2Fphotos%2Ffile_2a91d507ced3b1ff.avif'];
+    const paths = [...names, '/documents/4b23d507ced3b1ff', `/${RANDOM}`];
+    for (const [, opts] of OPTION_SETS) for (const token of [FAKE_TELEGRAM_TOKEN, stored('telegram_bot_token')]) for (const [heads, after] of [[['TOKEN=', 'TOKEN="'], names], [['Bearer ', 'https://api.example/bot', 'next=https%3A%2F%2Fapi.example%2Fbot'], paths]] as const) for (const head of heads) for (const path of after) {
+      const { text } = redactFindings(`${head}${token}${path}`, opts);
+      expect(text).toEndWith(`>${path}`);
+      expect(text).toStartWith(`${head}<REDACTED:telegram_bot_token`);
+    }
+    const { text } = redactFindings(`https://api.example/bot${FAKE_TELEGRAM_TOKEN}/setWebhook?secret_token=${RANDOM}&x=1`, BROAD);
+    expect(text).toBe('https://api.example/bot<REDACTED:telegram_bot_token>/setWebhook?secret_token=<REDACTED:high_entropy_assignment>&x=1');
   });
 
   test('text left over beside a credential is not searched for elsewhere', () => {

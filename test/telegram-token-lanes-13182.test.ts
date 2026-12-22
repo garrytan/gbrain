@@ -175,11 +175,12 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
       const tokenRule = !rules || rules.includes(TELEGRAM_RULE);
       const slug = `notes/bot-header-13182-${rules?.length ?? 0}`;
       const page = (body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: bot header\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
-      const file = '/photos/file_1234567890abcdef.jpg', item = '/items/3f2b8c1e-9a4d-4e21-8b7c-5d6e7f8a9b0c';
-      const older = `Read https://docs.example/setup and/or /api/v1/users/profile, /sendMessage, ${file}, ${item}, /GetUserProfile2026, :error_invalid_token_401 or .example.com/v1/health before 2026/12/22.`;
+      const file = '/photos/file_1234567890abcdef.jpg', other = '/album/report_2a91d507ced3b1ff.avif', acronym = '/getHTTPResponse2027', item = '/items/3f2b8c1e-9a4d-4e21-8b7c-5d6e7f8a9b0c';
+      const older = `Read https://docs.example/setup and/or /api/v1/users/profile, /sendMessage, ${file}, ${other}, ${acronym}, ${item}, /GetUserProfile2026, :error_invalid_token_401 or .example.com/v1/health before 2026/12/22.`;
       const header = [`Authorization: Bearer ${token}/`, `https://${token}@api.example/v1`, `TOKEN=${token}/`, `Bearer ${token}/api/v1/users/profile`, `Bearer ${token}:error_invalid_token_401`,
         `Bearer ${token}.example.com/v1/health`, `TOKEN=${token}/sendMessage`, `TOKEN="${token}/sendMessage"`,
-        `Authorization: Bearer ${token}${file}`, `${API}file/bot${token}${file}`, `Bearer ${token}${item}`, `TOKEN=${token}/GetUserProfile2026`].join('\n\n');
+        `Authorization: Bearer ${token}${file}`, `${API}file/bot${token}${file}`, `Bearer ${token}${item}`, `TOKEN=${token}/GetUserProfile2026`,
+        `${API}file/bot${token}${other}`, `Bearer ${token}${acronym}`, `next=https%3A%2F%2Fapi.example%2Fbot${token}%2FgetHTTPResponse2027`].join('\n\n');
       await page(older);
       await engine.createVersion(slug, { sourceId: 'default' });
       await page(`${header}\n\n${older}`);

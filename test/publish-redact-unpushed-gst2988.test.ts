@@ -111,9 +111,9 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
   }, 60_000);
 
   test('text beside a claimed credential is not rewritten anywhere else in the unpushed files or messages (#13182)', async () => {
-    const file = 'photos/file_1234567890abcdef.jpg';
+    const file = 'photos/file_1234567890abcdef.jpg', other = 'album/report_2a91d507ced3b1ff.avif';
     const plain = `Read https://docs.example/setup and/or docs/usage, ${file}. Due 2026/12/22.`;
-    for (const secret of [token, FAKE_TELEGRAM_TOKEN]) for (const line of [`Authorization: Bearer ${secret}/`, `Authorization: Bearer ${secret}.`, `Authorization: Bearer ${secret}/${file}`, `git clone https://user:${secret}@git.example/a/b`]) {
+    for (const secret of [token, FAKE_TELEGRAM_TOKEN]) for (const line of [`Authorization: Bearer ${secret}/`, `Authorization: Bearer ${secret}.`, `Authorization: Bearer ${secret}/${file}`, `Authorization: Bearer ${secret}/${other}`, `git clone https://user:${secret}@git.example/a/b`]) {
       const r = repo();
       commit(r.root, 'notes.md', `${plain}\n\n${line}\n`, `notes for docs/setup, ${file}. Token ${secret}`);
       commit(r.root, 'other.md', `${plain}\n\n${secret}\n`);
@@ -122,11 +122,27 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
       const local = readFileSync(join(r.root, 'notes.md'), 'utf8');
       expect(local.split('\n').slice(0, 2)).toEqual([`local edit: ${plain}`, plain]);
       expect(local).not.toContain(secret);
+      if (line.startsWith('Authorization')) expect(local.split('\n')[3]!.replace(MARKER, 'S')).toBe(line.replace(secret, 'S'));
       for (const file of ['notes.md', 'other.md']) expect({ line: line.replace(secret, 'S'), text: git(r.remote, 'show', `main:${file}`).split('\n')[0]! }).toEqual({ line: line.replace(secret, 'S'), text: plain });
       expect(git(r.remote, 'log', '-1', '--format=%s', 'main~1')).toMatch(/^notes for docs\/setup, photos\/file_1234567890abcdef\.jpg\. Token <REDACTED:[a-z_]+:ss_[0-9a-f]{12}>$/);
       expect(remoteObjects(r)).not.toContain(secret);
     }
   }, 120_000);
+
+  test('a value two rules find is written with one marker everywhere (#13182)', async () => {
+    const value = ['xy95q7abCXLM', 'Ni12t7QRzz81kLm4'].join('');
+    const lines = [['https:', '', [`${FAKE_TELEGRAM_TOKEN}:${value}`, 'api.example'].join('@'), 'read'].join('/'), `Authorization: Bearer ${value}`];
+    for (const order of [lines, [...lines].reverse()]) {
+      const r = repo();
+      commit(r.root, 'notes.md', `${order.join('\n')}\n`, `use Bearer ${value}`);
+      expect((await publish(r)).outcome).toBe('pushed');
+      const all = `${git(r.remote, 'show', 'main:notes.md')}\n${git(r.remote, 'log', '-1', '--format=%s', 'main')}`;
+      expect(all).not.toContain(value);
+      const markers = [...new Set(all.match(new RegExp(MARKER.source, 'g')))];
+      expect(markers).toHaveLength(2);
+      expect(new Set(markers.map((marker) => marker.split(':').pop())).size).toBe(2);
+    }
+  }, 60_000);
 
   test('a value in a commit message is redacted in the rebuilt message', async () => {
     const r = repo();

@@ -117,7 +117,7 @@ export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
 import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
-import { MARKER_ID_RE, freeRanges, leftoverClaims, markerBitmaps, markersFor } from './secret-scan-marker.ts';
+import { freeRanges, indexOutsideMarkers, leftoverClaims, markerBitmaps, markersFor } from './secret-scan-marker.ts';
 import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns, isWords } from './secret-scan-colon.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
@@ -863,9 +863,8 @@ function insideClaim(claims: PemClaim[], start: number, end: number): boolean {
 function scanInternal(text: string, opts: ScanOpts): RawHit[] {
   const patterns = compilePatterns(opts);
   const work = opts.work;
-  // PEM blocks first: their full-span value must be redacted before any
-  // per-line replacement can touch the region (base64 bodies never match the
-  // named patterns, so order is a belt-and-suspenders guarantee).
+  // PEM blocks first: their full-span value must be redacted before any per-line replacement can touch the region
+  // (base64 bodies never match the named patterns, so order is a belt-and-suspenders guarantee).
   const pem = pemClaims(text);
   const hits: RawHit[] = scanPemBlocks(text, pem);
   const lines = text.split('\n');
@@ -876,8 +875,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
   // bitmap), and a preview is O(log hits) per hit and windowed (buildPreview), so a line with tens of thousands of
   // hits costs O(hits × value), not O(hits²) or O(hits × line).
   //
-  // `offset` is the absolute start of the current line (the `+ 1` is the `\n` split away); each hit records
-  // `abs = offset + start` so redactFindings can splice the text once instead of searching it per value.
+  // `offset`: the line's absolute start (`+ 1` is the split `\n`); a hit's `abs = offset + start` lets redactFindings splice once.
   let offset = 0;
   // W4.1: Markdown table state for the labeled lane (credential columns of the table being scanned).
   const table = opts.labeledCredentials === true ? newTableScanState() : null;
@@ -906,7 +904,8 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     const maps = markerBitmaps(line);
     let edges = null as Map<number, string> | null; // the rule of the claim that starts or ends at a position
     const claimLeftovers = (p: Pick<CompiledPattern, 'name' | 'validate'>, start: number, end: number, from: number, markers: Uint8Array | null): boolean => {
-      const rule = { name: p.name, looksRandom: (text: string) => clearsEntropyGate(text, work) || (text.length >= 16 && correctedEntropy(text, work) >= HIGH_ENTROPY_MIN_BITS_PER_CHAR && HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(text)), ...(p.validate ? { validate: (text: string) => p.validate!(text, line.slice(from, start)) } : {}) };
+      const pair = !maps?.stored[start - 1] && (p.name !== 'high_entropy_assignment' || /["']/.test(line[start - 1] ?? ''));
+      const rule = { name: p.name, pair, looksRandom: (text: string) => clearsEntropyGate(text, work) || (text.length >= 16 && correctedEntropy(text, work) >= HIGH_ENTROPY_MIN_BITS_PER_CHAR && HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(text)), ...(p.validate ? { validate: (text: string) => p.validate!(text, line.slice(from, start)) } : {}) };
       let found = false;
       for (const [a, b] of freeRanges(taken, markers, start, end)) {
         const after = edges?.get(a), exact = markers !== null || after === 'telegram_bot_token' || edges?.get(b) === 'telegram_bot_token';
@@ -947,11 +946,12 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         if (m[0].length === 0) p.re.lastIndex++;
         const markers = maps && markersFor(p.name, maps);
         if (markers && anyTaken(markers, start, end)) {
-          if (!claimLeftovers(p, start, end, m.index, markers) && p.entropyGated) p.re.lastIndex = start;
+          const reference = p.entropyGated && !maps!.stored[start - 1] && !maps!.stored[start] && !p.validate!(value, m[1]); // a URL
+          if ((reference || !claimLeftovers(p, start, end, m.index, markers)) && p.entropyGated) p.re.lastIndex = start;
           continue;
         }
-        // The label is a rule name inside a marker, and other text lies between that marker and the value.
-        if (maps?.stored[m.index] && !maps.stored[start - 1]) {
+        // The label is a rule name inside a marker (not just its closing `>`), and other text lies before the value.
+        if (maps?.stored[m.index] && maps.stored[m.index + 1] && !maps.stored[start - 1]) {
           claimLeftovers({ name: p.name }, start, end, m.index, maps.stored);
           p.re.lastIndex = start;
           continue;
@@ -1352,7 +1352,7 @@ export interface RedactionPlan {
 }
 
 function addEchoValue(into: EchoDictionary, pattern: string, value: string): void {
-  if ((pattern === 'labeled_credential' && !labeledEchoEligible(value)) || MARKER_ID_RE.test(value)) return;
+  if (pattern === 'labeled_credential' && !labeledEchoEligible(value)) return;
   const floor =
     pattern === 'bearer'
       ? ECHO_MIN_CHARS_BEARER
@@ -1420,7 +1420,7 @@ function startEchoSweep(text: string, dict: EchoDictionary): EchoSweep {
   const values = entries.map((e) => e[0]);
   const tokens = entries.map((e) => `<REDACTED:${e[1]}>`);
   const next = new Int32Array(values.length);
-  for (let k = 0; k < values.length; k++) next[k] = text.indexOf(values[k]!);
+  for (let k = 0; k < values.length; k++) next[k] = indexOutsideMarkers(text, values[k]!);
   return { values, tokens, next };
 }
 
@@ -1454,7 +1454,7 @@ export function applyRedaction(plan: RedactionPlan): string {
           let p = next[k]!;
           if (p === -1) continue;
           if (p < at) {
-            p = text.indexOf(values[k]!, at);
+            p = indexOutsideMarkers(text, values[k]!, at);
             next[k] = p;
             if (p === -1) continue;
           }

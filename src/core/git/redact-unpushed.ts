@@ -324,7 +324,7 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
     values.delete(value);
     allowedFingerprints.push(`sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`);
   }
-  const keep = (spans: Span[]) => spans.filter(s => values.has(s.value));
+  const keep = (spans: Span[]) => spans.flatMap(s => { const rule = values.get(s.value); return rule ? [{ ...s, rule }] : []; });
   for (const [key, b] of blobs) b.spans = keep(own.get(key) ?? []);
   for (const [sha, m] of messages) m.spans = keep(ownMessage.get(sha) ?? []);
   const known = new Map([...blobs.values(), ...messages.values()].flatMap(({ spans }) => spans.filter(s => !s.hereOnly).map((s): [string, string] => [s.value, values.get(s.value)!])));
