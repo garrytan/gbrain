@@ -54,6 +54,7 @@ import {
 } from './graduation-schema.ts';
 import { assertRelationSet, copyOrder, fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
 import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
+import { VECTOR_HALFVEC_SEED_CONFIG_KEYS } from '../search/vector-halfvec-index.ts';
 import { kickoffPostGraduationChunkFtsBuild, resetChunkFtsStateForGraduation } from '../postgres-engine/chunk-fts-builder.ts';
 import { digestTable } from './graduation-digest.ts';
 import { verifyGraduation } from './graduation-verify.ts';
@@ -426,7 +427,7 @@ function probeTargetEmpty(probe: TargetProbe): boolean { return probe.empty; }
 /** initSchema writes these config keys (plus the copier's deferred-index marker); any other key is user data. */
 // The trust migrations seed two bookkeeping keys on an empty brain (v226 backfill completion, v227 scan baseline).
 const SEED_CONFIG_KEYS = new Set(['chunk_strategy', 'embedding_dimensions', 'embedding_model', 'engine', 'version', 'graduation.deferred_indexes',
-  'schema.replay_fingerprint', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]);
+  'schema.replay_fingerprint', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS, ...VECTOR_HALFVEC_SEED_CONFIG_KEYS]);
 async function userConfigKeys(main: BrainEngine): Promise<string[]> {
   const rows = await main.executeRaw<{ key: string }>('SELECT key FROM config ORDER BY key COLLATE "C"');
   return rows.map(r => r.key).filter(key => !SEED_CONFIG_KEYS.has(key));

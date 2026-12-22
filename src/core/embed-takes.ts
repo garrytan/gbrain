@@ -66,9 +66,10 @@ export async function embedStaleTakes(
   const model = getEmbeddingModel();
   const dims = getEmbeddingDimensions();
   const scope = { model, dims, ...(opts.sourceId ? { sourceId: opts.sourceId } : {}) };
-  const stale = await engine.countStaleTakes(scope) > 0 ? await engine.listStaleTakes(scope) : [];
+  const total = await engine.countStaleTakes(scope);
+  const stale = total > 0 ? await engine.listStaleTakes(scope) : [];
   const result: EmbedTakesResult = {
-    total_stale: stale.length,
+    total_stale: total,
     embedded: 0,
     would_embed: opts.dryRun ? stale.length : 0,
     discarded: 0,
