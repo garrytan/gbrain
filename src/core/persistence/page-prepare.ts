@@ -850,13 +850,13 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     throw error;
   }
   // #13019: the 72 h retention purge removes the database record and never a file: a receipt cannot tell a file the delete left
-  // from one put back since. Only a concept rebuild's purge still removes its uncommitted file, which the rebuild writes again.
+  // from one put back since. A concept rebuild's purge is one too: its fresh page is written beside the file.
   // GST-2201: a tombstone sync made from the file's absence waits for the sync that restores it once the file is committed again.
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
   const committedNow = (exec: BrainEngine) => originCommitted(exec, row.source_id, snapshot.page.source_path);
   const committedFile = retentionFile && await committedNow(engine);
-  const target = committedFile || (retentionFile && p.concept_hold === undefined) ? undefined : file;
-  const retentionPurge = purge && p.retention === true && snapshot.page.deleted_at != null && !shared && p.concept_hold === undefined;
+  const target = retentionFile ? undefined : file;
+  const retentionPurge = purge && p.retention === true && snapshot.page.deleted_at != null && !shared;
   const syncMade = (retentionFile || retentionPurge) && (await engine.executeRaw<{ sync: boolean }>(`SELECT ${syncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [snapshot.page.id]))[0]?.sync === true;
   // Only a file on disk can come back through sync: one off disk in working-tree mode is purged database-only instead.
   if (syncMade && committedFile && file && existsSync(file.path)) throw pageRefusal('revision_conflict', 'The file of this sync-deleted page is committed again, so the retention purge left the page and the file alone; the next sync restores the page.', row,
@@ -905,7 +905,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       await purgeHooks.validate?.(tx);
       if (shared) prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention);
       if (verifyAbsentOverlong && !(await verifyAbsentOverlong(tx))) throw pageRefusal('revision_conflict', 'The overlong file or its claimants changed before publication, so the purge left the page alone; retry after checking the file.', row, `Page ${row.slug}'s overlong target changed in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
-      if (retentionFile && !committedFile && (target || syncMade) && await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
+      if (retentionFile && !committedFile && syncMade && await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
     } } : {}),
     apply: async tx => {
       if (row.authority.remote) await refuseRemoteGuestDelete(tx, row.source_id, row.slug, requestPrincipal(row));

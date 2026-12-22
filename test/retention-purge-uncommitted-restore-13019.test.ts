@@ -6,26 +6,29 @@
  *
  * Runs on PGLite always, and on real PostgreSQL 16 when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { runPages } from '../src/commands/pages.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
-import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgePhaseNote } from '../src/core/persistence/purge-deleted.ts';
+import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgePhaseNote, readKeptFiles } from '../src/core/persistence/purge-deleted.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { SYNC_ORIGIN_DELETED_OP } from '../src/core/persistence/sync-pass-row.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
+import { CONCEPT, NEW, heldConcept, printedJson, raw, state, synthesize } from './helpers/concept-rebuild-9653.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -161,6 +164,17 @@ for (const backend of testBackends()) {
       await performManagedSync(engine, SYNC_OPTS);
       expect(existsSync(join(root, rel))).toBe(true);
       await expectSyncAsks(engine, root, rel, slug);
+
+      // The owner purged that text for a reason, so later runs of the command keep naming the file until it is gone.
+      const left = [{ source_id: 'default', slug, path: rel }];
+      expect(await printedJson(() => runPages(engine, ['purge-deleted', '--dry-run', '--json']))).toMatchObject({ count: 0, files_left_by_earlier_purges: left });
+      expect(await printedJson(() => runPages(engine, ['purge-deleted', '--yes', '--json']))).toMatchObject({ count: 0, files_left_by_earlier_purges: left });
+      const lines: string[] = [];
+      const log = spyOn(console, 'log').mockImplementation((...parts: unknown[]) => { lines.push(parts.join(' ')); });
+      try { await runPages(engine, ['purge-deleted', '--dry-run']); } finally { log.mockRestore(); }
+      expect(lines.join('\n')).toContain(`default/${slug}: ${rel}`);
+      rmSync(join(root, rel));
+      expect(await printedJson(() => runPages(engine, ['purge-deleted', '--dry-run', '--json']))).not.toHaveProperty('files_left_by_earlier_purges');
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
     for (const compact of [false, true] as const) {
@@ -544,6 +558,7 @@ for (const backend of testBackends()) {
       expect(existsSync(join(root, twinA))).toBe(true);
       expect(readFileSync(join(root, twinA), 'utf8')).toBe(ROADMAP_NOTE);
       expect(await originDeletedMarkers(engine, twinA)).toBe(0);
+      expect((await readKeptFiles(engine)).map(f => f.path)).toEqual([twinA]);
 
       await commitAll(root, 'commit restored twin-a');
       const synced = await performManagedSync(engine, SYNC_OPTS);
@@ -551,6 +566,7 @@ for (const backend of testBackends()) {
       const restored = await engine.getPage('notes/twin-a', { sourceId: 'default' });
       expect(restored).not.toBeNull();
       expect(restored?.deleted_at).toBeNull();
+      expect(await readKeptFiles(engine)).toEqual([]);
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
     test('working-tree mode preserves an active tombstone_edited LC-1 hold across retention purge as purged_differs', () => managedBrain(async ({ engine, ctx, root }) => {
@@ -708,5 +724,44 @@ for (const backend of testBackends()) {
       expect(cyclePurged.kept_files?.map(f => f.path).sort()).toEqual([relA, revRel].sort());
       expect(existsSync(join(root, revRel))).toBe(true);
     }, { databaseUrl, setup: repoSetup }), 240_000);
+
+    // A managed concept normally has no file; one can come from an import, an older brain or a person writing at its path.
+    const comment = (file: string) => file.replace(/^---\n/, '---\n# A note only this file holds.\n');
+    const line = (file: string) => `${file}\nA line only this file holds.\n`;
+    for (const [what, recorded, edit, when] of [
+      ['as gbrain would write it', true, (file: string) => file, 'before'],
+      ['with a YAML comment the page comparison does not see', false, comment, 'before'],
+      ['edited after the purge was prepared', true, line, 'prepared'],
+      ['with an edited body', true, line, 'refused'],
+    ] as const) test(`a concept rebuild leaves the concept's file, ${what}`, () => managedBrain(async ({ engine, ctx, root }) => {
+      const id = await heldConcept(engine, ctx, root);
+      const rel = `${CONCEPT}.md`, path = join(root, rel);
+      const held = (await engine.readPageSnapshot(CONCEPT, { sourceId: 'default', includeDeleted: true }))!;
+      const written = serializePageToMarkdown(held.page, held.tags), edited = edit(written);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, when === 'prepared' ? written : edited);
+      if (recorded) await raw(engine, 'UPDATE pages SET source_path = $2 WHERE id = $1', [id, rel]);
+      let late = false;
+      if (when === 'prepared') installFaultHook(async point => { if (point === 'consumer:prepared' && !late) { late = true; writeFileSync(path, edited); } });
+      const details = await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW }).finally(() => installFaultHook(undefined));
+      expect(late).toBe(when === 'prepared');
+      expect(readFileSync(path, 'utf8')).toBe(edited);
+
+      if (when === 'refused') {
+        expect(details.rebuilt).toEqual([]);
+        expect(details.rebuild_deferred).toMatchObject([{ concept: CONCEPT, reason: expect.stringContaining('uncoordinated local edit') }]);
+        expect(await state(engine)).toMatchObject({ id, live: false });
+        return;
+      }
+      expect(details.rebuilt).toEqual([CONCEPT]);
+      expect(await readKeptFiles(engine)).toEqual([{ source_id: 'default', slug: CONCEPT, path: rel }]);
+      await commitAll(root, 'commit the old concept file');
+      await performManagedSync(engine, SYNC_OPTS);
+      expect((await syncHolds(engine))[rel]?.[0]).toBe('file_drift');
+      const after = await state(engine);
+      expect(after).toMatchObject({ live: true });
+      expect(after.body).toContain(NEW);
+      expect(readFileSync(path, 'utf8')).toBe(edited);
+    }, { databaseUrl, setup: repoSetup }), 300_000);
   });
 }

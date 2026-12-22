@@ -94,7 +94,8 @@ Brain / database level (gbrain-specific):
   aborts with `bulk_purge_aborted` (exit 3) unless `--allow-bulk-purge` is
   explicitly passed after reviewing the preview. It removes the database record and
   never the page's file: on a managed brain the result names each file still in
-  the checkout (`kept_files`). Tell the user about those files, because the
+  the checkout (`kept_files`), and later runs list the ones still there
+  (`files_left_by_earlier_purges`). Tell the user about those files, because the
   deleted page's text is still in them.
 - **Source removal** — `gbrain sources remove <id>` deletes the source AND
   every page in it. The `--confirm-destructive` flag does not substitute for

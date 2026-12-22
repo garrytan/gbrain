@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
 import { loadConfig } from '../config.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { requireConsent, type ConsentRequest } from '../consent.ts';
-import { managedPersistenceEnabled } from './ownership.ts';
+import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
+import { probeBytePathGone } from '../sync-byte-paths.ts';
 import { admitPageMutation, awaitPageMutation, requestPrincipalForContext, submitPageMutation, type AdmittedPageMutation, type PageMutationInput } from './page-mutations.ts';
 import { getWriteRequest, readOutstandingRoom } from './journal.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
@@ -74,6 +76,29 @@ const pendingPurgeReason = (requestId: string) =>
 
 /** #13019: a purged page's file still on disk: the retention purge removes the database record and never the file. */
 export interface KeptPageFile { source_id: string; slug: string; path: string }
+
+/**
+ * The files earlier retention purges left (`kept_file` on their receipts) that are still in this host's checkout and that no
+ * live page records as its own, so their text can be found after the run that named them.
+ */
+export async function readKeptFiles(engine: BrainEngine): Promise<KeptPageFile[]> {
+  if (!await managedPersistenceEnabled(engine)) return [];
+  const kept = new Map<string, KeptPageFile[]>();
+  for (const row of await engine.executeRaw<KeptPageFile>(`SELECT DISTINCT ON (r.source_id, r.outcome->>'kept_file') r.source_id, r.slug, r.outcome->>'kept_file' AS path
+    FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation
+    WHERE r.state='committed' AND r.operation IN ('delete_page','submit_job') AND r.outcome->>'kept_file' IS NOT NULL
+    ORDER BY r.source_id, r.outcome->>'kept_file', r.sequence DESC`)) kept.set(row.source_id, [...kept.get(row.source_id) ?? [], row]);
+  const left: KeptPageFile[] = [];
+  for (const [sourceId, files] of kept) {
+    const binding = await getWorktreeBinding(engine, sourceId);
+    if (!binding?.local_path) continue;
+    const root = join(binding.local_path, binding.relative_path), scope = binding.relative_path ? `${binding.relative_path}/` : '';
+    const live = new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[])',
+      [sourceId, files.flatMap(f => [f.path, scope + f.path])])).map(page => page.source_path));
+    left.push(...files.filter(f => !live.has(f.path) && !live.has(scope + f.path) && probeBytePathGone(root, Buffer.from(f.path)) !== 'gone'));
+  }
+  return left;
+}
 
 export interface DeletedPagePurge {
   slugs: string[];
@@ -566,7 +591,7 @@ export function purgePhaseStatus(result: DeletedPagePurge): 'ok' | 'warn' | 'fai
 
 /** The purge phase summary's note on the pages it did not submit (empty when there are none). */
 export function purgePhaseNote(result: DeletedPagePurge): string {
-  const parts = [result.kept_files ? `${result.kept_files.length} left a file in the checkout (see details)` : '', result.inactive ? `${result.inactive} waiting on a writer in recovery` : '', !result.error && result.failed ? `${result.failed} failed (see details)` : '',
+  const parts = [result.kept_files ? `${result.kept_files.length} left a file in the checkout (see details, or gbrain pages purge-deleted --dry-run)` : '', result.inactive ? `${result.inactive} waiting on a writer in recovery` : '', !result.error && result.failed ? `${result.failed} failed (see details)` : '',
     result.parked ? `${result.parked} parked (gbrain doctor: purge_parked_pages)` : '',
     result.capacity_deferred ? `${result.capacity_deferred} deferred to the next run (write capacity in use)` : '',
     result.held ? `${result.held} deleted by a managed sync held for review (gbrain pages purge-deleted --dry-run; purge with --yes or restore each)` : '',
