@@ -13,12 +13,15 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { mountAdminContinuity } from '../src/commands/serve-http-continuity.ts';
+import { addMember, disableMember } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import { loadRegistry } from '../src/core/brain-registry.ts';
 import { approveAction, claimActionExecute, createTask, proposeAction } from '../src/core/continuity/index.ts';
 import { createDegradedEngine } from '../src/core/degraded-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { BRAIN_AUDIENCE_ORIGIN_KEY } from '../src/core/facts/writeback-audience.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { startServeHttp } from './helpers/serve-http.ts';
@@ -156,6 +159,39 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
       hide();
       await recheck(engine, home);
       expect(existsSync(saved(home))).toBe(false);
+    }
+  });
+
+  test('a task of someone other than the current owner is not saved, and a server start removes it', async () => {
+    const home = newHome();
+    const asOwner = (title: string) => ({ ...task(title), owner_id: undefined });
+    try {
+      await addMember(engine, 'alice-example');
+      await setOwner(engine, 'alice-example');
+      await mounted(engine, home, async (post) => { await post('tasks', asOwner('Of Alice')); });
+      const text = readFileSync(saved(home), 'utf8');
+      await recheck(engine, home);
+      expect(block(home)).toContain('Of Alice');
+      await disableMember(engine, 'alice-example');
+      await addMember(engine, 'bob-example');
+      await setOwner(engine, 'bob-example');
+      await recheck(engine, home);
+      expect(existsSync(saved(home))).toBe(false);
+      await mounted(engine, home, async (post) => {
+        await post('tasks', asOwner('Of Bob'));
+        expect(block(home)).toContain('Of Bob');
+        await post('tasks', task('Of Alice again', { owner_id: 'alice-example' }));
+        expect(existsSync(saved(home))).toBe(false);
+      });
+      // The former owner's file on a brain that names no owner any more.
+      await disableMember(engine, 'bob-example');
+      await engine.unsetConfig(OWNER_MEMBER_KEY);
+      writeFileSync(saved(home), text);
+      await recheck(engine, home);
+      expect(existsSync(saved(home))).toBe(false);
+    } finally {
+      await engine.unsetConfig(OWNER_MEMBER_KEY);
+      await engine.executeRaw("DELETE FROM access_members WHERE id IN ('alice-example', 'bob-example')");
     }
   });
 

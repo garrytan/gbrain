@@ -11,6 +11,7 @@ import { configDir, type GBrainConfig } from '../core/config.ts';
 import { classifyBrainAudience } from '../core/facts/writeback-audience.ts';
 import { brainServes, brainShared } from '../core/access/serves.ts';
 import { isMountEngine } from '../core/brain-registry.ts';
+import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { withLiveConfigReads } from '../core/config-snapshot.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
@@ -86,8 +87,9 @@ export function createTurn1SnapshotSyncer(gbrainHome?: string): Turn1SnapshotSyn
 /**
  * Whether the brain is confirmed to serve one person: no member besides the owner, access.serves reads one, and a
  * personal audience. Any read that fails or is not understood, an unreadable config.json or credential list included, is a no.
+ * With `taskOwner`, that person must also be the task's owner: a task outlives a change of the brain's owner.
  */
-async function confirmedOnePerson(engine: BrainEngine, home: string): Promise<boolean> {
+async function confirmedOnePerson(engine: BrainEngine, home: string, taskOwner?: string): Promise<boolean> {
   try {
     // Read here for the home's own brain: classifyBrainAudience resolves the brain again, and a mount added meanwhile would hide this file from it. A link that leads nowhere is unreadable, not missing.
     const path = join(home, 'config.json');
@@ -96,12 +98,18 @@ async function confirmedOnePerson(engine: BrainEngine, home: string): Promise<bo
     if ((file.brain?.audience?.trim().toLowerCase() || 'personal') !== 'personal') return false;
     return await withLiveConfigReads(async () => {
       if (await brainShared(engine) || (await brainServes(engine)).serves !== 'one') return false;
+      if (taskOwner !== undefined && !(await isBrainOwner(engine, taskOwner))) return false;
       const audience = await classifyBrainAudience(engine, file);
       return audience.audience === 'personal' && !audience.unproven && !audience.declared_invalid && !audience.bindings_unread;
     });
   } catch { // silent-read-ok: an answer that cannot be read is not a confirmation
     return false;
   }
+}
+
+/** Whether `taskOwner` is the brain's owner now, by the id tasks get when a caller names none. */
+async function isBrainOwner(engine: BrainEngine, taskOwner: string): Promise<boolean> {
+  return taskOwner === ((await withLiveConfigReads(() => engine.getConfig(OWNER_MEMBER_KEY)))?.trim() || 'owner');
 }
 
 let lastSync: Promise<void> = Promise.resolve();
@@ -117,14 +125,14 @@ export function onePersonTurn1Syncer(engine: BrainEngine, gbrainHome?: string, u
   const sync = createTurn1SnapshotSyncer(home);
   return (snap) => lastSync = lastSync.catch(() => {}).then(async () => {
     if (isMountEngine(engine)) return;
-    const active = snap.active && await confirmedOnePerson(engine, home);
+    const active = snap.active && await confirmedOnePerson(engine, home, snap.ownerId);
     if (active && unlessChanged?.()) return;
     sync({ ...snap, active });
-    if (active && !(await confirmedOnePerson(engine, home))) sync({ ...snap, active: false });
+    if (active && !(await confirmedOnePerson(engine, home, snap.ownerId))) sync({ ...snap, active: false });
   });
 }
 
-/** At server start: the saved task is written again from this brain while it serves one person and holds that task as active, else removed. */
+/** At server start: the saved task is written again from this brain while it serves one person and holds that task as active and that person's, else removed. */
 export async function recheckSavedTurn1Task(engine: BrainEngine, gbrainHome?: string): Promise<void> {
   const home = gbrainHome?.trim() || configDir();
   const path = continuityTurn1SnapshotPath(home);
@@ -142,11 +150,11 @@ export async function recheckSavedTurn1Task(engine: BrainEngine, gbrainHome?: st
   }
 }
 
-/** The task a snapshot names, as this brain holds it now, or null when it does not hold it as active. */
+/** The task a snapshot names, as this brain holds it now, or null when it does not hold it as active for its owner. */
 async function savedTaskHere(engine: BrainEngine, text: string): Promise<Parameters<Turn1SnapshotSyncFn>[0] | null> {
   try {
     const saved = JSON.parse(text) as PersistedTurn1Snapshot;
-    if (!saved.envelope.task_id) return null;
+    if (!saved.envelope.task_id || !(await isBrainOwner(engine, saved.owner_id))) return null;
     const found = await getTaskContext(engine, { remote: false, ownerId: saved.owner_id }, { task_id: saved.envelope.task_id, source_id: saved.source_id });
     if (!found.authorized || found.task.status !== 'active') return null;
     return { ownerId: found.task.owner_id, sourceId: found.task.source_id, envelope: found.turn1_envelope, active: true };
