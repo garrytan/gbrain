@@ -9,9 +9,10 @@
 import type { BrainEngine } from '../engine.ts';
 import { scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
-import { parseTakesFence } from '../takes-fence.ts';
+import { parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { factRowIdentity, fenceOwnerKey, fenceRowKey, FACT_FENCE_KIND, takeRowIdentity, TAKE_FENCE_KIND } from './fence.ts';
 import { readLiveGeneration } from './publish.ts';
+import { sanitizeForJsonb } from '../batch-rows.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
 
@@ -42,15 +43,15 @@ export async function pageFenceRowKeys(db: BrainEngine, page: FenceBody, slug: s
 
 interface StoredVersion { id: number; compiled_truth: string | null; timeline: string | null; replaced_at: number }
 
-/** The page's stored versions whose body holds `marker`, or without one all of them, newest first; ends with null when older ones were left unread (VERSIONS_MAX). */
-async function* fenceVersions(db: BrainEngine, sourceId: string, slug: string, marker: string | null): AsyncGenerator<StoredVersion | null> {
+/** The page's stored versions whose body holds `marker`, newest first; ends with null when older ones were left unread (VERSIONS_MAX). */
+async function* fenceVersions(db: BrainEngine, sourceId: string, slug: string, marker: string): AsyncGenerator<StoredVersion | null> {
   let before: number | null = null;
   for (let read = 0; ; read += VERSION_BATCH) {
     if (read >= VERSIONS_MAX) { yield null; return; }
     const versions: StoredVersion[] = await db.executeRaw(`SELECT v.id, v.compiled_truth, v.timeline, extract(epoch FROM v.snapshot_at)::float8 AS replaced_at FROM page_versions v
         JOIN pages p ON p.id = v.page_id
        WHERE p.source_id = $1 AND p.slug = $2 AND ($3::bigint IS NULL OR v.id < $3::bigint)
-         AND ($5::text IS NULL OR strpos(v.compiled_truth, $5) > 0 OR (v.compiled_truth IS NOT NULL AND strpos(COALESCE(v.timeline, ''), $5) > 0))
+         AND (strpos(v.compiled_truth, $5) > 0 OR (v.compiled_truth IS NOT NULL AND strpos(COALESCE(v.timeline, ''), $5) > 0))
        ORDER BY v.id DESC LIMIT $4`, [sourceId, slug, before, VERSION_BATCH, marker]);
     yield* versions;
     if (versions.length < VERSION_BATCH) return;
@@ -90,36 +91,35 @@ export async function factsFenceHeld(db: BrainEngine, input: { sourceId: string;
 export interface StoredTakeRef { id: number; row_num: number; claim: string; kind: string; holder: string; stored_at: number }
 
 /**
- * What the page's takes fence shows about the stored takes `rows`. `held`: the fence held the take at the same row number
- * and claim: its live take_fence generation recorded it, the stored page body holds it, or a body that was replaced after
- * the take was stored did. `numbered`: the fence lists its number now (`numbers`) and in every body since the take was
- * stored, so it is that row's take with a drifted claim, or one stored over a row that was not indexed yet. Any other take
- * was stored in the database only, or its history is gone or kept in segments: nothing shows that anyone removed it.
+ * The ids of the stored takes `rows` the page's takes fence once held, at the same row number, claim, kind and holder: its
+ * live take_fence generation recorded the take, the stored page body holds it, or a body that was replaced after the take
+ * was last written did. For the numbers in `reserved` only the bodies count: `takes_remove` deletes the take and reserves
+ * its number without a new generation, so a take stored there since may be another one. Any other take was stored in the
+ * database only, or its history is gone or kept in segments: nothing shows that anyone removed it.
  */
-export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string; slug: string; rows: readonly StoredTakeRef[]; numbers: ReadonlySet<number> }): Promise<{ held: Set<number>; numbered: Set<number> }> {
-  const { sourceId, slug, rows, numbers } = input;
-  if (!rows.length) return { held: new Set(), numbered: new Set() };
+export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string; slug: string; rows: readonly StoredTakeRef[]; reserved: ReadonlySet<number> }): Promise<Set<number>> {
+  const { sourceId, slug, rows, reserved } = input;
+  if (!rows.length) return new Set();
   const live = await readLiveGeneration(db, { kind: TAKE_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(slug) });
-  let open = rows.filter(row => !live?.items.has(fenceRowKey(Number(row.row_num), takeRowIdentity(row))));
-  const numbered = new Set(open.filter(row => numbers.has(Number(row.row_num))).map(row => Number(row.id)));
-  /** Reads one body, newest first, for the takes that were already stored when it was replaced. */
+  let open = rows.map(row => ({ ...row, identity: takeRowIdentity(row) })).filter(row => reserved.has(Number(row.row_num)) || !live?.items.has(fenceRowKey(Number(row.row_num), row.identity)));
+  /** Reads one body for the takes that were already stored when it was replaced. */
   const read = (body: { compiled_truth?: string | null; timeline?: string | null }, replacedAt = Infinity) => {
-    const listed = new Map(parseTakesFence(`${body.compiled_truth ?? ''}\n${body.timeline ?? ''}`).takes.map(take => [take.rowNum, take.claim]));
-    open = open.filter(row => row.stored_at >= replacedAt || listed.get(Number(row.row_num)) !== row.claim);
-    for (const row of open) if (row.stored_at < replacedAt && !listed.has(Number(row.row_num))) numbered.delete(Number(row.id));
+    const listed = new Set(parseTakesFence(`${body.compiled_truth ?? ''}\n${body.timeline ?? ''}`).takes.map(fenceTakeIdentity));
+    open = open.filter(row => row.stored_at >= replacedAt || !listed.has(row.identity));
   };
   const page = open.length ? await db.getPage(slug, { sourceId }) : null;
-  if (page) isSegmentedPage(page) ? numbered.clear() : read(page);
-  let oldestRead = Infinity;
-  if (open.length) for await (const version of fenceVersions(db, sourceId, slug, null)) {
-    if (version === null) { for (const row of open) if (row.stored_at < oldestRead) numbered.delete(Number(row.id)); break; }
-    if (!open.some(row => row.stored_at < version.replaced_at)) break;
-    read(version, oldestRead = version.replaced_at);
+  if (page && !isSegmentedPage(page)) read(page);
+  if (open.length) for await (const version of fenceVersions(db, sourceId, slug, 'gbrain:takes:')) {
+    if (version === null || !open.some(row => row.stored_at < version.replaced_at)) break;
+    read(version, version.replaced_at);
     if (!open.length) break;
   }
   const left = new Set(open.map(row => Number(row.id)));
-  return { held: new Set(rows.map(row => Number(row.id)).filter(id => !left.has(id))), numbered: new Set([...numbered].filter(id => left.has(id))) };
+  return new Set(rows.map(row => Number(row.id)).filter(id => !left.has(id)));
 }
+
+/** takeRowIdentity of a fence row as the takes table stores it. */
+export const fenceTakeIdentity = (take: ParsedTake) => takeRowIdentity({ row_num: take.rowNum, claim: sanitizeForJsonb(take.claim), kind: take.kind, holder: take.holder });
 
 /**
  * Moves the kept rows `ids` whose row number a fence row claims (`claimed`) to fresh numbers above every row of the

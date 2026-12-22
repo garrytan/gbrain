@@ -486,16 +486,18 @@ mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 index only when it can see that the page's takes section once listed it. Takes
 that `consolidate` promoted from your facts are stored only in the database, so
 they stay, and the command says how many it kept (a page with no takes section
-keeps all of them and prints no count). A take you removed can be among them when
-nothing shows that the section listed it: the row was deleted by hand before its
-page was synced, its claim in the database already differed, the page's older
-versions were pruned, or the page never recorded its section and the row left it
-more than 1,000 versions ago. To remove a kept take, look it up with
-`gbrain takes list <slug>` (`--expired` for one that is no longer active), list
-it in the section with the same number, claim, kind and holder, sync and rebuild,
-then take the row out, sync and rebuild again. Keep the empty section if it was
-the last row. Facts that were consolidated into the take stay marked as
-consolidated.
+keeps all of them and prints no count). When a row of the section has the number
+of such a take, the row gets the number, the take moves to a free one with its
+grade and its facts, and the command names both numbers. A take you removed can
+be among them when nothing shows that the section listed it: the row was deleted
+by hand before its page was synced, its claim, kind or holder in the database
+already differed, the page's older versions were pruned, or the page never
+recorded its section and the row left it more than 1,000 versions ago. To remove
+a kept take, look it up with `gbrain takes list <slug>` (`--expired` for one
+that is no longer active), list it in the section with the same number, claim,
+kind and holder, sync and rebuild, then take the row out, sync and rebuild
+again. Keep the empty section if it was the last row. Facts that were
+consolidated into the take stay marked as consolidated.
 
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.

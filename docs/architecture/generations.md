@@ -91,13 +91,13 @@ restored by `gbrain repair unwithdrawn-facts`; on an unmanaged brain it lists th
 since the next reconcile would retire a restored row again.
 
 #13212: the takes reconcile (`gbrain takes rebuild`, `extractTakes`) deletes or replaces a stored take only when the
-page's takes fence held it (`takesFenceHeld`): the live `take_fence` generation recorded it, or the stored body or a
-version replaced after the take was stored lists it at the same row number and claim. A take whose number the fence
-lists now and in every body since the take was stored, with another claim, counts as that row's (its claim drifted),
-unless facts were consolidated into it, a version of the page was pruned since, the page is stored in segments or the
-take is older than the newest 1,000 versions. Any other take, such as one `consolidate` promoted, is stored in the
-database only: it is kept and counted (`takesKept`), and a fence row that claims its number is not indexed and is named
-in a `TAKES_ROW_NUM_TAKEN` warning.
+page's takes fence held it (`takesFenceHeld`) at the same row number, claim, kind and holder: the live `take_fence`
+generation recorded it, or the stored body or a version replaced after the take was last written lists it. For a number
+the fence reserves, only the bodies count, because `takes_remove` publishes no generation. Any other take, such as one
+`consolidate` promoted, is stored in the database only: it is kept and counted (`takesKept`). When a fence row has its
+number, the row takes the number and the take moves to a free one (`takesMoved`) with its id, its grade and the rows that
+name it by number (`synthesis_evidence`, a kept take it replaced). The reconcile and the upsert of a page run in one
+transaction that holds the page row, so no take is stored on the page between them.
 
 The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
 `adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and

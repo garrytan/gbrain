@@ -11,6 +11,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { extractTakes, type ExtractTakesResult } from '../src/core/cycle/extract-takes.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { parseTakesFence, renderTakesFence } from '../src/core/takes-fence.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { withManagedFixtureWrite } from './helpers/managed-e2e-fixture-write.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -76,13 +77,18 @@ for (const backend of testBackends()) {
         expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[2, HIRES], [3, PROMOTED]], linked: 3 });
       }), 180_000);
 
-      test(`${form} skips a section row that has the promoted take's number, and stores it once it has its own`, brain(async engine => {
+      test(`${form} gives a section row its number and moves the promoted take that had it, with its id and its facts`, brain(async engine => {
+        const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE row_num = 3');
         await edit(engine, [[1, SHIPS], [2, HIRES], [3, LEAVES]]);
-        for (let i = 0; i < 2; i++) expect((await run(engine)).warnings).toEqual([expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 3 was not indexed')]);
-        expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
-        await edit(engine, [[1, SHIPS], [2, HIRES], [4, LEAVES]]);
-        expect(await run(engine)).toMatchObject({ warnings: [] });
-        expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, LEAVES]], linked: 3 });
+        expect(await run(engine)).toMatchObject({ warnings: [], takesUpserted: 3, takesKept: 1, takesMoved: [{ slug: SLUG, from: 3, to: 4 }] });
+        const again = await run(engine);
+        expect(again).toMatchObject({ warnings: [], takesKept: 1 });
+        expect(again.takesMoved).toBeUndefined();
+        expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, LEAVES], [4, PROMOTED]], linked: 3 });
+        expect(await engine.executeRaw('SELECT id FROM takes WHERE row_num = 4')).toEqual([{ id }]);
+        await edit(engine, [[1, SHIPS], [2, HIRES]]);
+        await run(engine);
+        expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [4, PROMOTED]], linked: 3 });
       }), 180_000);
     }
 
@@ -103,18 +109,20 @@ for (const backend of testBackends()) {
       await engine.executeRaw('DELETE FROM takes WHERE row_num < 3');
       await engine.executeRaw('UPDATE takes SET row_num = 1');
       const result = await rebuild(engine);
-      expect(result.warnings).toEqual([expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 1')]);
-      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, PROMOTED], [2, HIRES]], linked: 3 });
+      expect(result).toMatchObject({ warnings: [], takesMoved: [{ from: 1, to: 3 }] });
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, PROMOTED]], linked: 3 });
     }), 180_000);
 
     test('a database-only take without facts survives a section added later that numbers a row like it, however often the page changes', brain(async engine => {
       await engine.putPage(OTHER, { type: 'person', title: 'Bob Example', compiled_truth: '# Bob Example\n\nNo takes yet.\n', timeline: '' });
       const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [OTHER]);
       await engine.addTakesBatch([{ page_id: id, row_num: 1, claim: CARRIED, kind: 'take', holder: 'world', weight: 0.5, active: true }]);
+      const [{ id: stored }] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id = $1', [id]);
       for (const claims of [[SHIPS], [SHIPS, HIRES], [LEAVES]]) {
         await edit(engine, claims.map((claim, i) => [i + 1, claim]), OTHER);
-        expect((await rebuild(engine, OTHER)).warnings).toEqual([expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 1')]);
-        expect((await takes(engine, OTHER))[0]).toEqual([1, CARRIED]);
+        await rebuild(engine, OTHER);
+        expect(await takes(engine, OTHER)).toContainEqual([1, claims[0]]);
+        expect((await engine.executeRaw('SELECT claim FROM takes WHERE id = $1', [stored]))).toEqual([{ claim: CARRIED }]);
       }
     }), 180_000);
 
@@ -143,13 +151,62 @@ for (const backend of testBackends()) {
       expect(await graded()).toEqual(before);
     }), 180_000);
 
-    test('a stored take whose claim drifted from its own section row is restored from the section', brain(async engine => {
+    test('a stored take the section never listed that way does not hide the section row with its number', brain(async engine => {
       await engine.executeRaw("UPDATE takes SET claim = 'Drifted claim' WHERE row_num = 2");
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2, takesMoved: [{ from: 2, to: 4 }] });
+      expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, 'Drifted claim']]);
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2 });
+      expect(await takes(engine)).toHaveLength(4);
+    }), 180_000);
+
+    test('a promoted take is kept next to a section row with its number and claim but another holder', brain(async engine => {
+      await edit(engine, [[1, SHIPS], [2, HIRES], [3, PROMOTED]]);
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1, takesMoved: [{ from: 3, to: 4 }] });
+      expect(await engine.executeRaw('SELECT row_num, claim, kind, holder FROM takes WHERE row_num > 2 ORDER BY row_num')).toEqual([
+        { row_num: 3, claim: PROMOTED, kind: 'bet', holder: 'world' }, { row_num: 4, claim: PROMOTED, kind: 'fact', holder: 'self' }]);
+      expect(await linked(engine)).toBe(3);
+    }), 180_000);
+
+    test('a section row whose holder changes keeps its take, id and grade', brain(async engine => {
+      const [{ id, page_id }] = await engine.executeRaw<{ id: number; page_id: number }>('SELECT id, page_id FROM takes WHERE row_num = 2');
+      await engine.resolveTake(page_id, 2, { quality: 'correct', source: 'grader note', resolvedBy: 'system' });
+      await engine.createVersion(SLUG, { sourceId: 'default' });
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: body([[1, SHIPS], [2, HIRES]]).replace(`${HIRES} | bet | world`, `${HIRES} | take | self`), timeline: '' });
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1 });
+      expect(await engine.executeRaw('SELECT id, row_num, kind, holder, resolved_quality FROM takes WHERE claim = $1', [HIRES])).toEqual([{ id, row_num: 2, kind: 'take', holder: 'self', resolved_quality: 'correct' }]);
+    }), 180_000);
+
+    test('what names a moved take by its number follows it, and the number skips reserved rows', brain(async engine => {
+      const [{ page_id }] = await engine.executeRaw<{ page_id: number }>('SELECT page_id FROM takes WHERE row_num = 3');
+      await engine.addTakesBatch([{ page_id, row_num: 5, claim: CARRIED, kind: 'take', holder: 'world', weight: 0.5, active: false, superseded_by: 3 }]);
+      await engine.putPage(OTHER, { type: 'note', title: 'Synthesis', compiled_truth: 'An answer.', timeline: '' });
+      const [{ id: synthesis }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [OTHER]);
+      await engine.addSynthesisEvidence([{ synthesis_page_id: synthesis, take_page_id: page_id, take_row_num: 3, citation_index: 1 }]);
+      await engine.createVersion(SLUG, { sourceId: 'default' });
+      const text = renderTakesFence(parseTakesFence(body([[1, SHIPS], [2, HIRES], [3, LEAVES]])).takes, [7]);
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: `# Alice Example\n\n## Takes\n\n${text}\n`, timeline: '' });
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2, takesMoved: [{ from: 3, to: 8 }] });
+      expect(await engine.executeRaw('SELECT take_row_num FROM synthesis_evidence')).toEqual([{ take_row_num: 8 }]);
+      expect(await engine.executeRaw('SELECT row_num, superseded_by FROM takes WHERE claim = $1', [CARRIED])).toEqual([{ row_num: 5, superseded_by: 8 }]);
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, LEAVES], [5, CARRIED], [8, PROMOTED]], linked: 3 });
+    }), 180_000);
+
+    test('a take promoted again after `takes remove` deleted one like it is kept', brain(async engine => {
+      const [{ page_id }] = await engine.executeRaw<{ page_id: number }>('SELECT page_id FROM takes WHERE row_num = 3');
+      const promoted = { page_id, row_num: 3, claim: PROMOTED, kind: 'fact', holder: 'self', weight: 1, active: true } as const;
+      await engine.createVersion(SLUG, { sourceId: 'default' });
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: body([[1, SHIPS], [2, HIRES], [3, PROMOTED]]).replace(`${PROMOTED} | bet | world`, `${PROMOTED} | fact | self`), timeline: '' });
+      await rebuild(engine);
+      const run = operationsByName.takes_remove!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
+        { page_slug: SLUG, slug: SLUG, row_num: 3 });
+      await run;
+      expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES]]);
+      await engine.addTakesBatch([promoted]);
       expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1 });
       expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED]]);
     }), 180_000);
 
-    for (const from of ['database', 'file'] as const) test(`a page stored in segments keeps database-only takes over section rows with their numbers when it is reconciled from its ${from}`, brain(async engine => {
+    for (const from of ['database', 'file'] as const) test(`a page stored in segments keeps database-only takes and gives section rows their numbers when it is reconciled from its ${from}`, brain(async engine => {
       await engine.setConfig('pages.segmented_storage', 'on');
       const text = `${body([[2, HIRES], [3, LEAVES], [4, SHIPS]])}\n${'A long line of notes that is kept on the page.\n'.repeat(26_000)}`;
       const { page, revision } = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
@@ -166,48 +223,61 @@ for (const backend of testBackends()) {
           mkdirSync(join(repoPath, 'people'));
           writeFileSync(join(repoPath, `${SLUG}.md`), text);
           const result = await extractTakes(engine, from === 'file' ? { source: 'fs', repoPath, rebuild } : { source: 'db', slugs: [SLUG], rebuild });
-          expect(result).toMatchObject({ takesKept: 2, warnings: [expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 3'), expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 4')] });
-          expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[2, HIRES], [3, PROMOTED], [4, CARRIED]], linked: 3 });
+          expect(result).toMatchObject({ takesKept: 2, warnings: [], ...(rebuild ? {} : { takesMoved: [{ from: 3, to: 5 }, { from: 4, to: 6 }] }) });
+          expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[2, HIRES], [3, LEAVES], [4, SHIPS], [5, PROMOTED], [6, CARRIED]], linked: 3 });
         } finally { rmSync(repoPath, { recursive: true, force: true }); }
       }
     }), 180_000);
 
-    test('a moved take is kept when the page once listed another take under its number', brain(async engine => {
-      await edit(engine, [[1, SHIPS], [2, HIRES], [100001, LEAVES]]);
+    for (const [history, claim] of [['another take', LEAVES], ['the same take', CARRIED]] as const) test(`a moved take is kept when the page once listed ${history} under its number`, brain(async engine => {
+      await engine.putPage(OTHER, { type: 'person', title: 'Bob Example', compiled_truth: body([[1, CARRIED]]), timeline: '' });
+      await rebuild(engine, OTHER);
+      await edit(engine, [[1, SHIPS], [2, HIRES], [100001, claim]]);
       await rebuild(engine);
       await edit(engine, [[1, SHIPS], [2, HIRES]]);
       await rebuild(engine);
-      const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [SLUG]);
-      await engine.addTakesBatch([{ page_id: id, row_num: 100001, claim: CARRIED, kind: 'take', holder: 'world', weight: 0.5, active: true }]);
-      await engine.executeRaw("UPDATE takes SET created_at = (SELECT max(snapshot_at) FROM page_versions) - interval '1 millisecond' WHERE claim = $1", [CARRIED]);
+      await engine.executeRaw(`UPDATE takes SET page_id = (SELECT id FROM pages WHERE slug = $1), row_num = 100000 + row_num, updated_at = now() WHERE page_id = (SELECT id FROM pages WHERE slug = $2)`, [SLUG, OTHER]);
       expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2 });
       expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED], [100001, CARRIED]]);
       await edit(engine, [[1, SHIPS], [2, HIRES], [100001, LEAVES]]);
-      expect((await rebuild(engine)).warnings).toEqual([expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 100001 was not indexed')]);
-      expect((await takes(engine))[3]).toEqual([100001, CARRIED]);
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2, takesMoved: [{ from: 100001, to: 100002 }] });
+      expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED], [100001, LEAVES], [100002, CARRIED]]);
     }), 180_000);
 
-    test('a take that shares only its number with a section row is kept once versions of the page were pruned', brain(async engine => {
-      await engine.executeRaw("UPDATE takes SET claim = 'Not in any version' WHERE row_num = 2");
-      await engine.executeRaw('UPDATE pages SET version_history_gap_at = now()');
-      expect((await rebuild(engine)).warnings).toEqual([expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 2 was not indexed')]);
-      expect(await takes(engine)).toEqual([[1, SHIPS], [2, 'Not in any version'], [3, PROMOTED]]);
-    }), 180_000);
-
-    test('a drifted take is restored on a page with more versions than are read, next to an older take the page never listed', brain(async engine => {
-      const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [SLUG]);
+    test('a take removed more versions ago than are read is kept when no recorded section lists it', brain(async engine => {
+      await edit(engine, [[1, SHIPS]]);
+      await engine.executeRaw('DELETE FROM derived_generations');
       await engine.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, snapshot_at)
-        SELECT id, compiled_truth, timeline, frontmatter, now() - n * interval '1 day' FROM pages, generate_series(1, 1001) n WHERE id = $1`, [id]);
-      await engine.executeRaw("UPDATE takes SET created_at = now() - interval '9 years' WHERE row_num = 3");
-      await engine.executeRaw("UPDATE takes SET claim = 'Drifted claim' WHERE row_num = 2");
-      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1 });
+        SELECT id, compiled_truth, timeline, frontmatter, now() + n * interval '1 second' FROM pages, generate_series(1, 1001) n WHERE slug = $1`, [SLUG]);
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 2 });
       expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED]]);
+    }), 180_000);
+
+    if (backend === 'postgres') for (const segmented of [false, true]) test(`a take another connection stores under a section row's number while a ${segmented ? 'segmented ' : ''}page is rebuilt is kept`, brain(async engine => {
+      const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [SLUG]);
+      await edit(engine, [[1, SHIPS], [2, HIRES], [4, LEAVES]]);
+      if (segmented) {
+        await engine.setConfig('pages.segmented_storage', 'on');
+        const { revision } = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+        await operationsByName.put_page!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
+          { slug: SLUG, content: `---\ntype: person\ntitle: Alice Example\n---\n${body([[1, SHIPS], [2, HIRES], [4, LEAVES]])}\n${'A long line of notes that is kept on the page.\n'.repeat(26_000)}`, expected_revision: revision });
+        expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE id = $1', [id])).toEqual([{ body_storage: 'segmented' }]);
+        await engine.executeRaw('DELETE FROM takes WHERE row_num = 4');
+      }
+      let rebuilding: Promise<ExtractTakesResult>;
+      await engine.transaction(async tx => {
+        await tx.addTakesBatch([{ page_id: id, row_num: 4, claim: CARRIED, kind: 'fact', holder: 'self', weight: 1, active: true }]);
+        rebuilding = rebuild(engine);
+        await Bun.sleep(1500);
+      });
+      expect(await rebuilding!).toMatchObject({ warnings: [], takesKept: 2, takesMoved: [{ from: 4, to: 5 }] });
+      expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED], [4, LEAVES], [5, CARRIED]]);
     }), 180_000);
 
     test('a dry run counts what a run would keep and store, and writes nothing', brain(async engine => {
       await edit(engine, [[1, SHIPS], [3, LEAVES]]);
       const before = await takes(engine);
-      expect(await extractTakes(engine, { source: 'db', slugs: [SLUG], rebuild: true, dryRun: true })).toMatchObject({ takesUpserted: 1, takesKept: 1, warnings: [expect.stringContaining('TAKES_ROW_NUM_TAKEN: row 3')] });
+      expect(await extractTakes(engine, { source: 'db', slugs: [SLUG], rebuild: true, dryRun: true })).toMatchObject({ takesUpserted: 2, takesKept: 1, warnings: [], takesMoved: [{ from: 3, to: 4 }] });
       expect(await takes(engine)).toEqual(before);
     }), 180_000);
 

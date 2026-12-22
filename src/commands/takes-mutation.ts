@@ -179,7 +179,7 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
     const delegated = await maybeDelegateLocalOperation('takes_rebuild', params, config, {
       brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
     });
-    let result: { source_id: string; pagesScanned: number; takesUpserted: number; takesKept?: number; warnings: string[] };
+    let result: { source_id: string; pagesScanned: number; takesUpserted: number; takesKept?: number; takesMoved?: Array<{ from: number; to: number }>; warnings: string[] };
     if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
@@ -195,6 +195,7 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
     else {
       for (const warning of result.warnings) console.error(`[takes rebuild] ${warning}`);
       console.log(`Rebuilt ${result.takesUpserted} take row(s) on ${slug} from its takes fence.`);
+      for (const move of result.takesMoved ?? []) console.log(`Take #${move.from} of ${slug} is stored only in the database and a fence row has its number, so it is now take #${move.to}.`);
       if (result.takesKept) console.log(`Kept ${result.takesKept} take(s) of ${slug} that its takes fence is not known to have listed. To remove one, list it in the fence with its stored number, claim, kind and holder, sync and rebuild, then take the row out, sync and rebuild again.`);
     }
     if (result.pagesScanned === 0 || result.warnings.length) setCliExitVerdict(1);
