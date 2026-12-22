@@ -318,8 +318,8 @@ export async function migrationReadPolicy(source: BrainEngine, target: BrainEngi
     return row?.present === true;
   };
   const honorAliases = sourceCfg.ok ? parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY)) : true;
-  // The source's setting replaces the target's only when the source has one stored.
-  const targetHonors = parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY) ?? targetCfg.map.get(HONOR_ALIASES_KEY));
+  // The target's own setting counts, because the source's is copied only after the takes.
+  const targetHonors = parseHonorAliasesConfig(targetCfg.map.get(HONOR_ALIASES_KEY));
   return {
     sourceVersion: await resolveSchemaVersion(source, sourceCfg),
     targetVersion: await resolveSchemaVersion(target, targetCfg),

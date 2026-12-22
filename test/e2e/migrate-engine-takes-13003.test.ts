@@ -1,5 +1,5 @@
 /** #13003: `gbrain migrate` keeps takes to and from a real Postgres. The PGLite-only cases are in test/migrate-engine-takes-13003.serial.test.ts. */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -48,6 +48,38 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
       expect(await takeRows(target.engine)).toEqual(before);
     } finally {
+      await source.disconnect();
+      await target.close();
+    }
+  }, 150_000);
+
+  test('nobody can add a member to the target while its takes land', async () => {
+    process.env.GBRAIN_HOME = join(base, 'member-race');
+    saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
+    const source = new PGLiteEngine();
+    await source.connect({});
+    const target = await isolatedPersistencePostgres(DB_URL);
+    const original = PostgresEngine.prototype.executeRaw;
+    let added: Promise<unknown> | undefined;
+    const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
+      // The last statement before the takes commit, after every check has run.
+      if (!added && args[1]?.[0] === 'migrate.copied_takes' && args[0].startsWith('INSERT INTO config')) {
+        added = target.engine.transaction(async tx => {
+          await tx.executeRaw("SET LOCAL lock_timeout = '1s'");
+          await tx.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice')");
+        }).then(() => 'added', (e: unknown) => (e as { code?: string }).code);
+        await added;
+      }
+      return original.apply(this, args);
+    } as typeof original);
+    try {
+      await source.initSchema();
+      await seedTakes(source);
+      await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+      expect(await added).toBe('55P03');
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+    } finally {
+      spy.mockRestore();
       await source.disconnect();
       await target.close();
     }

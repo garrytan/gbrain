@@ -683,6 +683,14 @@ export async function filterRemainingMigrationPages(
   return remaining;
 }
 
+/** Takes pages that are about to be copied again out of `completed_slugs`, so each counts as done only once all of it has landed. */
+function forgetCopied(manifest: MigrateManifest, refs: readonly MigratePageRef[]): void {
+  const again = new Set(refs.map(p => makeManifestKey(p.source_id, p.slug)));
+  if (!manifest.completed_slugs.some(key => again.has(key))) return;
+  manifest.completed_slugs = manifest.completed_slugs.filter(key => !again.has(key));
+  saveManifest(manifest);
+}
+
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
@@ -1059,7 +1067,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       });
       manifest = null;
     } else if (conflict && conflict !== 'other') {
-      nonEmptyMessage = `Target brain has ${conflict.table} rows that the earlier migration didn't copy, and going on would delete them.`;
+      nonEmptyMessage = `Target brain's ${conflict.table} table isn't as the earlier migration left it, and going on would lose what changed.`;
     } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
       nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
     } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
@@ -1101,6 +1109,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // manifest file on disk at all — the next invocation can't tell this
   // was a resumable in-progress migration and hits the non-empty guard
   // above requiring --force (round 2 of #3194).
+  const run = manifest.run ??= randomUUID();
   saveManifest(manifest);
 
   // Pages.source_id is a foreign key. Copy the complete source catalog first,
@@ -1147,7 +1156,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let loopRowsFailed = 0, takesFailed = 0, filesRowsFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
-    if (manifest.run !== undefined) await markCopyRun(targetEngine, manifest.run);
+    await markCopyRun(targetEngine, run);
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
 
     // Every live page's (source_id, slug) from one uncapped query; each body
@@ -1156,12 +1165,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const allPages = await sourceEngine.listAllPageRefs();
     pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, makeManifestKey));
 
-    // A page copied again counts as done only once all of it has landed again.
-    const again = new Set(pagesToMigrate.map(p => makeManifestKey(p.source_id, p.slug)));
-    if (manifest.completed_slugs.some(key => again.has(key))) {
-      manifest.completed_slugs = manifest.completed_slugs.filter(key => !again.has(key));
-      saveManifest(manifest);
-    }
+    forgetCopied(manifest, pagesToMigrate);
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
 

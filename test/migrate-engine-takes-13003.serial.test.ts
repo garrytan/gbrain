@@ -272,6 +272,13 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await expectRefused('takes_read_policy');
     }, 120_000);
 
+    test('a target set to ignore an old spelling of the privacy label that this brain is set to honor', async () => {
+      await seedTakes(source);
+      await source.setConfig('visibility.honor_aliases', 'true');
+      await onTarget(async target => { await target.initSchema(); await target.setConfig('visibility.honor_aliases', 'false'); });
+      await expectRefused('takes_read_policy');
+    }, 120_000);
+
     test('a database from before grades had a quality', async () => {
       await seedTakes(source);
       await source.executeRaw("UPDATE config SET value = '42' WHERE key = 'version'");
@@ -481,24 +488,80 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await onTarget(target => target.executeRaw("INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id) VALUES ('default', 'people/bob-example', 'h', 'v', 'r', 'added later', 'bet', 'self', 0.5, 'm')"));
       await migrate();
       expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain('Target brain has take_proposals rows');
+      expect(output.join('\n')).toContain("Target brain's take_proposals table isn't as the earlier migration left it");
       expect(await onTarget(t => t.executeRaw('SELECT claim_text FROM take_proposals'))).toEqual([{ claim_text: 'added later' }]);
     }, 120_000);
 
-    test('refuses a target with its own takes when the earlier run was by a release that copied none', async () => {
-      await failOnce();
+    /** Leaves the manifest and the target as a release that copied no takes would have. */
+    async function asOlderRelease() {
       const manifestPath = join(process.env.GBRAIN_HOME!, '.gbrain', 'migrate-manifest.json');
       const { run: _run, ...older } = JSON.parse(readFileSync(manifestPath, 'utf8'));
       writeFileSync(manifestPath, JSON.stringify(older));
+      await onTarget(target => target.executeRaw("DELETE FROM config WHERE key LIKE 'migrate.cop%'"));
+    }
+
+    /** Stops a run after its takes have landed. */
+    async function failAfterTakes() {
+      const restore = failTargetStatement(sql => /DELETE FROM "?files"?/.test(sql), new Error('Connection terminated unexpectedly'));
+      try { await expect(migrate()).rejects.toThrow('Connection terminated'); } finally { restore(); }
+      expect(activeEngine()).toBe('postgres');
+    }
+
+    for (const held of [false, true]) test(`refuses a target with its own ${held ? 'hidden ' : ''}takes when the earlier run was by a release that copied none`, async () => {
+      await failOnce();
+      await asOlderRelease();
       const kept = await onTarget(async target => {
-        await target.executeRaw("DELETE FROM config WHERE key LIKE 'migrate.cop%'");
         await target.addTakesBatch([{ page_id: await pageId(target, TAKE_PAGE), row_num: 9, claim: 'only copy of this take', kind: 'take', holder: 'self' }]);
+        if (held) await target.markNeedsRederive('takes', (await target.executeRaw<{ id: string }>('SELECT id::text AS id FROM takes')).map(t => t.id), 'default', null, 'input_purged', []);
         return takeRows(target);
       });
       await migrate();
       expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain('Target brain has takes rows');
+      expect(output.join('\n')).toContain("Target brain's takes table isn't as the earlier migration left it");
       expect(await onTarget(takeRows)).toEqual(kept);
+    }, 120_000);
+
+    test('goes on after a run by an older release, also when it stops again once the takes are in', async () => {
+      await failOnce();
+      await asOlderRelease();
+      const before = await takeRows(source);
+      await failAfterTakes();
+      await migrate();
+      expect(activeEngine()).toBe('pglite');
+      expect(await onTarget(takeRows)).toEqual(before);
+    }, 120_000);
+
+    for (const [table, change, kept] of [
+      ['takes', async (target: PGLiteEngine) => target.resolveTake(await pageId(target, TAKE_PAGE), 7, { quality: 'correct', resolvedBy: 'self' }), 'SELECT resolved_quality AS kept FROM takes WHERE row_num = 7'],
+      ['take_proposals', (target: PGLiteEngine) => target.executeRaw("UPDATE take_proposals SET status = 'rejected', acted_at = now(), acted_by = 'self'"), 'SELECT DISTINCT status AS kept FROM take_proposals'],
+    ] as const) test(`refuses to replace what someone changed in ${table} on the target since`, async () => {
+      await seedTakes(source);
+      await source.addTakesBatch([{ page_id: await pageId(source, TAKE_PAGE), row_num: 7, claim: 'not graded yet', kind: 'bet', holder: 'self' }]);
+      await failAfterTakes();
+      await onTarget(async target => { await change(target); });
+      await migrate();
+      expect(currentExitCode()).toBe(1);
+      expect(activeEngine()).toBe('postgres');
+      expect(output.join('\n')).toContain(`Target brain's ${table} table isn't as the earlier migration left it`);
+      expect(await onTarget(t => t.executeRaw(kept))).toEqual([{ kept: table === 'takes' ? 'correct' : 'rejected' }]);
+    }, 120_000);
+
+    test('copies a timeline entry, tag and raw data added to a page that did not change itself', async () => {
+      await failOnce();
+      const updated = () => source.executeRaw('SELECT updated_at::text AS at, content_hash FROM pages WHERE slug = $1', [TAKE_PAGE]);
+      const page = await updated();
+      const id = await pageId(source, TAKE_PAGE);
+      await source.executeRaw("INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2026-01-03', 'test', 'added since', '')", [id]);
+      await source.executeRaw("INSERT INTO tags (page_id, tag) VALUES ($1, 'added-since')", [id]);
+      await source.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'added-since', '{"kept": true}'::jsonb)`, [id]);
+      expect(await updated()).toEqual(page);
+      await migrate();
+      expect(activeEngine()).toBe('pglite');
+      await onTarget(async target => {
+        expect(await target.executeRaw("SELECT summary FROM timeline_entries WHERE summary = 'added since'")).toHaveLength(1);
+        expect(await target.getTags(TAKE_PAGE)).toContain('added-since');
+        expect((await target.getRawData(TAKE_PAGE, 'added-since')).map(r => r.data)).toEqual([{ kept: true }]);
+      });
     }, 120_000);
 
     test('copies a changed page again until all of it has landed', async () => {
