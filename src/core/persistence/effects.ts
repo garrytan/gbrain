@@ -917,7 +917,7 @@ const trackReservation = (attempt: EffectAttempt): TrackReservation => async res
 /** Whether the attempt sent nothing to the provider and left no hold on the page's cap. */
 const attemptUnpaid = (attempt: EffectAttempt) => callUnsent(attempt) && !attempt.sentBefore && !attempt.reserved;
 
-async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, unpaid = true): Promise<void> {
+async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, tried: EffectAttempt = {}): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
@@ -936,13 +936,14 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim. A statement
     // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop that follows a request or leaves a hold behind.
     const source = databaseFailure(error);
-    if (unpaid && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014') {
+    if (attemptUnpaid(tried) && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014') {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
       await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
       return;
     }
-    // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer and a failing database retry below.
-    if ((source === undefined && code !== 'embedding_storage_unavailable' && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
+    // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer retries below,
+    // and so does an attempt whose own checks lost the database: its batch is booked. A guard inherited from the caller's job ends the effect, since its batch was released.
+    if ((!tried.databaseStopped && code !== 'embedding_storage_unavailable' && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
       await failEffect(engine, effect, 'embedding_budget_refused'); return;
     }
     if (!signal?.aborted && normalizeAIError(error) instanceof AIConfigError) {
@@ -984,7 +985,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
   if (current?.recovering) { await retryEffect(engine, effect, code, 30_000); return; }
   // GBRA-133: a target a .gitignore rule excludes fails the same way on every attempt; it parks at once, naming the rule.
-  if (code === 'git_target_ignored' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, deletedTarget); return; }
+  if (code === 'git_target_ignored' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, tried.deletedTarget); return; }
   // A retried parked target has exactly one authorized attempt; otherwise the
   // counter only accumulates while the same target keeps failing.
   const prior = target !== undefined && effect.data.retry_slugs?.includes(target) ? PARK_AFTER_FAILURES - 1
@@ -994,7 +995,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     await requeueEffect(engine, effect, { ...effect.data, target_failures: failures, ...(target === undefined ? {} : { failing_target: target }) }, code, 30_000);
     return;
   }
-  await parkEffectTarget(engine, effect, code, target, undefined, deletedTarget);
+  await parkEffectTarget(engine, effect, code, target, undefined, tried.deletedTarget);
 }
 
 /** Effects whose work is derived from a committed page: they count failures without a target and end terminal at the cap. */
@@ -1207,7 +1208,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
           : embedPage(engine, config, effect, opts, attempt));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
-    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget, attemptUnpaid(attempt)); }
+    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt); }
     finally { await lock?.release(); }
   };
   // A git effect first needs its durability probe (git child processes, one
