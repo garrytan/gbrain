@@ -8,4 +8,7 @@
 - Extraction results name both kinds of claim under `skipped_claims`, with the entity, the claim and the reason (`claim_replaced` or `purged_content`).
 - `gbrain doctor` lists corrected claims that were left out in the last 30 days, also by a background sync, with the note and the `gbrain remember` command that saves one after all. Remote callers see only the count.
 
+### Known issues
+- **Known issue (also in v0.60.882.0):** On a managed brain, one fact from a note can be missed. This needs three things in a row: the 72-hour purge removes a claim while that note's facts are being saved, gbrain stops right then, and the next extraction finds fewer facts in the note. The note itself is unchanged. To save the fact, state it with `gbrain remember` or edit the note.
+
 <!-- behavior-change: replaced_and_expired_claims_13259 -->
