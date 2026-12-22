@@ -12,6 +12,7 @@ import { EXPORT_COMPLETE_STATUS, EXPORT_MARKER } from '../core/export-stage.ts';
 import { readGuestSource } from '../core/guests/sources.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { assertNotOwnedRoot } from '../core/owned-folder/paths.ts';
+import { rethrowHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
 import { errnoCodeOf, isConfirmedMissingError } from './sync/uncheckable.ts';
 
 /** The abort reason for a source this import may not write, after printing why; null when it may. */
@@ -40,29 +41,34 @@ export function ownedFolderImportRefusal(dir: string): OperationError | null {
 /**
  * #12504: a directory whose `.gbrain-export-status` is not exactly a completed export's holds only part of its snapshot
  * (docs/storage-tiering.md#safe-export), so importing it would report success over the pages that were never written.
+ * A status file that cannot be read, or looked for, refuses too: the import cannot tell what the directory holds.
  * Null, after printing nothing, for a completed export, a directory without the status file and a single file.
  */
 export function incompleteExportRefusal(dir: string): OperationError | null {
   const marker = join(dir, EXPORT_MARKER);
   let stat: Stats | undefined;
-  let why = 'its status file has no final COMPLETE line';
+  let unreadable: string | undefined;
   try { stat = lstatSync(marker); } catch (e) {
-    if (isConfirmedMissingError(e) || !listsMarker(dir)) return null;
-    why = `its status file could not be read (${errnoCodeOf(e)})`;
+    if (isConfirmedMissingError(e) || listsNoMarker(dir)) return null;
+    rethrowHostRemovableVolumeTcc(dir, e, 'import');
+    unreadable = errnoCodeOf(e);
   }
   try {
     if (stat?.isFile() && readFileSync(marker, 'utf8').replaceAll('\r\n', '\n').trimEnd() === EXPORT_COMPLETE_STATUS) return null;
-  } catch (e) { why = `its status file could not be read (${errnoCodeOf(e)})`; }
-  const refusal = opError('invalid_params', `${dir} is an incomplete gbrain export: ${why}. It may hold only part of the snapshot, so nothing was imported.`,
-    'Run gbrain export again into a fresh, empty directory and import that one. See docs/storage-tiering.md#safe-export.');
+  } catch (e) { unreadable = errnoCodeOf(e); }
+  const refusal = unreadable
+    ? opError('invalid_params', `${EXPORT_MARKER} in ${dir} could not be read (${unreadable}), so the import cannot tell whether that folder is an incomplete gbrain export. Nothing was imported.`,
+      'Restore read access to the folder and that file, then run the same command again.')
+    : opError('invalid_params', `${dir} is an incomplete gbrain export: its status file has no final COMPLETE line. It may hold only part of the snapshot, so nothing was imported.`,
+      'Run gbrain export again into a fresh, empty directory and import that one. See docs/storage-tiering.md#safe-export.');
   console.error(`Error [${refusal.code}]: ${refusal.message}\nFix: ${refusal.suggestion}`);
   return refusal;
 }
 
-/** True unless the directory lists no status file; the import walk itself reports a directory that cannot be listed (#12813). */
-function listsMarker(dir: string): boolean {
-  // silent-read-ok: a directory that cannot be listed fails the import walk, which reports it
-  try { return readdirSync(dir).includes(EXPORT_MARKER); } catch { return false; }
+/** True only when the directory was listed and holds no status file. */
+function listsNoMarker(dir: string): boolean {
+  // silent-read-ok: a directory that cannot be listed is not known to lack the file, so the import refuses it
+  try { return !readdirSync(dir).includes(EXPORT_MARKER); } catch { return false; }
 }
 
 /** GST-7048: refuses importing from a non-canonical duplicate-origin clone unless `--allow-noncanonical-root` is set. */

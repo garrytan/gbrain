@@ -1379,7 +1379,7 @@ function gitListSyncableFiles(
   for (const rel of stdout.split('\0')) {
     if (!rel) continue;
     if (hasMalformedPathSegment(rel)) { onExcluded?.(rel); continue; }
-    if (!isCollectibleForWalker(rel, strategy, multimodalOn, includeHidden, metafilePage)) continue;
+    if (!isCollectibleForWalker(rel, strategy, multimodalOn, includeHidden, metafilePage && (path => !throughSymlink(dirname(path)) && metafilePage(path)))) continue;
     if (throughSymlink(dirname(rel))) continue;
     const full = join(dir, rel);
     let st;

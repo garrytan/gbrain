@@ -3,8 +3,8 @@
  * `onUnreadable`; the per-file loop never sees them, so each one is a failed path of the run. A caller that settles
  * them itself (full Git sync, which keeps its own bookmark) passes its own handler and gets no failures from here.
  */
-import { statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { lstatSync, statSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 import { sanitizePathForDisplay } from '../core/sync.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
 import { isIgnoredUnreadablePath, type UncheckablePath } from './sync/uncheckable.ts';
@@ -16,16 +16,29 @@ function isVolumeRoot(dir: string): boolean {
   // silent-read-ok: a folder that cannot be compared with its parent is not taken for a volume root, so its unreadable folders still fail the run
   try { return dirname(dir) === dir || statSync(dir).dev !== statSync(dirname(dir)).dev; } catch { return false; }
 }
-let volumeRootProbe = isVolumeRoot;
-/** Test seam: which folders count as the root of a mounted volume. Pass null to restore. */
-export function _setImportVolumeRootProbeForTests(probe: ((dir: string) => boolean) | null): void { volumeRootProbe = probe ?? isVolumeRoot; }
+/** Owned by root, by root outside this container's user namespace (65534), or on Windows, which reports 0 for every owner. */
+function isSystemOwned(dir: string): boolean {
+  // silent-read-ok: a folder whose owner cannot be read is taken for the user's, so it still fails the run
+  try { return [0, 65534].includes(lstatSync(dir).uid); } catch { return false; }
+}
+const realProbes = { volumeRoot: isVolumeRoot, systemOwned: isSystemOwned };
+let probes = realProbes;
+/** Test seam: which folders are the root of a mounted volume, and which belong to the system. Pass null to restore. */
+export function _setImportVolumeProbesForTests(override: Partial<typeof realProbes> | null): void { probes = { ...realProbes, ...override }; }
 
-/** A mounted disk's own `lost+found`: refused to this account, and never the user's to import. */
-function isVolumeSystemFolder(root: string, entry: UncheckablePath): boolean {
+/** A mounted disk's own `lost+found`: made by the system, closed to this account, and never the user's to import. */
+export function isVolumeSystemFolder(root: string, entry: UncheckablePath): boolean {
   if (entry.isDir !== true || entry.code !== 'EACCES' && entry.code !== 'EPERM') return false;
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- entry.path was listed by the import's own walk below root; the joined path is only stat'ed
-  return VOLUME_SYSTEM_FOLDERS.has(entry.path.split('/').at(-1)!) && volumeRootProbe(dirname(resolve(root, entry.path)));
+  const folder = resolve(root, entry.path);
+  return VOLUME_SYSTEM_FOLDERS.has(basename(folder)) && probes.volumeRoot(dirname(folder)) && probes.systemOwned(folder);
 }
+
+export const unreadableError = (entry: UncheckablePath): string =>
+  entry.isDir ? `folder cannot be read (${entry.code}); files in it may be missing from this import` : `path cannot be read (${entry.code}); it was not imported`;
+
+export const systemFolderNote = (path: string): string =>
+  `  Note: passed over ${sanitizePathForDisplay(path)}: the system keeps that folder on the disk, and this account cannot open it.`;
 
 export interface UnreadableCollector {
   onUnreadable: (entry: UncheckablePath) => void;
@@ -46,18 +59,21 @@ export function collectUnreadablePaths(opts: {
   managed: boolean;
 }): UnreadableCollector {
   const failures: UnreadableCollector['failures'] = [];
+  const systemFolders: string[] = [];
   const seen = new Set<string>();
   const collect = (entry: UncheckablePath): void => {
     const path = entry.path || '.';
     if (seen.has(path)) return;
     seen.add(path);
-    if (isIgnoredUnreadablePath(entry, opts) || isVolumeSystemFolder(opts.root, entry) || opts.heldPaths?.has(path) || opts.managed && isReservedSkillBundlePath(path)) return;
-    failures.push({ path, error: `${entry.isDir ? 'folder' : 'path'} cannot be read (${entry.code}); nothing under it was imported` });
+    if (isIgnoredUnreadablePath(entry, opts) || opts.heldPaths?.has(path) || opts.managed && isReservedSkillBundlePath(path)) return;
+    if (isVolumeSystemFolder(opts.root, entry)) { systemFolders.push(path); return; }
+    failures.push({ path, error: unreadableError(entry) });
   };
   return {
     onUnreadable: opts.onUnreadable ?? collect,
     failures,
     report: () => {
+      for (const path of systemFolders) console.error(systemFolderNote(path));
       for (const { path, error } of failures.slice(0, 20)) console.error(`  Warning: skipped ${sanitizePathForDisplay(path)}: ${error}`);
       if (failures.length > 20) console.error(`  Warning: skipped ${failures.length - 20} more path(s) that cannot be read`);
       if (failures.length > 0) console.error('  Fix: restore read access to the path(s) above, then run the same command again.');

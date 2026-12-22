@@ -10,15 +10,17 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { collectSyncableFiles, ImportAbortError, runImport } from '../src/commands/import.ts';
-import { _setImportVolumeRootProbeForTests } from '../src/commands/import-unreadable.ts';
+import { _setImportVolumeProbesForTests } from '../src/commands/import-unreadable.ts';
 import { runExport } from '../src/commands/export.ts';
-import { performSync } from '../src/commands/sync.ts';
+import { performSync, runSync } from '../src/commands/sync.ts';
+import { loadBackupStatus } from '../src/core/backup/status-file.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { permsEnforced } from './helpers/fs-perms.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -186,6 +188,14 @@ for (const backend of testBackends()) {
         await withMode(dir, 0o444, async () => { await expect(importDir(dir)).rejects.toThrow('could not be read (EACCES)'); });
         expect(await slugs(target)).toEqual([]);
       }, 60_000);
+
+      permTest('a folder that cannot be looked into is refused, not taken for one without a status file', async () => {
+        const dir = await exported();
+        writeFileSync(join(dir, '.gbrain-export-status'), 'GBRAIN EXPORT INCOMPLETE\n');
+        await withMode(dir, 0o000, async () => { await expect(importDir(dir)).rejects.toThrow('could not be read (EACCES)'); });
+        expect(err.join('\n')).toContain('Restore read access');
+        expect(await slugs(target)).toEqual([]);
+      }, 60_000);
     });
 
     describe('#12813 unreadable paths', () => {
@@ -224,7 +234,7 @@ for (const backend of testBackends()) {
           const run = () => runImport(engine, [dir, '--no-embed']);
           expect(await withMode(join(dir, 'private'), 0o000, () => withMode(join(dir, 'skills'), 0o000, run)))
             .toMatchObject({ imported: 1, errors: 1, failures: [{ path: 'private' }] });
-          expect(await withMode(dir, 0o000, run)).toMatchObject({ imported: 0, errors: 1, failures: [{ path: '.' }] });
+          await expect(withMode(dir, 0o000, run)).rejects.toThrow('could not be read (EACCES)');
           expect(await run()).toMatchObject({ imported: 1, errors: 0, failures: [] });
           expect(await slugs(engine)).toEqual(['notes/a', 'private/b']);
         }, databaseUrl ? { databaseUrl } : {});
@@ -267,16 +277,42 @@ for (const backend of testBackends()) {
         const nested = join(dir, 'archive/lost+found');
         await withMode(join(dir, 'lost+found'), 0o000, async () => {
           expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path).sort()).toEqual(['archive/lost+found', 'lost+found']);
-          _setImportVolumeRootProbeForTests(path => path === dir);
+          _setImportVolumeProbesForTests({ volumeRoot: path => path === dir });
+          expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path).sort()).toEqual(['archive/lost+found', 'lost+found']);
+          _setImportVolumeProbesForTests({ volumeRoot: path => path === dir, systemOwned: () => true });
           try {
+            err = [];
             expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path)).toEqual(['archive/lost+found']);
+            expect(err.join('\n')).toContain('Note: passed over lost+found: ');
             expect(await importDir(dir)).toMatchObject({ errors: 0, failures: [] });
             await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('disk','disk',$1,'{}')", [dir]);
             expect((await sync(true)).status).toBe('dry_run');
             expect(await sync(false)).toMatchObject({ status: 'synced', added: 2 });
-          } finally { _setImportVolumeRootProbeForTests(null); }
+          } finally { _setImportVolumeProbesForTests(null); }
         });
         expect((await target.getSource('disk'))?.last_sync_at ?? null).not.toBeNull();
+      }, 60_000);
+
+      permTest('a tracked metafile below a folder that is now a symlink is out of scope, readable or not', async () => {
+        const dir = tempDir('relinked');
+        write(dir, 'notes/a.md', note('A'));
+        write(dir, 'companies/index.md', note('Companies'));
+        commitAll(dir);
+        const outside = tempDir('outside');
+        write(outside, 'index.md', note('Outside'));
+        rmSync(join(dir, 'companies'), { recursive: true });
+        symlinkSync(outside, join(dir, 'companies'));
+        chmodSync(join(outside, 'index.md'), 0o000);
+        expect(await importDir(dir)).toMatchObject({ imported: 1, errors: 0, failures: [] });
+      }, 60_000);
+
+      permTest('--calls reports a folder it cannot read instead of success', async () => {
+        const dir = tempDir('calls');
+        write(dir, '2026-01-02 widget sync.txt', 'Alice: synthetic call\n');
+        write(dir, 'private/2026-01-03 other.txt', 'Bob: synthetic call\n');
+        const result = await withMode(join(dir, 'private'), 0o000, () => importDir(dir, '--calls', '--json'));
+        expect(result).toMatchObject({ imported: 1, errors: 1, failures: [{ path: 'private', error: expect.stringContaining('EACCES') }] });
+        expect(jsonReport()).toMatchObject({ status: 'partial', errors: 1 });
       }, 60_000);
 
       permTest('a Git import keeps sync.last_commit behind files it never read, and the next sync imports them', async () => {
@@ -306,6 +342,10 @@ for (const backend of testBackends()) {
         const sync = (dryRun: boolean) => isolated(() => performSync(target, { sourceId: 'vault', noEmbed: true, noPull: true, dryRun }));
         await withMode(join(dir, 'private'), 0o000, async () => {
           expect(await sync(true)).toMatchObject({ status: 'blocked_by_failures', failedFiles: 1 });
+          await isolated(() => runSync(target, ['--source', 'vault', '--dry-run', '--no-pull', '--no-embed', '--json']));
+          expect({ exit: currentExitCode(), backupStatus: await isolated(async () => loadBackupStatus()) }).toEqual({ exit: 1, backupStatus: null });
+          _resetCliExitVerdictForTests();
+          process.exitCode = 0;
           expect(await sync(false)).toMatchObject({ status: 'blocked_by_failures', failedFiles: 1 });
         });
         expect((await target.getSource('vault'))?.last_sync_at ?? null).toBeNull();

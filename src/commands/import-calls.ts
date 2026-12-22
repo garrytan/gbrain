@@ -26,9 +26,11 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { RunImportResult } from './import.ts';
+import { isVolumeSystemFolder, systemFolderNote, unreadableError } from './import-unreadable.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { loadConfig } from '../core/config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -123,17 +125,20 @@ export function callScopeStdio(): UnboundStdio[] {
   return out;
 }
 
-/** .txt and .md files under `dir`, sorted; dot entries and symlinks are skipped. */
-export function listCallFiles(dir: string): string[] {
+/** .txt and .md files under `dir`, sorted; dot entries and symlinks are skipped, and a path that cannot be read is reported. */
+export function listCallFiles(dir: string, onUnreadable?: (entry: UncheckablePath) => void): string[] {
   const out: string[] = [];
+  const unreadable = (path: string, err: unknown, isDir: boolean): void => {
+    if (!isConfirmedMissingError(err)) onUnreadable?.({ path: relative(dir, path).split(sep).join('/'), code: errnoCodeOf(err), message: errorMessageOf(err), isDir });
+  };
   const walk = (d: string): void => {
     let names: string[];
-    try { names = readdirSync(d).sort(); } catch { return; }
+    try { names = readdirSync(d).sort(); } catch (err) { unreadable(d, err, true); return; }
     for (const name of names) {
       if (name.startsWith('.')) continue;
       const p = join(d, name);
       let st;
-      try { st = lstatSync(p); } catch { continue; }
+      try { st = lstatSync(p); } catch (err) { unreadable(p, err, false); continue; }
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(p);
       else if (st.isFile() && CALL_FILE_RE.test(name)) out.push(p);
@@ -265,7 +270,11 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     dryRun: false, remote: false, cliOpts: getCliOptions(), sourceId, writeWaitMs: CLI_WRITE_WAIT_MS } as Parameters<typeof putPage.handler>[0];
   const single = lstatSync(dir).isFile();
   const folder = single ? dirname(dir) : dir;
-  const files = single ? [dir] : listCallFiles(dir);
+  const results: CallFileResult[] = [];
+  const files = single ? [dir] : listCallFiles(dir, entry => {
+    if (isVolumeSystemFolder(dir, entry)) console.error(systemFolderNote(entry.path));
+    else results.push({ file: redactCallPath(entry.path || '.', patterns).file, slug: '', status: 'error', error: unreadableError(entry) });
+  });
   const root = callRootId(folder);
   const gate: CallScopeGate = await callScopeGate(engine, opts.unboundStdio ?? callScopeStdio);
   const scope = gate.applies ? (readersFlag === 'source' ? { scoped: false as const, reason: 'readers_source' as const } : gate.scoped ? { scoped: true as const } : { scoped: false as const, reason: gate.reason }) : null;
@@ -311,7 +320,6 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
     const ci = callImportOf(frontmatter);
     return typeof ci?.path === 'string' ? ids.has(ci.path) : ci?.root === root && ci.file === page.file;
   };
-  const results: CallFileResult[] = [];
   const used = new Set<string>();
   let uncovered = 0;
   for (const path of files) {
