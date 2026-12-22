@@ -61,6 +61,17 @@ export async function raiseBackfillHold(tx: Executor, jobId: number, token: stri
   return rows.length === 1;
 }
 
+/**
+ * What each attempt of a job holds, by execution id. Only this row can never go down while the attempt runs: a write
+ * whose reply was lost may still land later and put an older amount back into the job's progress.
+ */
+export async function readBackfillHolds(tx: Executor, sourceId: string, jobId: number): Promise<Map<string, number>> {
+  const rows = await tx.executeRaw<{ id: string; usd: number }>(
+    `SELECT reservation_id::text AS id, (estimated_cents / 100)::float AS usd FROM mcp_spend_reservations
+      WHERE budget_key = $1 AND model = $2 AND provider = 'embed-backfill:hold'`, [`embed-backfill:${sourceId}`, `job:${jobId}`]);
+  return new Map(rows.map(row => [row.id, row.usd]));
+}
+
 export async function interruptBackfills(tx: Executor, rows: Record<string, unknown>[]) {
   for (const row of rows) {
     if (row.name !== 'embed-backfill') continue;

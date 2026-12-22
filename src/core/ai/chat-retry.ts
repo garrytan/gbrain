@@ -1,6 +1,5 @@
 import type { BudgetEstimate, BudgetReservation, BudgetTracker } from '../budget/budget-tracker.ts';
 import { abortableSleep } from '../retry.ts';
-import { CHAT_INPUT_CHARS_PER_TOKEN } from './chat-input-estimate.ts';
 import { classifyGlobalLlmError, wrappedErrorLayers } from './errors.ts';
 import { hasAIInvocationGuard } from './invocation-guard.ts';
 
@@ -8,8 +7,6 @@ import { hasAIInvocationGuard } from './invocation-guard.ts';
 const CHAT_RETRIES = 2;
 const FIRST_BACKOFF_MS = 2_000;
 const LONGEST_WAIT_MS = 60_000;
-/** Tokens a provider may add around a short prompt. */
-const REQUEST_FRAMING_TOKENS = 64;
 
 function requestedWaitMs(headers: unknown): number | undefined {
   if (!headers || typeof headers !== 'object') return undefined;
@@ -34,27 +31,30 @@ export function chatRetryWaitMs(err: unknown, retry: number): number | null {
 /**
  * Run one chat call with its projection reserved, freeing a reservation the call never billed. Under a USD cap the SDK
  * makes a single attempt per reservation, so its retries are made here: each with a reservation of its own, all within
- * the call's `timeoutMs`, and only while the cap has room for another at one input token per character, so a dense
- * prompt does not take the cap over. Otherwise the provider's error surfaces. A caller's `maxRetries`, the tracker's
+ * the call's `timeoutMs`, and only while the cap has room for the most input it can bill (`inputTokenCeiling`), so a
+ * dense prompt does not take the cap over. Otherwise the provider's error surfaces. `attempt` gets the input tokens its
+ * reservation holds, which a failure that reports no usage stays booked at. A caller's `maxRetries`, the tracker's
  * `providerRetries` and an active invocation guard keep their attempt count.
  */
 export async function withChatReservation<T>(tracker: BudgetTracker | null, estimate: BudgetEstimate,
-  opts: { abortSignal?: AbortSignal; maxRetries?: number; timeoutMs: number },
-  attempt: (abortSignal: AbortSignal | undefined, reservation: BudgetReservation | undefined) => Promise<T>): Promise<T> {
+  opts: { abortSignal?: AbortSignal; maxRetries?: number; timeoutMs: number; inputTokenCeiling: () => number },
+  attempt: (abortSignal: AbortSignal | undefined, reservation: BudgetReservation | undefined, estimatedInputTokens: number) => Promise<T>): Promise<T> {
   const caller = opts.abortSignal;
   const retries = tracker?.cap !== undefined && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
   const deadline = Date.now() + opts.timeoutMs;
   const signal = retries > 0 ? AbortSignal.any([AbortSignal.timeout(opts.timeoutMs), ...(caller ? [caller] : [])]) : caller;
-  const retryEstimate = { ...estimate, estimatedInputTokens: estimate.estimatedInputTokens * CHAT_INPUT_CHARS_PER_TOKEN + REQUEST_FRAMING_TOKENS };
+  let held = estimate;
   for (let retry = 0; ; retry++) {
-    const reservation = tracker?.reserve(retry === 0 ? estimate : retryEstimate);
+    const reservation = tracker?.reserve(held);
     try {
-      return await attempt(signal, reservation);
+      return await attempt(signal, reservation, held.estimatedInputTokens);
     } catch (err) {
       const waitMs = retry < retries && !caller?.aborted ? chatRetryWaitMs(err, retry) : null;
-      if (waitMs === null || Date.now() + waitMs >= deadline || !tracker!.hasRoomFor(retryEstimate)) throw err;
+      if (waitMs === null || Date.now() + waitMs >= deadline) throw err;
+      if (retry === 0) held = { ...estimate, estimatedInputTokens: opts.inputTokenCeiling() };
+      if (!tracker!.hasRoomFor(held)) throw err;
       await abortableSleep(waitMs, caller).catch(() => caller!.throwIfAborted());
-      if (!tracker!.hasRoomFor(retryEstimate)) throw err;
+      if (Date.now() >= deadline || !tracker!.hasRoomFor(held)) throw err;
     } finally {
       tracker?.release(reservation);
     }

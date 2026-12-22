@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
-import { BACKFILL_LEDGER_SQL, freezeInactiveBackfills, keepBackfillEvidence, raiseBackfillHold, reserveBackfill, saveBackfill } from './engine-sql/embed-backfill-spend.ts';
+import { BACKFILL_LEDGER_SQL, freezeInactiveBackfills, keepBackfillEvidence, raiseBackfillHold, readBackfillHolds, reserveBackfill, saveBackfill } from './engine-sql/embed-backfill-spend.ts';
 import type { MinionJobContext } from './minions/types.ts';
 import { lockTokenForJob } from './minions/job-context.ts';
 import { parseUsdLimit } from './spend-posture.ts';
@@ -214,9 +214,10 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
           }]
         : [];
     const fallbackCap = amount(job.data.reservedBudgetUsd) ?? amount(job.data.maxCostUsd) ?? amount(defaultJobCapUsd) ?? DEFAULT_JOB_CAP_USD;
+    const holds = await readBackfillHolds(tx, sourceId, job.id);
     const priorJobAccounted = priorAttempts.reduce((sum, a) => {
       const spent = amount(a.spent_usd) ?? 0;
-      return sum + (a.settled ? spent : Math.max(spent, amount(a.reserved_usd) ?? fallbackCap));
+      return sum + (a.settled ? spent : Math.max(spent, amount(a.reserved_usd) ?? fallbackCap, holds.get(a.execution_id) ?? 0));
     }, 0);
     const remainingJobCap = jobCap !== undefined ? Math.max(0, jobCap - priorJobAccounted) : undefined;
     const persistedCap = opts.ignorePersistedCap ? undefined : amount(job.data.maxCostUsd);

@@ -327,6 +327,33 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
       expect((await beginBackfillAttempt(engine, nextCtx, source, 10, 25, 10, { embeddingRateUsd: 0.13 })).capUsd!).toBeCloseTo(10 - 1.6, 6);
     });
 
+    for (const kind of ['hold', 'progress'] as const) {
+      test(`a ${kind} write whose reply was lost, landing after a larger hold, never lowers what the next worker counts`, async () => {
+        const source = await staleSource();
+        await submit(source);
+        const { job, token, ctx } = await claim();
+        let lost: [string, unknown[] | undefined] | undefined;
+        const flaky = new Proxy(engine, { get(target, key) {
+          const value = Reflect.get(target, key);
+          if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+          return async (sql: string, params?: unknown[]) => {
+            if (!lost && sql.includes(kind === 'hold' ? 'GREATEST(estimated_cents' : `'embed-backfill:charge'`)) {
+              lost = [sql, structuredClone(params)];
+              throw new Error('connection lost');
+            }
+            return target.executeRaw(sql, params);
+          };
+        } });
+        const attempt = await beginBackfillAttempt(flaky, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 });
+        await expect(kind === 'hold' ? attempt.raiseHold(0.6) : attempt.save(0)).rejects.toThrow('connection lost');
+        await attempt.raiseHold(1.5);
+        await engine.executeRaw(...lost!);
+        await releaseShutdownClaim(engine, job.id, token);
+        const { ctx: nextCtx } = await claim();
+        expect((await beginBackfillAttempt(engine, nextCtx, source, 10, 25, 10, { embeddingRateUsd: 0.13 })).capUsd!).toBeCloseTo(10 - 1.6, 6);
+      });
+    }
+
     test('a hold that cannot be written stops the call, and a later write recovers', async () => {
       const source = await staleSource();
       await submit(source);

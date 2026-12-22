@@ -631,16 +631,18 @@ attempt needs its own reservation. `gateway.chat()` makes them instead: at
 most two more attempts, only for failures the SDK marks retryable (429, 5xx, a
 lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
 
-- Each attempt reserves its worst case and is booked once. A failed attempt
+- Each attempt has its own reservation and is booked once. A failed attempt
   that reports no usage stays charged at its full reservation.
-- When the cap has no room for another attempt (counted at one input token per
-  character; a model without a known price never has room), the provider asks
-  for more than a minute, the wait would pass the call's own timeout, or the
-  provider account is out of credit, the call fails at once with the
-  provider's error.
+- The first attempt reserves the usual input estimate (four characters per
+  token). A further attempt reserves the most its input can bill: one token per
+  UTF-8 byte, plus what the provider adds around the prompt and its tools.
+- When the cap has no room for another attempt (a model without a known price
+  never has room), the provider asks for more than a minute, the wait passes
+  the call's own timeout, or the provider account is out of credit, the call
+  fails with the provider's error.
 - Callers that set `maxRetries` and calls inside a job's spend approval keep
-  their own attempt count. Automatic event extraction sends one request per
-  daily slot; its page retries take a slot of their own.
+  their own attempt count. Automatic event extraction under its page cap makes
+  no such retries; a page tried again later takes a daily slot of its own.
 
 ### Multimodal image and OCR embed consent (`--no-images`)
 

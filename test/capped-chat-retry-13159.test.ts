@@ -112,6 +112,40 @@ describe('a chat call under a spend cap', () => {
     expect(tracker.totalSpent).toBeLessThanOrEqual(0.000006);
   });
 
+  test('a dense prompt is not sent again when its worst case does not fit the cap', async () => {
+    // Measured: a rare Han character costs up to 3 tokens on Claude and Gemini, one per UTF-8 byte.
+    const dense = String.fromCodePoint(0x3400).repeat(1000);
+    const ask503Then = async (maxCostUsd: number) => {
+      serve(PAID, 'ready', refuse(1, 503));
+      const tracker = capped(maxCostUsd);
+      await ask(tracker, { messages: [{ role: 'user', content: dense }], maxTokens: 1 }).catch(() => {});
+      return requests;
+    };
+    const first = reservationCostUsd(PAID, 'chat', 250, 1)!;
+    expect(await ask503Then(first + reservationCostUsd(PAID, 'chat', 3000, 1)!)).toBe(1);
+    expect(await ask503Then(first + reservationCostUsd(PAID, 'chat', 3200, 1)!)).toBe(2);
+  });
+
+  test('a failed retry stays booked at what it reserved', async () => {
+    serve(PAID, 'ready', refuse(9, 503));
+    const first = reservationCostUsd(PAID, 'chat', 250, 1)!, retry = reservationCostUsd(PAID, 'chat', 1000, 1)!;
+    const tracker = capped(first + retry * 1.9);
+    await expect(ask(tracker, { messages: [{ role: 'user', content: 'x'.repeat(1000) }], maxTokens: 1 })).rejects.toThrow(/synthetic refusal/);
+    expect(requests).toBe(2);
+    expect(tracker.totalSpent).toBeGreaterThanOrEqual(first + retry);
+  });
+
+  test('sends nothing more when the machine slept through the call\'s time limit', async () => {
+    serve(PAID, 'ready', () => ({ status: 503, headers: { 'retry-after-ms': '20' } }));
+    const call = ask(capped(1), { timeoutMs: 250 }).catch(() => {});
+    while (!requests) await Bun.sleep(1);
+    await Bun.sleep(5);
+    const wake = Date.now() + 400;
+    while (Date.now() < wake) { /* a stopped machine runs no timers */ }
+    await call;
+    expect(requests).toBe(1);
+  });
+
   test('concurrent calls that all retry stay within the cap', async () => {
     serve(PAID, 'ready', refuse(99, 503));
     const tracker = capped(attemptUsd() * 8.5);

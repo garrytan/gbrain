@@ -15,6 +15,7 @@ export interface ChatInputEstimateOpts {
   system?: string;
   messages?: Array<{ content?: unknown }>;
   tools?: Array<{ name?: string; description?: string; inputSchema?: unknown }>;
+  responseSchema?: unknown;
 }
 
 export const CHAT_INPUT_CHARS_PER_TOKEN = 4;
@@ -47,4 +48,17 @@ export function estimateChatInputTokens(opts: ChatInputEstimateOpts): number {
     chars += jsonChars(tool.name) + jsonChars(tool.description) + jsonChars(tool.inputSchema);
   }
   return Math.ceil(chars / CHAT_INPUT_CHARS_PER_TOKEN);
+}
+
+/** Tokens a provider adds around a prompt, and the prompt of its own it adds when there are tools (measured: 10 and 550). */
+const FRAMING_TOKENS = 64;
+const TOOL_PROMPT_TOKENS = 1024;
+
+/**
+ * The most input tokens this prompt can bill: every token covers at least one UTF-8 byte (as in
+ * `embedRequestMaxInputTokens`), and the JSON around each message, block and tool covers what the provider adds there.
+ */
+export function chatInputTokenCeiling(opts: ChatInputEstimateOpts): number {
+  return Buffer.byteLength(JSON.stringify([opts.system, opts.messages, opts.tools, opts.responseSchema]), 'utf8')
+    + FRAMING_TOKENS + (opts.tools?.length ? TOOL_PROMPT_TOKENS : 0);
 }
