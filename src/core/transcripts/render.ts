@@ -308,6 +308,8 @@ export interface RenderedPart {
   /** The keys this collector renders (and so owns on re-ingest), and the body. */
   frontmatter: Record<string, unknown>;
   body: string;
+  /** Indexes of the session's messages this part holds, without those repeated from the part before it. */
+  messages?: number[];
 }
 
 export function renderPartContent(frontmatter: Record<string, unknown>, body: string): string {
@@ -444,16 +446,19 @@ export function renderSessionParts(
   // OVERLAP_MESSAGES whole messages, never a continuation block, and only
   // as many as still fit beside the next block.
   const groups: Array<typeof blocks> = [];
+  const own: number[][] = [[]];
   let current: typeof blocks = [];
   let currentBytes = 0;
   for (const b of blocks) {
     if (current.length > 0 && currentBytes + b.bytes > partTargetBytes) {
       groups.push(current);
+      own.push([]);
       current = current.slice(-OVERLAP_MESSAGES).filter((c) => !c.continued);
       currentBytes = current.reduce((n, c) => n + c.bytes, 0);
       while (current.length > 0 && currentBytes + b.bytes > partTargetBytes) currentBytes -= current.shift()!.bytes;
     }
     current.push(b);
+    own[own.length - 1]!.push(b.message);
     currentBytes += b.bytes;
   }
   if (current.length) groups.push(current);
@@ -496,7 +501,7 @@ export function renderSessionParts(
     const owner = opts.owner && meta.ownerBasis ? speakerOwnerOf([...new Set(group.map((b) => b.message))].map((i) => messages[i]!), meta.ownerBasis, opts.owner.member) : null;
     if (owner) fm[SPEAKER_OWNER_KEY] = owner;
     const body = group.map((b) => b.text).join('\n\n');
-    return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body };
+    return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body, messages: [...new Set(own[idx])] };
   });
 
   return { parts, baseSlug, dateIso };

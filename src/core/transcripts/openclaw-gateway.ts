@@ -42,7 +42,7 @@ import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
-import { asRecord, cutCopies, HISTORY_MAX_CHARS, messageText, readEarlierStretches, wholeRow, type ArchiveGap, type CutCopy, type GatewayCall, type GatewayRow } from './openclaw-full-text.ts';
+import { asRecord, cutCopies, HISTORY_MAX_CHARS, messageText, readEarlierStretches, rethrowConnection, wholeRow, type ArchiveGap, type CutCopy, type GatewayCall, type GatewayRow } from './openclaw-full-text.ts';
 
 export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
 
@@ -288,19 +288,19 @@ function messageTimestamp(value: unknown): string {
 /** Calls the Gateway without a parameter it refused before: one from before 2026.10 knows no maxBytes, and another may allow fewer characters. */
 function tolerantCall(transport: GatewayTransport): GatewayCall {
   const refused = new Set<string>();
-  return async (method, params) => {
-    for (;;) {
-      const sent = Object.fromEntries(Object.entries(params).filter(([k]) => !refused.has(method + '.' + k)));
-      try {
-        return await transport.call(method, sent);
-      } catch (err) {
-        const e = err as { code?: string; message?: string };
-        const refusal = e.code === 'archive_gateway_failed' ? /\binvalid [a-z.]+ params\b.*\b(maxBytes|maxChars|archived)\b/i.exec(String(e.message))?.[1] : undefined;
-        if (!refusal || !(refusal in sent)) throw err;
-        refused.add(method + '.' + refusal);
-      }
+  const call: GatewayCall = async (method, params) => {
+    const sent = Object.fromEntries(Object.entries(params).filter(([k]) => !refused.has(method + '.' + k)));
+    try {
+      return await transport.call(method, sent);
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      const refusal = e.code === 'archive_gateway_failed' ? /\binvalid [a-z.]+ params\b.*\b(maxBytes|maxChars)\b/i.exec(String(e.message))?.[1] : undefined;
+      if (!refusal || !(refusal in sent)) throw err;
+      refused.add(method + '.' + refusal);
+      return call(method, params);
     }
   };
+  return call;
 }
 
 interface HistoryRead { sessionId?: string; messages: TranscriptMessage[]; copies: CutCopy[]; cut: string[]; gaps: Array<Omit<ArchiveGap, 'conversationKey'>> }
@@ -319,7 +319,7 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
   }
   const view = pages.reverse().flatMap(rowsOf);
   const earlier = await readEarlierStretches({ call, around: async messageId => rowsOf(await page({ messageId })), sessionKey, view, sinceMs: span.sinceMs, archivedUntilMs: span.archivedUntilMs });
-  const gaps: HistoryRead['gaps'] = earlier.unread.map(u => ({ at: new Date(u.at).toISOString(), code: 'archive_messages_unread', message: u.why }));
+  const gaps: HistoryRead['gaps'] = earlier.unread.map(u => ({ at: new Date(u.at).toISOString(), code: 'archive_messages_unread', message: u.why, ...(u.older ? { older: u.older } : {}), ...(u.retry ? { retry: u.retry } : {}) }));
   const copies: CutCopy[] = [];
   const cut: string[] = [];
   const seen = new Map<string, number>();
@@ -330,7 +330,7 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
       if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
       continue;
     }
-    const { row: m, whole } = typeof id === 'string' && seen.has(id) ? { row: shown, whole: true } : await wholeRow(call, sessionKey, shown);
+    const { row: m, whole, retry } = typeof id === 'string' && seen.has(id) ? { row: shown, whole: true, retry: undefined } : await wholeRow(call, sessionKey, shown);
     const text = messageText(m.content);
     const timestamp = messageTimestamp(m.timestamp);
     if (!text || !timestamp) {
@@ -360,13 +360,16 @@ async function readHistory(call: GatewayCall, sessionKey: string, span: { sinceM
     messages.push(nextMsg);
     if (!whole) {
       cut.push(archiveMessageId(nextMsg));
-      gaps.push({ at: timestamp, code: 'archive_message_cut', message: 'OpenClaw did not return the whole of a long message, so the archive holds only the part it returned' });
+      gaps.push({ at: timestamp, code: 'archive_message_cut', message: 'OpenClaw did not return the whole of a long message, so the archive holds only the part it returned', ...(retry ? { retry } : {}) });
     }
     copies.push(...cutCopies(shown.role, timestamp, m.content));
   }
   const sessionId = pages.map(p => p.sessionId).find((v): v is string => typeof v === 'string');
   return { ...(sessionId ? { sessionId } : {}), messages, copies, cut, gaps };
 }
+
+/** The gap of a Gateway that refuses to list the sessions put away in it (one from before it could). */
+export const SESSIONS_UNLISTED = 'OpenClaw did not list the sessions archived in it, so what was said in them could not be checked';
 
 export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {}) {
   const transport = opts.transport ?? cliGatewayTransport();
@@ -379,7 +382,15 @@ export function openclawGatewayReader(opts: { transport?: GatewayTransport } = {
       for (const archived of listOpts.includeArchived ? [false, true] : [false]) {
         let offset = 0;
         for (let i = 0; i < MAX_PAGES; i++) {
-          const page = asRecord(await call('sessions.list', { limit: LIST_PAGE, ...(archived ? { archived } : {}), ...(offset ? { offset } : {}) }));
+          let page: Record<string, unknown>;
+          try {
+            page = asRecord(await call('sessions.list', { limit: LIST_PAGE, ...(archived ? { archived } : {}), ...(offset ? { offset } : {}) }));
+          } catch (err) {
+            rethrowConnection(err);
+            if (!archived) throw err;
+            listOpts.onGap?.({ conversationKey: '', at: new Date().toISOString(), code: 'archive_messages_unread', message: SESSIONS_UNLISTED, older: true, retry: true });
+            break;
+          }
           for (const row of (Array.isArray(page.sessions) ? page.sessions : []).map(asRecord)) if (!byKey.has(String(row.key))) byKey.set(String(row.key), row);
           if (page.hasMore !== true || typeof page.nextOffset !== 'number' || page.nextOffset <= offset) break;
           offset = page.nextOffset;

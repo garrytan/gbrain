@@ -802,6 +802,7 @@ src/core/timeline-extract.ts	retractStoredPage	field	STREAM
 src/core/timeline-order.ts	orderTimeline	field	SEGW	pure text core; its only caller (repair/timeline-order.ts) passes inline pages
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	field	SEGW	assertInlineBody before the file or row is touched
 src/core/timeline-write-through.ts	writeTimelineEntryThrough	sql	SEGW	assertInlineBody before the file or row is touched
+src/core/transcripts/archive-day-pages.ts	joined	field	INLINE	#13415: compares an archived day page with what the archive wrote before it is written over; a segmented page (never one the archive wrote) is not read, counts as edited and stays as it is
 src/core/transcripts/recover.ts	userlessCodexSessions	sql	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM	
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	

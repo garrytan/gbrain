@@ -31,6 +31,8 @@ export class OpenClawSim implements GatewayTransport {
   refuses = new Set<string>();
   /** Message ids it never returns whole, or around which it returns nothing. */
   unreadable = new Set<string>();
+  /** Message ids it lists and finds, and never shows in a chat. */
+  hidden = new Set<string>();
   private next = 1;
 
   session(key = 'agent:main:main', sessionId = 'sim-' + (this.sessions.length + 1)): SimSession {
@@ -91,12 +93,12 @@ export class OpenClawSim implements GatewayTransport {
       if (this.unreadable.has(String(params.messageId))) return { sessionKey: s.key, sessionId: s.sessionId, messages: [] };
       const from = Math.max(-1, ...resets.filter(i => i < at)) + 1;
       const to = resets.find(i => i > at)!;
-      const stretch = s.rows.slice(from, to + 1).map((r, i) => this.show(r, i + 1, maxChars));
+      const stretch = s.rows.slice(from, to + 1).map((r, i) => ({ r, seq: i + 1 })).filter(({ r }) => !this.hidden.has(r.id)).map(({ r, seq }) => this.show(r, seq, maxChars));
       const limit = Number(params.limit ?? 200);
       const first = Math.max(0, Math.min(at - from - Math.floor(limit / 2), stretch.length - limit));
       return { sessionKey: s.key, sessionId: s.sessionId, messages: stretch.slice(first, first + limit) };
     }
-    const view = s.rows.slice(newest).map((r, i) => this.show(r, i + 1, maxChars));
+    const view = s.rows.slice(newest).map((r, i) => ({ r, seq: i + 1 })).filter(({ r }) => !this.hidden.has(r.id)).map(({ r, seq }) => this.show(r, seq, maxChars));
     const end = view.length - Number(params.offset ?? 0);
     const start = Math.max(0, end - Number(params.limit ?? 200));
     return { sessionKey: s.key, sessionId: s.sessionId, messages: view.slice(start, end), hasMore: start > 0, ...(start > 0 ? { nextOffset: view.length - start } : {}) };
