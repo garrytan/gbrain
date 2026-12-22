@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "gbrain-engine create <dir> --columns <json>       a new brain; {\"name\": dimensions} of its embeddings
 gbrain-engine serve <dir> [--idle-seconds <n>]
 gbrain-engine load <dir> --changes <file> --vectors <file>       also while the brain is served
+gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
@@ -115,10 +116,7 @@ fn run(args: &[String]) -> Result<()> {
         named(name).ok_or_else(|| Error::Refused(format!("usage: {name} is missing\n{USAGE}")))
     };
     match (args.first().map(String::as_str), args.get(1)) {
-        (Some("version"), None) => println!(
-            "{}",
-            json!({ "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL })
-        ),
+        (Some("version"), None) => println!("{}", engine()),
         (Some("create"), Some(dir)) => {
             Brain::create(Path::new(dir), &serde_json::from_str(need("--columns")?)?)?;
             println!("{}", json!({ "created": dir }));
@@ -131,6 +129,16 @@ fn run(args: &[String]) -> Result<()> {
                 })
                 .transpose()?;
             serve(Path::new(dir), idle.unwrap_or(0))?;
+        }
+        (Some("stop"), Some(dir)) => {
+            let stopped = if let Ok(running) = UnixStream::connect(Path::new(dir).join(SOCKET)) {
+                send(&running, &json!({ "op": "stop" }))?;
+                (&running).read_to_end(&mut Vec::new())?;
+                true
+            } else {
+                false
+            };
+            println!("{}", json!({ "stopped": stopped }));
         }
         (Some("load"), Some(dir)) => {
             let dir = Path::new(dir);
@@ -150,6 +158,11 @@ fn run(args: &[String]) -> Result<()> {
         _ => return Err(Error::Refused(format!("usage:\n{USAGE}"))),
     }
     Ok(())
+}
+
+/// Which program this is. It goes out with every answer.
+fn engine() -> Value {
+    json!({ "name": "gbrain-engine", "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
 }
 
 fn failure(e: &Error) -> Value {
@@ -336,7 +349,10 @@ fn answer(brain: &Brain, connection: UnixStream, socket: &PathBuf) -> std::io::R
 fn act(brain: &Brain, request: Request) -> Result<Value> {
     Ok(match request {
         Request::Query { caller, ask } => {
-            json!({ "answer": brain.search().query(&caller.into(), &ask)? })
+            let caller = caller.into();
+            let answer = brain.search().query(&caller, &ask)?;
+            let known = brain.engine.store.newest().access.rights(&caller).is_some();
+            json!({ "engine": engine(), "caller_known": known, "took_us": answer.took, "answer": answer })
         }
         Request::Save { change, embeddings } => {
             json!({ "saved": brain.save(&change, &embeddings)? })
