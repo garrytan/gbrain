@@ -242,9 +242,19 @@ export function resolveTierDefault(
 
 /** True when a model someone chose stays chosen: its key is there, or its owner stopped the saved one, and then its calls refuse instead of moving to another provider. */
 export function pinHolds(model: string, env: Record<string, string>): boolean {
-  if (providerKeyReady(model, env)) return true;
+  return providerKeyReady(model, env) || chatKeyStopped(model);
+}
+
+/** True when the owner stopped the saved key `model` is called with. */
+export function chatKeyStopped(model: string): boolean {
   const recipe = RECIPES.get(splitProviderModelId(model).provider?.trim().toLowerCase() ?? '');
   return !!recipe?.touchpoints?.chat && !!recipe.auth_env?.required.some(savedKeyStopped);
+}
+
+/** The first of `measured` whose provider has a key, or null. A stopped saved key ends the search: its work doesn't move to the next provider. */
+export function firstMeasuredModel(measured: readonly string[], env: Record<string, string>): string | null {
+  const model = measured.find(m => pinHolds(m, env));
+  return model && providerKeyReady(model, env) ? model : null;
 }
 
 /**

@@ -183,6 +183,9 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
   }
 }
 
+/** ` <reason>` for every provider whose saved key was stopped, else ''. */
+export const stoppedKeysNote = (): string => savedKeyStatuses().filter(s => s.stopped).map(s => ` ${savedKeyReason(s)}`).join('');
+
 /** ` <reason>` for the provider behind `envName` when a saved key exists but is not used, else ''. Appended to missing-key errors. */
 export function savedKeyNote(envName: string | undefined): string {
   const status = savedKeyStatuses().find(s => s.env === envName);

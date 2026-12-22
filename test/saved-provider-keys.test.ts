@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chat, configureGateway, embed, getChatModel, reconfigureGatewayWithEngine, resetGateway, settleSavedKeyModels } from '../src/core/ai/gateway.ts';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { hasAnthropicKey, resolveAnthropicKey } from '../src/core/ai/anthropic-key.ts';
 import { PAID_JOB_LABELS } from '../src/core/ai/saved-key-report.ts';
 import { __resetMountedBrainForTests } from '../src/core/brain-registry.ts';
@@ -56,6 +57,8 @@ beforeEach(() => {
 afterEach(() => {
   server.stop(true);
   resetGateway();
+  _resetCliExitVerdictForTests();
+  process.exitCode = 0; // a refused `creds use` leaves its exit code behind
   rmSync(home, { recursive: true, force: true });
 });
 

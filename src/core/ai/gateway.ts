@@ -617,8 +617,16 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
 }
 
 async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfig> {
+  const stale = processState.savedKeys?.modelsStale;
+  if (processState.savedKeys) processState.savedKeys.modelsStale = false; // a key that changes during the reads below sets it again
+  try { return await resolveModelsFrom(engine); } catch (err) {
+    if (stale && processState.savedKeys && !(err instanceof AIConfigError)) processState.savedKeys.modelsStale = true; // the settings could not be read: the next call tries again
+    throw err;
+  }
+}
+
+async function resolveModelsFrom(engine: BrainEngine): Promise<AIGatewayConfig> {
   const cfg = requireConfig();
-  if (processState.savedKeys) processState.savedKeys.modelsStale = false;
 
   // Resolve every model (each walks a 5-tier chain plus alias expansion, and
   // the legacy DB pins below) against ONE config snapshot: per-key reads add

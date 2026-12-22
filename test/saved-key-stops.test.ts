@@ -6,15 +6,18 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bu
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { substituteUnavailableDefaultSlots } from '../src/commands/eval-cross-modal.ts';
 import { BatchLane } from '../src/core/ai/batch/lane.ts';
 import { buildGatewayConfig } from '../src/core/ai/build-gateway-config.ts';
 import { normalizeAIError } from '../src/core/ai/errors.ts';
 import { chat, configureGateway, embed, getChatModel, reconfigureGatewayWithEngine, refreshGatewayEnvFromFilePlane, resetGateway, settleSavedKeyModels } from '../src/core/ai/gateway.ts';
-import { savedKeyStatuses } from '../src/core/ai/saved-provider-keys.ts';
+import { savedKeyStatuses, stoppedKeysNote } from '../src/core/ai/saved-provider-keys.ts';
 import { __resetMountedBrainForTests, BrainRegistry } from '../src/core/brain-registry.ts';
 import { loadConfig, type GBrainConfig } from '../src/core/config.ts';
+import { resolveContentRepairModel } from '../src/core/content-repair/llm.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { resolveFenceRepairModel } from '../src/core/fence-repair/model.ts';
 import { legacyMessagesClient } from '../src/core/minions/handlers/subagent.ts';
 import { transcribe } from '../src/core/transcription.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -174,6 +177,60 @@ describe('a stopped key does not hand its work over', () => {
       await expect(hello()).rejects.toThrow('is switched off');
       expect(sent()).toEqual([]);
     });
+  });
+});
+
+describe('a stopped key does not hand its work over: models picked by the keys present', () => {
+  const both = async (check: () => Promise<void>) => {
+    await withEnv(env({ ANTHROPIC_API_KEY: OTHER }), async () => {
+      await save('openai', KEY_A);
+      configureGateway(buildGatewayConfig({ engine: 'pglite' }));
+      await check();
+    });
+  };
+
+  test('fence repair', async () => {
+    await both(async () => {
+      expect(await resolveFenceRepairModel(engineWith())).toStartWith('openai:');
+      await off('openai');
+      expect(await resolveFenceRepairModel(engineWith())).toBeNull();
+      expect(stoppedKeysNote()).toContain('The saved OpenAI key (openai:default) is switched off');
+      expect(await resolveFenceRepairModel(engineWith({ 'models.fence_repair': 'anthropic:claude-opus-5-5' }))).toBe('anthropic:claude-opus-5-5');
+      await vault().delete('openai:default');
+      expect(await resolveFenceRepairModel(engineWith())).toBeNull();
+    });
+  });
+
+  test('content repair', async () => {
+    await withEnv(env({ OPENAI_API_KEY: OTHER }), async () => {
+      await save('anthropic', KEY_A);
+      expect(await resolveContentRepairModel(engineWith())).toStartWith('anthropic:');
+      await off('anthropic');
+      expect(await resolveContentRepairModel(engineWith())).toBeNull();
+    });
+  });
+
+  test('the panel of judges', async () => {
+    await both(async () => {
+      const slots = [{ id: 'A', model: 'openai:gpt-5.4' }, { id: 'B', model: 'anthropic:claude-opus-5-5' }] as Parameters<typeof substituteUnavailableDefaultSlots>[0];
+      await off('openai');
+      expect(getChatModel()).toStartWith('anthropic:');
+      expect(substituteUnavailableDefaultSlots(slots, {}, () => {}).map(s => s.model)).toEqual(slots.map(s => s.model));
+    });
+  });
+});
+
+test('a model refresh that could not read the settings is tried again on the next call', async () => {
+  await withEnv(env(), async () => {
+    configureGateway(buildGatewayConfig({ engine: 'pglite' }));
+    await reconfigureGatewayWithEngine(engineWith());
+    expect(getChatModel()).toStartWith('anthropic:');
+    await save('openai', KEY_A);
+    expect(await hello().then(() => '', e => String(e))).toContain('ANTHROPIC_API_KEY');
+    const away = { kind: 'pglite', getConfig: async () => { throw new Error('database is away'); } } as unknown as BrainEngine;
+    await expect(settleSavedKeyModels(away)).rejects.toThrow('database is away');
+    await settleSavedKeyModels(engineWith());
+    expect(getChatModel()).toStartWith('openai:');
   });
 });
 
