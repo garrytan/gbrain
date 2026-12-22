@@ -25,7 +25,7 @@ import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { pageSearchVectorSql } from '../fts-language.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
-import { readPageSnapshot } from '../page-state/snapshot.ts';
+import { readPageTimelineLead } from '../page-state/snapshot.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
@@ -1024,10 +1024,10 @@ export async function refreshPurgedTimelinePageSearchVectors(
   const ids: number[] = [];
   const leads: string[] = [];
   for (const row of rows) {
-    const snapshot = await readPageSnapshot(raw, row.slug, { sourceId, includeDeleted: true, includeTimelineLead: true });
-    if (!snapshot) continue;
+    const lead = await readPageTimelineLead(raw, row.slug, { sourceId, includeDeleted: true });
+    if (lead === null) continue;
     ids.push(Number(row.id));
-    leads.push(sanitizeRemoteBody(snapshot.timelineLead ?? ''));
+    leads.push(sanitizeRemoteBody(lead));
   }
   if (!ids.length) return 0;
   const { text, params } = renderFragment(sqlFragment`UPDATE pages p
