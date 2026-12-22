@@ -492,7 +492,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
 
   test('a restatement held for the owner is dropped only while the confirmed fact it restates stays', async () => {
     const mine = ROW(2, OWNER, 'private');
-    for (const [confirmed, sent, active] of [[true, mine, 1], [false, mine, 2], [true, '', 2], [true, mine.replace('| fact |', '| preference |'), 2], [true, mine.replace(OWNER, `~~${OWNER}~~`), 1]] as const) await brain(databaseUrl, async b => {
+    for (const [confirmed, sent, active, force] of [[true, mine, 1], [true, mine, 2, true], [false, mine, 2], [true, '', 2], [true, mine.replace('| fact |', '| preference |'), 2], [true, mine.replace(OWNER, `~~${OWNER}~~`), 1]] as Array<[boolean, string, number, boolean?]>) await brain(databaseUrl, async b => {
       await b.save(PAGE('Text.', `${ROW(1, 'Program value 1')}\n${ROW(2, OWNER, 'private')}`));
       const trust = (tier: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw('UPDATE facts SET trust_tier=$1 WHERE fact=$2', [tier, OWNER])), TEST_WRITE_ATTRIBUTION));
       await trust('user_confirmed');
@@ -500,8 +500,9 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       expect((await b.engine.executeRaw('SELECT visibility FROM facts WHERE fact=$1 AND expired_at IS NULL ORDER BY row_num', [OWNER]))).toEqual([{ visibility: 'private' }, { visibility: 'private' }]);
       expect(await b.onPage()).toContain(`| 3 | ${OWNER} | fact | 1.0 | world |`);
       if (!confirmed) await trust('operator_curated');
-      const reply = await b.save(PAGE('Text.', `${ROW(1, 'Program value 2')}${sent && `\n${sent}`}`));
-      const dropped = confirmed && sent === mine;
+      const reply = await b.op('put_page', { slug: SLUG, request_id: randomUUID(), ...(force ? { force } : { expected_revision: (await b.engine.readPageSnapshot(SLUG, { sourceId: b.sourceId }))!.revision }), content: PAGE('Text.', `${ROW(1, 'Program value 2')}${sent && `\n${sent}`}`) });
+      expect(reply.state).toBe('committed');
+      const dropped = confirmed && sent === mine && !force;
       expect((await b.onPage()).includes('| 3 |')).toBe(!dropped);
       expect(Boolean(reply.facts_kept)).toBe(!dropped);
       expect(await b.active()).toEqual(['Program value 2', ...Array(active).fill(OWNER)].sort());
