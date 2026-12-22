@@ -526,7 +526,7 @@ records/index-entries.jsonl lookup entries, counters and vectors, which repeat t
 backup-files/               only for a backup: the other files it held, such as the notes folder.
 manifest.json               the layout version, the record counts, what was left out or unreadable, and the size and SHA-256 of every file.
 
-Times ending in _us are microseconds since 1970. Save a fact again as current only when its status is active. A record with owner_only true, or unknown, may hold what only the owner could see.
+Times ending in _us are microseconds since 1970. Save a fact or a take again as current only when its status is active. A record with owner_only true, or unknown, may hold what only the owner could see.
 More: ${DOCS} in the gbrain repository.
 `;
 
