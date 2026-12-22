@@ -139,8 +139,8 @@ export async function bundleOf(key: string, items: Array<{ id: string; value: st
   const sealed: Buffer[] = [], entries: any[] = [];
   const origin = { status: 'local', bundle_id: null, bundle_sha256: null, source_origin_id: null, bundle_created_at: null, at };
   for (const item of items) {
-    const value = Buffer.from(item.value as Uint8Array), reference = item.type === 'vault_ref';
-    const document = finishDocument(`${newDocumentText({ id: item.id, type: (item.type ?? 'secret_file') as 'secret_file', remote: null, path: item.path ?? null })}${reference ? 'source:\n  vault: synthetic\n' : ''}${item.backup === false ? 'backup: false\n' : ''}`, reference ? {} : { value }, { version_id: item.version, filename: null, size: value.length, created_at: at, updated_at: at });
+    const value = Buffer.from(item.value as Uint8Array), points = { vault_ref: 'source:\n  vault: synthetic\n', harness_grant: 'source:\n  harness: openclaw\n  grant: synthetic\n' }[item.type ?? ''], reference = points !== undefined;
+    const document = finishDocument(`${newDocumentText({ id: item.id, type: (item.type ?? 'secret_file') as 'secret_file', remote: item.type === 'rclone_config' ? 'synthetic' : null, path: item.path ?? null })}${points ?? ''}${item.backup === false ? 'backup: false\n' : ''}`, reference ? {} : { value }, { version_id: item.version, filename: null, size: value.length, created_at: at, updated_at: at });
     const text = item.text ? document.text.replace(/^type: /m, `${item.text}\ntype: `) : document.text;
     sealed.push(await sealEnvelope('credential', Buffer.from(text), authKey, [second, recipient]));
     entries.push({ id: item.id, version_id: item.version, role: item.role ?? 'current', from: origin, type: document.descriptor.type, path: document.descriptor.path, value_b64: reference ? null : value.toString('base64'), ...aroundValue(text) });

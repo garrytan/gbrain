@@ -23,7 +23,7 @@ import { BUNDLE_ID, CREDENTIAL_ID, CREDENTIAL_TYPES, isText, VERSION_ID, type Cu
 export const MAX_STORED_BYTES = 64 * 1024 * 1024;
 export const MAX_STORED_VERSIONS = 1000;
 export const MAX_CREDENTIALS = 1000;
-const LOCK_WAIT_MS = 10_000;
+export const LOCK_WAIT_MS = 10_000;
 
 export interface Session { dirs: CustodyDirs; state: CustodyState; machine: OpenKey; authKey: Buffer }
 
@@ -383,16 +383,26 @@ export function readSealed(dirs: CustodyDirs, state: CustodyState, record: Versi
 }
 
 /** Encrypted files that no record names: an older copy put back by hand, or one left from a removed credential. */
-export function strayFiles(dirs: CustodyDirs, state: CustodyState): Array<{ id: string; reason: 'older_copy' | 'unknown_copy' }> {
+export interface StrayFile { id: string; path: string; reason: 'older_copy' | 'unknown_copy' }
+export function strayFiles(dirs: CustodyDirs, state: CustodyState): StrayFile[] {
   const known = new Map(state.credentials.map(entry => [entry.id, entry]));
-  const stray: Array<{ id: string; reason: 'older_copy' | 'unknown_copy' }> = [];
+  const stray: StrayFile[] = [];
+  const moving = (path: string): boolean => state.applying?.files.some(file => basename(file.target) === basename(path)) ?? false;
   for (const name of sealedFilesIn(dirs)) {
     const id = name.slice(0, -'.yaml.age'.length);
-    const entry = known.get(id);
-    if (!entry) { if (!state.applying?.files.some(file => basename(file.target) === name)) stray.push({ id, reason: 'unknown_copy' }); continue; }
+    const entry = known.get(id), path = join(dirs.creds, name);
+    if (!entry) { if (!moving(path)) stray.push({ id, path, reason: 'unknown_copy' }); continue; }
     let digest: string | null = null;
-    try { digest = digestAt(join(dirs.creds, name)); } catch { continue; }
-    if (digest !== entry.current.sealed_sha256 && entry.previous.some(record => record.sealed_sha256 === digest)) stray.push({ id, reason: 'older_copy' });
+    try { digest = digestAt(path); } catch { continue; }
+    if (digest !== entry.current.sealed_sha256 && entry.previous.some(record => record.sealed_sha256 === digest)) stray.push({ id, path, reason: 'older_copy' });
+  }
+  const versions = new Set(versionIdsOf(state)), digests = new Set(recordsOf(state).map(record => record.sealed_sha256));
+  for (const name of listFolder(join(dirs.custody, 'versions')).filter(item => item.endsWith('.age'))) {
+    const id = name.slice(0, -'.age'.length), path = join(dirs.custody, 'versions', name);
+    if (versions.has(id) || moving(path)) continue;
+    let digest: string | null = null;
+    try { digest = digestAt(path); if (digest === null) continue; } catch { /* silent-read-ok: a file that can't be read is not known either */ }
+    if (digest === null || !digests.has(digest)) stray.push({ id, path, reason: 'unknown_copy' });
   }
   return stray;
 }
@@ -427,7 +437,7 @@ export const keptOut = (state: CustodyState, id: string, path: string | null): b
 export const stopsBackup = (state: CustodyState, id: string, path: string | null): string[] =>
   state.credentials.filter(({ current }) => !current.excluded && shares(current, id, path)).map(entry => entry.id);
 
-export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'excluded';
+export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'custody_unknown_copy' | 'excluded';
 
 export const keyFilesPresent = (state: CustodyState): string[] =>
   state.recovery.known_key_files.filter(file => file.recovery_id === state.recovery.recovery_id && existsSync(file.path)).map(file => file.path);

@@ -3,6 +3,12 @@
 `gbrain custody` keeps an SSH private key, an `rclone` configuration or any other small secret file encrypted on your
 machine, and makes backups of it that open on another machine with one key that you keep.
 
+**Say to your agent:** *"Is every credential in my encrypted store backed up, and what is missing?"* (runs `gbrain custody status` and `gbrain custody doctor`)
+
+**Say to your agent:** *"Make an encrypted backup of my stored credentials and tell me the SHA-256 to save"* (runs `gbrain custody backup --out <file>`)
+
+**Never give your agent a secret or the recovery key in a message.** Run the commands that need one yourself, in a terminal.
+
 ```bash
 gbrain custody init --recovery-out /run/user/$(id -u)/gbrain-recovery.key
 gbrain custody put deploy-key --type ssh_private_key --from-file ~/.ssh/deploy_key
@@ -110,6 +116,7 @@ gbrain custody backup --out ~/gbrain-credentials.age
 **Save the SHA-256 that it prints next to your recovery key, away from this machine.** It is the only proof that a backup is
 yours if someone took this machine's key and files, because they can make one that passes every other check. A SHA-256
 worked out later from the backup file itself proves nothing. gbrain can't see where you put the file, so it never counts it as protection.
+gbrain refuses to write a backup into its own folders, because it has to outlive them.
 
 **To storage that gbrain is set up to use:** when `storage` is configured in `~/.gbrain/config.json`, every change
 uploads a new encrypted backup by itself. `gbrain custody auto-backup off` stops that, and
@@ -118,7 +125,8 @@ uploads a new encrypted backup by itself. `gbrain custody auto-backup off` stops
 A credential counts as **protected** only when all of these are true: a backup in storage away from this machine holds
 that exact version, your saved recovery key is confirmed, and a complete trial restore with that key succeeded. Run
 `gbrain custody recovery confirm` again after the first upload to do the trial. `gbrain custody status` shows what is
-missing.
+missing. Storage at an address or a name of this machine doesn't count. **gbrain can't tell when the storage runs in another
+container on this machine or on another computer in the same room,** so choose storage that isn't lost together with it.
 
 **These backups hold credentials only.** Pages and facts need [their own backup](in-agent-setup.md#6-back-up-the-complete-local-database).
 No gbrain command tells you that a machine is safe to erase. Restore both on another machine and check them first.
@@ -152,7 +160,8 @@ brain is needed.
    gbrain custody get deploy-key --previous --recovery-key-file /path/to/gbrain-recovery.key --out <new file>
    ```
 
-   The file is private (0600), and an existing file is never replaced unless you add `--replace`. When there is more than
+   The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file that holds a
+   gbrain key is never replaced. When there is more than
    one older version, choose with `--version <version_id>`.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
@@ -164,6 +173,7 @@ brain is needed.
 - **You stop it, or a file can't be written:** gbrain deletes the readable files that it had written, keeps the encrypted
   copies, and says how each part ended. If something in the new folder isn't exactly what gbrain put there, it deletes
   nothing in it and names what is left.
+  When the restore was already saved as done, it has succeeded: a stop changes nothing, and gbrain lists the files.
 - **The computer stops, or something kills the process:** a readable file gets its name only when it is complete, so a
   half-written one is never left. All files are written first and then named one right after another. **If the process is
   killed in that short moment, some complete readable files are left in your new folder.** Every `gbrain custody` command
@@ -278,6 +288,7 @@ in it is stored here again or you delete it with `gbrain custody remove --old-se
 | Someone else may have the recovery key | Rotate it, back up, delete older backups, and **replace the credentials themselves**. The old key still opens every old backup |
 | Someone else may have the machine key | `machine-key new`, then `recovery rotate`, and replace the credentials themselves. **Rotate on every machine that uses the same recovery key,** because they share what marks a backup as yours |
 | A credential file is damaged | Keep this machine and every backup. Try `get --previous`. Then preview `gbrain custody restore` with a backup: it changes nothing here, and prints the four steps that bring back everything, also what is newer than the backup |
+| gbrain names an encrypted file that it doesn't know (`unknown_copy`) | No backup holds it, so backups exit 1 until it is gone. Move it to another private folder, and keep it until you know what it is |
 | gbrain says a file is in the way | Move that file to another private folder, keep it until you know what it is, and run the same command again |
 
 After rotating, keep the old key until the new one is confirmed, a restore with it has succeeded, and you need no older
@@ -324,7 +335,8 @@ The script that belongs to this guide has the SHA-256
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
-when you made the backup:
+when you made the backup. **Choose a folder on this computer's own disk, never on a network drive.** The script can't see who
+else can open it there.
 
 ```bash
 python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>
@@ -342,8 +354,8 @@ why. It never replaces an existing file. If the backup was made without somethin
 **While it writes, the folder is called `opened.unfinished`.** It gets its real name when every file is complete. If you stop
 the script or it fails, it deletes only what it wrote itself, and nothing at all when something in that folder looks
 different. Then it says so. **If the script says that `opened.unfinished` is still there, or the computer stops, delete that
-folder yourself:** it can hold readable secrets. The script refuses a disk that doesn't keep a folder to your account, as
-many USB drives don't.
+folder yourself:** it can hold readable secrets. The script checks the owner and the permissions that this computer shows for
+the new folder, and refuses when it isn't yours alone, as on many USB drives.
 
 Without the SHA-256 the script still works, but it can't tell your backup from one made by someone who took your machine's
 key and record.

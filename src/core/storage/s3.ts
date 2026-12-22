@@ -478,12 +478,14 @@ export class S3Storage implements StorageBackend {
     return (res.Contents || []).map(obj => obj.Key!).filter(Boolean);
   }
 
-  async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
+  async listWithMeta(prefix: string, { maxPages = Infinity }: { maxPages?: number } = {}): Promise<StorageObjectMeta[]> {
     const normalizedPrefix = prefix === '' ? '' : `${prefix.replace(/\/+$/, '')}/`;
     const results: StorageObjectMeta[] = [];
     const seenTokens = new Set<string>();
     let continuationToken: string | undefined;
+    let pages = 0;
     do {
+      if (++pages > maxPages) throw new Error(`S3 listWithMeta passed its limit of ${maxPages} pages for prefix: ${prefix}`);
       const res = await this.client.send(new ListObjectsV2Command({
         Bucket: this.bucket,
         ...(normalizedPrefix ? { Prefix: normalizedPrefix } : {}),

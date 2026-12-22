@@ -303,7 +303,7 @@ describe('custody keys', () => {
     expect(codes).toEqual(expect.arrayContaining(['custody_entry_damaged a', 'custody_older_copy c', 'custody_unknown_copy d']));
     const out = join(m.root, 'bk', 'x.age');
     const done = await m.run(['backup', '--out', out]);
-    expect([done.exit, done.json.code, done.json.partial, done.json.omitted.map((item: any) => item.id)]).toEqual([1, 'custody_backup_incomplete', true, ['a', 'c']]);
+    expect([done.exit, done.json.code, done.json.partial, done.json.omitted.map((item: any) => item.id)]).toEqual([1, 'custody_backup_incomplete', true, ['a', 'c', 'd']]);
     expect(existsSync(out)).toBe(true);
   });
 });

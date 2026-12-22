@@ -96,7 +96,7 @@ function removeStaging(dirs: CustodyDirs, op: string): void {
 export function sweepStaging(dirs: CustodyDirs, state: CustodyState): void {
   const live = state.applying?.op;
   const ops = new Set<string>();
-  if (existsSync(join(dirs.custody, 'staged'))) for (const name of readdirSync(join(dirs.custody, 'staged'))) ops.add(name);
+  if (existsSync(join(dirs.custody, 'staged'))) for (const name of readdirSync(join(dirs.custody, 'staged'))) if (/^[0-9a-f]{16}$/.test(name)) ops.add(name);
   if (existsSync(dirs.creds)) for (const name of readdirSync(dirs.creds)) if (/^\.staged-[0-9a-f]{16}$/.test(name)) ops.add(name.slice(8));
   for (const op of ops) if (op !== live) removeStaging(dirs, op);
 }

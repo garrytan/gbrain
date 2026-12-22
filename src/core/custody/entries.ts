@@ -1,6 +1,6 @@
 /** Storing, reading, listing and removing credentials, and the two key changes. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { applyChange, type PlannedFile } from './change.ts';
 import { checkContent, maxBytesOf } from './content.ts';
@@ -41,6 +41,7 @@ export const EXPLAIN_UNPROTECTED: Record<UnprotectedReason, string> = {
   custody_recovery_unconfirmed: 'the recovery key is not confirmed from a saved copy, or its first file is still on this machine',
   custody_unverified: 'it was restored and nobody has accepted it yet',
   custody_entry_damaged: 'its encrypted file here is missing or altered',
+  custody_unknown_copy: 'this store does not know that encrypted file, so no backup holds it',
   excluded: 'its owner left it out of backups',
 };
 
@@ -125,7 +126,11 @@ export function readInputFile(path: string, type: CredentialType): InputFile {
       const before = fstatSync(fd, { bigint: true });
       if (!before.isFile()) return refuse('The input is not a regular file.');
       if (before.size > BigInt(maxBytesOf(type))) return refuse(`The input is larger than ${maxBytesOf(type)} bytes, the most a ${type} credential can hold.`);
-      const bytes = readFileSync(path);
+      // From the open file: the name can lead to another one for a moment.
+      const room = Buffer.alloc(Number(before.size) + 1);
+      let size = 0;
+      for (let got = 1; got > 0 && size < room.length; size += got) got = readSync(fd, room, size, room.length - size, size);
+      const bytes = room.subarray(0, size);
       const after = fstatSync(fd, { bigint: true });
       const named = lstatSync(path, { bigint: true });
       if (after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs && BigInt(bytes.length) === after.size && named.ino === after.ino && named.dev === after.dev) {
@@ -175,13 +180,18 @@ export interface InitResult { recovery_id: string; recovery_out: string | null; 
 
 /** Creates both keys and the store. The recovery key goes only to `recoveryOut`. */
 export async function initStore(dirs: CustodyDirs, input: { recoveryOut: string; machineKeyPath: string | null; rules: DestinationRules }): Promise<InitResult> {
-  return withStoreLock(dirs, async () => {
-    requireNewHome(dirs);
+  const prepare = async () => {
     const out = checkDestination(input.recoveryOut, 'key', input.rules);
     if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');
     requireOwnerOnly(out.path, 'recovery-out');
     const recovery = await newRecoveryKey();
-    const made = await prepareStore({ recovery, machineKeyPath: input.machineKeyPath, rules: { ...input.rules, keyFiles: [...input.rules.keyFiles, out.path] } });
+    return { out, recovery, made: await prepareStore({ recovery, machineKeyPath: input.machineKeyPath, rules: { ...input.rules, keyFiles: [...input.rules.keyFiles, out.path] } }) };
+  };
+  // A refusal must not leave a new gbrain home behind.
+  const early = existsSync(dirs.home) ? null : await prepare();
+  return withStoreLock(dirs, async () => {
+    requireNewHome(dirs);
+    const { out, recovery, made } = early ?? await prepare();
     await withNewKey(dirs, { recovery_key: { id: recovery.id, path: out.path } }, async () => {
       writeKeyFile(out.path, recovery.identity);
       publishNewStore(dirs, { ...made.state, recovery: { ...made.state.recovery, written_to: out.path, known_key_files: [{ path: out.path, recovery_id: recovery.id }] } }, made.machine.identity, { versions: [], current: [] });
@@ -207,9 +217,11 @@ export function confirmation(state: CustodyState, given: GivenKey): { confirmed:
 
 /** Uses a recovery key the owner already has, for a second machine. */
 export async function initWithExistingKey(dirs: CustodyDirs, input: { given: GivenKey; machineKeyPath: string | null; rules: DestinationRules }): Promise<InitResult & { unconfirmed_reason: string | null }> {
+  const prepare = () => prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules });
+  const early = existsSync(dirs.home) ? null : await prepare();
   return withStoreLock(dirs, async () => {
     requireNewHome(dirs);
-    const made = await prepareStore({ recovery: input.given.key, machineKeyPath: input.machineKeyPath, rules: input.rules });
+    const made = early ?? await prepare();
     let state = recordKeyFile(made.state, input.given);
     const result = confirmation(state, input.given);
     state = { ...state, recovery: { ...state.recovery, confirmed_at: result.confirmed ? now() : null } };

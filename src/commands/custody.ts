@@ -13,7 +13,7 @@ import {
   type BackupResult, type Older, type RestoreInput, type StoreTarget,
 } from '../core/custody/bundle.ts';
 import { writeState } from '../core/custody/change.ts';
-import { discard, heldInStorage, ownerAcceptsLoss } from '../core/custody/cover.ts';
+import { contentsOf, discard, heldInStorage, ownerAcceptsLoss } from '../core/custody/cover.ts';
 import { checkDestination, resolveReal } from '../core/custody/destination.ts';
 import { modeText } from '../core/custody/document.ts';
 import {
@@ -395,12 +395,12 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (oldSet !== null) {
       const find = () => allOldStores(dirs).find(item => item.name === oldSet) ?? (() => { throw custodyError('custody_not_found', 'No store that was moved aside has that name.', { next: 'Run gbrain custody status to see their names.' }); })();
       const set = find();
-      const hash = previewHash({ oldSet: set, acceptLoss });
+      const hash = previewHash({ oldSet: set, acceptLoss, contents: contentsOf(set.folders) });
       if (expect === null) return { result: { ok: true, preview: true, hash, protected: false, ...set }, text: [`This would delete ${set.folders.map(shellPath).join(' and ')} for good.`, set.credentials ? `It holds: ${set.credentials.join(', ') || 'no credentials'}.` : 'Its record cannot be read, so gbrain cannot say what it holds.', ...(set.not_here?.length ? [`${set.not_here.length} of its stored versions are not in the store in use, and may exist nowhere else.`] : []), ...(acceptLoss ? applyHint(`remove --old-set ${set.name} --accept-loss`, hash) : LOSS_HINT)] };
       if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This older store may hold the only copy of something.', { detail: { name: set.name } });
       await withStoreLock(dirs, async () => {
         const now = find();
-        if (previewHash({ oldSet: now, acceptLoss }) !== expect) throw custodyError('custody_preview_changed', 'The older store is not what the preview showed.');
+        if (previewHash({ oldSet: now, acceptLoss, contents: contentsOf(now.folders) }) !== expect) throw custodyError('custody_preview_changed', 'The older store is not what the preview showed.');
         for (const folder of now.folders) discard(folder, ownerAcceptsLoss());
       });
       return { result: { ok: true, removed: [set.name] }, text: [`Removed ${set.name}.`] };
@@ -474,7 +474,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       ...(done.unverified.length ? [{ code: 'custody_unverified', message: `These credentials are restored but inactive.${done.origin_proof ? ' This is the backup it should be, but that alone never puts a credential to use.' : ''} The owner puts each one to use: preview gbrain custody accept${done.origin_proof === 'bundle_hash' ? ' with the same --bundle-sha256' : ''}, then apply it at a terminal and type yes there. The recovery key does not replace that yes.`, ids: done.unverified }] : []),
       ...(done.bundle_recovery_id !== done.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine kept its own recovery key ${done.recovery_id}. The backup used ${done.bundle_recovery_id}.` }] : []),
     ];
-    if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', `Encrypted recovery: ${done.encrypted_recovery}. The encrypted copies are in ${shellPath(dirs.home)}, in folders that only you can open. The names of the encrypted files show the names of the credentials.\nReadable files: failed. ${readableLeft(dirs) ? 'What this command had written could not be deleted; it is named below.' : 'The ones that this command had written were deleted.'}${done.encrypted_recovery === 'partial' ? `\nNot in this ${done.source}:\n${[...notFound(done), ...done.omitted.map(item => `  missing: ${item.id} (${item.reason})`)].join('\n')}` : ''}`, { changed: 'partial', reason: 'readable_files', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
+    if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', `Encrypted recovery: ${done.encrypted_recovery}. The encrypted copies are in ${shellPath(dirs.home)}, in folders that only you can open. The names of the encrypted files show the names of the credentials.\nReadable files: failed. ${done.readable_left ? `What this command had written could not all be deleted. Look at ${shellPath(done.readable_left)}. To delete it: rm -r -- ${shellPath(done.readable_left)}` : 'The ones that this command had written were deleted.'}${done.encrypted_recovery === 'partial' ? `\nNot in this ${done.source}:\n${[...notFound(done), ...done.omitted.map(item => `  missing: ${item.id} (${item.reason})`)].join('\n')}` : ''}`, { changed: 'partial', reason: 'readable_files', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
     if (done.unreadable.length + done.missing.length > 0) {
       throw custodyError('custody_restore_partial', `What opens is restored${done.existing.length ? ' or was already here' : ''}. The rest of that folder is missing or did not open:\n${notFound(done).join('\n')}`, { changed: 'partial', reason: 'folder_incomplete', next: 'Keep that folder and every backup. Look for the missing ones in another backup, or run this again with an older recovery key if one of the files needs it. Then preview gbrain custody accept for each restored name.', detail: { ...shown, notices } });
     }
@@ -483,7 +483,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     }
     return {
       result: { ok: true, ...shown, notices },
-      text: [`Restored ${done.restored.length} credential${done.restored.length === 1 ? '' : 's'}${done.existing.length ? `, ${done.existing.length} already here` : ''}.`, `Machine key: ${done.machine_key.path}`, ...rows('left out of this backup on purpose', done.excluded.filter(item => item.reason === 'backup_false').map(item => item.id)), ...done.written.map(item => `  wrote ${item.path}${item.described_path ? ` (its program reads ${item.described_path}, mode ${item.mode})` : ''}`), ...say(notices), ...olderVersions(done.older, done.source, done.written.length > 0), ...(done.written.length ? ['Delete that folder when you have checked the files.'] : [])],
+      text: [`Restored ${done.restored.length} credential${done.restored.length === 1 ? '' : 's'}${done.existing.length ? `, ${done.existing.length} already here` : ''}.`, `Machine key: ${done.machine_key.path}`, ...rows('left out of this backup on purpose', done.excluded.filter(item => item.reason === 'backup_false').map(item => item.id)), ...done.written.map(item => `  wrote ${item.path}${item.described_path ? ` (its program reads ${item.described_path}, mode ${item.mode})` : ''}`), ...say(notices), ...olderVersions(done.older, done.source, done.written.length > 0), ...(done.written.length ? [`Delete that folder when you have copied what you need: rm -r -- ${shellPath(dirname(dirname(done.written[0]!.path)))}`] : [])],
     };
   },
 

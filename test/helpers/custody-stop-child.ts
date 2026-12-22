@@ -3,6 +3,7 @@
  * signal to itself, or with a write error. The first argument says how, and the second which output file, counted from 1,
  * or a part of the name of another step to stop at, with `$` after it for its end.
  * CUSTODY_TEST_REPLACE names a file that another program replaces right before the stop, by one with the same bytes.
+ * CUSTODY_TEST_THEN does a second thing later: how, a space, and a part of the name of the step.
  * `named` before them turns off files without a name, as on a disk that has none.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -17,7 +18,10 @@ if (words[0] === 'named') { words.shift(); __setUnnamedForTest(false); }
 const [how, which, ...args] = words;
 installCleanupSignalHandlers(['custody', ...args]);
 const seen = new Map<string, number>();
+const later = /^(\S+) (.+)$/.exec(process.env.CUSTODY_TEST_THEN ?? '');
+let stopped = false;
 __setChangeStepForTest(step => {
+  if (stopped && later && step.includes(later[2]!)) end(later[1]!);
   if (Number.isNaN(Number(which))) { if (which!.endsWith('$') ? step.endsWith(which!.slice(0, -1)) : step.includes(which!)) stop(); return; }
   const path = /^write (.*(?:\.gbrain-custody-[0-9a-f]{16}\.tmp| unnamed))$/.exec(step)?.[1];
   if (!path || path.includes('.key ')) return;
@@ -26,10 +30,14 @@ __setChangeStepForTest(step => {
   stop();
 });
 function stop(): void {
+  stopped = true;
   const other = process.env.CUSTODY_TEST_REPLACE;
   if (other && existsSync(other)) { writeFileSync(`${other}.new`, readFileSync(other), { mode: 0o600 }); renameSync(`${other}.new`, other); }
-  if (how!.startsWith('SIG')) process.kill(process.pid, how as NodeJS.Signals);
-  else throw Object.assign(new Error('stub'), { code: how });
+  end(how!);
+}
+function end(by: string): void {
+  if (by.startsWith('SIG')) process.kill(process.pid, by as NodeJS.Signals);
+  else throw Object.assign(new Error('stub'), { code: by });
 }
 const exit = await runCustody(args, { person: false, target: null, openEngine: null });
 await flushThenExit(exit);

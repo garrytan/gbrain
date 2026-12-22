@@ -7,6 +7,7 @@
  * have forged the bundle around them.
  */
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
 import { hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { StorageBackend } from '../storage.ts';
@@ -28,11 +29,11 @@ import { isThere, withRestoreRecord, writeOutputs, writeSealed } from './output.
 import { requireOwnerOnly } from './owner-only.ts';
 import { requireNoReadable } from './readable.ts';
 import { shellPath } from './shown.ts';
-import { holdStops, throwIfStopped } from './stop.ts';
+import { holdStops, ignoreStops, noticeStops, throwIfStopped } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, damagedVersions, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
-  oldStores, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
+  keptOut, oldStores, strayFiles, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type Origin, type Receipt, type VersionRecord } from './types.ts';
 import { requireUnnamed } from './unnamed.ts';
@@ -68,7 +69,7 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   const omitted: BuiltBundle['omitted'] = [];
   const excluded: BuiltBundle['excluded'] = [];
   for (const { record, path, place } of storedFiles(dirs, state)) {
-    if (record.excluded) { if (place !== 'previous') excluded.push({ id: record.id, version_id: record.version_id, reason: 'backup_false' }); continue; }
+    if (record.excluded || keptOut(state, record.id, record.described_path)) { if (place !== 'previous') excluded.push({ id: record.id, version_id: record.version_id, reason: 'backup_false' }); continue; }
     try {
       const { document } = await openVersion(session, session.machine.identity, record, path);
       if (record.type === 'vault_ref' || record.type === 'harness_grant') excluded.push({ id: record.id, version_id: record.version_id, reason: record.type });
@@ -79,6 +80,8 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
       omitted.push({ id: record.id, version_id: record.version_id, reason: 'damaged' });
     }
   }
+  // Someone may count on a file that no record names, and it is not in this backup.
+  for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') omitted.push({ id: isText(CREDENTIAL_ID, stray.id) ? stray.id : 'unnamed-file', version_id: null, reason: stray.reason });
   entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
   const body: BundleBody = {
     version: 1, bundle_id: newId('cb'), recovery_id: state.recovery.recovery_id, created_at: now(), origin_id: state.origin_id,
@@ -109,31 +112,45 @@ function plainAddress(address: string): string {
   return [high >> 8, high & 255, low >> 8, low & 255].join('.');
 }
 
+type Place = { backend: string; bucket?: string; endpoint?: string; projectUrl?: string; localPath?: string; region?: string };
+function hostOf(config: Place): { host: string; name: string } {
+  const address = (config.backend === 'supabase' ? config.projectUrl : config.endpoint) ?? `s3.${config.region ?? 'default'}.amazonaws.com`;
+  let host = address;
+  try { host = new URL(address.includes('://') ? address : `https://${address}`).host; } catch { /* kept as written */ }
+  return { host, name: plainAddress(host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, '')) };
+}
+function isHere(name: string): boolean {
+  const own = new Set(['localhost', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(list => list ?? []).map(item => plainAddress(item.address))]);
+  return own.has(name) || name.endsWith('.localhost') || /^127\./.test(name) || ['::1', '0.0.0.0', '::'].includes(name);
+}
+/** Another name for this machine is still this machine. A name that can't be looked up here stays as it is: a proxy may know it. */
+export async function leadsHere(config: Place, resolve: (name: string) => Promise<Array<{ address: string }>> = name => lookup(name, { all: true })): Promise<boolean> {
+  if (config.backend === 'local') return true;
+  try { return (await resolve(hostOf(config).name)).some(({ address }) => isHere(plainAddress(address.replace(/%.*$/, '')))); } catch { return false; } // silent-read-ok: see above
+}
+
 /** A name for a storage place that survives a changed login but not a changed bucket, folder or address. Holds no secret. */
-export function describeStorage(config: { backend: string; bucket?: string; endpoint?: string; projectUrl?: string; localPath?: string; region?: string }): { destination: string; remote: boolean } {
+export function describeStorage(config: Place): { destination: string; remote: boolean } {
   if (config.backend === 'local') {
     if (!config.localPath) throw invalid('Local storage has no folder set, and its default is a shared temporary folder.', { next: 'Set storage.localPath in .gbrain/config.json, or use backup --out.', detail: { field: 'storage' } });
     return { destination: `local:${resolveReal(config.localPath)}`, remote: false };
   }
-  const address = config.projectUrl ?? config.endpoint ?? `s3.${config.region ?? 'default'}.amazonaws.com`;
-  let host = address;
-  try { host = new URL(address.includes('://') ? address : `https://${address}`).host; } catch { /* kept as written */ }
-  const name = plainAddress(host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').replace(/\.$/, ''));
-  const own = new Set(['localhost', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(list => list ?? []).map(item => plainAddress(item.address))]);
-  const here = own.has(name) || name.endsWith('.localhost') || /^127\./.test(name) || ['::1', '0.0.0.0', '::'].includes(name);
-  return { destination: `${config.backend}:${host}/${config.bucket ?? ''}`, remote: !here };
+  const { host, name } = hostOf(config);
+  return { destination: `${config.backend}:${host}/${config.bucket ?? ''}`, remote: !isHere(name) };
 }
 
 const PREFIX = 'gbrain-custody';
+/** Far above any real number of backups. A listing that never ends must not run up a bill. */
+const MAX_LIST_PAGES = 100;
 const objectName = (body: BundleBody): string => `${PREFIX}/${body.recovery_id}/${body.origin_id}/${body.created_at.replace(/[:.]/g, '-')}-${body.bundle_id}.age`;
 const OBJECT = /^gbrain-custody\/(rk_[0-9a-f]{16})\/(om_[0-9a-f]{16})\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z)-(cb_[0-9a-f]{16})\.age$/;
 
 export interface StoredBundle { object: string; recovery_id: string; origin_id: string; created_at: string; size: number | null }
 export const listStoredBundles = async (target: StoreTarget): Promise<StoredBundle[]> => (await listStorage(target)).bundles;
 /** Only exact names count. Anything else there was not put there by gbrain, so its name is never shown. */
-export async function listStorage(target: StoreTarget): Promise<{ bundles: StoredBundle[]; ignored: number }> {
+export async function listStorage(target: StoreTarget, folder = PREFIX): Promise<{ bundles: StoredBundle[]; ignored: number }> {
   let names: Array<{ key: string; size?: number }>;
-  try { names = target.storage.listWithMeta ? await target.storage.listWithMeta(PREFIX) : (await target.storage.list(PREFIX)).map(key => ({ key })); }
+  try { names = target.storage.listWithMeta ? await target.storage.listWithMeta(folder, { maxPages: MAX_LIST_PAGES }) : (await target.storage.list(folder)).map(key => ({ key })); }
   catch { throw custodyError('custody_storage_error', 'The storage could not be listed.', { detail: { step: 'list', destination: target.destination } }); }
   const bundles = names.flatMap(({ key, size }) => {
     const match = OBJECT.exec(key);
@@ -151,7 +168,7 @@ export async function receiptHolds(target: StoreTarget | null, receipt: Receipt)
   if (!target || !receipt.object || receipt.destination !== target.destination) return false;
   try {
     const bytes = await download(target, receipt.object);
-    return sealedDigest(bytes) === receipt.bundle_sha256 && (await listStoredBundles(target)).some(item => item.object === receipt.object);
+    return sealedDigest(bytes) === receipt.bundle_sha256 && (await listStorage(target, dirname(receipt.object))).bundles.some(item => item.object === receipt.object);
   } catch { return false; } // silent-read-ok: a copy that can't be read back never counts as protection
 }
 
@@ -171,6 +188,7 @@ export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: st
     const reason = whyUnprotected(state, record, storage, damaged);
     return reason && reason !== 'excluded' ? [{ id: record.id, reason }] : [];
   });
+  rows.push(...strayFiles(dirs, state).filter(stray => stray.reason === 'unknown_copy').map(stray => ({ id: stray.id, reason: 'custody_unknown_copy' as const })));
   return rows.filter((row, index) => rows.findIndex(other => other.id === row.id) === index);
 };
 
@@ -201,7 +219,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       let back: Buffer | null = null;
       try { back = await download(to.target, object); } catch { failed('download', 'The backup was uploaded but could not be read back.'); }
       if (!back!.equals(built.bytes)) failed('compare', 'The storage returned different bytes from the ones uploaded.');
-      try { discoverable = (await listStoredBundles(to.target)).some(item => item.object === object); } catch { discoverable = false; } // silent-read-ok: a backup that the storage doesn't list never counts as protection, and the receipt says so
+      try { discoverable = (await listStorage(to.target, dirname(object))).bundles.some(item => item.object === object); } catch { discoverable = false; } // silent-read-ok: a backup that the storage doesn't list never counts as protection, and the receipt says so
       if (to.target.remote && discoverable) state = 'uploaded';
     }
     let recorded: { state: CustodyState; complete: boolean };
@@ -477,7 +495,7 @@ export interface RestoreResult {
   origin_proof: RestorePlan['origin_proof']; older: Older[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[];
   /** Two separate outcomes: the encrypted copies, and the readable files of `--write-files`. */
   encrypted_recovery: 'complete' | 'partial'; readable_export: 'not_requested' | 'complete' | 'failed';
-  written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean;
+  written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; /** The folder of readable files, when it had to be deleted and is still there. */ readable_left: string | null; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean;
 }
 
 /**
@@ -542,10 +560,13 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     requireRoom(next);
     // Everything was checked. From here on something is written.
     const readable = folder ? readableOf(groups) : [], written: RestoreResult['written'] = [];
-    /** All of it goes, or what stays keeps its record, and every command names it. */
+    let settled = false, left: string | null = null;
+    /** All of it goes, or what stays keeps its record, and every command names it. A save that failed can have taken the record away, so it is back before the first delete. */
     const drop = (): void => {
       written.length = 0;
+      if (settled) try { writeState(dirs, next); } catch { /* silent-read-ok: this answer still names what stays */ }
       if (made?.drop()) try { writeState(dirs, next = { ...next, readable_pending: null }); } catch { /* silent-read-ok: the next command sees that the folder is gone, and ends the record */ }
+      left = made && isThere(made.path) ? made.path : null;
     };
     let committed = false;
     const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {
@@ -581,16 +602,19 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         if (written.length < readable.length) return;
         reachedStep('exported');
         await throwIfStopped();
-        // Last of all, so a kill at any moment before this leaves the files on the record.
+        // Last of all. Until this is saved, whatever is left is on the record. From then on the restore has succeeded, and nothing is deleted.
+        settled = true;
         writeState(dirs, { ...next, readable_pending: null });
-        await throwIfStopped();
+        reachedStep('settled');
+        ignoreStops();
+        await noticeStops();
       } catch (error) { if (!committed) throw error; drop(); }
     });
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
       origin_proof: plan.origin_proof, older: plan.older, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: plan.new, existing: plan.existing,
       encrypted_recovery: plan.partial ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : written.length === readable.length ? 'complete' : 'failed',
-      written, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed,
+      written, readable_left: left, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed,
     };
   };
   let result: RestoreResult;

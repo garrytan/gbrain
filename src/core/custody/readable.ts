@@ -47,6 +47,7 @@ export function readableLeft(dirs: CustodyDirs): ReadableLeft | null {
 
 const END = 'gbrain custody remove --leftover-notices';
 const WHAT: Record<Leftover['kind'], string> = {
+  record: 'A note about a command that was stopped',
   restore: 'A restore was stopped before it finished',
   temporary_file: 'A command was stopped before it put a file in place. This private folder holds what it was writing, and any program that runs as you can read that',
   trial_restore: 'A trial restore was stopped. Its folder holds encrypted copies and the key that opens them',
@@ -54,6 +55,7 @@ const WHAT: Record<Leftover['kind'], string> = {
   recovery_key: 'A command ended before it used the new recovery key that it was writing. No credential or backup needs that key, and the file may not be whole',
 };
 const KEPT = {
+  unreadable: ['gbrain cannot read its own note about commands that were stopped, so it cannot say whether one left something', 'Let your own account read it. If it is damaged, move it to another private folder, and look for files that gbrain left near your keys and backups.'],
   unfinished: ['A restore was stopped before it finished, so credentials can be missing here', `Run the same restore again, from its preview on. It adds only what is missing. To stop naming it without that, run ${END}.`],
   unknown_use: ['A command that made this new key was stopped, and gbrain cannot tell whether a store here uses it, because the record of a store cannot be read', 'Keep that file. Run gbrain custody doctor to see which record it is.'],
   other_home: ['This gbrain folder is a copy. The folder that it was copied from was making this, and may use it now', `Keep it while the other folder exists. To stop naming it, run ${END}. That does not delete it.`],

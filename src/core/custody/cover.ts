@@ -4,7 +4,8 @@
  *
  * Only the functions here make a cover, and `applyChange` and `discard` refuse to end a copy without one.
  */
-import { lstatSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { receiptHolds, type OpenedEntry, type StoreTarget } from './bundle.ts';
 import { openVersion } from './entries.ts';
 import { openEnvelope, sealedDigest } from './envelope.ts';
@@ -53,6 +54,12 @@ export async function allStoredHere(session: Session, entries: readonly OpenedEn
   }
   return cover([digest]);
 }
+
+/** Everything in these folders, by name and bytes, so that a file that is added or changed after a preview shows. */
+export const contentsOf = (folders: readonly string[]): string[][] => folders.map(folder => readdirSync(folder, { recursive: true, withFileTypes: true }).map(item => {
+  const path = join(item.parentPath, item.name);
+  return `${relative(folder, path)}\0${item.isFile() ? sealedDigest(readFileSync(path)) : item.isSymbolicLink() ? `link ${readlinkSync(path)}` : item.isDirectory() ? 'folder' : 'other'}`;
+}).sort());
 
 /** Deletes a backup file, or a whole store that was moved aside. A folder can hold anything, so it needs the owner's yes. */
 export function discard(path: string, given: Cover | null): void {

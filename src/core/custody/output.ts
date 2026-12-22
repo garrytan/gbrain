@@ -8,13 +8,13 @@ import { closeSync, constants, existsSync, fchmodSync, lstatSync, openSync, read
 import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
-import { acquireNativeLockSync } from '../persistence/native-lock.ts';
+import { acquireNativeLock, acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { holding, isHolding, Made } from './made.ts';
 import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
-import { keysInUse, keyWithHome, nameAway, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
+import { keysInUse, keyWithHome, LOCK_WAIT_MS, nameAway, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
 import { holdStops, noticeStops, throwIfStopped } from './stop.ts';
 import { moveNew, noUnnamedFiles, writeUnnamed, type UnnamedFile } from './unnamed.ts';
 
@@ -75,7 +75,7 @@ async function withRecord<T>(dirs: CustodyDirs, record: Unfinished, work: () => 
  * it can't tell whether a store uses that key, the file isn't whole, so nothing shows whose it is, or the record came with a
  * copy of the home that was making it, and that home may use it by now. A key on another disk can belong to a clone of this home. A restore that was cut short is `unfinished`.
  */
-export interface Leftover { kind: 'restore' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | null; /** The backup or copied folder that a restore was reading. */ source?: string }
+export interface Leftover { kind: 'record' | 'restore' | 'temporary_file' | 'trial_restore' | 'machine_key' | 'recovery_key'; path: string; keep: 'unreadable' | 'unfinished' | 'unknown_use' | 'cut_off' | 'other_home' | 'unknown_home' | 'other_disk' | null; /** The backup or copied folder that a restore was reading. */ source?: string }
 
 /** The reasons whose notice the owner can end, although what they are about stays. */
 export const ENDS: ReadonlySet<string> = new Set(['other_home', 'unknown_home', 'other_disk', 'unfinished']);
@@ -92,27 +92,35 @@ async function leftoverOf(dirs: CustodyDirs, { restore, temporary, machine_key: 
   return left && { kind: machine ? 'machine_key' : 'recovery_key', path: key.path, keep: away ? away : left === 'cut_off' ? left : !known || paths.has(key.path) ? 'unknown_use' : keyWithHome(dirs, key.path) || recovery ? null : 'other_disk' };
 }
 
-/** A record that was cut off names nothing: the work starts only when its record is whole and synced. */
-const parseRecord = (text: string): Unfinished => { try { return JSON.parse(text) as Unfinished; } catch { return {}; } }; // silent-read-ok: see above
+/** A record that was cut off names nothing: the work starts only when its record is whole and synced. Null is one that gbrain did not write like this. */
+function parseRecord(text: string): Unfinished | null {
+  let record: Unfinished | null;
+  try { record = JSON.parse(text) as Unfinished | null; } catch { return (text === '' || text.startsWith('{')) && !text.trimEnd().endsWith('}') ? {} : null; } // silent-read-ok: see above
+  const isKey = (key: unknown): boolean => typeof (key as NewKey | null)?.id === 'string' && typeof (key as NewKey).path === 'string';
+  return record !== null && (typeof record.restore === 'string' || typeof record.temporary === 'string' || isKey(record.machine_key) || isKey(record.recovery_key)) ? record : null;
+}
 
-/** Visits each record whose command is gone. One under a live lock belongs to a running command. */
-async function visitRecords(dirs: CustodyDirs, visit: (record: Unfinished, base: string) => Promise<void>): Promise<void> {
+const isGone = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
+/** Visits each record whose command is gone. One under a live lock belongs to a running command. `unreadable` gets what can't be read: something may be left that nobody can name. */
+async function visitRecords(dirs: CustodyDirs, visit: (record: Unfinished, base: string) => Promise<void>, unreadable: (path: string) => void = () => {}): Promise<void> {
   let names: string[];
-  try { names = readdirSync(unfinishedFolder(dirs)); } catch { return; } // silent-read-ok: no folder means that nothing was ever interrupted
+  try { names = readdirSync(unfinishedFolder(dirs)); } catch (error) { if (!isGone(error)) unreadable(unfinishedFolder(dirs)); return; } // No folder means that nothing was ever interrupted.
   for (const name of names.filter(item => item.endsWith('.json'))) {
     const base = join(unfinishedFolder(dirs), name.slice(0, -5));
-    // A running command makes its lock before its record. A look must not make one.
-    const locked = existsSync(`${base}.lock`), lock = locked ? acquireNativeLockSync(`${base}.lock`, { timeoutMs: 0 }) : null;
-    if (locked && !lock) continue;
-    try { await visit(parseRecord(readFileSync(`${base}.json`, 'utf8')), base); }
-    catch { /* silent-read-ok: the record stays, so the next command tries again */ } finally { lock?.release(); }
+    let lock: ReturnType<typeof acquireNativeLockSync> = null;
+    try {
+      // A running command makes its lock before its record. A look must not make one.
+      if (existsSync(`${base}.lock`) && !(lock = acquireNativeLockSync(`${base}.lock`, { timeoutMs: 0 }))) continue;
+      const record = parseRecord(readFileSync(`${base}.json`, 'utf8'));
+      if (record) await visit(record, base); else unreadable(`${base}.json`);
+    } catch (error) { if (!isGone(error)) unreadable(`${base}.json`); } finally { lock?.release(); } // The record stays, so the next command tries again.
   }
 }
 
 /** Everything that killed commands left, for a command that only looks. */
 export async function leftovers(dirs: CustodyDirs): Promise<Leftover[]> {
   const found: Leftover[] = [];
-  await visitRecords(dirs, async (record, base) => { const left = await leftoverOf(dirs, record, base); if (left) found.push(left); });
+  await visitRecords(dirs, async (record, base) => { const left = await leftoverOf(dirs, record, base); if (left) found.push(left); }, path => found.push({ kind: 'record', path, keep: 'unreadable' }));
   const store = join(dirs.home, 'custody.lock'), lock = existsSync(store) ? acquireNativeLockSync(store, { timeoutMs: 0 }) : null;
   // While another command holds the store, a new one may be on its way.
   if (lock) try { for (const key of unpublishedKeys(dirs)) { const at = await keyLeftAt(key); if (at) found.push({ kind: 'machine_key', path: key.path, keep: key.away ? key.away : at === 'cut_off' ? at : key.beside ? null : 'other_disk' }); } } finally { lock.release(); }
@@ -197,8 +205,12 @@ export async function writeSealed(dirs: CustodyDirs, path: string, bytes: Uint8A
     const exists = (): never => { throw custodyError('custody_destination_exists', 'A file already exists at the output path.'); };
     // It has to leave its folder in one step: on a disk that isn't private, nothing in that folder may be deleted.
     const moved = moveNew(temporary, path);
-    if (moved === 'exists' || moved === 'refused' && existsSync(path)) exists();
-    if (moved === 'refused') renameSync(temporary, path);
+    if (moved === 'exists') exists();
+    if (moved === 'moved') return;
+    // This disk can only replace. The lock keeps a second backup of this store from doing that.
+    const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
+    if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
+    try { if (isThere(path)) exists(); reachedStep(`replace ${path}`); renameSync(temporary, path); } finally { await lock.release(); }
   }, folderLeft(folder));
   flushDirectory(dirname(path));
 }

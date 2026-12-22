@@ -13,7 +13,7 @@ import { filesHolding } from './keys.ts';
 import { leftovers, withTemporary, type Leftover } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { readableLeft } from './readable.ts';
-import { damagedVersions, keyFilesPresent, oldStores, readState, whyUnprotected, withStore, type OldStore } from './state.ts';
+import { damagedVersions, keyFilesPresent, oldStores, readState, strayFiles, whyUnprotected, withStore, type OldStore } from './state.ts';
 import { shellPath } from './shown.ts';
 import type { CustodyState } from './types.ts';
 import { requireTrialFiles } from './unnamed.ts';
@@ -107,4 +107,4 @@ export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | nu
   const left = await leftovers(dirs), readable = readableLeft(dirs)?.folder ?? null;
   return { ok: after.applying === null && readable === null && left.length === 0 && old.length === 0 && unprotected.length === 0 && pending.length === 0 && drafts.length === 0 && state.live_pending.length === 0, unprotected, pending_bundles: pending, drafts, unfinished_change: after.applying !== null, readable_pending: readable, leftovers: left, old_stores: old, excluded: state.credentials.filter(entry => entry.current.excluded).map(entry => ({ id: entry.id, reason: 'backup_false' })) };
 }
-const essentials = (dirs: CustodyDirs, state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, state.recovery.confirmed_at, keyFilesPresent(state), [...damagedVersions(dirs, state)], state.credentials, state.unverified, state.drafts, state.live_pending]);
+const essentials = (dirs: CustodyDirs, state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, state.recovery.confirmed_at, keyFilesPresent(state), [...damagedVersions(dirs, state)], strayFiles(dirs, state), state.credentials, state.unverified, state.drafts, state.live_pending]);

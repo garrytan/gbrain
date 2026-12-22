@@ -1,11 +1,14 @@
 /** Where custody may write: every path is resolved through its real parent folders first, then checked against the refusal list. */
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { isIdentity } from './envelope.ts';
 import { custodyError } from './errors.ts';
 
 export interface DestinationRules {
   gbrainHome: string;
+  /** Folders of encrypted files that can be outside the gbrain home. */
+  stores: readonly string[];
   /** Files that hold a key, by path. */
   keyFiles: readonly string[];
   /** Managed paths of the local install, local storage and every registered source, archived ones too. */
@@ -60,6 +63,17 @@ export const inHomeFolder = (path: string): boolean => isInside(resolveReal(path
 /** Where a path that a credential describes is on this machine. */
 export const nativePath = (path: string): string => path.startsWith('~/') ? join(home(), path.slice(2)) : path;
 
+const KEY_FILE_BYTES = 64 * 1024;
+/** Whether a file has a whole gbrain key on a line of its own, whoever it belongs to. It can be the last copy, so nothing may replace it. */
+function holdsKey(path: string): boolean {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return unsafe('The file at the output path cannot be read, so gbrain cannot tell whether it is a key file.', 'key_file'); }
+  try {
+    const bytes = Buffer.alloc(KEY_FILE_BYTES);
+    return bytes.toString('latin1', 0, readSync(fd, bytes, 0, KEY_FILE_BYTES, 0)).split(/[\r\n]/).some(line => isIdentity(line.trim().toUpperCase()));
+  } finally { closeSync(fd); }
+}
+
 /** `/dev/shm` is memory-backed storage, not a device, so secrets that are meant to be short-lived may go there. */
 const systemFolder = (path: string, kind: string): boolean => /^\/(?:dev|proc|sys)(?:\/|$)/.test(path) && !(kind !== 'backup' && kind !== 'machine_key' && /^\/dev\/shm\/./.test(path));
 
@@ -78,6 +92,7 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
   const real = join(resolveReal(dirname(absolute)), basename(absolute));
   if (systemFolder(real, kind)) unsafe('The output is in a system folder. Choose a new private path, for example in /dev/shm or in your home folder.', 'system_folder');
   if (kind === 'backup') {
+    if ([rules.gbrainHome, ...rules.stores].some(folder => isInside(real, folder))) unsafe('The output is inside the gbrain folder, which this backup is meant to outlive.', 'gbrain_folder');
     for (const key of rules.keyFiles) {
       if (existsSync(key) && dirname(resolveReal(key)) === dirname(real)) throw custodyError('custody_key_beside_backup', 'A recovery key file is in the folder where this backup would go.');
     }
@@ -88,6 +103,7 @@ export function checkDestination(path: string, kind: 'secret' | 'key' | 'machine
     const keyStat = statOrNull(key);
     if (resolveReal(key) === real || keyStat && last && keyStat.dev === last.dev && keyStat.ino === last.ino) unsafe('The output path is a key file.', 'key_file');
   }
+  if (last && kind === 'secret' && holdsKey(real)) unsafe('The output path is a key file.', 'key_file');
   for (const folder of rules.reserved) if (isInside(real, folder)) unsafe('The output is inside a folder that gbrain reads, copies or manages.', 'managed_folder');
   const git = gitRootOf(real);
   if (git !== null) {

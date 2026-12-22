@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { isThinClient, loadConfig, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { createStorage, prefixedStorage, type StorageConfig } from '../storage.ts';
-import { describeStorage, type StoreTarget } from './bundle.ts';
+import { describeStorage, leadsHere, type StoreTarget } from './bundle.ts';
 import type { CustodyDirs } from './change.ts';
 import { isInside, nativePath, resolveReal, type DestinationRules } from './destination.ts';
 import { custodyError, invalid } from './errors.ts';
@@ -72,13 +72,15 @@ export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | nul
   let keyFiles: string[] = [];
   if (storeStatus(dirs) === 'present') try { const state = readState(dirs); keyFiles = [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)]; } catch { /* silent-read-ok: the command itself reports a damaged store */ }
   return {
-    gbrainHome: dirs.home, keyFiles, reserved: [...managedPaths(dirs.home), ...gbrainFolders(dirs, config), ...(sources ?? [])],
+    gbrainHome: dirs.home, stores: [dirs.custody, dirs.creds], keyFiles, reserved: [...managedPaths(dirs.home), ...gbrainFolders(dirs, config), ...(sources ?? [])],
     sourcesKnown: sources !== null, allowGit: allow.git, allowUnchecked: allow.unchecked,
   };
 }
 
 const configuredStorage = (config: GBrainConfig | null) => config?.storage as (StorageConfig & { prefix?: string }) | undefined;
-const placeOf = ({ prefix, ...rest }: StorageConfig & { prefix?: string }): { destination: string; remote: boolean } => { const { destination, remote } = describeStorage(rest); return { destination: prefix ? `${destination}/${prefix}` : destination, remote }; };
+/** The S3 client takes its address from the environment when the settings have none. */
+const addressed = <T extends StorageConfig>(config: T): T => config.backend === 's3' && !config.endpoint ? { ...config, endpoint: process.env.AWS_ENDPOINT_URL_S3 || process.env.AWS_ENDPOINT_URL || undefined } : config;
+const placeOf = ({ prefix, ...rest }: StorageConfig & { prefix?: string }): { destination: string; remote: boolean } => { const { destination, remote } = describeStorage(addressed(rest)); return { destination: prefix ? `${destination}/${prefix}` : destination, remote }; };
 /** Its name only, for a command that just looks. Null without storage, and when the settings can't be read: then no backup counts. */
 export function configuredDestination(): string | null {
   const config = configuredStorage(settings().config);
@@ -92,6 +94,6 @@ export async function configuredTarget(): Promise<StoreTarget | null> {
   const config = configuredStorage(all);
   if (!config) return null;
   const { prefix, ...rest } = config, place = placeOf(config);
-  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), ...place };
+  return { storage: prefixedStorage(await createStorage({ ...rest, privateMode: true }), prefix), ...place, remote: place.remote && !await leadsHere(addressed(rest)) };
 }
 export const storageConfigured = (): boolean => Boolean(settings().config?.storage);

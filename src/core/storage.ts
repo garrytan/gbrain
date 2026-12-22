@@ -51,7 +51,7 @@ export interface StorageBackend {
    * Recursively list objects under `prefix` with optional size and last-modified timestamp (ms since epoch),
    * paginating through all results and respecting slash boundaries so `prefix` never matches sibling prefixes.
    */
-  listWithMeta?(prefix: string): Promise<Array<{ key: string; size?: number; lastModifiedMs?: number }>>;
+  listWithMeta?(prefix: string, options?: { /** Fails instead of asking for more pages than this. */ maxPages?: number }): Promise<Array<{ key: string; size?: number; lastModifiedMs?: number }>>;
   getUrl(path: string): Promise<string>;
   /** Size and SHA-256 of a stored object, streamed; a backend without it is hashed from one download (hashStoredObject). */
   hashObject?(path: string): Promise<{ size: number; sha256: string }>;
@@ -357,11 +357,11 @@ export function prefixedStorage(backend: StorageBackend, prefix: string | undefi
     list: async listPrefix => (await backend.list(key(listPrefix, true))).map(path => path.slice(prefix.length + 1)),
     ...(backend.listWithMeta
       ? {
-          listWithMeta: async (listPrefix: string) => {
+          listWithMeta: async (listPrefix: string, options?: { maxPages?: number }) => {
             const normalizedInput = listPrefix.endsWith('/') && !listPrefix.startsWith('/')
               ? listPrefix.slice(0, -1)
               : listPrefix;
-            const entries = await backend.listWithMeta!(key(normalizedInput, true));
+            const entries = await backend.listWithMeta!(key(normalizedInput, true), options);
             const strip = `${prefix}/`;
             return entries.map(entry => {
               if (!entry.key.startsWith(strip)) {

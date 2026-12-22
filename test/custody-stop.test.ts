@@ -1118,3 +1118,36 @@ describe('cleaning up never deletes a file that another program put there', () =
     }
   });
 });
+
+describe('the very end of a restore with readable files', () => {
+  test('a stop that comes after the restore was saved as done changes nothing, and the answer lists the files', async () => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) for (const again of [{}, { CUSTODY_TEST_THEN: 'SIGKILL delete ' }]) {
+      const { m, folder, key, apply } = await ready();
+      const done = run(m, signal, 'settled', await apply(), key, again), said = `${done.stdout}${done.stderr}`;
+      expect([signal, done.signal, done.status, readable(m).length, said.includes(join(folder, 'files', 'file-1')), said.includes(`rm -r -- ${folder}`)]).toEqual([signal, null, 0, 2, true, true]);
+      expect((await m.run(['status'])).json.readable_pending).toBe(null);
+    }
+  }, 60_000);
+
+  test('a save that fails there deletes the files, or keeps them on the record until each one is gone', async () => {
+    for (const [then, step] of [['', ''], ['SIGINT', 'delete '], ['SIGKILL', 'delete '], ['SIGKILL', 'files/file-1'], ['SIGKILL', 'opened/files'], ['EIO', 'delete '], ['EIO', 'files/file-1']] as const) {
+      const { m, folder, key, apply } = await ready();
+      const done = run(m, 'EIO', 'settled', await apply(), key, then ? { CUSTODY_TEST_THEN: `${then} ${step}` } : {}), said = `${done.stdout}${done.stderr}`;
+      const left = readable(m), gone = then === '' || then === 'SIGINT';
+      expect([then, step, done.signal, done.status, left.length > 0]).toEqual([then, step, then === 'SIGKILL' ? 'SIGKILL' : null, then === 'SIGKILL' ? null : 1, !gone]);
+      if (then !== 'SIGKILL') expect([said.includes('were deleted'), said.includes(`rm -r -- ${folder}`)]).toEqual([gone, !gone]);
+      expect([existsSync(folder), (await m.run(['status'])).json.readable_pending]).toEqual([!gone, gone ? null : folder]);
+      const seen = [await m.text(['status']), await m.text(['auto-backup', 'off'])].map(answer => answer.out + answer.err);
+      for (const path of left) expect([then, step, seen.map(text => text.includes(path))]).toEqual([then, step, [true, true]]);
+      if (!gone) { expect((await m.run(['status', '--require-protected'])).exit).toBe(1); await m.run(['remove', '--leftover-notices']); expect(readable(m)).toEqual(left); }
+    }
+  }, 120_000);
+
+  test('the answer names what is left also when the record cannot be written again', async () => {
+    const { m, folder, key, apply } = await ready(), args = await apply();
+    __setChangeStepForTest(step => { if (step === 'settled') { chmodSync(m.custody, 0o500); throw Object.assign(new Error('stub'), { code: 'EIO' }); } if (step.startsWith('delete ')) throw new Error('stub'); });
+    try { const done = await m.run(args, piped(key)); expect([done.json.code, done.json.readable_left, done.json.message.includes(folder), done.json.message.includes('were deleted')]).toEqual(['custody_restore_partial', folder, true, false]); }
+    finally { __setChangeStepForTest(null); chmodSync(m.custody, 0o700); }
+    expect(readable(m).length).toBe(2);
+  });
+});
