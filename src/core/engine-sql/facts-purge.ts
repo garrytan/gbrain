@@ -23,6 +23,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { carriesClaimSql } from '../facts/claim-match-sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { mirrorDetailSql } from './timeline.ts';
 import { pageSearchVectorSql } from '../fts-language.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { readPageTimelineLead } from '../page-state/snapshot.ts';
@@ -599,10 +600,10 @@ export async function listFactContextsForPurgeProbe(raw: EngineRawRead, sourceId
 }
 
 /** pageFilePaths: the distinct relative file paths of the pages and their versions (64 at most), none absolute or climbing out. */
-export async function listPageSourcePathsForPurge(raw: EngineRawRead, pageIds: number[]): Promise<Array<{ source_path: string }>> {
-  return raw<{ source_path: string }>(`SELECT DISTINCT source_path FROM (
-      SELECT source_path FROM pages WHERE id=ANY($1::int[]) UNION ALL SELECT source_path FROM page_versions WHERE page_id=ANY($1::int[])) s
-    WHERE source_path IS NOT NULL AND source_path<>'' AND source_path NOT LIKE '/%' AND source_path NOT LIKE '%..%' LIMIT 64`, [pageIds]);
+export async function listPageSourcePathsForPurge(raw: EngineRawRead, pageIds: number[]): Promise<Array<{ source_path: string; slug: string }>> {
+  return raw<{ source_path: string; slug: string }>(`SELECT source_path, min(slug) AS slug FROM (
+      SELECT source_path, slug FROM pages WHERE id=ANY($1::int[]) UNION ALL SELECT v.source_path, p.slug FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE v.page_id=ANY($1::int[])) s
+    WHERE source_path IS NOT NULL AND source_path<>'' AND source_path NOT LIKE '/%' AND source_path NOT LIKE '%..%' GROUP BY 1 LIMIT 64`, [pageIds]);
 }
 
 /** vectorProbe: the five same-model facts of the source nearest to `embedding`, and whether each contains the claim. */
@@ -947,6 +948,35 @@ export function mirroredFactTimelineDetails(factIds: readonly number[]): string[
   return [...details];
 }
 
+/** Taken before the linked entries are deleted: a write already filing one ends first and is seen, a later one waits and finds the fact purged. */
+export const lockTimelineForPurge = (raw: EngineRawRead) => raw('LOCK TABLE timeline_entries IN SHARE ROW EXCLUSIVE MODE');
+
+export async function readPageIdBySlug(raw: EngineRawRead, sourceId: string, slug: string): Promise<number | null> {
+  const [page] = await raw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  return page ? Number(page.id) : null;
+}
+
+/** The names a purged fact has in a restored brain: its page's there, and those of the rows its purge recorded (by id, visibility and fingerprint). */
+export async function readRestoredSubjects(raw: EngineRawRead, sourceId: string, fact: { pageId: number | null; factIds: readonly number[]; visibility: string; factHash: string }): Promise<string[]> {
+  return (await raw<{ subject: string }>(`SELECT slug AS subject FROM pages WHERE source_id = $1 AND id = $2::int
+    UNION SELECT entity_slug FROM facts WHERE source_id = $1 AND id = ANY($3::bigint[]) AND entity_slug IS NOT NULL AND visibility = $4 AND gbrain_fact_fingerprint(fact) = $5`,
+    [sourceId, fact.pageId, [...fact.factIds], fact.visibility, fact.factHash])).map(r => r.subject);
+}
+export const readTakenFactIds = async (raw: EngineRawRead, ids: readonly number[]): Promise<number[]> =>
+  (await raw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[])', [[...ids]])).map(r => Number(r.id));
+
+/** Names the one source this transaction writes to. */
+export const declareWriteSource = (raw: EngineRawRead, sourceId: string) => raw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([sourceId])]);
+export async function readLastPageVersionId(raw: EngineRawRead): Promise<string> {
+  return (await raw<{ id: string }>('SELECT COALESCE(max(id), 0)::text AS id FROM page_versions'))[0]!.id;
+}
+export const deletePageVersionsAfter = (raw: EngineRawRead, sourceId: string, slugs: readonly string[], after: string) =>
+  raw('DELETE FROM page_versions v USING pages p WHERE p.id = v.page_id AND p.source_id = $1 AND p.slug = ANY($2::text[]) AND v.id > $3::text::bigint', [sourceId, [...slugs], after]);
+export async function readLivePageStorage(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string; segmented: boolean }>> {
+  return (await raw<{ id: number; slug: string; segmented: boolean }>("SELECT id, slug, body_storage = 'segmented' AS segmented FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL",
+    [sourceId, [...slugs]])).map(p => ({ ...p, id: Number(p.id) }));
+}
+
 /** planFactPurge: lists mirrored `timeline_entries` rows (`detail = 'fact_id=<id>'`) in the source that a fact purge deletes. */
 export async function listPurgeMirroredTimelineEntries(
   raw: EngineRawRead,
@@ -955,18 +985,16 @@ export async function listPurgeMirroredTimelineEntries(
 ): Promise<PurgeMirroredTimelineEntry[]> {
   const details = mirroredFactTimelineDetails(factIds);
   if (!details.length) return [];
-  const rows = await raw<{ id: number | string | bigint; slug: string }>(
-    `SELECT t.id, p.slug FROM timeline_entries t JOIN pages p ON p.id = t.page_id
-     WHERE p.source_id = $1 AND btrim(COALESCE(t.detail, '')) = ANY($2::text[])
-     ORDER BY t.id`,
-    [sourceId, details],
-  );
+  const { text, params } = renderFragment(sqlFragment`SELECT t.id, p.slug FROM timeline_entries t JOIN pages p ON p.id = t.page_id
+     WHERE p.source_id = ${sourceId} AND strpos(t.detail, 'fact_id=') > 0 AND ${trustedSql(mirrorDetailSql('t.detail'))} = ANY(${details}::text[])
+     ORDER BY t.id`);
+  const rows = await raw<{ id: number | string | bigint; slug: string }>(text, params);
   return rows.map(r => ({ id: Number(r.id), slug: r.slug }));
 }
 
 /**
  * submitPurgeFactMutation: atomically deletes mirrored `timeline_entries` rows referencing
- * any purged fact (`btrim(COALESCE(t.detail, '')) = 'fact_id=<id>'`) in the source, along
+ * any purged fact (`fact_id=<id>` and nothing else) in the source, along
  * with any `trust_proposals` or `write_gate_receipts` rows pointing at those deleted
  * timeline rows. Run inside the purge transaction.
  */
@@ -978,12 +1006,10 @@ export async function deletePurgedMirroredTimelineEntries(
 ): Promise<{ timelineIds: number[]; pageIds: number[]; trustProposals: number; gateReceipts: number }> {
   const details = mirroredFactTimelineDetails(factIds);
   if (!details.length) return { timelineIds: [], pageIds: [], trustProposals: 0, gateReceipts: 0 };
-  const deleted = await raw<{ id: number | string | bigint; page_id: number | string | bigint }>(
-    `DELETE FROM timeline_entries t USING pages p
-     WHERE t.page_id = p.id AND p.source_id = $1 AND btrim(COALESCE(t.detail, '')) = ANY($2::text[])
-     RETURNING t.id, t.page_id`,
-    [sourceId, details],
-  );
+  const { text, params } = renderFragment(sqlFragment`DELETE FROM timeline_entries t USING pages p
+     WHERE t.page_id = p.id AND p.source_id = ${sourceId} AND strpos(t.detail, 'fact_id=') > 0 AND ${trustedSql(mirrorDetailSql('t.detail'))} = ANY(${details}::text[])
+     RETURNING t.id, t.page_id`);
+  const deleted = await raw<{ id: number | string | bigint; page_id: number | string | bigint }>(text, params);
   const timelineIds = deleted.map(r => Number(r.id));
   const pageIds = [...new Set(deleted.map(r => Number(r.page_id)))];
   if (!timelineIds.length) return { timelineIds, pageIds, trustProposals: 0, gateReceipts: 0 };

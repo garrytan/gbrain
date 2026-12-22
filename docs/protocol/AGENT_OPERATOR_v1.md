@@ -1135,6 +1135,7 @@ that work in this conversation.
 | 16 | `host_upgrade_required` | relay `gbrain upgrade` on the host |
 | 17 | `doctor_alert_act`: `gbrain doctor --alert` found a page-class check that needs someone now | follow each `alert.items[].fix` in the `--json` document |
 | 18 | `doctor_alert_unknown`: `gbrain doctor --alert` found nothing to act on, but a page-class check did not run fresh | run each `alert.unknown[].fix`; page only when `alert.consecutive_unknown` is 2 or more |
+| 19 | a purge did all this version can, and the rest is unproven | do not retry; relay the message |
 | 75 | another runner holds the migration lock | wait, then retry |
 | 124 | the command's deadline elapsed | inspect what is still running |
 | 130 | interrupted | ask the user whether to re-run |

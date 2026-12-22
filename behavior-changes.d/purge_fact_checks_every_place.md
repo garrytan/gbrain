@@ -1,4 +1,0 @@
----
-kind: fix
----
-gbrain forget <id> --purge now deletes the timeline rows linked to the fact (detail fact_id=<id>), and says complete only after reading every place in the fact's source that can hold its wording and finding none. If it finds the wording, or cannot read a place, it says incomplete, names the places and exits 75. Before, it could say complete and exit 0 while the wording was still readable in page text, a trashed page, a saved version or a write record. gbrain backup restore and gbrain beliefs replay-purges --apply follow the same rule and can now exit 75 too. A purge made by an earlier version shows incomplete in gbrain forget --purge --status until you check it with --match and the fact's text. Purge does not yet remove a linked entry's text from page text, saved versions or write records.

@@ -211,7 +211,7 @@ for (const backend of testBackends()) {
         expect(done.subject).toBe('*');
         expect(done.stores.find((s: any) => s.store === 'facts')).toMatchObject({ status: 'deleted', removed: 1 });
         expect(done.residuals.find((s: any) => s.store === 'facts_other_scope')).toBeUndefined();
-        expect(['committed', 'complete']).toContain(done.completion);
+        expect([10, 19]).toContain(done.exit_code);
         expect(await outcomeRows()).toEqual(before);
         expect(await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id='default' AND fact=$1 AND NOT ${outcomeMarkerSql('facts')}`, [marker])).toHaveLength(0);
         const [tombstones] = await engine.executeRaw<{ n: number | string }>(`SELECT count(*)::int AS n FROM fact_purges WHERE source_id='default' AND subject='*' AND fact_hash=gbrain_fact_fingerprint($1)`, [marker]);

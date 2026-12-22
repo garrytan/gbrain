@@ -17,11 +17,8 @@
  * `page.purged` with cause `restore_replay` naming the original request. Each
  * replay records `complete` (a restored row held the text and the carrying-field
  * pass ran), `partial` (no restored row matched: tombstones and key-level
- * redaction only), `unverified` (an intent line with no committed line, not
- * replayed) or `incomplete` (a place in the restored brain still holds the purged
- * fact's wording, or was not read: facts/purge-places.ts. The record names the places
- * and keeps what the replay itself reached as `swept`, and
- * `purge_replay.open_facts.<source>` in `config` keeps the purge until nothing is left). `coverage.restored` carries the outcome, or `purge_replay:
+ * redaction only) or `unverified` (an intent line with no committed line: not
+ * replayed, and its fact is forgotten in the restored brain so nothing shows it). `coverage.restored` carries the outcome, or `purge_replay:
  * 'unavailable'` when no mirror could be read.
  */
 import { randomUUID } from 'node:crypto';
@@ -35,14 +32,18 @@ import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers } from './purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { declareWriteSource, deletePageVersionsAfter, deletePurgedMirroredTimelineEntries, listPurgeMirroredTimelineEntries, readLastPageVersionId, readLivePageStorage, readRestoredSubjects, readTakenFactIds,
+  refreshPurgedTimelinePageSearchVectors } from '../engine-sql/facts-purge.ts';
+import { withTrustKeep } from '../persistence/context.ts';
+import { describePlaces, recordPurgedFacts, searchPurgePlaces, type PurgePlace } from '../facts/purge-places.ts';
+import { recordFactWithdrawal } from '../facts/withdrawal.ts';
+import { PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons, redactGitEffectReasons } from '../facts/purge-reasons.ts';
 import { claimTexts, reasonNeedle } from '../facts/purge-verify.ts';
-import { describePlaces, keptPlaces, recordPurgedFacts, searchPurgePlaces, unchecked, type PurgePlace } from '../facts/purge-places.ts';
-import { readClaimFingerprint } from '../engine-sql/purge-places.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from '../facts/withdrawal-discovery.ts';
 import { ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
@@ -53,10 +54,8 @@ import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge }
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
 import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
-import { withTrustKeep } from '../persistence/context.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
-import { deletePurgedMirroredTimelineEntries, listPurgeMirroredTimelineEntries, refreshPurgedTimelinePageSearchVectors } from '../engine-sql/facts-purge.ts';
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
 
@@ -65,10 +64,13 @@ let replayFault: PurgeReplayFault | null = null;
 /** Forced-probe seam (section 11): a deliberately broken replay the restore probes must catch. Null restores it. */
 export function __setPurgeReplayFaultForTests(fault: PurgeReplayFault | null): void { replayFault = fault; }
 
-export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true }
+/** `page_id`: the subject's page, which keeps its id through a rename. */
+export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true; page_id?: number }
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
   recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];
+  /** The rows a fact purge deleted: timeline entries name them. */
+  fact_ids?: number[];
 }
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
 
@@ -119,14 +121,15 @@ export function readPurgeMirror(path: string): PurgeMirrorLine[] | null {
   } catch { return null; }
 }
 
-export type ReplayOutcome = 'complete' | 'partial' | 'unverified' | 'incomplete';
-/** An `incomplete` replay's `places` hold the wording or were not read, and `swept` is what the replay itself reached. */
-export interface ReplayRecord { request: string; request_id: string; scope: string; outcome: ReplayOutcome; swept?: ReplayOutcome; places?: PurgePlace[] }
-/** What the replay of a purge reached, whatever text is left. */
-export const sweptOutcome = (record: ReplayRecord): ReplayOutcome => record.swept ?? record.outcome;
-export type PurgeReplayState = 'none' | 'complete' | 'partial' | 'unverified' | 'incomplete' | 'unavailable';
+export type ReplayOutcome = 'complete' | 'partial' | 'unverified';
+export interface ReplayRecord { request: string; request_id: string; scope: string; outcome: ReplayOutcome;
+  /** Facts of an `unverified` purge, forgotten in the restored brain until the user decides. */
+  withheld?: number[];
+  /** The page of a page purge that was not replayed. */
+  slug?: string }
+export type PurgeReplayState = 'none' | 'complete' | 'partial' | 'unverified' | 'unavailable';
 
-const RANK: Record<PurgeReplayState, number> = { none: 0, complete: 1, partial: 2, unverified: 3, incomplete: 4, unavailable: 5 };
+const RANK: Record<PurgeReplayState, number> = { none: 0, complete: 1, partial: 2, unverified: 3, unavailable: 4 };
 export const replayState = (records: readonly ReplayRecord[]): PurgeReplayState =>
   records.reduce<PurgeReplayState>((worst, r) => RANK[r.outcome] > RANK[worst] ? r.outcome : worst, 'none');
 
@@ -154,65 +157,6 @@ export interface ReplayedPurgeSourceRebuild {
 }
 
 const PENDING_REPLAY_CONFIG_PREFIX = 'purge_replay.pending.';
-const OPEN_FACTS_CONFIG_PREFIX = 'purge_replay.open_facts.';
-/** The restored rows never held the claim, so the replay had no wording to search for: only `--match` can check, and a clean check then settles the purge. */
-const NOT_IN_BACKUP = 'wording_not_in_backup';
-
-/** One replayed fact purge that left its wording somewhere, or may have: its facts, what the replay reached (`swept`) and the places only a search with the claim can clear. */
-interface OpenReplay { request: string; request_id: string; fact_ids: number[]; fact_hashes: string[]; swept: ReplayOutcome; quoted: PurgePlace[] }
-/** A purge of this run, with the claims its restored rows held: in memory only. */
-type ReplayedFacts = Omit<OpenReplay, 'quoted'> & { claims: string[] };
-
-const parseOpenReplays = (raw: string | null | undefined): OpenReplay[] => raw ? JSON.parse(raw) as OpenReplay[] : [];
-
-/** Searches again for what one replayed purge left open: its linked entries by id, and every place for the claim when `text` gives it. */
-async function searchOpenReplay(engine: BrainEngine, sourceId: string, purge: OpenReplay, text?: string): Promise<PurgePlace[]> {
-  const root = (await engine.getSource(sourceId))?.local_path ?? null;
-  const { places } = await searchPurgePlaces(engine, { sourceId, factIds: purge.fact_ids, root, request: purge.request, ...(text === undefined ? {} : { claims: claimTexts(text) }) });
-  const seen = new Set(places.map(p => `${p.place} ${p.status}`));
-  return text === undefined ? [...places, ...purge.quoted.filter(p => !seen.has(`${p.place} ${p.status}`))] : places;
-}
-
-async function readOpenReplays(engine: BrainEngine, sourceFilter?: readonly string[] | null): Promise<Array<{ source_id: string; purges: OpenReplay[] }>> {
-  const keys = (await engine.listConfigKeys(OPEN_FACTS_CONFIG_PREFIX)).filter(key => key.startsWith(OPEN_FACTS_CONFIG_PREFIX)
-    && (!sourceFilter || sourceFilter.includes(key.slice(OPEN_FACTS_CONFIG_PREFIX.length))));
-  return keys.length ? (await engine.getConfigValues(keys)).map(row => ({ source_id: row.key.slice(OPEN_FACTS_CONFIG_PREFIX.length), purges: parseOpenReplays(row.value) })) : [];
-}
-
-/** Replayed purges still open, on leftover wording searched for now (read-only) or on a replay that reached only part of the purge: what `gbrain doctor` reports after a restore. */
-export async function listOpenReplays(engine: BrainEngine, sourceFilter?: readonly string[] | null): Promise<Array<{ source_id: string; request_id: string; swept: ReplayOutcome; places: PurgePlace[] }>> {
-  const open = [];
-  for (const { source_id, purges } of await readOpenReplays(engine, sourceFilter)) for (const purge of purges) {
-    const places = await searchOpenReplay(engine, source_id, purge);
-    if (places.length || purge.swept !== 'complete') open.push({ source_id, request_id: purge.request_id, swept: purge.swept, places });
-  }
-  return open;
-}
-
-/**
- * `gbrain forget --purge --status` for a purge a restore replayed: the restored brain has no request row for it, only
- * this record. `text`, the purged claim supplied again, searches every place; once nothing is left the record goes.
- */
-export async function openReplayedPurge(engine: BrainEngine, requestId: string, text?: string): Promise<Record<string, unknown> | null> {
-  for (const { source_id, purges } of await readOpenReplays(engine)) {
-    const purge = purges.find(p => p.request === requestId || p.request_id === requestId);
-    if (!purge) continue;
-    if (text !== undefined && !purge.fact_hashes.includes(await readClaimFingerprint(engine.executeRaw.bind(engine), text) ?? '')) {
-      throw opError('invalid_params', 'The text given with --match is not the text this purge removed, so nothing was checked.', 'Pass the purged fact\'s whole text, word for word.');
-    }
-    const places = await searchOpenReplay(engine, source_id, purge, text);
-    const swept = text !== undefined && purge.quoted.some(p => p.reason === NOT_IN_BACKUP) ? 'complete' : purge.swept;
-    if (text !== undefined) {
-      const rest = purges.flatMap(p => p !== purge ? [p] : places.length || swept !== 'complete' ? [{ ...p, swept, quoted: keptPlaces(places) }] : []);
-      if (rest.length) await engine.setConfig(`${OPEN_FACTS_CONFIG_PREFIX}${source_id}`, JSON.stringify(rest)); else await engine.unsetConfig(`${OPEN_FACTS_CONFIG_PREFIX}${source_id}`);
-    }
-    const open = describePlaces(places, { again: `gbrain forget --purge --status --request-id ${requestId}` });
-    const complete = !places.length && swept === 'complete';
-    return { request_id: requestId, state: 'replayed', source_id, completion: complete ? 'complete' : 'incomplete', exit_code: complete ? 0 : 75, replay: swept, places,
-      message: [open.message, swept === 'complete' ? '' : 'The restore could replay only part of this purge, so run the purge again if the content is still there.'].filter(Boolean).join(' '), effects: [], next: open.next };
-  }
-  return null;
-}
 
 /** Durable, coverage-independent per-source marker of unfinished post-commit purge replay rebuilds/sweeps. */
 export interface PendingPurgeReplayMarker {
@@ -293,8 +237,8 @@ interface ReplayRun {
   reasons: boolean;
   census: Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; sweptNeedles: Set<string>; complete: boolean }>;
   rebuiltBySource: Map<string, ReplayedPurgeSourceRebuild>;
-  /** Per source, the fact purges this run replayed onto restored rows. */
-  replayedFacts: Map<string, ReplayedFacts[]>;
+  /** The replayed fact purges per source, for one search of what their text is still in. */
+  facts: Map<string, { requests: string[]; ids: number[]; claims: string[] }>;
 }
 
 function sourceRebuildEntry(rebuiltBySource: Map<string, ReplayedPurgeSourceRebuild>, sourceId: string): ReplayedPurgeSourceRebuild {
@@ -392,12 +336,13 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
     'take_proposals',
     'core_edit_notices',
     'timeline_entries',
+    'fact_withdrawals',
   ];
   const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [checkedTables])).map(r => r.name));
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
   const census = new Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; sweptNeedles: Set<string>; complete: boolean }>();
   const rebuiltBySource = new Map<string, ReplayedPurgeSourceRebuild>();
-  if (!present.has('persistence_requests')) return { present, reasons: false, census, rebuiltBySource, replayedFacts: new Map() };
+  if (!present.has('persistence_requests')) return { present, reasons: false, census, rebuiltBySource, facts: new Map() };
   if (intents.length && present.has('persistence_brain')) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
   const walkable = present.has('derivation_inputs');
@@ -438,7 +383,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
       });
     }
   }
-  return { present, reasons: reasonColumn?.present === true, census, rebuiltBySource, replayedFacts: new Map() };
+  return { present, reasons: reasonColumn?.present === true, census, rebuiltBySource, facts: new Map() };
 }
 
 /** A replayed purge whose sweep could not cover every store: the restore stops and names it, never reporting a partial sweep as replayed. */
@@ -457,213 +402,71 @@ function replayRebuildIncomplete(sourceId: string, slugs: readonly string[], det
     { fix: readFix('Lists the restored brain\'s replay and projection findings, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) });
 }
 
-async function sweepRestoredFactRows(
-  tx: BrainEngine,
-  input: {
-    intent: PurgeMirrorIntent;
-    src: string;
-    actor: string;
-    run: ReplayRun;
-    rows: Awaited<ReturnType<typeof findFactReplayRows>>['rows'];
-    takes: Awaited<ReturnType<typeof findFactReplayRows>>['takes'];
-    byScope: Awaited<ReturnType<typeof findFactReplayRows>>['byScope'];
-    claims: string[];
-    factHashes: string[];
-    proseVersionIds: number[];
-  },
-): Promise<void> {
-  const { intent, src, actor, run, rows, takes, byScope, claims, factHashes, proseVersionIds } = input;
-  const factIds = rows.map(r => Number(r.id));
-  const takeIds = takes.map(t => Number(t.id));
-  const factIdStrings = factIds.map(String);
-  const takeIdStrings = takeIds.map(String);
-  const holdIds: string[] = [];
-  if (factHashes.length && run.present.has('write_gate_holds')) {
-    for (const hash of factHashes) holdIds.push(...await tx.deletePurgeWriteGateHolds(src, hash));
-  }
-  if ((factIds.length || takeIds.length || holdIds.length) && run.present.has('write_gate_receipts')) {
-    await tx.deletePurgeWriteGateReceipts(factIdStrings, takeIdStrings, holdIds);
-  }
-  if (factHashes.length && run.present.has('take_proposals')) {
-    for (const hash of factHashes) await tx.deletePurgeTakeProposals(src, hash);
-  }
-  if (!claims.length) return;
-  const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim } = await import('../facts/purge.ts');
-  const rowSlugs = [...new Set(rows.flatMap(r => [r.slug, r.entity_slug]).filter((s): s is string => !!s))];
-  const takePageIds = [...new Set(takes.map(t => Number(t.page_id)))];
-  const discoveredPageIds = new Set<number>(takePageIds);
-  if (run.present.has('content_chunks') && run.present.has('page_body_manifest')) {
-    const withdrawalClaims = byScope.flatMap(({ scope, claims: scopeClaims }) => scopeClaims.map(claim => ({
-      visibility: scope.visibility,
-      fact_hash: scope.fact_hash,
-      subject: scope.subject,
-      claim,
-    })));
-    if (withdrawalClaims.length) {
-      const discovered = await discoverWithdrawalTargets(tx, src, withdrawalClaims).catch(withdrawalDiscoveryFailure);
-      for (const target of discovered) discoveredPageIds.add(Number(target.page_id));
+/** The intent with each fact also under the names its page and its recorded rows have in this backup, which may be from before a rename. */
+async function withBackupNames(tx: BrainEngine, intent: PurgeMirrorIntent): Promise<PurgeMirrorIntent> {
+  if (intent.scope !== 'fact') return intent;
+  const facts = [...intent.facts];
+  for (const f of intent.facts) {
+    if (f.subject === '*') continue;
+    for (const subject of await readRestoredSubjects(tx.executeRaw.bind(tx), intent.source_id, { pageId: f.page_id ?? null, factIds: intent.fact_ids ?? [], visibility: f.visibility, factHash: f.fact_hash })) {
+      if (subject !== f.subject) facts.push({ ...f, subject });
     }
   }
-  const pages = await tx.executeRaw<{ slug: string; page_id: number; revision: string; deleted_at: string | null; page_kind: string }>(
-    `SELECT slug, id AS page_id, knowledge_revision::text AS revision, deleted_at::text AS deleted_at, page_kind FROM pages
-      WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[])) ORDER BY slug`,
-    [src, rowSlugs, [...discoveredPageIds]],
-  );
-  const staged = [];
-  for (const claim of claims) staged.push(await stagingsHoldingClaim(tx, src, claim));
-  if (takeIds.length) await tx.deletePurgedTakes(takeIds);
-  if (factIds.length && run.present.has('decide_review_queue')) await tx.deletePurgeReviewQueue(src, factIdStrings);
-  if (factIds.length && run.present.has('decide_review_proposals')) await tx.deletePurgeReviewProposals(src, factIdStrings);
-  if (factIds.length && run.present.has('decide_proposals')) await tx.deletePurgeDecideProposals(src, factIds);
-  if ((factIds.length || takeIds.length) && run.present.has('trust_proposals')) await tx.deletePurgeTrustProposals(src, factIds, takeIds);
-  if (factIds.length && run.present.has('open_loops')) await tx.deletePurgeOpenLoops(src, factIds);
-  if (run.present.has('core_edit_notices')) {
-    for (const claim of claims) await tx.blankPurgeCoreEditNotices(src, claim.toLowerCase());
-  }
-  // GST-2492: holding pages holding a fact for an entity with no page need a holding-page tombstone before rewritePageBodies/deletePurgedFacts.
-  for (const { scope, factIds: scopeFactIds } of byScope) {
-    if (scope.subject !== '*' && scopeFactIds.length) {
-      await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
-    }
-  }
-  if (factIds.length) await tx.deletePurgedFacts(factIds, src);
-  await sweepPeopleStores(tx, src, { factIds });
-  await clearRebuildableCache(tx, 'query_cache');
-  const pageIds = pages.map(p => Number(p.page_id));
-  const bodies = await rewritePageBodies(tx, src, pages.map(p => ({ slug: p.slug, page_id: Number(p.page_id) })));
-  await deleteRestoredTimelineRows(tx, src, factIds, run);
-  if (run.present.has('config')) await recordPurgedFacts(tx, src, factIds);
-  const segmented = new Set(bodies.segmented), replaced = [...bodies.replaced];
-  const inlinePages = pages.filter(p => !segmented.has(Number(p.page_id)));
-  const segmentedPages = pages.filter(p => segmented.has(Number(p.page_id)));
-  const inlineIds = inlinePages.map(p => Number(p.page_id));
-  if (inlineIds.length && run.present.has('content_chunks')) {
-    // #12501 / #8502: delete rewritten inline pages' chunks and void their projection seal, matching live purge_fact.
-    await tx.deletePurgedChunks(inlineIds);
-    if (run.present.has('page_projection_jobs')) {
-      await queueInlineProjectionJobs(tx, src, inlineIds);
-      const liveInlineSlugs = inlinePages
-        .filter(p => p.deleted_at === null && (p.page_kind === 'markdown' || p.page_kind === 'code'))
-        .map(p => p.slug);
-      if (liveInlineSlugs.length) {
-        const entry = sourceRebuildEntry(run.rebuiltBySource, src);
-        for (const s of liveInlineSlugs) entry.slugs.add(s);
-      }
-    }
-  }
-  if (segmentedPages.length && run.present.has('content_chunks')) {
-    const deletedSegIds = segmentedPages.filter(p => p.deleted_at !== null).map(p => Number(p.page_id));
-    if (deletedSegIds.length) {
-      await tx.deletePurgedChunks(deletedSegIds);
-    }
-    const liveSegPages = segmentedPages.filter(p => p.deleted_at === null);
-    if (liveSegPages.length) {
-      const entry = sourceRebuildEntry(run.rebuiltBySource, src);
-      for (const seg of liveSegPages) {
-        const pageId = Number(seg.page_id);
-        const head = await tx.readSegmentedPageHead(pageId);
-        if (head?.body_storage === 'segmented') {
-          const generation = Number(head.body_generation);
-          const live = await liveOccurrenceIds(tx, pageId, generation);
-          await tx.executeRaw(`DELETE FROM content_chunks c WHERE c.id = ANY(ARRAY(${STALE_CHUNKS_SQL}))`, [pageId, generation, live]);
-        }
-        entry.unsealed.add(seg.slug);
-      }
-    }
-  }
-  for (const claim of claims) {
-    const versions = await redactPageVersions(tx, src, claim, pageIds);
-    for (const id of versions.segmentedPages) segmented.add(id);
-    for (const pv of versions.prose) proseVersionIds.push(pv.version_id);
-    replaced.push(...versions.replaced);
-  }
-  // As purge_fact does (spec 11): segment texts that held the claim go now, not at GC, with the stagings holding them.
-  for (const [i, claim] of claims.entries()) await purgeSegmentStorage(tx, src, claim, staged[i]!, [...segmented], replaced, intent.request);
-  if (run.present.has('page_segment_derivation_purges') && claims.length) {
-    const sweepPageIds = [...new Set([...pageIds, ...segmented])];
-    await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
-    const entry = sourceRebuildEntry(run.rebuiltBySource, src);
-    (entry.derivationPurges ??= new Set<string>()).add(intent.request);
-  }
-  if (run.present.has('derived_generations') && run.present.has('derived_generation_items')) {
-    await scrubGenerationLedger(tx, src, { needles: claims });
-  }
-  if (run.present.has('persistence_effects')) {
-    for (const claim of claims) await redactGitEffectReasons(tx, src, claim);
-  }
-  if (run.present.has('persistence_requests')) {
-    const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
-    let census = run.census.get(intent.request);
-    const missingNeedles = census ? needles.filter(n => !census!.sweptNeedles.has(n)) : needles;
-    if (missingNeedles.length) {
-      const extra = (await sweepRequestsForGroups(tx, src, [{ key: intent.request, claims: missingNeedles }], { matchCap: Number.MAX_SAFE_INTEGER })).get(intent.request);
-      const extraComplete = Boolean(extra?.complete) && replayFault !== 'incomplete_census';
-      const mergedTargets = new Map<string, IntentRedactionTarget>();
-      for (const t of [...(census?.targets ?? []), ...(extra?.targets ?? [])]) mergedTargets.set(t.id, t);
-      const mergedPending = new Map<string, IntentRedactionTarget>();
-      for (const t of [...(census?.pendingTargets ?? []), ...(extra?.pendingTargets ?? [])]) mergedPending.set(t.id, t);
-      const mergedSwept = new Set<string>([...(census?.sweptNeedles ?? []), ...missingNeedles]);
-      census = {
-        targets: [...mergedTargets.values()],
-        pendingTargets: [...mergedPending.values()],
-        sweptNeedles: mergedSwept,
-        complete: (census ? census.complete : true) && extraComplete,
-      };
-      run.census.set(intent.request, census);
-    }
-    if (!census || !census.complete) throw replayIncomplete(intent);
-    if (census.pendingTargets.length) {
-      const ids = census.pendingTargets.map(t => t.id).join(', ');
-      throw opError('purge_blocked_pending_recovery',
-        `Purge replay for request ${intent.request} blocked: restored pending or recovering write request(s) (${ids}) still carry a purged claim.`,
-        'Cancel or resolve the carrying pending/recovering write request(s) in the restored database before retrying purge replay.',
-        { fix: readFix('Inspects pending writer requests for this source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', src, '--json'] }) });
-    }
-    await redactRequestIntents(tx, census.targets, intent.request, { needles });
-  }
+  return { ...intent, facts };
 }
 
-/** Deletes the timeline rows linked to purged facts, with what names them, and refreshes their pages' search text. */
-async function deleteRestoredTimelineRows(tx: BrainEngine, sourceId: string, factIds: readonly number[], run: ReplayRun): Promise<void> {
-  if (!factIds.length || !run.present.has('timeline_entries')) return;
-  const { pageIds } = await deletePurgedMirroredTimelineEntries(tx.executeRaw.bind(tx), sourceId, factIds, {
-    sweepTrustProposals: run.present.has('trust_proposals'),
-    sweepGateReceipts: run.present.has('write_gate_receipts'),
-  });
-  if (pageIds.length) await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(tx.executeRaw.bind(tx), sourceId, pageIds));
+/** The purge's fact ids in this backup: its restored rows, and recorded ids no row has. An id another fact got since is not the purged one. */
+async function replayedFactIds(tx: BrainEngine, intent: PurgeMirrorIntent, restored: readonly number[]): Promise<number[]> {
+  const taken = new Set(await readTakenFactIds(tx.executeRaw.bind(tx), intent.fact_ids ?? []));
+  return [...new Set([...restored, ...(intent.fact_ids ?? []).filter(id => !taken.has(id))])];
 }
 
 /**
- * After the last replay, searches every place for the wording of every purge this run replayed, and for what an earlier
- * replay left open; a timeline row extracted again from stale page text since that replay goes first. Each purge gets
- * its outcome in `replays`, and the ones still open stay in `config`.
+ * A purge whose commit nobody recorded may have rolled back, so nothing is deleted for it. Its fact is forgotten instead
+ * (withdrawn, with its linked timeline entries and takes hidden): recall and search do not show it until the user purges it.
  */
-async function settleReplayedFacts(tx: BrainEngine, sources: ReadonlyArray<{ id: string; local_path: string | null }>, run: ReplayRun, replays: ReplayRecord[],
-  restoredFiles?: (localPath: string) => string): Promise<void> {
-  const sweptLater = new Set(['page_segment_derivations']);
-  for (const { id: sourceId, local_path } of sources) {
-    const key = `${OPEN_FACTS_CONFIG_PREFIX}${sourceId}`;
-    const recorded = run.present.has('config') ? parseOpenReplays(await tx.readStoredConfigValue(key)) : [];
-    const root = local_path && restoredFiles ? restoredFiles(local_path) : local_path;
-    const open: OpenReplay[] = [];
-    const settle = async ({ request, request_id, fact_ids, fact_hashes, swept }: Omit<OpenReplay, 'quoted'>, claims: string[], kept: PurgePlace[], worded = true) => {
-      const found = await searchPurgePlaces(tx, { sourceId, factIds: fact_ids, claims, root, request, restore: { sweptLater } });
-      const places = [...found.places, ...kept.filter(k => !found.places.some(p => p.place === k.place && p.status === k.status))];
-      if (places.length || swept !== 'complete') open.push({ request, request_id, fact_ids, fact_hashes, swept, quoted: worded ? keptPlaces(places) : [unchecked('every_place', NOT_IN_BACKUP)] });
-      const record: ReplayRecord = { request, request_id, scope: 'fact', ...(places.length ? { outcome: 'incomplete', swept, places } : { outcome: swept }) };
-      const at = replays.findIndex(r => r.request === request);
-      if (at < 0) replays.push(record); else replays[at] = record;
-    };
-    for (const purge of recorded) {
-      await deleteRestoredTimelineRows(tx, sourceId, purge.fact_ids, run);
-      await settle(purge, [], purge.quoted);
-    }
-    for (const purge of run.replayedFacts.get(sourceId) ?? []) await settle(purge, purge.claims.flatMap(claimTexts), [], purge.claims.length > 0);
-    if (!run.present.has('config')) continue;
-    if (open.length) await tx.setConfig(key, JSON.stringify(open));
-    else if (recorded.length) await tx.unsetConfig(key);
-  }
+async function withholdUnproven(tx: BrainEngine, intent: PurgeMirrorIntent, run: ReplayRun): Promise<number[]> {
+  const src = intent.source_id;
+  const { rows, takes } = await findFactReplayRows(tx, intent);
+  const ids = await replayedFactIds(tx, intent, rows.map(r => r.id));
+  const linked = run.present.has('timeline_entries') ? await listPurgeMirroredTimelineEntries(tx.executeRaw.bind(tx), src, ids) : [];
+  if (!rows.length && !takes.length && !linked.length) return [];
+  if (!run.present.has('fact_withdrawals')) throw replayIncomplete(intent);
+  const raw = tx.executeRaw.bind(tx);
+  if (run.present.has('persistence_brain')) await declarePersistenceProtocol(tx);
+  await declareWriteSource(raw, src);
+  await hideDerivedRows(tx, [...takes.map(t => ({ table: 'takes', id: String(t.id), depth: 0 })), ...linked.map(t => ({ table: 'timeline_entries', id: String(t.id), depth: 0 }))],
+    { sourceId: src, requestId: intent.request, reason: 'restore replay' });
+  const pages = new Set(linked.map(t => t.slug));
+  const last = await readLastPageVersionId(raw);
+  for (const { id } of rows) for (const page of (await recordFactWithdrawal(tx, id, src, false, { publicationId: randomUUID(), semanticReview: false })).pages) pages.add(page.slug);
+  // A withdrawal saves the page as it was, which would state the fact once more.
+  await deletePageVersionsAfter(raw, src, [...pages], last);
+  const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+  const held = await readLivePageStorage(raw, src, [...pages]);
+  for (const page of held) (page.segmented ? entry.unsealed : entry.slugs).add(page.slug);
+  await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(raw, src, held.map(p => p.id)));
+  await clearRebuildableCache(tx, 'query_cache');
+  return rows.map(r => r.id);
 }
+
+/** Searches once for the text of every fact purge this run replayed, after the last one. */
+async function replayedTextElsewhere(tx: BrainEngine, run: ReplayRun, folder: (path: string) => string): Promise<Pick<PurgeReplayResult, 'text_elsewhere' | 'places'>> {
+  if (!run.facts.size) return {};
+  const places: PurgePlace[] = [];
+  for (const [sourceId, { requests, ids, claims }] of run.facts) {
+    places.push(...(await searchPurgePlaces(tx, { sourceId, factIds: ids, claims: claims.flatMap(claimTexts), sweeps: requests, restore: { folder } })).places);
+  }
+  return { text_elsewhere: 'incomplete', places };
+}
+
+/** `removeFact` with the timeline entries linked to the fact deleted first and their pages' search text refreshed after. */
+const withLinkedRemoval = (tx: BrainEngine, src: string, purgedIds: readonly number[], run: ReplayRun, removeFact: () => Promise<void>) => async (): Promise<void> => {
+  const raw = tx.executeRaw.bind(tx);
+  const { pageIds } = await deletePurgedMirroredTimelineEntries(raw, src, purgedIds, { sweepTrustProposals: run.present.has('trust_proposals'), sweepGateReceipts: run.present.has('write_gate_receipts') });
+  await removeFact();
+  await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(raw, src, pageIds));
+};
 
 async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boolean, run: ReplayRun): Promise<ReplayOutcome> {
   const src = intent.source_id, actor = 'restore_replay', publicationId = randomUUID();
@@ -700,7 +503,6 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   let inputs: DerivationRef[] = [];
   let inputsTruncated = false;
   let removeRows = async () => {};
-  let restoredFacts: { ids: number[]; hashes: string[] } | null = null;
   if (intent.scope === 'page' && intent.slug) {
     const restored = await replayedPage(tx, intent, ledger);
     restoredPage = restored;
@@ -734,20 +536,162 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   } else {
     const { rows, takes, claims: factClaims, byScope } = await findFactReplayRows(tx, intent);
     claims = factClaims;
-    const replayFactIds = rows.map(r => Number(r.id));
-    const mirroredTimeline = replayFactIds.length && run.present.has('timeline_entries')
-      ? await listPurgeMirroredTimelineEntries(tx.executeRaw.bind(tx), src, replayFactIds)
-      : [];
-    inputs = [
-      ...rows.map(r => ({ table: 'facts', id: Number(r.id) })),
-      ...takes.map(t => ({ table: 'takes', id: Number(t.id) })),
-      ...mirroredTimeline.map(t => ({ table: 'timeline_entries', id: t.id })),
-    ];
+    const purgedIds = await replayedFactIds(tx, intent, rows.map(r => r.id));
+    const linked = run.present.has('timeline_entries') ? await listPurgeMirroredTimelineEntries(tx.executeRaw.bind(tx), src, purgedIds) : [];
+    const replayed = run.facts.get(src) ?? { requests: [], ids: [], claims: [] };
+    run.facts.set(src, { requests: [...replayed.requests, intent.request], ids: [...replayed.ids, ...purgedIds], claims: [...replayed.claims, ...factClaims] });
+    if (run.present.has('config')) await recordPurgedFacts(tx, src, purgedIds);
+    inputs = [...rows.map(r => ({ table: 'facts', id: Number(r.id) })), ...takes.map(t => ({ table: 'takes', id: Number(t.id) })), ...linked.map(t => ({ table: 'timeline_entries', id: t.id }))];
     const factHashes = [...new Set(intent.facts.map(f => f.fact_hash).filter(Boolean))];
-    restoredFacts = { ids: replayFactIds, hashes: factHashes };
-    if (claims.length || factHashes.length) {
-      removeRows = () => sweepRestoredFactRows(tx, { intent, src, actor, run, rows, takes, byScope, claims, factHashes, proseVersionIds });
-    }
+    if (claims.length || factHashes.length) removeRows = async () => {
+      const factIds = rows.map(r => Number(r.id));
+      const takeIds = takes.map(t => Number(t.id));
+      const factIdStrings = factIds.map(String);
+      const takeIdStrings = takeIds.map(String);
+      const holdIds: string[] = [];
+      if (factHashes.length && run.present.has('write_gate_holds')) {
+        for (const hash of factHashes) holdIds.push(...await tx.deletePurgeWriteGateHolds(src, hash));
+      }
+      if ((factIds.length || takeIds.length || holdIds.length) && run.present.has('write_gate_receipts')) {
+        await tx.deletePurgeWriteGateReceipts(factIdStrings, takeIdStrings, holdIds);
+      }
+      if (factHashes.length && run.present.has('take_proposals')) {
+        for (const hash of factHashes) await tx.deletePurgeTakeProposals(src, hash);
+      }
+      if (!claims.length) return;
+      const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim } = await import('../facts/purge.ts');
+      const rowSlugs = [...new Set(rows.flatMap(r => [r.slug, r.entity_slug]).filter((s): s is string => !!s))];
+      const takePageIds = [...new Set(takes.map(t => Number(t.page_id)))];
+      const discoveredPageIds = new Set<number>(takePageIds);
+      if (run.present.has('content_chunks') && run.present.has('page_body_manifest')) {
+        const withdrawalClaims = byScope.flatMap(({ scope, claims: scopeClaims }) => scopeClaims.map(claim => ({
+          visibility: scope.visibility,
+          fact_hash: scope.fact_hash,
+          subject: scope.subject,
+          claim,
+        })));
+        if (withdrawalClaims.length) {
+          const discovered = await discoverWithdrawalTargets(tx, src, withdrawalClaims).catch(withdrawalDiscoveryFailure);
+          for (const target of discovered) discoveredPageIds.add(Number(target.page_id));
+        }
+      }
+      const pages = await tx.executeRaw<{ slug: string; page_id: number; revision: string; deleted_at: string | null; page_kind: string }>(
+        `SELECT slug, id AS page_id, knowledge_revision::text AS revision, deleted_at::text AS deleted_at, page_kind FROM pages
+          WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[])) ORDER BY slug`,
+        [src, rowSlugs, [...discoveredPageIds]],
+      );
+      const staged = [];
+      for (const claim of claims) staged.push(await stagingsHoldingClaim(tx, src, claim));
+      if (takeIds.length) await tx.deletePurgedTakes(takeIds);
+      if (factIds.length && run.present.has('decide_review_queue')) await tx.deletePurgeReviewQueue(src, factIdStrings);
+      if (factIds.length && run.present.has('decide_review_proposals')) await tx.deletePurgeReviewProposals(src, factIdStrings);
+      if (factIds.length && run.present.has('decide_proposals')) await tx.deletePurgeDecideProposals(src, factIds);
+      if ((factIds.length || takeIds.length) && run.present.has('trust_proposals')) await tx.deletePurgeTrustProposals(src, factIds, takeIds);
+      if (factIds.length && run.present.has('open_loops')) await tx.deletePurgeOpenLoops(src, factIds);
+      if (run.present.has('core_edit_notices')) {
+        for (const claim of claims) await tx.blankPurgeCoreEditNotices(src, claim.toLowerCase());
+      }
+      // GST-2492: holding pages holding a fact for an entity with no page need a holding-page tombstone before rewritePageBodies/deletePurgedFacts.
+      for (const { scope, factIds: scopeFactIds } of byScope) {
+        if (scope.subject !== '*' && scopeFactIds.length) {
+          await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
+        }
+      }
+      if (factIds.length) await tx.deletePurgedFacts(factIds, src);
+      await sweepPeopleStores(tx, src, { factIds });
+      await clearRebuildableCache(tx, 'query_cache');
+      const pageIds = pages.map(p => Number(p.page_id));
+      const bodies = await rewritePageBodies(tx, src, pages.map(p => ({ slug: p.slug, page_id: Number(p.page_id) })));
+      const segmented = new Set(bodies.segmented), replaced = [...bodies.replaced];
+      const inlinePages = pages.filter(p => !segmented.has(Number(p.page_id)));
+      const segmentedPages = pages.filter(p => segmented.has(Number(p.page_id)));
+      const inlineIds = inlinePages.map(p => Number(p.page_id));
+      if (inlineIds.length && run.present.has('content_chunks')) {
+        // #12501 / #8502: delete rewritten inline pages' chunks and void their projection seal, matching live purge_fact.
+        await tx.deletePurgedChunks(inlineIds);
+        if (run.present.has('page_projection_jobs')) {
+          await queueInlineProjectionJobs(tx, src, inlineIds);
+          const liveInlineSlugs = inlinePages
+            .filter(p => p.deleted_at === null && (p.page_kind === 'markdown' || p.page_kind === 'code'))
+            .map(p => p.slug);
+          if (liveInlineSlugs.length) {
+            const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+            for (const s of liveInlineSlugs) entry.slugs.add(s);
+          }
+        }
+      }
+      if (segmentedPages.length && run.present.has('content_chunks')) {
+        const deletedSegIds = segmentedPages.filter(p => p.deleted_at !== null).map(p => Number(p.page_id));
+        if (deletedSegIds.length) {
+          await tx.deletePurgedChunks(deletedSegIds);
+        }
+        const liveSegPages = segmentedPages.filter(p => p.deleted_at === null);
+        if (liveSegPages.length) {
+          const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+          for (const seg of liveSegPages) {
+            const pageId = Number(seg.page_id);
+            const head = await tx.readSegmentedPageHead(pageId);
+            if (head?.body_storage === 'segmented') {
+              const generation = Number(head.body_generation);
+              const live = await liveOccurrenceIds(tx, pageId, generation);
+              await tx.executeRaw(`DELETE FROM content_chunks c WHERE c.id = ANY(ARRAY(${STALE_CHUNKS_SQL}))`, [pageId, generation, live]);
+            }
+            entry.unsealed.add(seg.slug);
+          }
+        }
+      }
+      for (const claim of claims) {
+        const versions = await redactPageVersions(tx, src, claim, pageIds);
+        for (const id of versions.segmentedPages) segmented.add(id);
+        for (const pv of versions.prose) proseVersionIds.push(pv.version_id);
+        replaced.push(...versions.replaced);
+      }
+      // As purge_fact does (spec 11): segment texts that held the claim go now, not at GC, with the stagings holding them.
+      for (const [i, claim] of claims.entries()) await purgeSegmentStorage(tx, src, claim, staged[i]!, [...segmented], replaced, intent.request);
+      if (run.present.has('page_segment_derivation_purges') && claims.length) {
+        const sweepPageIds = [...new Set([...pageIds, ...segmented])];
+        await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
+        const entry = sourceRebuildEntry(run.rebuiltBySource, src);
+        (entry.derivationPurges ??= new Set<string>()).add(intent.request);
+      }
+      if (run.present.has('derived_generations') && run.present.has('derived_generation_items')) {
+        await scrubGenerationLedger(tx, src, { needles: claims });
+      }
+      if (run.present.has('persistence_effects')) {
+        for (const claim of claims) await redactGitEffectReasons(tx, src, claim);
+      }
+      if (run.present.has('persistence_requests')) {
+        const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
+        let census = run.census.get(intent.request);
+        const missingNeedles = census ? needles.filter(n => !census!.sweptNeedles.has(n)) : needles;
+        if (missingNeedles.length) {
+          const extra = (await sweepRequestsForGroups(tx, src, [{ key: intent.request, claims: missingNeedles }], { matchCap: Number.MAX_SAFE_INTEGER })).get(intent.request);
+          const extraComplete = Boolean(extra?.complete) && replayFault !== 'incomplete_census';
+          const mergedTargets = new Map<string, IntentRedactionTarget>();
+          for (const t of [...(census?.targets ?? []), ...(extra?.targets ?? [])]) mergedTargets.set(t.id, t);
+          const mergedPending = new Map<string, IntentRedactionTarget>();
+          for (const t of [...(census?.pendingTargets ?? []), ...(extra?.pendingTargets ?? [])]) mergedPending.set(t.id, t);
+          const mergedSwept = new Set<string>([...(census?.sweptNeedles ?? []), ...missingNeedles]);
+          census = {
+            targets: [...mergedTargets.values()],
+            pendingTargets: [...mergedPending.values()],
+            sweptNeedles: mergedSwept,
+            complete: (census ? census.complete : true) && extraComplete,
+          };
+          run.census.set(intent.request, census);
+        }
+        if (!census || !census.complete) throw replayIncomplete(intent);
+        if (census.pendingTargets.length) {
+          const ids = census.pendingTargets.map(t => t.id).join(', ');
+          throw opError('purge_blocked_pending_recovery',
+            `Purge replay for request ${intent.request} blocked: restored pending or recovering write request(s) (${ids}) still carry a purged claim.`,
+            'Cancel or resolve the carrying pending/recovering write request(s) in the restored database before retrying purge replay.',
+            { fix: readFix('Inspects pending writer requests for this source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', src, '--json'] }) });
+        }
+        await redactRequestIntents(tx, census.targets, intent.request, { needles });
+      }
+    };
+    if (linked.length) removeRows = withLinkedRemoval(tx, src, purgedIds, run, removeRows);
   }
   const walkable = run.present.has('derivation_inputs');
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));
@@ -805,9 +749,6 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   await removeRows();
   const truncated = inputsTruncated || walk.truncated;
   const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !truncated ? 'complete' : 'partial';
-  // Whether its wording is left anywhere is settled once every purge has replayed (settleReplayedFacts).
-  if (restoredFacts?.hashes.length) run.replayedFacts.set(src, [...run.replayedFacts.get(src) ?? [],
-    { request: intent.request, request_id: intent.request_id, fact_ids: claims.length ? restoredFacts.ids : [], fact_hashes: restoredFacts.hashes, swept: outcome, claims }]);
   if (!ledger) return outcome;
   await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes });
   if (claims.length) {
@@ -839,7 +780,22 @@ async function replayDraft(tx: BrainEngine, intent: PurgeMirrorIntent, lifetimes
     subjectKey: known?.subject_key ?? factKey(slugRef(intent.source_incarnation, f.subject), f.fact_hash, f.visibility) };
 }
 
-export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRecord[]; ledger?: 'absent' }
+/** `text_elsewhere`: a replayed fact is deleted, but no search proves its text is gone from every other place; `places` is what one found. */
+export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRecord[]; ledger?: 'absent'; text_elsewhere?: 'incomplete'; places?: PurgePlace[] }
+
+/** 0 when every known purge was applied again; else a person has to look, and running the same replay again changes nothing. */
+export const purgeReplayExitCode = (result: PurgeReplayResult): 0 | typeof PURGE_UNPROVEN_EXIT_CODE => result.state === 'partial' || result.state === 'unverified' ? PURGE_UNPROVEN_EXIT_CODE : 0;
+
+/** What a replay leaves for the user, in plain words. */
+export function purgeReplayNotes(result: PurgeReplayResult): string[] {
+  const notes = result.replays.filter(r => r.scope === 'fact' && r.outcome !== 'complete').map(r => r.outcome === 'partial'
+    ? `GBrain did not find the fact of purge ${r.request_id} in this backup, so it cannot say that the fact is gone. The same statement about that person or thing cannot be saved again. If you know its words, look with gbrain forget --purge --match "<the fact's text>".`
+    : `GBrain cannot tell whether purge ${r.request_id} finished before the original brain was lost, so it deleted nothing for it. ${r.withheld?.length
+      ? `Recall and search do not show fact ${r.withheld.join(', ')} until you decide: to delete it, run gbrain forget ${r.withheld[0]} --purge.` : 'It found no such fact in this backup.'}`);
+  for (const { request_id, slug } of result.replays) if (slug) notes.push(`GBrain cannot tell whether the purge of page ${slug} (${request_id}) finished before the original brain was lost, so the page may be readable in this brain. To finish it, run gbrain delete ${slug} --purge.`);
+  if (result.text_elsewhere) notes.push(`The facts of the replayed purges are deleted. This is not a full erasure: their text elsewhere stays incomplete. ${describePlaces(result.places ?? []).message}`);
+  return notes;
+}
 
 /**
  * Replays the purges newer than `archivedAt` for the restored database's sources (matching incarnation), in
@@ -856,16 +812,17 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   restoreId: string;
   allTimes?: boolean;
   deferCoverageRestored?: boolean;
+  /** Where a page folder's files are while the restore runs. */
+  restoredFiles?: (path: string) => string;
   onRebuilt?: (rebuilt: Map<string, ReplayedPurgeSourceRebuild>) => void;
   onDeferredCoverage?: (deferred: DeferredCoverageRestored) => void;
-  /** Where a source's files are while the restore runs, given the path they will have. */
-  restoredFiles?: (localPath: string) => string;
 }):
   Promise<PurgeReplayResult> {
   const ledger = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('belief_events') IS NOT NULL AS present"))[0]?.present === true;
-  const sources = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean; local_path: string | null }>('SELECT id, incarnation::text AS incarnation, archived, local_path FROM sources ORDER BY id');
+  const sources = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean }>('SELECT id, incarnation::text AS incarnation, archived FROM sources ORDER BY id');
   const replays: ReplayRecord[] = [];
   let resumedState: PurgeReplayState | null = null;
+  let text: Pick<PurgeReplayResult, 'text_elsewhere' | 'places'> = {};
   if (input.lines) {
     const committed = new Set(input.lines.filter(l => l.kind === 'committed').map(l => l.request));
     const seen = new Set<string>();
@@ -879,7 +836,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
         OR EXISTS (SELECT 1 FROM take_purges WHERE request_id = $1::uuid) OR EXISTS (SELECT 1 FROM page_purges WHERE request_id = $1::uuid)) AS present`, [intent.request]);
       if (archived?.present === true) continue;
       if (replayFault === 'skip_replay') continue;
-      pending.push({ intent, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
+      pending.push({ intent: await withBackupNames(tx, intent), replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
     }
     const run = await replayRun(tx, pending.filter(p => p.replay).map(p => p.intent), ledger);
     const hasConfig = run.present.has('config');
@@ -902,9 +859,10 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
     }
     for (const { intent, replay } of pending) {
       const outcome = replay ? await replayOne(tx, intent, ledger, run) : 'unverified';
-      replays.push({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
+      const withheld = replay || intent.scope !== 'fact' ? [] : await withholdUnproven(tx, intent, run);
+      replays.push({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome, ...(withheld.length ? { withheld } : {}), ...(!replay && intent.scope === 'page' && intent.slug ? { slug: intent.slug } : {}) });
     }
-    await settleReplayedFacts(tx, sources, run, replays, input.restoredFiles);
+    text = await replayedTextElsewhere(tx, run, input.restoredFiles ?? (path => path));
     const baseState: PurgeReplayState = replayState(replays);
     const state: PurgeReplayState = resumedState
       ? (RANK[resumedState] > RANK[baseState] ? resumedState : baseState)
@@ -969,7 +927,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
           hasConfig,
           perSource,
         });
-        return ledger ? { state, replays } : { state, replays, ledger: 'absent' };
+        return { state, replays, ...(ledger ? {} : { ledger: 'absent' as const }), ...text };
       }
     }
   }
@@ -977,7 +935,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const state: PurgeReplayState = input.lines && resumedState
     ? (RANK[resumedState] > RANK[baseState] ? resumedState : baseState)
     : baseState;
-  if (!ledger) return { state, replays, ledger: 'absent' };
+  if (!ledger) return { state, replays, ledger: 'absent', ...text };
   await appendCoverageRestoredEvents(tx, sources, {
     restoreId: input.restoreId,
     archivedAt: input.archivedAt,
@@ -985,7 +943,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
     replays,
     lines: input.lines,
   });
-  return { state, replays };
+  return { state, replays, ...text };
 }
 
 async function appendCoverageRestoredEvents(
@@ -1032,16 +990,6 @@ async function appendCoverageRestoredEvents(
 const newerFor = (lines: PurgeMirrorLine[] | null, request: string, sourceId: string) =>
   !!lines?.some(l => l.kind === 'intent' && l.request === request && l.source_id === sourceId);
 
-/** What to tell the user about the `incomplete` purges of a replay, null when there are none. */
-export function openReplayNote(result: PurgeReplayResult): string | null {
-  const open = result.replays.filter(r => r.outcome === 'incomplete');
-  if (!open.length) return null;
-  return open.map(r => {
-    const { message, next } = describePlaces(r.places ?? [], { again: `gbrain forget --purge --status --request-id ${r.request_id}` });
-    return `Purge replay is incomplete for request ${r.request_id}. ${[message, ...next, ...(sweptOutcome(r) === 'incomplete' || sweptOutcome(r) === 'complete' ? [] : ['The restore could replay only part of this purge.'])].join(' ')}`;
-  }).join('\n');
-}
-
 /** The last restore's purge replay per source (`coverage.restored`), for the doctor finding: anything but none/complete asks the user. */
 export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeRaw'>): Promise<Array<{ source_id: string; archived_at: string; purge_replay: PurgeReplayState;
   replays: ReplayRecord[]; recorded_at: string }>> {
@@ -1059,8 +1007,10 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string; has_surviving: boolean }>(`SELECT
+  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string; has_surviving: boolean; page_id: number | null; fact_ids: number[] | null }>(`SELECT
       fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
+      (SELECT p.id FROM pages p WHERE p.source_id = fp.source_id AND p.slug = fp.subject) AS page_id,
+      (SELECT r.outcome->'purge'->'fact_ids' FROM persistence_requests r WHERE r.id = fp.request_id) AS fact_ids,
       (${REDERIVE_READABLE_SQL} AND EXISTS (
         SELECT 1 FROM facts f
         LEFT JOIN pages op
@@ -1104,7 +1054,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     return created;
   };
   for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
-  for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
+  for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); if (f.fact_ids) i.fact_ids = f.fact_ids; i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(f.page_id === null ? {} : { page_id: Number(f.page_id) }), ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
   for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)
     .flatMap(i => [i, { kind: 'committed' as const, request: i.request, recorded_at: i.recorded_at }]);

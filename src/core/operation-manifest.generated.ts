@@ -8223,7 +8223,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "purge_fact",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Owner-only, trusted local CLI on the brain host (`gbrain forget <id> --purge`). Removes a fact's claim from every live store the deletion inventory sweeps (fact rows, verbatim takes, fence rows in page bodies and versions, chunks, stored write intents, review rows), blocks it from returning (text-free tombstone), hides model-derived rows for re-derivation, and returns a receipt listing residuals first. Not a mode of forget: forget expires, purge deletes. dry_run returns the receipt and a confirmation token; a real run needs confirm equal to that token. Purge removes content from live stores; it never claims physical erasure.",
+    "description": "Owner-only, trusted local CLI on the brain host (`gbrain forget <id> --purge`). Removes a fact's claim from every live store the deletion inventory sweeps (fact rows, verbatim takes, fence rows in page bodies and versions, chunks, stored write intents, review rows), blocks it from returning (text-free tombstone), hides model-derived rows for re-derivation, and returns a receipt listing residuals first. Not a mode of forget: forget expires, purge deletes. dry_run returns the receipt and a confirmation token; a real run needs confirm equal to that token. The result answers twice: fact_deleted, and text_elsewhere, which stays incomplete because no search proves that every other copy is gone; it is never a full or physical erasure.",
     "params": {
       "request_id": {
         "type": "string",
@@ -8251,11 +8251,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expected_revision": {
         "type": "string",
-        "description": "The expected_revision from the dry run; refuses when the target set changed since."
+        "description": "The expected_revision from the dry run; refuses when the target set changed since. Required when the purge would delete linked timeline entries."
       },
       "match": {
         "type": "string",
-        "description": "List candidate fact ids whose text contains this; never purges. With status: the purged fact's whole text, to search every place for it again (it is not stored)."
+        "description": "List candidate fact ids whose text contains this; never purges. With status: the purged fact's whole text, to search for it again (it is not stored)."
       },
       "status": {
         "type": "boolean",

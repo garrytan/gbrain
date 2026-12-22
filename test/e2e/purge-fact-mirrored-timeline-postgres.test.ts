@@ -196,7 +196,7 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
     });
   }, 60_000);
 
-  test('a paraphrased add_timeline_entry bullet left in inline or segmented page text keeps the purge and its --status incomplete on PG', async () => {
+  test('a paraphrased add_timeline_entry bullet left in inline or segmented page text is named by the purge and its --status on PG', async () => {
     await withEnv({ GBRAIN_HOME: homeDir }, async () => {
       const rem = await callOp(engine, tempRoot, 'remember', { entity: 'people/devon-example', fact: 'Acme Example plans a second office (PG-BODY-MARKER-E5).', provenance: 'synth-e', visibility: 'world', request_id: randomUUID() });
       const id = Number(rem.fact_id ?? rem.id);
@@ -208,9 +208,9 @@ describe.skipIf(!DB_URL)('purge_fact mirrored timeline_entries cascade (Native P
       const dry = await callOp<{ confirm_token: string; expected_revision: string }>(engine, tempRoot, 'purge_fact', { id, dry_run: true });
       const requestId = randomUUID();
       const done = await callOp<PurgeReceipt>(engine, tempRoot, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, reason: 'Page text marker check', request_id: requestId });
-      expect(done).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+      expect(done).toMatchObject({ fact_deleted: true, text_elsewhere: 'incomplete' });
       const later = await callOp<PurgeReceipt>(engine, tempRoot, 'purge_fact', { status: true, request_id: requestId });
-      expect(later).toMatchObject({ completion: 'incomplete', exit_code: 75 });
+      expect(later).toMatchObject({ fact_deleted: true, text_elsewhere: 'incomplete' });
       for (const receipt of [done, later]) expect(receipt.places.find((p) => p.place === 'pages')?.where).toEqual(['notes/pg-marker', 'notes/pg-segmented']);
     });
   }, 60_000);

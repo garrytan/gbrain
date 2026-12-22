@@ -4,15 +4,14 @@
  * are replayed into the restored database here, from a purge mirror
  * (`--purge-mirror <absolute path>`) or from the pre-restore database
  * (`--from-url-env <VAR>`, the URL never on argv). A dry run by default: the
- * replay runs and rolls back, and `--apply` writes it. It exits 75 when an
- * applied replay is `incomplete`: a place may still hold purged wording.
+ * replay runs and rolls back, and `--apply` writes it.
  */
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactDisplayDatabasePath, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
-import { openReplayNote, purgeLinesFromDatabase, readPurgeMirror, replayPurges, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
+import { purgeLinesFromDatabase, purgeReplayExitCode, purgeReplayNotes, readPurgeMirror, replayPurges, type PurgeReplayResult } from '../core/belief/purge-mirror.ts';
 import { readPgDatabaseIdentity, type PgDatabaseIdentity } from '../core/engine-sql/pg-database-identity.ts';
 
 export type { PgDatabaseIdentity };
@@ -109,7 +108,7 @@ const sameDatabaseError = (urlEnv: string, url: string) => opError(
   `Set ${urlEnv} to the pre-restore Postgres database URL (not the restored target), or pass --purge-mirror <absolute path> instead.`,
 );
 
-export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[] }
+export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[]; notes?: string[] }
 
 export async function replayPurgesCli(engine: BrainEngine, args: string[]): Promise<{ value: ReplayPurgesReport; text: string; exitCode: number }> {
   if (engine.kind !== 'postgres') {
@@ -162,10 +161,11 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[]): Prom
   const apply = args.includes('--apply');
   const result = await replayPurges(engine, { lines, archivedAt, apply });
   const applyArgv = ['gbrain', 'beliefs', 'replay-purges', '--archived-at', archivedAt, ...(mirror ? ['--purge-mirror', mirror] : ['--from-url-env', urlEnv!]), '--apply'];
-  const value: ReplayPurgesReport = { ...result, applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
+  const notes = apply ? purgeReplayNotes(result) : [];
+  const value: ReplayPurgesReport = { ...result, ...(notes.length ? { notes } : {}), applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
   const counts = `${result.replays.length} purge(s) (${result.state}${result.ledger === 'absent' ? ', no belief ledger in the restored database' : ''})`;
-  const note = openReplayNote(result);
-  const text = apply ? `Replayed ${counts} into the restored database.${note ? `\n${note}` : ''}`
-    : `Dry run: ${counts} would be replayed; nothing was written. Ask the user, then run ${applyArgv.join(' ')}.${note ? `\n${note}` : ''}`;
-  return { value, text, exitCode: apply && note ? 75 : 0 };
+  const text = apply ? `Replayed ${counts} into the restored database.${notes.map(note => `\n${note}`).join('')}`
+    : `Dry run: ${counts} would be replayed; nothing was written. Ask the user, then run ${applyArgv.join(' ')}.`;
+  // A dry run only previews: what it could not replay is in its state.
+  return { value, text, exitCode: apply ? purgeReplayExitCode(result) : 0 };
 }

@@ -2,7 +2,7 @@
  * `gbrain forget <id> --purge` (#5575 C1, DX-11, DX-12): the CLI front of the
  * owner-only `purge_fact` operation.
  *
- *   gbrain forget <id> --purge [--dry-run] [--yes --request-id <uuid>] [--reason <text>]
+ *   gbrain forget <id> --purge [--dry-run] [--yes --request-id <uuid> [--expected-revision <revision>]] [--reason <text>]
  *                              [--all-subjects] [--vacuum] [--reason-scan-limit <n>] [--source <id>] [--json]
  *   gbrain forget --purge --match "<text>"            # list candidate ids; never purges
  *   gbrain forget --purge --status --request-id <uuid> [--continue] [--match "<text>"] # completion of an earlier purge;
@@ -10,13 +10,14 @@
  *
  * It always runs the dry run first. On a terminal it prints that receipt
  * (residuals first) and asks the user to type the fact's 8-character token;
- * without a terminal it needs --yes and an explicit --request-id. The token
- * and the dry run's revision travel with the real call, so the owner (this
- * process or the resident owner behind its 0600 socket) purges exactly what
- * the user saw. Exit codes: 0 complete, 10 committed with effects still
- * pending, 75 incomplete (the message names what may still hold the wording and
- * what to do) or blocked by a pending write (retry with the same request id), 3
- * not confirmed.
+ * without a terminal it needs --yes, an explicit --request-id and, to delete
+ * timeline entries linked to the fact, the --expected-revision the dry run
+ * printed. That revision travels with the real call, so the owner (this process
+ * or the resident owner behind its 0600 socket) purges exactly what the user
+ * saw; if it changed since, nothing is purged and the new preview is printed. Exit codes: 10 committed with effects still
+ * pending; 19 the fact is deleted and its text elsewhere is not proven gone (no retry changes that; the message names what
+ * was found); 75 the same after something was cut short, or a pending write blocks the purge (retry with the same request
+ * id); 3 not confirmed. 0 only for a page purge's --status.
  */
 
 import type { BrainEngine } from '../core/engine.ts';
@@ -39,7 +40,7 @@ export const PURGE_FAMILY_HELP = `Purge family (remove content from live stores;
 
 const USAGE = `Usage: gbrain forget <fact-id> [--reason <text>] [--source <id>] [--request-id <uuid>] [--json]
        (withdraws the fact: it expires and cannot be re-saved; the text stays in history and backups)
-       gbrain forget <fact-id> --purge [--dry-run] [--yes --request-id <uuid>] [--reason <text>] [--all-subjects] [--vacuum] [--reason-scan-limit <n>] [--source <id>] [--json]
+       gbrain forget <fact-id> --purge [--dry-run] [--yes --request-id <uuid> [--expected-revision <revision>]] [--reason <text>] [--all-subjects] [--vacuum] [--reason-scan-limit <n>] [--source <id>] [--json]
        gbrain forget --purge --match "<text>"
        gbrain forget --purge --status --request-id <uuid> [--continue] [--match "<the fact's text>"]
 
@@ -71,7 +72,7 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
   };
 }
 
-type Report = { store: string; status: string; removed?: number; remaining?: number; reason?: string; detail?: string };
+type Report = { items?: unknown[]; store: string; status: string; removed?: number; remaining?: number; reason?: string; detail?: string };
 
 /** Human receipt: residuals first, then each swept store. Never prints claim text. */
 export function renderPurgeReceipt(r: Record<string, unknown>): string {
@@ -85,12 +86,17 @@ export function renderPurgeReceipt(r: Record<string, unknown>): string {
   lines.push('', `Live stores${r.dry_run ? ' (would remove)' : ''}:`);
   for (const s of (r.stores as Report[] | undefined) ?? []) {
     if (s.status === 'not_present') continue;
-    lines.push(`  - ${s.store}: ${s.status}${s.removed !== undefined ? `, ${s.removed}` : ''}${s.remaining ? `, ${s.remaining} remaining` : ''}${s.reason ? ` (${s.reason})` : ''}`);
+    const on = s.store === 'mirrored_timeline_entries' ? [...new Set((s.items ?? []).map(i => (i as { slug: string }).slug))] : [];
+    lines.push(`  - ${s.store}: ${s.status}${s.removed !== undefined ? `, ${s.removed}` : ''}${on.length ? ` on ${on.join(', ')}` : ''}${s.remaining ? `, ${s.remaining} remaining` : ''}${s.reason ? ` (${s.reason})` : ''}`);
   }
   if (typeof r.completion === 'string') lines.push('', `Completion: ${r.completion}${r.request_id ? ` (request ${r.request_id})` : ''}`);
   if (typeof r.message === 'string') lines.push(r.message);
   for (const n of (r.next as string[] | undefined) ?? []) lines.push(`Next: ${n}`);
   return lines.join('\n') + '\n';
+}
+
+function renderPurgeStatus(status: Record<string, unknown>): string {
+  return `Purge ${status.request_id}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${status.message ? `${status.message}\n` : ''}${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`;
 }
 
 /** Test seam: the terminal probe and the typed-token reader (defaults: isInteractive and a stderr prompt). */
@@ -113,6 +119,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
   const { parseWriteRequestId } = await import('../core/persistence/preconditions.ts');
   const { purgeHostOnly } = await import('../core/facts/purge.ts');
   const out = (value: Record<string, unknown>, human: string) => process.stdout.write(json ? `${JSON.stringify(value, null, 2)}\n` : human);
+  let preview: (() => Promise<Record<string, unknown>>) | undefined;
   try {
     if (args.includes('--help') || args.includes('-h')) { process.stdout.write(USAGE); return; }
     const idArg = (await forgetFactIds(args))[0];
@@ -128,7 +135,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     if (args.includes('--status')) {
       if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed.');
       const status = await invoke({ status: true, request_id: requestId, ...(args.includes('--continue') ? { continue: true } : {}), ...(match !== undefined ? { match } : {}) });
-      out(status, `Purge ${requestId}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${status.message ? `${status.message}\n` : ''}${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`);
+      out(status, renderPurgeStatus(status));
       setCliExitVerdict(Number(status.exit_code ?? 0));
       return;
     }
@@ -143,9 +150,19 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const scanLimit = flagValue(args, '--reason-scan-limit');
     const base = { id: Number(idArg), ...(reason !== undefined ? { reason } : {}), ...(args.includes('--all-subjects') ? { all_subjects: true } : {}),
       ...(scanLimit !== undefined ? { reason_scan_limit: Number(scanLimit) } : {}) };
-    const dry = await invoke({ ...base, dry_run: true });
+    const seen = flagValue(args, '--expected-revision');
+    preview = async () => {
+      const dry = await invoke({ ...base, dry_run: true });
+      const same = [...(reason !== undefined ? ['--reason', JSON.stringify(reason)] : []), ...(args.includes('--all-subjects') ? ['--all-subjects'] : []), ...(flagValue(args, '--source') ? ['--source', flagValue(args, '--source')!] : [])];
+      return { ...dry, next: [...(dry.next as string[] | undefined) ?? [], `Without a terminal: gbrain forget ${idArg} --purge --yes --request-id ${dry.request_id} --expected-revision ${dry.expected_revision}${same.length ? ` ${same.join(' ')}` : ''}`] };
+    };
+    // A repeated request answers for the purge it already ran, whose fact is gone: there is nothing left to preview.
+    const dry: Record<string, unknown> = await preview().catch((error: unknown) => {
+      if (args.includes('--yes') && requestId && !args.includes('--dry-run') && ((error as { canonical?: string }).canonical ?? (error as { code?: string }).code) === 'fact_not_found') return {};
+      throw error;
+    });
     if (args.includes('--dry-run')) { out(dry, renderPurgeReceipt(dry)); return; }
-    const token = String(dry.confirm_token);
+    const token = String(dry.confirm_token ?? '');
     if ((io.interactive ?? isInteractive)() && !args.includes('--yes')) {
       process.stdout.write(renderPurgeReceipt(dry));
       const prompt = `\nType ${token} to purge fact ${idArg} from live stores (anything else cancels): `;
@@ -157,23 +174,27 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
       }
     } else if (!args.includes('--yes') || !requestId) {
       throw opError('confirmation_required', 'A purge without a terminal needs --yes and --request-id.',
-        `Show the user the dry run (gbrain forget ${idArg} --purge --dry-run), then, with their agreement, run gbrain forget ${idArg} --purge --yes --request-id <new uuid>. Reuse that request id to retry.`,
+        `Show the user the dry run (gbrain forget ${idArg} --purge --dry-run), then, with their agreement, run the command it prints. Reuse its request id to retry.`,
         { fix: { argv: ['gbrain', 'forget', idArg, '--purge', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Prints what the purge would remove, residuals first, without changing anything.' } });
     }
-    const done = await invoke({ ...base, confirm: token, expected_revision: dry.expected_revision, request_id: requestId ?? dry.request_id,
+    // A preview nobody saw binds nothing: without a terminal only the revision the caller was shown counts.
+    const shown = args.includes('--yes') ? seen : dry.expected_revision;
+    const done = await invoke({ ...base, ...(token ? { confirm: token } : {}), ...(shown !== undefined ? { expected_revision: shown } : {}), request_id: requestId ?? dry.request_id,
       ...(args.includes('--vacuum') ? { vacuum: true } : {}) });
-    out(done, renderPurgeReceipt(done));
+    out(done, done.replayed ? renderPurgeStatus(done) : renderPurgeReceipt(done));
     if (!json && Array.isArray(done.stale_compiled_views) && done.stale_compiled_views.length > 0) {
       const { formatStaleCompiledViewsWarning } = await import('../core/context/compiled-core.ts');
       process.stderr.write(formatStaleCompiledViewsWarning(done.stale_compiled_views as Array<{ path: string; command: string; cwd: string }>));
     }
     setCliExitVerdict(Number(done.exit_code ?? 0));
   } catch (error) {
-    if (!await reportPersistenceCliError(error, json)) throw error;
+    const refused = (error as { canonical?: string; code?: string }).canonical ?? (error as { code?: string }).code;
+    const now = preview && args.includes('--yes') && parseWriteRequestId(flagValue(args, '--request-id')) && (refused === 'revision_conflict' || refused === 'confirmation_required') ? await preview().catch(() => null) : null;
+    if (now && !json) process.stdout.write(renderPurgeReceipt(now));
+    if (!await reportPersistenceCliError(error, json, now ? async payload => { process.stdout.write(`${JSON.stringify({ ...JSON.parse(payload) as object, preview: now }, null, 2)}\n`); } : undefined)) throw error;
     // Not confirmed: 3 (ask the user). A pending write blocks the sweep: 75 (retry later with the same request id).
-    const code = (error as { canonical?: string; code?: string }).canonical ?? (error as { code?: string }).code;
-    if (code === 'confirmation_required') setCliExitVerdict(CONFIRMATION_REQUIRED_EXIT_CODE);
-    else if (code === 'purge_blocked_pending_recovery') setCliExitVerdict(75);
+    if (refused === 'confirmation_required' || now) setCliExitVerdict(CONFIRMATION_REQUIRED_EXIT_CODE);
+    else if (refused === 'purge_blocked_pending_recovery') setCliExitVerdict(75);
   }
 }

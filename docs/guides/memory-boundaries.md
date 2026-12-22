@@ -498,8 +498,11 @@ and verify a restore into a separate location:
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
   sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
   The restored brain's sources still name the original's content folders, so keep
-  only one of the two brains writing to them. See [embedding migrations](../embedding-migrations.md)
-  for a quiesced dump with service files that keep the password off the command line.
+  only one of the two brains writing to them. For a planned server cutover using a fresh,
+  quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
+  [Moving between Postgres servers](move-to-postgres.md#moving-between-postgres-servers);
+  for inspecting or rehearsing an older backup copy alongside a live brain, see
+  [embedding migrations](../embedding-migrations.md#postgresql-dump-into-a-separate-newly-created-database).
 
 Treat database backups as sensitive. See the [system-of-record contract](../architecture/system-of-record.md).
 
@@ -587,35 +590,46 @@ What one purge does, in one transaction:
   that a purge exists.
 
 On a terminal the CLI prints the dry-run receipt and asks you to type the
-fact's 8-character token; without a terminal it needs `--yes` and
-`--request-id`. `--match "<text>"` lists candidate ids and never purges.
-`--status --request-id <id>` reports completion: `committed` (effects such as
-the file rewrite still running, exit 10), `complete` (exit 0) or `incomplete`
-(exit 75: an effect failed, or the wording may still be somewhere).
+fact's 8-character token. Without a terminal it needs `--yes` and
+`--request-id`. When the dry run lists timeline entries linked to the fact, it
+also needs the `--expected-revision` that dry run printed. If anything changed
+since, the purge deletes nothing, prints the new preview and exits 3.
+Repeating the command with the same request id returns what `--status` returns for
+it, with the same exit code, and deletes nothing more; other input with that id is
+refused.
+`--match "<text>"` lists candidate ids and never purges.
 
-**`complete` means GBrain read every place in the fact's source that can hold the
-wording and found none:** pages, trashed pages, saved versions, search chunks,
-timeline rows, write records, queued writes, stored segments and the source's
-Markdown files. It looks for the fact's own words and for timeline entries
-linked to it by a line reading `fact_id=<id>`. It does not look for other
-wordings or in the brain's other sources, and it is not physical erasure. The same
-statement saved as a separate fact about another entity stays: the message names
-that entity, and its pages do not keep this purge open.
+<a id="purge-text-elsewhere"></a>
+**A purge gives two answers.** `fact_deleted` says whether the fact is gone.
+`text_elsewhere` says whether its text is gone from every other place, and this
+version always answers `incomplete`: it cannot prove that no copy is left. That
+is not a failed purge. `--status --request-id <id>` reports both, with an exit
+code a script can act on:
 
-`incomplete` says in plain words where the wording may still appear, or which
-place could not be checked (a time limit, a permission, a checkout on another
-host) and what you can do. GBrain never repeats the purged text there.
+| Exit | `completion` | What it means | What to do |
+|---|---|---|---|
+| 10 | `committed` | the fact is deleted; effects such as the file rewrite still run | ask `--status` again |
+| 75 | `incomplete`, `incomplete_reason: "temporary"` | an effect failed or a search was cut short | run `--status` again (with `--continue` for a stalled sweep) |
+| 19 | `incomplete`, `incomplete_reason: "text_removal_not_supported"` | the fact is deleted; this version cannot remove or rule out every copy of its text | do not retry; look at the places it names |
 
-- Purge deletes timeline rows linked to the fact, and no later write or extraction
-  files them again, also after the page is renamed. It does not yet edit the entry out of page text, saved
-  versions or write records, so purging a fact with a linked entry ends
-  `incomplete`. Edit the entry out of each named page; the other copies stay
-  for now.
-- To check again, run `--status --request-id <id>`. GBrain does not keep the
-  purged wording, so if the fact's own words were found, or a place was not
-  checked, add `--match "<the fact's text>"`.
-- A purge made by an older version was never searched this way and reads
-  `incomplete` until you check it with `--match`.
+The message names the places where GBrain found the fact's words, or a mention
+of its id (`fact_id=<id>`), and the places it could not check. This helps you
+look; it proves nothing. GBrain reads its own tables and the source's Markdown
+files. It does not search Git history, backups, attachments and other files that
+are not Markdown, files outside the page folder, logs, or copies on other
+machines, and it recognizes other wordings only where they name the id. It never
+repeats the purged text, and withholds a file name that states it.
+
+- Purge deletes timeline rows linked to the fact. No later write, running
+  extraction or restore files them again, also after the page is renamed. The
+  entry stays in page text, saved versions and write records: edit it out of
+  each named page.
+- The same statement saved about someone else is a separate fact and stays. The
+  message gives its fact id and whom it is about, or "a private record" when that
+  fact is private. `gbrain forget <id> --purge --dry-run` shows the owner whose it
+  is. Nothing about it is stored with the purge, and remote callers cannot ask.
+- GBrain does not keep the purged wording. To search for it again, add
+  `--match "<the fact's text>"` to `--status`.
 
 **The receipt lists residuals first.** Purge removes content from live stores;
 it is not physical erasure. Out of its reach, and named in every receipt: the
@@ -674,13 +688,22 @@ live purge. A host that runs each gbrain writer in a home directory it removes
 after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
-A replayed fact purge follows the same rule: it is `incomplete` while any place in
-the restored source may still hold the wording. `gbrain backup restore` and
-`gbrain beliefs replay-purges --apply` then exit 75 and name the places, and
-`gbrain doctor --only belief_ledger_coverage` keeps warning. Check again with
-`gbrain forget --purge --status --request-id <id> --match "<the fact's text>"`.
-A purge whose fact the backup never held also stays open until you check it that
-way. Restoring an archive into the Rust engine does not run this check.
+A replayed fact purge also deletes the fact's linked timeline entries, and finds
+the fact under the name its page had when the backup was made. The restore names
+what the text is still in, as a live purge does. `gbrain backup restore` and
+`gbrain beliefs replay-purges --apply` exit 0 when every known purge was applied
+again. They exit 19 when a person has to look:
+
+- **The backup did not hold the fact.** GBrain cannot say that it is gone. The
+  same statement about that entity is refused from then on.
+- **The purge may never have finished** (the mirror holds its start and not its
+  end). Nothing is deleted for it. Recall and search do not show the fact until
+  you run the purge the message names. A page whose purge may not have finished
+  stays readable, and the message names it.
+
+When no purge record can be read, the restore exits 0 and warns that whatever was
+purged after the backup may be back. Restoring an archive into the Rust engine
+does not search for leftover text.
 
 ## Verify in the actual harness
 

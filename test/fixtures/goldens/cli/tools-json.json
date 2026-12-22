@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362745,
-    "stdoutSha256": "a18a0a4532e65c131182149b1badc64e6c72d04af596660a9b8087dd31fcb279",
+    "stdoutBytes": 362900,
+    "stdoutSha256": "3312c479efd4f80ba9bc6131cb533ba87cc81880b63e31ee9dcc8115e853c99c",
     "toolNames": [
       "remember",
       "entity",
@@ -8938,7 +8938,7 @@
         "scope": "write"
       },
       {
-        "description": "Owner-only, trusted local CLI on the brain host (`gbrain forget <id> --purge`). Removes a fact's claim from every live store the deletion inventory sweeps (fact rows, verbatim takes, fence rows in page bodies and versions, chunks, stored write intents, review rows), blocks it from returning (text-free tombstone), hides model-derived rows for re-derivation, and returns a receipt listing residuals first. Not a mode of forget: forget expires, purge deletes. dry_run returns the receipt and a confirmation token; a real run needs confirm equal to that token. Purge removes content from live stores; it never claims physical erasure.",
+        "description": "Owner-only, trusted local CLI on the brain host (`gbrain forget <id> --purge`). Removes a fact's claim from every live store the deletion inventory sweeps (fact rows, verbatim takes, fence rows in page bodies and versions, chunks, stored write intents, review rows), blocks it from returning (text-free tombstone), hides model-derived rows for re-derivation, and returns a receipt listing residuals first. Not a mode of forget: forget expires, purge deletes. dry_run returns the receipt and a confirmation token; a real run needs confirm equal to that token. The result answers twice: fact_deleted, and text_elsewhere, which stays incomplete because no search proves that every other copy is gone; it is never a full or physical erasure.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -8978,7 +8978,7 @@
               "type": "boolean"
             },
             "expected_revision": {
-              "description": "The expected_revision from the dry run; refuses when the target set changed since.",
+              "description": "The expected_revision from the dry run; refuses when the target set changed since. Required when the purge would delete linked timeline entries.",
               "type": "string"
             },
             "id": {
@@ -8986,7 +8986,7 @@
               "type": "number"
             },
             "match": {
-              "description": "List candidate fact ids whose text contains this; never purges. With status: the purged fact's whole text, to search every place for it again (it is not stored).",
+              "description": "List candidate fact ids whose text contains this; never purges. With status: the purged fact's whole text, to search for it again (it is not stored).",
               "type": "string"
             },
             "reason": {

@@ -17,9 +17,7 @@
     "addTakesBatch#default": {
       "raw": 1
     },
-    "addTimelineEntriesBatch#default": {
-      "raw": 1
-    },
+    "addTimelineEntriesBatch#default": {},
     "addTimelineEntry#default": {},
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
@@ -499,7 +497,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 19,
+      "raw": 21,
       "tx": 1
     },
     "updateSlug#noop": {

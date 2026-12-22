@@ -9,8 +9,8 @@
             "params": [
               "string"
             ],
-            "sql": "INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT p.id, v.date::date, v.source, v.summary, v.detail FROM jsonb_to_recordset($1::text::jsonb) AS v(slug text, date text, source text, summary text, detail text, source_id text) JOIN pages p ON p.slug = v.slug AND p.source_id = v.source_id AND p.deleted_at IS NULL WHERE (btrim(COALESCE(v.detail,'')) !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||p.source_id AND strpos(pf.value,','||substr(btrim(v.detail),9)||',')>0)) ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1",
-            "textSha256": "cc1c1031c60461438357aabae3043a7eab64c0d79aad9fec34c9ae85332bbaea"
+            "sql": "INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT p.id, v.date::date, v.source, v.summary, v.detail FROM jsonb_to_recordset($1::text::jsonb) AS v(slug text, date text, source text, summary text, detail text, source_id text) JOIN pages p ON p.slug = v.slug AND p.source_id = v.source_id AND p.deleted_at IS NULL WHERE (strpos(COALESCE(v.detail,''),'fact_id=')=0 OR regexp_replace(COALESCE(v.detail,''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g') !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||p.source_id AND strpos(pf.value,','||substr(regexp_replace(COALESCE(v.detail,''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g'),9)||',')>0)) ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1",
+            "textSha256": "8a09c11ec9db293d2b79f7f24a752f1047a69bec3ed70465a78c47091335873c"
           }
         ]
       },
@@ -28,8 +28,8 @@
               "string",
               "string"
             ],
-            "sql": "WITH page_state AS ( SELECT id FROM pages WHERE slug = $1 AND source_id = $2 FOR KEY SHARE ), inserted AS ( INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT id, $3::date, $4, $5, $6 FROM page_state, (SELECT $7::text AS detail, $8::text AS source) d WHERE (btrim(COALESCE(d.detail,'')) !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||d.source AND strpos(pf.value,','||substr(btrim(d.detail),9)||',')>0)) ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1 ) SELECT EXISTS(SELECT 1 FROM page_state) AS page_exists, EXISTS(SELECT 1 FROM inserted) AS inserted",
-            "textSha256": "dedeabd19ff3f41bce0340ab08107d1b85964a75a51d574dbf72538364b2ebf1"
+            "sql": "WITH page_state AS ( SELECT id FROM pages WHERE slug = $1 AND source_id = $2 FOR KEY SHARE ), inserted AS ( INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT id, $3::date, $4, $5, $6 FROM page_state, (SELECT $7::text AS detail, $8::text AS source) d WHERE (strpos(COALESCE(d.detail,''),'fact_id=')=0 OR regexp_replace(COALESCE(d.detail,''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g') !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||d.source AND strpos(pf.value,','||substr(regexp_replace(COALESCE(d.detail,''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g'),9)||',')>0)) ON CONFLICT (page_id, date, md5(summary), source) DO NOTHING RETURNING 1 ) SELECT EXISTS(SELECT 1 FROM page_state) AS page_exists, EXISTS(SELECT 1 FROM inserted) AS inserted",
+            "textSha256": "29f1c747fd981fffe0bf6e12ed303e26fa1503c86479e8102b2f75ddbaf8c255"
           }
         ]
       },
@@ -238,8 +238,8 @@
               "string",
               "string"
             ],
-            "sql": "INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) SELECT dp.id, $1::date, $2, $3, $4, ep.id FROM pages dp, pages ep WHERE dp.slug = $5 AND dp.source_id = $6 AND ep.slug = $7 AND ep.source_id = $8 ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source RETURNING id",
-            "textSha256": "f169a96fdc2a8f3a145af8736a4b48d3efd00c7df600b72f0f53f3f4c663497e"
+            "sql": "INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) SELECT dp.id, $1::date, $2, $3, d.detail, ep.id FROM pages dp, pages ep, (SELECT $4::text AS detail) d WHERE dp.slug = $5 AND dp.source_id = $6 AND ep.slug = $7 AND ep.source_id = $8 AND (strpos(COALESCE(d.detail,''),'fact_id=')=0 OR regexp_replace(COALESCE(d.detail,''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g') !~ '^fact_id=[0-9]+$' OR NOT EXISTS ( SELECT 1 FROM config pf WHERE pf.key='purge_fact.ids.'||dp.source_id AND strpos(pf.value,','||substr(regexp_replace(COALESCE(d.detail,''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g'),9)||',')>0)) ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source RETURNING id",
+            "textSha256": "7b147d4870cfa7d71bbe11a29d60b8606c801451db222f5496004feef14bd968"
           }
         ]
       }

@@ -24,7 +24,6 @@ import {
   replayPurges,
   replayPurgesFromDatabase,
   replayPurgesInRestore,
-  sweptOutcome,
 } from '../src/core/belief/purge-mirror.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
@@ -661,8 +660,7 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
         const count = async (sql: string, params: unknown[] = []) =>
           Number((await opened.brain.engine.executeRaw<{ n: number }>(sql, params))[0]?.n ?? 0);
         resolve({
-          state: sweptOutcome(restoredResult.purge_replay.replays[0]!),
-          left: restoredResult.purge_replay.replays[0]!.places?.map(p => p.place),
+          state: restoredResult.purge_replay.state,
           queryCache: await count('SELECT count(*)::int AS n FROM query_cache'),
           coreEditNotices: await count('SELECT count(*)::int AS n FROM core_edit_notices WHERE base_text IS NOT NULL'),
           genItems: await count("SELECT count(*)::int AS n FROM derived_generation_items WHERE strpos(lower(preimage::text), $1) > 0", [SECRET_TOKEN]),
@@ -682,8 +680,6 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
 
     expect(r).toEqual({
       state: 'complete',
-      // The page still quotes the claim in another fact's context, so the restore says where instead of calling it done.
-      left: ['pages', 'page_versions', 'facts'],
       queryCache: 0,
       coreEditNotices: 0,
       genItems: 0,

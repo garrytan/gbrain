@@ -294,7 +294,7 @@ describe('belief ledger restore (pglite archive)', () => {
           tombstones: (await brain.engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM fact_purges WHERE source_id = $1', [SOURCE]))[0]!.n });
       } finally { await close(); }
     }));
-    expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'], ledger: 'absent' }, left: [], tombstones: 1 });
+    expect(r).toEqual({ purge_replay: { state: 'complete', replays: ['complete'], ledger: 'absent', text_elsewhere: 'incomplete', places: [] }, left: [], tombstones: 1 });
   }, 300_000);
 
   /** #9469: one page's text in each store a live page purge sweeps, for a replay parity probe. */

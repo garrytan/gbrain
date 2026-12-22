@@ -29,8 +29,10 @@ export const PURGED_FACT_IDS_KEY = 'purge_fact.ids.';
  * False for an entry linked to a purged fact (its detail is `fact_id=<id>`): page text can still carry the entry after the
  * purge, and no write or extraction of that page may file it again. Every statement that files page text as timeline rows uses it.
  */
-export const notPurgedMirrorSql = (detail: string, source: string) => `(btrim(COALESCE(${detail},'')) !~ '^fact_id=[0-9]+$' OR NOT EXISTS (
-         SELECT 1 FROM config pf WHERE pf.key='${PURGED_FACT_IDS_KEY}'||${source} AND strpos(pf.value,','||substr(btrim(${detail}),9)||',')>0))`;
+export const notPurgedMirrorSql = (detail: string, source: string) => `(strpos(COALESCE(${detail},''),'fact_id=')=0 OR ${mirrorDetailSql(detail)} !~ '^fact_id=[0-9]+$' OR NOT EXISTS (
+         SELECT 1 FROM config pf WHERE pf.key='${PURGED_FACT_IDS_KEY}'||${source} AND strpos(pf.value,','||substr(${mirrorDetailSql(detail)},9)||',')>0))`;
+/** An entry's detail without the blanks around it, whichever they are: SQL's own trim takes only spaces. */
+export const mirrorDetailSql = (detail: string) => `regexp_replace(COALESCE(${detail},''),'^[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+|[\\s\\u00a0\\ufeff\\u2000-\\u200b\\u2028\\u2029\\u3000]+$','','g')`;
 
 export async function addTimelineEntry(
   exec: SqlExecutor,
@@ -278,10 +280,10 @@ export async function upsertEventProjection(exec: SqlExecutor, opts: { depthSlug
     const sourceId = opts.sourceId ?? 'default';
     const rows = (await exec.run(sqlFragment`
       INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
-      SELECT dp.id, ${opts.date}::date, ${'life-chronicle:event:' + opts.eventSlug}, ${opts.summary}, ${opts.detail ?? ''}, ep.id
-      FROM pages dp, pages ep
+      SELECT dp.id, ${opts.date}::date, ${'life-chronicle:event:' + opts.eventSlug}, ${opts.summary}, d.detail, ep.id
+      FROM pages dp, pages ep, (SELECT ${opts.detail ?? ''}::text AS detail) d
       WHERE dp.slug = ${opts.depthSlug} AND dp.source_id = ${sourceId}
-        AND ep.slug = ${opts.eventSlug} AND ep.source_id = ${sourceId}
+        AND ep.slug = ${opts.eventSlug} AND ep.source_id = ${sourceId} AND ${trustedSql(notPurgedMirrorSql('d.detail', 'dp.source_id'))}
       ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
       DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail,
                     page_id = EXCLUDED.page_id, source = EXCLUDED.source
@@ -300,9 +302,6 @@ const REMOVE_TIMELINE_ROWS_SQL = `DELETE FROM timeline_entries t USING jsonb_to_
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`;
 
-const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`;
-
 /**
  * Deletes the page's own (non-event) timeline rows that `rows` name and that still match them field for field, and
  * returns each deleted row's date and `removed` mark (`BrainEngine.removeTimelineRows`). Event projections
@@ -314,7 +313,8 @@ export async function removeTimelineRows(exec: SqlExecutor, pageId: number, rows
 
 /** Replaces the detail of the page's own (non-event) rows named in `rows` with `next` when the stored detail still equals `detail` (`BrainEngine.updateTimelineDetails`). */
 export async function updateTimelineDetails(exec: SqlExecutor, pageId: number, rows: readonly TimelineDetailRefresh[]): Promise<void> {
-  await exec.executeRaw(UPDATE_TIMELINE_DETAILS_SQL, [pageId, JSON.stringify(rows)]);
+  await exec.run(sqlFragment`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) AS r(id integer,detail text,next text), pages p
+        WHERE p.id=${pageId} AND t.page_id=p.id AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail AND ${trustedSql(notPurgedMirrorSql('r.next', 'p.source_id'))}`);
 }
 
 export interface CanonicalTimelineRow { date: string; source: string; summary: string; detail: string }

@@ -41,8 +41,9 @@ import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
-import { readClaimFingerprint } from '../engine-sql/purge-places.ts';
-import { describePlaces, keptPlaces, readPurgeCheck, savePurgeCheck, searchPurgePlaces, stillAwaiting, unchecked, type PlaceSearch, type PurgePlace } from './purge-places.ts';
+import { readClaimFingerprint, type SeparateFact } from '../engine-sql/purge-places.ts';
+import { PENDING_WRITE_EXIT_CODE, PURGE_UNPROVEN_EXIT_CODE } from '../exit-codes.ts';
+import { describePlaces, readPurgeCheck, savePurgeCheck, searchPurgePlaces, unchecked, withKept, type PlaceSearch, type PurgePlace } from './purge-places.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;
@@ -63,6 +64,8 @@ export type StoreCount = Record<string, number>;
 export type StoreStatus = 'deleted' | 'would_remove' | 'retained_inactive' | 'unverified' | 'out_of_reach' | 'out_of_scope' | 'not_present' | 'incomplete';
 export interface StoreReport { store: string; status: StoreStatus; removed?: number; remaining?: number; reason?: string; detail?: string; items?: unknown[]; probe?: string }
 export type PurgeCompletion = 'committed' | 'complete' | 'incomplete';
+/** `temporary`: something was interrupted or is still running, so the same command can finish it. `text_removal_not_supported`: no retry helps; this version cannot remove or rule out every copy of the text. */
+export type PurgeIncompleteReason = 'temporary' | 'text_removal_not_supported';
 export interface PurgeReceipt {
   summary: string;
   fact_id: number;
@@ -75,8 +78,10 @@ export interface PurgeReceipt {
   residuals: StoreReport[];
   stores: StoreReport[];
   vector_probe: Record<string, unknown>;
-  /** Every place that still holds the purged wording or was not read (purge-places.ts); the purge is `complete` only when there is none. */
+  /** What a search found of the purged wording, or could not read (purge-places.ts): help, not proof. */
   places: PurgePlace[];
+  /** The same statement saved about someone else, which stays: its fact id, and whom it is about when it is world-visible. */
+  separate_facts: SeparateFact[];
   message?: string;
   next: string[];
   tell_user_to_run?: { argv: string[]; why: string };
@@ -270,11 +275,11 @@ async function probeNamedRows(engine: BrainEngine, entry: InventoryEntry, source
     detail: `${counted.count} row(s) still carry the purged text (listed in items, up to 20); purge does not rewrite this store, so edit or remove them.` };
 }
 
-/** W1 (BELIEF_LEDGER.md 6.5): a queued effect whose payload still carries the purged text would write it back after the purge. */
 async function boundedItems(engine: BrainEngine, sql: string, params: unknown[]): Promise<string[]> {
   return (await engine.executeRaw<{ item: string }>(`SELECT * FROM (${sql}) q ORDER BY item COLLATE "C" LIMIT 20`, params)).map(r => r.item);
 }
 
+/** W1 (BELIEF_LEDGER.md 6.5): a queued effect whose payload still carries the purged text would write it back after the purge. */
 async function effectPayloadReport(engine: BrainEngine, sourceId: string, needles: readonly string[], deadline: number, removed: number,
   page?: { slug: string; reasons: readonly string[] }): Promise<StoreReport> {
   const list = needles.filter(Boolean).slice(0, 32);
@@ -432,12 +437,12 @@ export async function gitResidualCommits(root: string, paths: readonly string[],
   });
 }
 
-async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: number[]): Promise<{ root: string | null; paths: string[]; files: string[] }> {
+async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: number[]): Promise<{ root: string | null; paths: string[]; files: string[]; slugs: Map<string, string> }> {
   const source = await engine.getSource(sourceId);
-  if (!source?.local_path || !pageIds.length) return { root: source?.local_path ?? null, paths: [], files: [] };
+  if (!source?.local_path || !pageIds.length) return { root: source?.local_path ?? null, paths: [], files: [], slugs: new Map() };
   const rows = await engine.listPageSourcePathsForPurge(pageIds);
   const paths = rows.map(r => r.source_path);
-  return { root: source.local_path, paths, files: paths.map(p => join(source.local_path!, p)) };
+  return { root: source.local_path, paths, files: paths.map(p => join(source.local_path!, p)), slugs: new Map(rows.map(r => [r.source_path, r.slug])) };
 }
 
 /** The canonical files, their .tmp evidence and the failure log; the .tmp copy carrying the claim is deleted. */
@@ -475,22 +480,14 @@ async function vectorProbe(engine: BrainEngine, target: PurgeTarget): Promise<Re
 /** The claim as the stores write it: plain, as a fence cell, and folded as a stored change reason is. */
 export const claimTexts = (claim: string): string[] => [...new Set([claim, escapeFenceCell(claim), canonicalChangeReason(claim) ?? claim])];
 
-function mirroredTimelineReport(search: PlaceSearch, count: { planned: number } | { removed: number }): StoreReport {
+function mirroredTimelineReport(search: PlaceSearch, count: { planned: readonly { slug: string }[] } | { removed: number }): StoreReport {
   const store = 'mirrored_timeline_entries';
-  if ('planned' in count) return { store, status: count.planned ? 'would_remove' : 'not_present', removed: count.planned };
-  const left = search.places.find(p => p.place === 'timeline_entries' && p.holds === 'linked');
+  if ('planned' in count) return { store, status: count.planned.length ? 'would_remove' : 'not_present', removed: count.planned.length, ...(count.planned.length ? { items: count.planned.map(t => ({ slug: t.slug })) } : {}) };
+  const left = search.places.find(p => p.place === 'timeline_entries' && p.status === 'found' && p.holds !== 'quoted');
   if (left) return { store, status: 'incomplete', removed: count.removed, remaining: left.count, items: left.where.map(slug => ({ slug })) };
-  if (!search.checked.includes('timeline_entries')) return { store, status: 'unverified', reason: 'not_searched', removed: count.removed };
+  const open = search.places.find(p => p.status === 'unchecked' && ['timeline_entries', 'every_place'].includes(p.place));
+  if (open) return { store, status: 'unverified', reason: open.reason, removed: count.removed };
   return { store, status: count.removed ? 'deleted' : 'not_present', removed: count.removed };
-}
-
-/**
- * The stores a probe left `unverified` that the place search did not settle: it read the tables in `checked` to their end.
- * Stored derivation results are matched after normalizing their text, which only their own probe and sweep do.
- */
-function unprovenStores(stores: readonly StoreReport[], checked: readonly string[]): PurgePlace[] {
-  return stores.filter(s => s.status === 'unverified' && !NOT_LEFTOVERS.has(s.store)
-    && (s.store === 'page_segment_derivations' || !checked.includes(s.store))).map(s => unchecked(s.store, s.reason ?? 'unverified'));
 }
 
 /** Build the receipt: swept-store verification (or would-remove counts on a dry run), probes, residuals first. */
@@ -502,8 +499,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   request?: string }): Promise<PurgeReceipt> {
   const { target, plan, dryRun } = input;
   const files = await pageFilePaths(engine, target.source_id, plan.pages.map(page => page.page_id));
-  // First and on its own budget: this search decides completion, the probes below only describe each store.
-  const search = await searchPurgePlaces(engine, { sourceId: target.source_id, factIds: plan.factIds, claims: dryRun ? [] : claimTexts(target.fact), root: files.root, rewriting: new Set(files.paths), request: input.request });
+  const search = await searchPurgePlaces(engine, { sourceId: target.source_id, factIds: plan.factIds, claims: dryRun ? [] : claimTexts(target.fact), rewriting: files.slugs, request: input.request, sweeps: input.request ? [input.request] : [] });
   const deadline = performance.now() + probeLimits.totalMs;
   const claim = target.fact, needle = claim.toLowerCase(), src = target.source_id;
   const removed = input.removed ?? {};
@@ -519,7 +515,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, target.visibility, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
   await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)`,
     [src, target.fact_hash, plan.subject], plan.takes.length, removed.takes);
-  stores.push(mirroredTimelineReport(search, dryRun ? { planned: plan.mirroredTimeline?.length ?? 0 } : { removed: removed.mirrored_timeline_entries ?? 0 }));
+  stores.push(mirroredTimelineReport(search, dryRun ? { planned: plan.mirroredTimeline ?? [] } : { removed: removed.mirrored_timeline_entries ?? 0 }));
   const prose = { status: 'out_of_scope' as const, reason: 'source_prose', detail: 'The claim text survives outside a facts fence (page prose, title or frontmatter); purge the page or edit it to remove it.' };
   await swept('pages', `SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${carriesClaimSql('p', 2)}`,
     [src, ...claimNeedles(claim)], plan.pages.length, removed.pages, prose);
@@ -645,17 +641,17 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     detail: `${otherScope} fact row(s) state the same claim about another entity or at another visibility; rerun with --all-subjects to purge every entity's copy.` });
   residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported' || s.store === 'canonical_markdown' && s.status === 'out_of_scope'));
   // The preview's search has no claim text to look for (the fact is still there), and the purge deletes the timeline rows it found.
-  const places = dryRun ? search.places.filter(p => p.place !== 'timeline_entries' && p.place !== 'content_chunks') : [...search.places, ...unprovenStores(stores, search.checked)];
-  if (input.request) await savePurgeCheck(engine, input.request, { quoted: keptPlaces(places), awaiting: search.awaiting, separate: search.separate });
-  const preview = dryRun ? describePlaces(places, { dryRun }) : null;
+  const places = dryRun ? search.places.filter(p => p.place !== 'timeline_entries' && p.place !== 'content_chunks') : search.places;
+  if (input.request) await savePurgeCheck(engine, input.request, search);
+  const preview = dryRun ? describePlaces(places) : null;
   const next = dryRun
     ? ['Review the residuals with the user, then confirm with the token printed above (gbrain forget <id> --purge asks for it on a terminal).']
-    : ['Poll completion with gbrain forget --purge --status --request-id <request_id> until it reports complete.'];
+    : ['Poll completion with gbrain forget --purge --status --request-id <request_id> until no effect is pending. Its text elsewhere stays `incomplete`: this version cannot prove that part.'];
   return {
     summary: dryRun ? 'Dry run: nothing was removed. Counts are what the purge would remove from live stores.'
       : 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
     fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility,
-    residuals, stores, vector_probe: await vectorProbe(engine, target), places, ...(preview?.message ? { message: preview.message } : {}), next,
+    residuals, stores, vector_probe: await vectorProbe(engine, target), places, separate_facts: search.separate, ...(preview?.message ? { message: preview.message } : {}), next,
     ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, timeline_entries, pages, content_chunks, chunk_fts, page_versions, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}),
   };
@@ -819,40 +815,27 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}) };
 }
 
-/** A kept place this process can settle without the claim: the sweep of stored results has ended verified, or the search copy of the chunks is readable again. */
-async function settledWithoutText(engine: BrainEngine, place: PurgePlace, request: string): Promise<boolean> {
-  if (place.place === 'page_segment_derivations') return !await derivationPurgeState(engine, request);
-  return place.place === 'chunk_fts' && await checkChunkFtsReadability(engine) === 'ok';
-}
-
-/** Not about leftover wording: other wordings of the claim (no search can settle those), and the sweep's to-do list, whose state gates completion itself. */
-const NOT_LEFTOVERS = new Set(['derived_legacy', 'mirrored_timeline_entries', 'page_segment_derivation_purges']);
-/** Places the search itself reads; a kept entry for any other store stays until `settledWithoutText`. */
-const OWN_PROBE = new Set(['page_segment_derivations', 'chunk_fts', 'derived_artifacts']);
-
 /**
- * What a purge still leaves open, searched now: entries linked to its facts by id, and what the last search with the
- * claim left (`readPurgeCheck`). `text`, when the owner supplies the claim again, repeats that whole search; it must be
- * the purged text (same fingerprint).
+ * Where a purged fact may still be read, searched now: what names its ids, and what the last search with the claim found
+ * (`readPurgeCheck`). `text`, when the owner supplies the claim again, repeats that whole search and replaces its answer;
+ * it must be the purged text (same fingerprint).
  */
 async function openPlaces(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, purge: { fact_id: number; fact_ids?: number[]; fact_hash?: string; removed?: { facts?: number } }, text?: string):
-  Promise<{ places: PurgePlace[]; awaiting: PlaceSearch['awaiting']; separate?: string[]; root: string | null }> {
-  if (text !== undefined && await readClaimFingerprint(engine.executeRaw.bind(engine), text) !== purge.fact_hash) {
+  Promise<Pick<PlaceSearch, 'places' | 'separate'>> {
+  const kept = await readPurgeCheck(engine, row.id);
+  const base = { sourceId: row.source_id, factIds: purge.fact_ids ?? [purge.fact_id], request: row.id, sweeps: [row.id], withheld: kept.withheld };
+  if (text === undefined) {
+    const now = await searchPurgePlaces(engine, base);
+    return { places: withKept(kept.quoted, now.places), separate: now.separate };
+  }
+  if (await readClaimFingerprint(engine.executeRaw.bind(engine), text) !== purge.fact_hash) {
     throw opError('invalid_params', 'The text given with --match is not the text this purge removed, so nothing was checked.', 'Pass the purged fact\'s whole text, word for word.');
   }
-  const root = (await engine.getSource(row.source_id))?.local_path ?? null;
-  const factIds = purge.fact_ids ?? [purge.fact_id];
-  const kept = await readPurgeCheck(engine, row.id);
-  const search = await searchPurgePlaces(engine, { sourceId: row.source_id, factIds, root, request: row.id, ...(text === undefined ? {} : { claims: claimTexts(text), rewriting: new Set(kept.awaiting.map(f => f.path)) }) });
-  const quoted: PurgePlace[] = [];
-  for (const place of kept.quoted) if ((text === undefined || OWN_PROBE.has(place.place)) && !await settledWithoutText(engine, place, row.id)) quoted.push(place);
-  if (text !== undefined) {
-    // An older version recorded one id for a purge that removed several rows; entries linked to the others cannot be looked for.
-    if (!purge.fact_ids && Number(purge.removed?.facts ?? 0) !== 1) quoted.push(unchecked('every_place', 'other_fact_ids_not_recorded'));
-    await savePurgeCheck(engine, row.id, { quoted: [...keptPlaces(search.places), ...quoted], awaiting: search.awaiting, separate: search.separate });
-  }
-  const seen = new Set(search.places.map(p => `${p.place} ${p.status}`));
-  return { places: [...search.places, ...quoted.filter(p => !seen.has(`${p.place} ${p.status}`))], ...(text === undefined ? { awaiting: kept.awaiting, separate: kept.separate } : { awaiting: search.awaiting, separate: search.separate }), root };
+  const search = await searchPurgePlaces(engine, { ...base, claims: claimTexts(text) });
+  // An older version recorded one id for a purge that removed several rows; what names the others cannot be looked for.
+  if (!purge.fact_ids && Number(purge.removed?.facts ?? 0) !== 1) search.places.push(unchecked('every_place', 'other_fact_ids_not_recorded'));
+  await savePurgeCheck(engine, row.id, search);
+  return search;
 }
 
 /**
@@ -860,47 +843,46 @@ async function openPlaces(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 's
  * `complete` once every effect committed and no swept store reported a
  * residual, `incomplete` when an effect failed or parked or a swept store
  * still holds the claim. Out-of-reach residuals never make it incomplete.
- * A fact purge is `complete` only when every place that can hold its wording
- * was read and held none (purge-places.ts); `places` names the others, and
- * without a receipt (`--status`, a replayed request) they are searched again.
+ * A fact purge never is `complete`: `fact_deleted` answers for the fact, and
+ * `text_elsewhere` stays `incomplete` because GBrain cannot prove that no copy
+ * of its text is left. `incomplete_reason` tells whether trying again can help.
  */
 export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>,
-  receipt?: Pick<PurgeReceipt, 'stores'> & { places?: PurgePlace[] }, text?: string):
+  receipt?: Pick<PurgeReceipt, 'stores'> & Partial<Pick<PurgeReceipt, 'places' | 'separate_facts'>>, text?: string):
   Promise<{ completion: PurgeCompletion; effects: Array<{ kind: string; state: string; error_code: string | null }>; exit_code: number; fingerprint_probe?: Record<string, number>;
-    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; places?: PurgePlace[]; message?: string; next?: string[] }> {
+    fact_deleted?: boolean; text_elsewhere?: 'incomplete'; incomplete_reason?: PurgeIncompleteReason;
+    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; places?: PurgePlace[]; separate_facts?: SeparateFact[]; message?: string; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
   const purge = (row.outcome as { purge?: { fact_id?: number; fact_ids?: number[]; fact_hash?: string; subject?: string; removed?: { facts?: number } } } | null)?.purge;
   const factPurge = purge?.fact_id !== undefined ? { ...purge, fact_id: purge.fact_id } : null;
-  let places: PurgePlace[] = [], awaiting: PlaceSearch['awaiting'] = [], root: string | null = null, separate: string[] | undefined;
-  if (factPurge && receipt) {
-    places = receipt.places ?? [];
-    ({ awaiting, separate } = await readPurgeCheck(engine, row.id));
-    if (awaiting.length) root = (await engine.getSource(row.source_id))?.local_path ?? null;
-  } else if (factPurge) ({ places, awaiting, separate, root } = await openPlaces(engine, row, factPurge, text));
+  const { places, separate } = !factPurge ? { places: [], separate: [] } : receipt ? { places: receipt.places ?? [], separate: receipt.separate_facts ?? [] } : await openPlaces(engine, row, factPurge, text);
   const effects = await engine.listPurgeEffects(row.id);
   const pending = effects.some(e => e.state !== 'committed');
-  // The purge's own file rewrite is one of those effects: until it ends, the purge is `committed`, not open.
-  if (!pending) places = [...places, ...await stillAwaiting(root, awaiting)];
   let fingerprint: Record<string, number> | undefined;
   if (purge?.fact_hash) {
     fingerprint = await engine.countPurgeFingerprintResidue(row.source_id, purge.fact_hash, purge.subject ?? '*');
   }
   const failed = effects.some(e => e.state === 'failed' || e.parked);
   const sweep = await derivationPurgeState(engine, row.id);
-  const sweptResidual = sweep || places.length > 0 || receipt?.stores.some(s => s.status === 'incomplete') || (fingerprint && (fingerprint.facts || fingerprint.takes));
-  const open = describePlaces(places, { again: `gbrain forget --purge --status --request-id ${row.request_id}`, separate });
-  const completion: PurgeCompletion = failed || sweptResidual ? 'incomplete' : pending ? 'committed' : 'complete';
-  const next = [...open.next, ...(sweep ? [sweepNext(sweep, row.request_id)] : [])];
+  const residue = fingerprint && (fingerprint.facts || fingerprint.takes);
+  const sweptResidual = sweep || receipt?.stores.some(s => s.status === 'incomplete') || residue;
+  // A search without the text cannot finish one that was cut short, so repeating it is no reason to try again.
+  const cutShort = (receipt || text !== undefined) && places.some(p => p.status === 'unchecked' && (p.reason === 'time_limit' || p.reason === 'search_failed'));
+  const temporary = failed || sweptResidual || factPurge && cutShort;
+  const completion: PurgeCompletion = failed || sweptResidual ? 'incomplete' : pending ? 'committed' : factPurge ? 'incomplete' : 'complete';
+  const open = factPurge ? describePlaces(places, { again: `gbrain forget --purge --status --request-id ${row.request_id}`, separate }) : null;
+  const next = [...open?.next ?? [], ...(sweep ? [sweepNext(sweep, row.request_id)] : [])];
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),
-    exit_code: completion === 'complete' ? 0 : completion === 'committed' ? 10 : 75, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
-    ...(factPurge ? { places } : {}), ...(open.message ? { message: open.message } : {}),
+    exit_code: completion === 'complete' ? 0 : completion === 'committed' ? PENDING_WRITE_EXIT_CODE : temporary ? 75 : PURGE_UNPROVEN_EXIT_CODE, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
+    ...(open ? { fact_deleted: !residue, text_elsewhere: 'incomplete' as const, ...(completion === 'incomplete' ? { incomplete_reason: temporary ? 'temporary' as const : 'text_removal_not_supported' as const } : {}), places, separate_facts: separate,
+      message: `${residue ? 'A copy of the fact is still stored.' : 'The fact is deleted.'} This is a targeted deletion, not a full erasure: GBrain cannot yet prove that its text is gone everywhere else, so that part stays incomplete${temporary || completion === 'committed' ? '' : ', and trying again does not change it'}. ${open.message}` } : {}),
     ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}) } : {}), ...(next.length ? { next } : {}) };
 }
 
 function sweepNext(sweep: NonNullable<Awaited<ReturnType<typeof derivationPurgeState>>>, requestId: string): string {
   const again = `gbrain forget --purge --status --request-id ${requestId} --continue`;
   if (sweep.reason === 'scope_lock_busy') return `The sweep of stored derivation results has walked to its end, but a write in the source that brings stored results into its scope (an import, sync or page edit) is still open and held the source's scope lock past the sweep's wait (derivation_sweep: pending, scope_lock_busy). Let that write finish, then continue the sweep with ${again}.`;
-  if (sweep.state === 'pending') return `Stored derivation results are still being swept for the claim (derivation_sweep: pending). Continue the sweep with ${again} until completion is complete.`;
+  if (sweep.state === 'pending') return `Stored derivation results are still being swept for the claim (derivation_sweep: pending). Continue the sweep with ${again} until the answer has no derivation_sweep.`;
   if (sweep.reason === 'paid_row_unreadable') return `The sweep of stored derivation results stopped on a paid result (synopsis or conversation facts) it could not read within its statement budget (derivation_sweep: stalled, paid_row_unreadable); paid results are never deleted unread, and other sweeps go on. Retry it with ${again}; if it stalls again, report it with the output of gbrain doctor --json.`;
   return `The sweep of stored derivation results stopped on a result it could not read or delete within its statement budget (derivation_sweep: stalled); other sweeps go on. Retry it with ${again}; if it stalls again, report it with the output of gbrain doctor --json.`;
 }

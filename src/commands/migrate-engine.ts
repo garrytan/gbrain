@@ -34,6 +34,7 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { skipPurgedFactIds } from '../core/facts/purge-places.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 export { copyMigrationEventTimeline };
 export { copyMigrationNeedsRederive };
@@ -424,6 +425,7 @@ export async function copyMigrationConfig(
       copied++;
     }
   });
+  await skipPurgedFactIds(target);
   return { copied, skipped };
 }
 

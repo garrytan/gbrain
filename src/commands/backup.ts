@@ -21,6 +21,7 @@ import { redactUrlsInText } from '../core/url-redact.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
+import type { PURGE_UNPROVEN_EXIT_CODE } from '../core/exit-codes.ts';
 import { getBackupStatus } from '../core/backup/coverage.ts';
 import {
   backupCacheAge,
@@ -75,8 +76,7 @@ export function backupFailureMessage(error: unknown): string {
 }
 
 export interface BackupCliResult {
-  /** 75: restored, but the purge replay is `incomplete` (a place may still hold purged wording). */
-  exitCode: 0 | 1 | 2 | 75;
+  exitCode: 0 | 1 | 2 | typeof PURGE_UNPROVEN_EXIT_CODE;
 }
 
 const HELP =
@@ -225,6 +225,7 @@ export async function runBackupCli(
         else positional.push(arg);
       }
       const { createBackup, restoreBackup } = await import('../core/backup/rust-snapshot.ts');
+      const { purgeReplayExitCode } = await import('../core/belief/purge-mirror.ts');
       if (sub === 'create') {
         if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes exactly --output <absolute archive path>.');
         const result = await createBackup({ output: values['--output'] });
@@ -240,7 +241,7 @@ export async function runBackupCli(
           confirmAuthorityReviewed: confirmations.has('--confirm-authority-reviewed'), ...(values['--purge-mirror'] ? { purgeMirror: values['--purge-mirror'] } : {}) });
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
         else console.log(`Restored memory: ${result.root}\n${result.quarantined_jobs} unfinished jobs quarantined; no automation started.\n${result.reconnect_required.join('\n')}\n${'brain_id' in result ? 'Then' : 'Run setup-in-agent.sh for this root to restore its runtime, then'} reconnect excluded credentials/services and verify memory.`);
-        if (result.purge_replay.replays.some(r => r.outcome === 'incomplete')) return { exitCode: 75 };
+        return { exitCode: purgeReplayExitCode(result.purge_replay) };
       }
       return { exitCode: 0 };
     } catch (error) {

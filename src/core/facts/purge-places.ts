@@ -1,32 +1,34 @@
 /**
- * One list of every place that can still hold a purged fact's words, searched by one piece of code. A purge receipt,
- * `gbrain forget --purge --status`, a restore's purge replay and `gbrain doctor` all ask it, and a purge is `complete`
- * only when it read every place and found nothing.
+ * Where a purged fact's words may still be, for the user to act on. It is help, not proof: a purge deletes the fact, and
+ * whether its text is gone everywhere else stays `incomplete` whatever this search finds.
  *
- * The list is the deletion inventory (every table with memory text), plus the bodies stored in segments, which are read
- * whole because a stored cut can split a line, plus the source's page files. It looks for two things: an entry linked to
- * the fact by its exact id (a line reading `fact_id=<id>`), which needs no claim text, and the claim's own words when
- * the caller still has them. `--status` and `gbrain doctor` have only the ids, so what the last full search found is kept
- * (`readPurgeCheck`), without the words, until someone supplies them again.
+ * It reads the tables and columns the live database has (engine-sql/purge-places.ts lists the few exceptions, each with a
+ * reason), text stored in pieces joined again, and the Markdown files of the source's page folder. Two rules decide:
+ * `fact_id=<id>` with no digit after it, anywhere, and the fact's letters and digits in order, whatever stands between
+ * them. Both can name a place that only mentions the fact.
+ *
+ * `--status` has only the ids, so what the last search with the text found is kept (`readPurgeCheck`), without the words:
+ * only another search with the text replaces it.
  */
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { isOnThisHost, readEveryMarkdownFile, readFileIfThere } from '../disk-walk.ts';
+import { posix } from 'node:path';
+import { isOnThisHost, readEveryMarkdownFile } from '../disk-walk.ts';
 import type { BrainEngine } from '../engine.ts';
 import { getCode } from '../retry-matcher.ts';
-import { readSegmentedBody } from '../page-body/ingest.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
+import { sourcePageFolder } from '../page-folder.ts';
 import { PURGED_FACT_IDS_KEY } from '../engine-sql/timeline.ts';
-import { mirroredFactTimelineDetails } from '../engine-sql/facts-purge.ts';
-import { linkedEntryPatterns, listPurgePlaceBodies, listPurgePlaceTables, listPurgePlaceVersionBodies, readOneSnapshot, readSeparateFacts, searchPurgePlaceTable, squashBlanks, type PlaceBody, type PlaceNeedles, type PlaceTable } from '../engine-sql/purge-places.ts';
+import { advanceFactIds, COMPARED, listLoosePieces, listPieceBodies, listPurgePlaceTables, listUploads, placeNeedles, readOneSnapshot, readPieces, readSeparateFacts, readUploadPart, searchPurgePlaceTable,
+  squeeze, staleSearchIndex, type PieceBody, type PlaceNeedles, type SeparateFact } from '../engine-sql/purge-places.ts';
+import { dropPurgedFenceRows } from './purge-overlay.ts';
 
 /** A place that holds the words (`found`) or was not read to its end (`unchecked`, with the `reason`). */
 export interface PurgePlace {
   place: string;
   status: 'found' | 'unchecked';
-  /** `linked`: an entry reading `fact_id=<id>`. `quoted`: the claim's own words. */
-  holds?: 'linked' | 'quoted';
-  /** Where, 20 at most: page slugs, or file paths for `page_files`. */
+  /** `linked`: `fact_id=<id>`. `quoted`: the fact's own words. `both`. */
+  holds?: 'linked' | 'quoted' | 'both';
+  /** Where, 20 at most: page slugs, or file paths for `page_files`. A name that itself states the fact is withheld. */
   where: string[];
   /** Pages (or rows, for a table without pages) that hold it. */
   count: number;
@@ -36,20 +38,21 @@ export interface PurgePlace {
 }
 export interface PlaceSearch {
   places: PurgePlace[];
-  /** Tables read to their end. */
-  checked: string[];
-  /** Files of the purged pages that hold the words until the purge's file rewrite has run, with the bytes they had. */
-  awaiting: Array<{ path: string; sha256: string }>;
-  /** Other entities the same statement is saved about as a fact of its own: this purge did not ask for those, so they stay and do not keep it open. */
-  separate: string[];
+  /** The same statement saved as a fact about another entity: this purge did not ask for those, so they stay. Looked up each time, never stored. */
+  separate: SeparateFact[];
+  /** Hashes of names that state the fact, so a later search without the text withholds them too. */
+  withheld: string[];
 }
 
-/** The search decides completion, so its budget is large enough to read a whole brain; past it, what is left is `unchecked`. */
-export const PURGE_PLACE_BUDGET_MS = 600_000;
+/** Past it, what is left is `unchecked`. */
+export const PURGE_PLACE_BUDGET_MS = 120_000;
 let budgetMs = PURGE_PLACE_BUDGET_MS;
 /** Test seam: shrink the search's budget (null restores it). */
 export function __setPurgePlaceBudgetForTests(ms: number | null): void { budgetMs = ms ?? PURGE_PLACE_BUDGET_MS; }
 class SearchStopped extends Error {}
+
+/** Said with every answer: GBrain cannot see a copy in any of these. */
+export const NOT_SEARCHED = 'GBrain does not search Git history, backups, attachments and other files that are not Markdown, files outside the page folder, logs, or copies on other machines, and it recognizes the fact in other words only where they name its id.';
 
 const list = (names: readonly string[], count: number) => names.length ? `${names.join(', ')}${count > names.length ? ` and ${count - names.length} more` : ''}` : `${count} row(s)`;
 const NAMES: Record<string, (where: string) => string> = {
@@ -58,221 +61,254 @@ const NAMES: Record<string, (where: string) => string> = {
   page_versions: w => `saved versions of ${w}`,
   persistence_requests: w => `the record of the write that added it to ${w} (gbrain write-request shows it)`,
   queued_writes: w => `a write to ${w} that is still queued and will publish it`,
+  unfinished_uploads: w => `an unfinished upload to ${w}`,
   timeline_entries: w => `the timeline of ${w}`,
   content_chunks: w => `the search index of ${w}`,
-  page_segment_texts: () => 'stored page segments no page uses any more',
+  chunk_fts: () => 'the search index, which is out of step with its pages',
+  page_segment_texts: w => `stored page segments no page uses any more${/row\(s\)$/.test(w) ? '' : ` (from ${w})`}`,
   page_files: w => `the file ${w}`,
   facts: w => `other facts of ${w}`,
+  access_tokens: w => `the name of an access token (${w})`,
+  oauth_clients: w => `the name of a connected client (${w})`,
+  sources: w => `the name of a source (${w})`,
 };
 const saying = (place: string, where: string) => NAMES[place]?.(where) ?? `the ${place} table${/row\(s\)$/.test(where) ? ` (${where})` : `, for ${where}`}`;
 export const unchecked = (place: string, reason: string, where: string[] = []): PurgePlace => ({ place, status: 'unchecked', where, count: 0, reason,
   say: `${place === 'page_files' ? `the page files${where.length ? ` under ${where.join(', ')}` : ''}` : place === 'every_place' ? 'every place GBrain stores text' : NAMES[place]?.('the source\'s pages') ?? `the ${place} table`}` });
 
-/** Whether a line of the segmented body reads one of `markers`, or a region of it states one of `words`; a line or a word split by a segment cut is joined, one split by a region is not. */
-async function segmentedBodyHolds(engine: BrainEngine, sourceId: string, body: PlaceBody, markers: ReadonlySet<string>, words: readonly string[], inTime: () => void): Promise<{ linked: boolean; quoted: boolean }> {
-  const longest = Math.max(0, ...[...markers].map(m => m.length)), keep = Math.max(1, ...words.map(w => w.length)) - 1;
-  const utf8 = new TextDecoder();
-  let open = '', tail = '', region: string | null = null, linked = false, quoted = false;
-  for await (const part of readSegmentedBody(engine, Number(body.page_id), sourceId, body.generation === null ? {} : { generation: Number(body.generation) })) {
-    inTime();
-    if (part.region !== region) {
-      linked ||= markers.has(open.trim());
-      open = tail = '';
-      region = part.region;
-    }
-    const text = utf8.decode(part.bytes);
-    if (words.length) {
-      const joined = squashBlanks(tail + text.toLowerCase());
-      quoted ||= words.some(w => joined.includes(w));
-      tail = keep ? joined.slice(-keep) : '';
-    }
-    const lines = (open + text).split('\n');
-    const last = lines.pop()!;
-    linked ||= lines.some(line => markers.has(line.trim()));
-    // An unfinished line keeps only what can still decide it, so a body without line breaks stays bounded.
-    const kept = last.trim();
-    open = kept.length > longest ? '#'.repeat(longest + 1) : kept && /\s$/.test(last) ? `${kept} ` : kept;
+interface Held { linked: boolean; quoted: boolean }
+/** The same two patterns in JavaScript, for text that is read here: page files, and bodies joined from their pieces. */
+class Finder {
+  private readonly link: RegExp | null;
+  private readonly linkBeforeMore: RegExp | null;
+  private readonly words: RegExp | null;
+  constructor(needles: PlaceNeedles) {
+    const link = needles.linked.join('|');
+    this.link = link ? new RegExp(link, 'u') : null;
+    this.linkBeforeMore = link ? new RegExp(`(?:${link})(?=[^])`, 'u') : null;
+    this.words = needles.words.length ? new RegExp(needles.words.join('|').toLowerCase(), 'u') : null;
   }
-  return { linked: linked || markers.has(open.trim()), quoted };
+  /** `more`: the text goes on, so an id at its very end may still get another digit. */
+  in(text: string, more = false): Held {
+    return { linked: (more ? this.linkBeforeMore : this.link)?.test(text) ?? false, quoted: this.words?.test(text.toLowerCase()) ?? false };
+  }
+  states(name: string): boolean { return this.words?.test(name.toLowerCase()) ?? false; }
 }
-
-/** A claim as it is looked for in text whose blanks are squashed: lower case, single spaces. */
-const quotable = (claims: readonly string[]) => claims.map(c => squashBlanks(c.trim().toLowerCase()));
-
-/** The Markdown files under `root` that hold a needle. Every one is read; an unreadable tree or file throws. */
-export async function searchPageFiles(root: string, factIds: readonly number[], claims: readonly string[], inTime: () => void = () => {}): Promise<Array<{ path: string; sha256: string; linked: boolean; quoted: boolean }>> {
-  const markers = new Set(mirroredFactTimelineDetails(factIds)), words = quotable(claims);
-  const hits: Array<{ path: string; sha256: string; linked: boolean; quoted: boolean }> = [];
-  for await (const { path, bytes } of readEveryMarkdownFile(root)) {
-    inTime();
-    const text = bytes.toString('utf8');
-    const linked = text.includes('fact_id=') && text.split('\n').some(line => markers.has(line.trim()));
-    const lower = words.length ? squashBlanks(text.toLowerCase()) : '';
-    const quoted = words.some(w => lower.includes(w));
-    if (linked || quoted) hits.push({ path, sha256: createHash('sha256').update(bytes).digest('hex'), linked, quoted });
+const EDGE = 2 * COMPARED + 64;
+/** The start or end of a text with what stands between its letters shortened: all of it a match across the edge can use. */
+function edge(text: string, at: 'start' | 'end'): string {
+  for (let size = 4 * EDGE; ; size *= 4) {
+    const part = squeeze(at === 'start' ? text.slice(0, size) : text.slice(-size));
+    if (part.length >= EDGE || size >= text.length) return at === 'start' ? part.slice(0, EDGE) : part.slice(-EDGE);
   }
-  return hits;
+}
+interface Piece extends Held { start: string; end: string }
+/** Reads pieces in order as one text. */
+class Joined implements Held {
+  linked = false; quoted = false;
+  private tail = '';
+  constructor(private readonly finder: Finder) {}
+  add(piece: Piece): void {
+    const across = this.finder.in(this.tail + piece.start, true);
+    this.linked ||= piece.linked || across.linked;
+    this.quoted ||= piece.quoted || across.quoted;
+    this.tail = piece.end.length < EDGE ? (this.tail + piece.end).slice(-EDGE) : piece.end;
+  }
+  end(): Held { return { linked: this.linked || this.finder.in(this.tail).linked, quoted: this.quoted }; }
 }
 
 export interface PlaceSearchInput {
   sourceId: string;
   factIds: readonly number[];
-  /** The purge, as its tombstones name it: whose fact it was (`readSeparateFacts`). */
+  /** The purge, as its tombstones name it: whose fact it was (`readSeparateFacts`). Absent: no copy counts as a separate fact. */
   request?: string;
+  /** Purges whose sweep of stored derivation results may still run: the rows it deletes are not reported. */
+  sweeps?: readonly string[];
   /** The claim as each store writes it (plain, and as a fence cell); none when only the ids are known. */
   claims?: readonly string[];
-  /** The source's checkout, null for none. */
-  root: string | null;
-  /** Files whose rewrite by this purge is still queued: a hit there is `awaiting`, not found. */
-  rewriting?: ReadonlySet<string>;
-  /** A restore searches whole, inside its own transaction, apart from the tables a step after its commit still sweeps. */
-  restore?: { sweptLater: ReadonlySet<string> };
+  /** Files whose rewrite by this purge is still queued, by path, with their page. */
+  rewriting?: ReadonlyMap<string, string>;
+  /** Hashes of names an earlier search with the text withheld. */
+  withheld?: readonly string[];
+  /** Inside a restore's own transaction, whose statement timeout stays its own. `folder` maps a page folder to where the restore put it. */
+  restore?: { folder: (path: string) => string };
 }
 
 /**
- * Reads every place. The database is read in one snapshot, so a page that moves between inline and segmented storage
- * meanwhile is seen in one of them. A place the budget, a permission or a missing checkout kept it from reading is
- * `unchecked`: the answer is then not proof of absence.
+ * The database is read in one snapshot, so a page that moves between inline and segmented storage meanwhile is seen in one
+ * of them. What the budget, a permission, a missing folder or an error kept it from reading is `unchecked`; it never fails
+ * the purge or restore that asks.
  */
 export async function searchPurgePlaces(engine: BrainEngine, input: PlaceSearchInput): Promise<PlaceSearch> {
   const { sourceId, factIds } = input, claims = [...new Set((input.claims ?? []).filter(c => c.trim()))];
   const deadline = performance.now() + budgetMs;
-  const inTime = () => { if (!input.restore && performance.now() >= deadline) throw new SearchStopped('time_limit'); };
-  const words = quotable(claims);
-  const markers = new Set(mirroredFactTimelineDetails(factIds));
-  const needles: PlaceNeedles = { linked: linkedEntryPatterns([...markers]), claims: claims.map(c => squashBlanks(c.trim())), quoted: [...new Set(claims.flatMap(c => [c.trim(), JSON.stringify(c.trim()).slice(1, -1)]).map(squashBlanks))] };
-  const out: PlaceSearch = { places: [], checked: [], awaiting: [], separate: [] };
-  if (!markers.size && !claims.length) return out;
-  const kept = { pages: new Set<string>(), files: new Set<string>() };
-  const hits = new Map<string, { where: Set<string>; count: number; linked: boolean }>();
-  const hit = (place: string, where: string | null, linked: boolean, rows = 1) => {
-    if (!linked && where !== null && (place === 'page_files' ? kept.files : kept.pages).has(where)) return;
-    const at = hits.get(place) ?? { where: new Set<string>(), count: 0, linked: false };
+  const inTime = () => { if (performance.now() >= deadline) throw new SearchStopped('time_limit'); };
+  const needles = placeNeedles(factIds, claims), finder = new Finder(needles);
+  const out: PlaceSearch = { places: [], separate: [], withheld: [...input.withheld ?? []] };
+  if (!needles.linked.length && !needles.words.length) return out;
+  const own = { pages: new Set<string>(), files: new Set<string>() };
+  const hits = new Map<string, Held & { where: Set<string>; count: number }>();
+  const hit = (place: string, where: string | null, held: Held, rows = 1) => {
+    if (!held.linked && (!held.quoted || where !== null && (place === 'page_files' ? own.files : own.pages).has(where))) return;
+    const at = hits.get(place) ?? { where: new Set<string>(), count: 0, linked: false, quoted: false };
     if (where === null) at.count += rows; else if (!at.where.has(where)) { at.where.add(where); at.count++; }
-    at.linked ||= linked;
+    at.linked ||= held.linked;
+    at.quoted ||= held.quoted;
     hits.set(place, at);
   };
-  const stopped = (error: unknown): string | null => error instanceof SearchStopped || getCode(error) === '57014' ? 'time_limit' : getCode(error) === '42501' ? 'permission_denied' : null;
+  const reasonOf = (error: unknown): string => error instanceof SearchStopped ? error.message : getCode(error) === '57014' ? 'time_limit' : getCode(error) === '42501' ? 'permission_denied' : 'search_failed';
 
   const database = async (tx: BrainEngine) => {
     const bound = async () => { inTime(); if (!input.restore) await tx.setPurgeProbeTimeout(Math.max(1, Math.ceil(deadline - performance.now()))); };
     const raw = tx.executeRaw.bind(tx);
     await bound();
-    const tables = await listPurgePlaceTables(raw);
-    if (input.request && claims.length) {
-      const separate = await readSeparateFacts(raw, sourceId, input.request, claims);
+    const tables = await listPurgePlaceTables(raw), has = (name: string) => tables.some(t => t.table === name);
+    if (input.request) {
+      const separate = await readSeparateFacts(raw, sourceId, input.request);
       out.separate = separate.about;
-      kept.pages = new Set(separate.pages); kept.files = new Set(separate.files);
+      own.pages = new Set(separate.pages); own.files = new Set(separate.files);
     }
     // A table the search cannot read leaves the others readable: each statement runs in a savepoint of its own.
-    const read = async (place: string, fn: (sub: BrainEngine) => Promise<void>) => {
-      try { await bound(); await tx.transaction(fn); out.checked.push(place); } catch (error) {
-        const reason = stopped(error);
-        if (!reason || input.restore) throw error;
-        out.places.push(unchecked(place, reason));
-      }
+    const read = async (place: string, fn: (raw: BrainEngine['executeRaw']) => Promise<void>) => {
+      try { await bound(); await tx.transaction(sub => fn(sub.executeRaw.bind(sub))); } catch (error) { out.places.push(unchecked(place, reasonOf(error))); }
     };
-    for (const table of tables) if (!input.restore?.sweptLater.has(table.table)) await read(table.table, async sub => {
-      for (const row of await searchPurgePlaceTable(sub.executeRaw.bind(sub), table, sourceId, needles, [...kept.pages])) {
+    const sweeps = has('page_segment_derivations') && (await raw<{ there: boolean }>("SELECT to_regclass('page_segment_derivation_purges') IS NOT NULL AS there"))[0]?.there ? input.sweeps ?? [] : [];
+    for (const table of tables) await read(table.table, async sub => {
+      for (const row of await searchPurgePlaceTable(sub, table, sourceId, needles, [...own.pages], sweeps)) {
         const place = row.state === 'trashed' ? 'trashed_pages' : row.state === 'queued' ? 'queued_writes' : table.table;
-        hit(place, row.slug, row.linked, row.rows);
+        hit(place, row.slug, row, row.rows);
         if (row.total > 20 && row.slug !== null) hits.get(place)!.count = Math.max(hits.get(place)!.count, row.total);
       }
     });
-    const has = (name: string): PlaceTable | undefined => tables.find(t => t.table === name);
+    if (has('chunk_fts')) await read('chunk_fts', async sub => { if (await staleSearchIndex(sub, sourceId)) out.places.push(unchecked('chunk_fts', 'index_out_of_step')); });
     if (!has('page_body_manifest')) return;
-    await read('segmented_pages', async sub => {
+    const utf8 = new TextDecoder();
+    const piece = (text: string): Piece => ({ ...finder.in(text, true), start: edge(text, 'start'), end: edge(text, 'end') });
+    const readAll = async (sub: BrainEngine['executeRaw'], shas: readonly string[]) => {
+      const pieces = new Map<string, Piece>();
+      for (let at = 0; at < shas.length; at += 50) {
+        inTime();
+        for (const [sha, bytes] of await readPieces(sub, sourceId, shas.slice(at, at + 50))) pieces.set(sha, piece(utf8.decode(bytes)));
+      }
+      return pieces;
+    };
+    await read('stored_segments', async sub => {
+      const at: Record<PieceBody['kind'], string> = { live: 'pages', trashed: 'trashed_pages', version: 'page_versions', retired: 'page_segment_texts', staged: 'unfinished_uploads' };
       for (let after = 0; ;) {
-        const bodies = await listPurgePlaceBodies(sub.executeRaw.bind(sub), sourceId, after);
-        for (const body of bodies) {
-          await faultPoint('purge:marker_page', { sourceId, slug: body.slug });
-          const holds = await segmentedBodyHolds(sub, sourceId, body, markers, words, inTime);
-          if (holds.linked || holds.quoted) hit(body.trashed ? 'trashed_pages' : 'pages', body.slug, holds.linked);
+        const batch = await listPieceBodies(sub, sourceId, after);
+        if (!batch) break;
+        after = batch.last;
+        const pieces = await readAll(sub, [...new Set(batch.bodies.flatMap(b => b.pieces))]);
+        for (const body of batch.bodies) {
+          await faultPoint('purge:marker_page', { sourceId, slug: body.slug ?? '' });
+          const joined = new Joined(finder);
+          for (const sha of body.pieces) joined.add(pieces.get(sha)!);
+          hit(at[body.kind], body.slug, joined.end());
         }
-        if (bodies.length < 500) break;
-        after = Number(bodies.at(-1)!.page_id);
+      }
+      for (let after = ''; ;) {
+        const shas = await listLoosePieces(sub, sourceId, after);
+        for (const text of (await readAll(sub, shas)).values()) { const joined = new Joined(finder); joined.add(text); hit('page_segment_texts', null, joined.end()); }
+        if (shas.length < 500) break;
+        after = shas.at(-1)!;
       }
     });
-    await read('segmented_versions', async sub => {
-      for (let page = 0, generation = 0; ;) {
-        const bodies = await listPurgePlaceVersionBodies(sub.executeRaw.bind(sub), sourceId, page, generation);
-        for (const body of bodies) {
-          const holds = await segmentedBodyHolds(sub, sourceId, body, markers, words, inTime);
-          if (holds.linked || holds.quoted) hit('page_versions', body.slug, holds.linked);
-        }
-        if (bodies.length < 500) break;
-        page = Number(bodies.at(-1)!.page_id); generation = Number(bodies.at(-1)!.generation);
+    await read('unfinished_uploads', async sub => {
+      for (const upload of await listUploads(sub, sourceId)) {
+        const joined = new Joined(finder), text = new TextDecoder();
+        for (let part = await readUploadPart(sub, upload.id, -1); part; part = await readUploadPart(sub, upload.id, part.part_no)) { inTime(); joined.add(piece(text.decode(part.body, { stream: true }))); }
+        hit('unfinished_uploads', upload.slug, joined.end());
       }
     });
   };
-  if (input.restore) await database(engine);
-  else {
-    await engine.transaction(async tx => {
-      await readOneSnapshot(tx.executeRaw.bind(tx));
-      await database(tx);
-    }, { readOnly: true }).catch((error: unknown) => {
-      const reason = stopped(error);
-      if (!reason) throw error;
-      out.places.push(unchecked('every_place', reason));
-    });
-  }
+  await (input.restore ? engine.transaction(database) : engine.transaction(async tx => {
+    await readOneSnapshot(tx.executeRaw.bind(tx));
+    await database(tx);
+  }, { readOnly: true })).catch((error: unknown) => { out.places.push(unchecked('every_place', reasonOf(error))); });
 
-  if (input.root) {
+  const folder = await sourcePageFolder(engine, sourceId), root = folder && input.restore ? input.restore.folder(folder.path) : folder?.path;
+  if (folder && root) {
     try {
-      if (!isOnThisHost(input.root)) throw new SearchStopped('checkout_not_on_this_host');
-      for (const file of await searchPageFiles(input.root, factIds, claims, inTime)) {
-        if (input.rewriting?.has(file.path) && !file.linked) out.awaiting.push({ path: file.path, sha256: file.sha256 });
-        else hit('page_files', file.path, file.linked);
+      if (!isOnThisHost(root)) throw new SearchStopped('folder_not_on_this_host');
+      for await (const { path, bytes } of readEveryMarkdownFile(root)) {
+        inTime();
+        if (folder.shared && path.startsWith('.sources/')) continue;
+        const text = bytes.toString('utf8'), held = finder.in(text), slug = input.rewriting?.get(path);
+        // The purge's queued file rewrite removes the fact's own row; what else the file says stays.
+        hit('page_files', path, held.quoted && slug !== undefined ? finder.in(await dropPurgedFenceRows(engine, sourceId, text, slug)) : held);
       }
-      out.checked.push('page_files');
     } catch (error) {
-      out.places.push(unchecked('page_files', error instanceof SearchStopped ? error.message : getCode(error) ?? 'unreadable', [input.root]));
+      out.places.push(unchecked('page_files', error instanceof SearchStopped ? error.message : getCode(error) ?? 'unreadable', [root]));
     }
   }
+  const withheld = new Set(out.withheld);
+  const named = (name: string) => {
+    if (finder.states(name)) withheld.add(nameHash(name));
+    if (!withheld.has(nameHash(name))) return name;
+    const dir = posix.dirname(name);
+    return dir === '.' || finder.states(dir) ? WITHHELD : `${dir}/${WITHHELD}`;
+  };
   for (const [place, at] of hits) {
-    const where = [...at.where].sort().slice(0, 20);
-    out.places.push({ place, status: 'found', holds: at.linked ? 'linked' : 'quoted', where, count: at.count, say: saying(place, list(where, at.count)) });
+    const where = [...at.where].sort().slice(0, 20).map(named);
+    out.places.push({ place, status: 'found', holds: at.linked && at.quoted ? 'both' : at.linked ? 'linked' : 'quoted', where, count: at.count, say: saying(place, list(where, at.count)) });
   }
+  out.separate = out.separate.map(s => ({ ...s, about: s.about === null ? null : named(s.about) }));
+  out.withheld = [...withheld];
   out.places.sort((a, b) => a.status === b.status ? ORDER(a.place) - ORDER(b.place) || (a.place < b.place ? -1 : 1) : a.status === 'found' ? -1 : 1);
   return out;
 }
+const WITHHELD = '(a name that states the fact)';
+const nameHash = (name: string) => createHash('sha256').update(name).digest('hex');
 const FIRST = ['pages', 'timeline_entries', 'trashed_pages', 'page_versions', 'page_files', 'persistence_requests', 'queued_writes'];
 const ORDER = (place: string) => { const at = FIRST.indexOf(place); return at < 0 ? FIRST.length : at; };
 
-/** Plain words for the user: `message` says what was removed and what may remain and where, `next` what they can do. Both empty when nothing is open. */
-export function describePlaces(places: readonly PurgePlace[], opts: { again?: string; dryRun?: boolean; separate?: readonly string[] } = {}): { message: string; next: string[] } {
-  const separate = opts.separate?.length ? `The same statement is also saved as a separate fact about ${list(opts.separate.slice(0, 20), opts.separate.length)}, which this purge did not remove; purge that fact too if it should go.` : '';
-  if (!places.length) return { message: separate, next: [] };
-  const found = places.filter(p => p.status === 'found'), open = places.filter(p => p.status === 'unchecked');
-  const message: string[] = [], next: string[] = [], at = new Set(found.map(p => p.place));
-  if (found.length) message.push(`${opts.dryRun ? 'The purge will remove the fact, but its wording may' : 'The fact was removed, but its wording may still'} appear in ${joined(found.map(p => p.say))}.`);
-  if (open.length) message.push(`${found.length ? 'GBrain also' : opts.dryRun ? 'GBrain' : 'The fact was removed, but GBrain'} could not check ${joined(open.map(p => p.say))} (${[...new Set(open.map(p => p.reason))].join(', ')}), so its wording may still be readable there.`);
-  if (['page_versions', 'persistence_requests', 'page_segment_texts'].some(p => at.has(p))) message.push('GBrain cannot remove the wording from saved versions, write records or stored segments yet, so treat it as readable there.');
-  if (at.has('pages') || at.has('page_files')) next.push('Edit the wording out of each page or file named above.');
+/** What an earlier full search found or could not read, with what a search without the text found since. Nothing of the earlier answer is dropped. */
+export function withKept(kept: readonly PurgePlace[], now: readonly PurgePlace[]): PurgePlace[] {
+  const out = kept.map(p => ({ ...p }));
+  for (const place of now) {
+    const before = out.find(p => p.place === place.place && p.status === place.status);
+    if (!before) { out.push(place); continue; }
+    if (place.status === 'unchecked') continue;
+    const where = [...new Set([...before.where, ...place.where])].slice(0, 20), count = Math.max(before.count, place.count, where.length);
+    Object.assign(before, { holds: before.holds === place.holds ? place.holds : 'both', where, count, say: saying(place.place, list(where, count)) });
+  }
+  return out;
+}
+
+/** Plain words for the user: `message` says what the search found and where, `next` what they can do. */
+export function describePlaces(places: readonly PurgePlace[], opts: { again?: string; separate?: readonly SeparateFact[] } = {}): { message: string; next: string[] } {
+  const found = places.filter(p => p.status === 'found'), open = places.filter(p => p.status === 'unchecked'), others = opts.separate ?? [];
+  const at = new Set(found.map(p => p.place)), message: string[] = [], next: string[] = [];
+  message.push(found.length ? `GBrain found its wording, or a mention of its id, in ${joined(found.map(p => p.say))}; there may be other places.` : 'GBrain looked for other copies and found none, but there may be some.');
+  if (open.length) message.push(`GBrain could not check ${joined(open.map(p => p.say))} (${[...new Set(open.map(p => p.reason))].join(', ')}).`);
+  if (['access_tokens', 'oauth_clients', 'sources'].some(p => at.has(p))) message.push('A purge never changes a token, client or source: it keeps its name until its owner renames or removes it.');
+  if (others.length) message.push(`The same statement is also saved as a separate fact about ${list(others.slice(0, 20).map(s => `${s.about ?? 'a private record'} (fact ${s.id})`), others.length)}, which this purge did not remove.`);
+  message.push(NOT_SEARCHED);
+  if (at.has('pages') || at.has('page_files')) next.push('Look at each page or file named above, and edit the wording out if it is the fact and not only a mention.');
   if (at.has('facts')) next.push('List the facts that still say it with gbrain forget --purge --match "<the fact\'s text>", and purge or edit each one.');
   if (at.has('timeline_entries')) next.push('Once no page carries the entry, run gbrain extract timeline --prune-orphans.');
   if (at.has('trashed_pages')) next.push('Purge a trashed page you no longer need with gbrain delete <slug> --purge.');
   if (at.has('queued_writes')) next.push('Let the queued write finish, then edit its page.');
-  if (opts.again) next.push(places.every(p => p.holds === 'linked') ? `Then check again with ${opts.again}.`
-    : `Then check again with ${opts.again} --match "<the fact's text>"; GBrain does not keep purged wording, so only you can supply it.`);
-  if (separate) message.push(separate);
+  if (opts.again && places.length) next.push(`To look again, run ${opts.again} --match "<the fact's text>"; GBrain does not keep purged wording, so only you can supply it.`);
+  if (others.length) next.push(`To see whose fact that is, run gbrain forget ${others.length === 1 ? others[0]!.id : '<id>'} --purge --dry-run${others.length === 1 ? '' : ' with one of those ids'}, which changes nothing; without --dry-run it purges that fact too.`);
   return { message: message.join(' '), next };
 }
 const joined = (parts: readonly string[]) => parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join('; ')}; and ${parts.at(-1)}`;
 
-/** What the last full search left open, without the claim: places holding the claim's words or not read, and files waiting for their rewrite. */
-export interface PurgeCheck { quoted: PurgePlace[]; awaiting: PlaceSearch['awaiting']; separate?: string[] }
-/** A linked entry needs no claim text, so it is searched for again each time instead of being kept. */
+/** What the last full search left open, without the claim. */
+export interface PurgeCheck { quoted: PurgePlace[]; withheld?: string[] }
+/** A place that only names the fact's id is searched for again each time; anything else stays until a search with the text. */
 export const keptPlaces = (places: readonly PurgePlace[]): PurgePlace[] => places.filter(p => p.holds !== 'linked');
 
 const CHECK_KEY = 'purge_fact.check.';
 /** Written in the purge's own transaction, so a purge whose process died before its search never reads as checked. */
-export const openPurgeCheck = (tx: BrainEngine, request: string) => savePurgeCheck(tx, request, { quoted: [unchecked('every_place', 'search_did_not_finish')], awaiting: [] });
+export const openPurgeCheck = (tx: BrainEngine, request: string) => savePurgeCheck(tx, request, { places: [unchecked('every_place', 'search_did_not_finish')], withheld: [] });
 /** Every purge keeps its check: a request without one was purged by a version that never searched every place. */
-export const savePurgeCheck = (engine: BrainEngine, request: string, check: PurgeCheck) => engine.setConfig(`${CHECK_KEY}${request}`, JSON.stringify(check));
+export const savePurgeCheck = (engine: BrainEngine, request: string, { places, withheld }: Omit<PlaceSearch, 'separate'>) =>
+  engine.setConfig(`${CHECK_KEY}${request}`, JSON.stringify({ quoted: keptPlaces(places), withheld } satisfies PurgeCheck));
 export async function readPurgeCheck(engine: BrainEngine, request: string): Promise<PurgeCheck> {
   const raw = await engine.readStoredConfigValue(`${CHECK_KEY}${request}`);
-  return raw ? JSON.parse(raw) as PurgeCheck : { quoted: [unchecked('every_place', 'purged_by_an_older_version')], awaiting: [] };
+  return raw ? JSON.parse(raw) as PurgeCheck : { quoted: [unchecked('every_place', 'purged_by_an_older_version')] };
 }
 
 /** Records purged fact ids so no write or extraction files an entry linked to them again (timeline.ts notPurgedMirrorSql). Runs under the source's lock. */
@@ -280,15 +316,10 @@ export async function recordPurgedFacts(tx: BrainEngine, sourceId: string, factI
   if (!factIds.length) return;
   const known = (await tx.readStoredConfigValue(`${PURGED_FACT_IDS_KEY}${sourceId}`) ?? '').split(',').filter(Boolean).map(Number);
   await tx.setConfig(`${PURGED_FACT_IDS_KEY}${sourceId}`, `,${[...new Set([...known, ...factIds])].sort((a, b) => a - b).join(',')},`);
+  await skipPurgedFactIds(tx);
 }
 
-/** Files that waited for the purge's rewrite and still have the bytes that held the claim. */
-export async function stillAwaiting(root: string | null, awaiting: PurgeCheck['awaiting']): Promise<PurgePlace[]> {
-  const same: string[] = [];
-  for (const file of awaiting) {
-    const bytes = root ? await readFileIfThere(join(root, file.path)) : null;
-    if (bytes && createHash('sha256').update(bytes).digest('hex') === file.sha256) same.push(file.path);
-  }
-  const where = same.slice(0, 20);
-  return same.length ? [{ place: 'page_files', status: 'found', holds: 'quoted', where, count: same.length, say: saying('page_files', list(where, same.length)) }] : [];
+/** A restored or migrated brain counts fact ids on from its highest row: a new fact must not get a purged fact's id. */
+export async function skipPurgedFactIds(tx: BrainEngine): Promise<void> {
+  await advanceFactIds(tx.executeRaw.bind(tx), PURGED_FACT_IDS_KEY);
 }

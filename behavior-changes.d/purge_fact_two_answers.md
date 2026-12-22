@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+gbrain forget <id> --purge now deletes the timeline rows linked to the fact (detail fact_id=<id>) and never exits 0 or says complete. It gives two answers: fact_deleted says the fact is gone, and text_elsewhere is always incomplete, because this version can't prove that no other copy of the text is left. That is not a failed purge. Exit 19 is new and means do not retry; exit 75 now means only that trying again can help; exit 10 still means effects are running. A script that loops until exit 0 or complete must stop at 19. Without a terminal, purging a fact that has linked timeline rows also needs --expected-revision from the dry run, which prints the full command. gbrain backup restore and gbrain beliefs replay-purges --apply exit 19 when they can't confirm a purge made after the backup.

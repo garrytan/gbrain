@@ -193,7 +193,7 @@ export interface FactsStatementMembers {
   /** The next 1000 live facts of the source after id `after` that have a context, in id order. Reads facts. */
   listFactContextsForPurgeProbe(sourceId: string, after: number): Promise<Array<{ id: number; context: string }>>;
   /** The distinct relative file paths (64 at most) of the pages and their versions, none absolute or climbing out. Reads pages and page_versions. */
-  listPageSourcePathsForPurge(pageIds: number[]): Promise<Array<{ source_path: string }>>;
+  listPageSourcePathsForPurge(pageIds: number[]): Promise<Array<{ source_path: string; slug: string }>>;
   /** The five same-model facts of the source nearest to the embedding, each with whether it contains the claim. Reads facts. */
   listNearestFactsForPurge(embedding: string, sourceId: string, model: string, fact: string): Promise<Array<{ id: number; similarity: number; contains_claim: boolean }>>;
   /** The source's live atom and dream pages that no derivation edge explains. Reads pages and derivation_inputs. */

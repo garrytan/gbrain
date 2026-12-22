@@ -104,7 +104,7 @@ describe('purge_fact', () => {
       expect(JSON.stringify(done)).not.toContain(CLAIM);
       expect(done.stores.find((s: any) => s.store === 'facts')).toMatchObject({ status: 'deleted', removed: 1 });
       expect(done.stores.find((s: any) => s.store === 'page_versions').status).toBe('deleted');
-      expect(['committed', 'complete']).toContain(done.completion);
+      expect([10, 19]).toContain(done.exit_code);
       const [page] = await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE slug=$1', [slug]);
       expect(page.compiled_truth).not.toContain(CLAIM);
       expect(page.compiled_truth).toContain('Likes green tea');

@@ -1,3 +1,4 @@
+import { renderFragment, sqlFragment, trustedSql } from '../engine-sql/fragment.ts';
 import { notPurgedMirrorSql } from '../engine-sql/timeline.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -613,6 +614,12 @@ function insertCanonicalTimeline(tx: BrainEngine, pageId: number, entries: Extra
     ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`, [pageId, rows]);
 }
 
+function refreshTimelineDetails(tx: BrainEngine, pageId: number, rows: readonly object[]) {
+  const { text, params } = renderFragment(sqlFragment`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) AS r(id integer,detail text,next text), pages p
+        WHERE p.id=${pageId} AND t.page_id=p.id AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail AND ${trustedSql(notPurgedMirrorSql('r.next', 'p.source_id'))}`);
+  return tx.executeRaw(text, params);
+}
+
 /** The page body's own entry for one timeline row (same date, source and summary), inserted when the page carries it. */
 export async function reprojectTimelineRow(tx: BrainEngine, pageId: number, body: CanonicalBody, slug: string,
   row: { date: string; source: string | null; summary: string }): Promise<boolean> {
@@ -727,7 +734,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     // it. It stays as it is and a `forget` proposal asks the owner (trust/fence-guard.ts), decided before any statement runs.
     const heldTimeline = await heldRows(tx, 'timeline_entries', [...deletionRows, ...refreshRows].map(row => Number(row.id)));
     const deletions = JSON.stringify(deletionRows.filter(row => !heldTimeline.has(Number(row.id))));
-    const refreshes = JSON.stringify(refreshRows.filter(row => !heldTimeline.has(Number(row.id))));
+    const refreshes = refreshRows.filter(row => !heldTimeline.has(Number(row.id)));
     const heldTakes = projectFences ? await guardFenceTakes(tx, id, takes, takeRowsGone) : [];
     const heldRowNums = new Set(heldTakes.map(row => row.row_num));
     const projectedTakes = heldRowNums.size ? takes.filter(take => !heldRowNums.has(take.rowNum)) : takes;
@@ -812,8 +819,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [id, deletions])
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
-      () => tx.executeRaw(`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`, [id, refreshes]),
+      () => refreshTimelineDetails(tx, id, refreshes),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];

@@ -205,6 +205,7 @@ const ALLOWED_CURSOR_QUERY_LEADS: ReadonlySet<string> = new Set(['SELECT', 'WITH
 
 const ALLOWED_SET_LOCAL_GUCS: ReadonlySet<string> = new Set([
   'statement_timeout',
+  'row_security',
   'lock_timeout',
   'idle_in_transaction_session_timeout',
   'transaction_timeout',
