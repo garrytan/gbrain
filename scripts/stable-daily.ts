@@ -58,7 +58,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  authorize, compareVersions, currentStable, DOCS, onReleaseBranch, processDeps, promote, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
+  authorize, compareVersions, currentStable, DOCS, MIN_HOURS_BETWEEN_PROMOTIONS, onReleaseBranch, processDeps, promote, promotionLimit, readPriorRecord, refExists, Refusal, requireSoakWorkflow, scheduleAuthorized, STABLE_REF,
   type PromoteDeps, type Promotion,
 } from './promote-stable.ts';
 import { judgeCanary, parseCanaryPosters, readCanaryStatuses } from './stable-canary.ts';
@@ -274,6 +274,8 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   let failedSoak: { version: string; run: SoakRunRow } | null = null;
   let canaryBlock = null as { version: string; state: 'failure' | 'untested'; why: string } | null;
   let newestSoaked = false;
+  const limit = await promotionLimit(deps);
+  let held = null as { version: string; why: string } | null;
   for (const rel of releases) {
     if (!weekly && oldestImportant && compareVersions(rel.version, oldestImportant) < 0) break;
     const tree = await treeOf(deps, rel.commit);
@@ -315,6 +317,10 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     }
     if (canary.state === 'untested') { skipCanary(); continue; }
     deps.log(`[stable-daily] ${canary.why}.`);
+    if (limit) {
+      held = { version: rel.version, why: `${reason}; v${rel.version} qualifies, but stable moved to v${limit.version} at ${limit.at} and moves forward at most once in ${MIN_HOURS_BETWEEN_PROMOTIONS} hours; the first check at or after ${limit.opens} promotes` };
+      break;
+    }
     if (deps.dryRun) return { action: 'dry_run', why: reason, would: `promote v${rel.version} on soak ${chosen.html_url} and upgrade matrix ${matrix.run.html_url}` };
     const excused = judged.excused.length ? `; upgrade break #${breakIssue!.number} excused for ${judged.excused.join(', ')}` : '';
     const promotion = await promote(deps, {
@@ -324,6 +330,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     return { action: 'promoted', why: reason, promotion };
   }
 
+  if (held && newestSoaked) return { action: 'waiting', why: `${held.why}.`, version: held.version };
   if (canaryBlock && newestSoaked) {
     if (canaryBlock.state === 'untested') {
       const why = `${reason}; ${canaryBlock.why}, and no older release qualifies, so stable waits for the install canary`;
@@ -334,7 +341,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     deps.log(`::warning::Daily stable check: ${why}. Docs: docs/RELEASING.md#daily-stable-check`);
     return { action: 'held', why };
   }
-  const why = canaryBlock ? `${reason}; ${canaryBlock.why}` : reason;
+  const why = held?.why ?? (canaryBlock ? `${reason}; ${canaryBlock.why}` : reason);
   const newest = releases[0]!;
   const active = runs.find(r => r.status !== 'completed');
   if (active) return { action: 'waiting', why: `${why}; soak ${active.html_url} is still running.`, version: newest.version };

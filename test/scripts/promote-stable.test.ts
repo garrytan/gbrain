@@ -127,6 +127,7 @@ function fakeGit(repo: FakeRepo, calls: string[]) {
       return repo.tags[ref] ? ok(repo.versionFile ?? ref.replace(/^v/, '')) : fail;
     }
     if (cmd === 'fetch') return ok();
+    if (cmd === 'for-each-ref' && rest[1] === 'refs/tags/stable-v*') return ok(Object.entries(repo.tags).filter(([n]) => rest.includes(`refs/tags/${n}`) || n.startsWith('stable-v')).map(([n, t]) => `${n}\n${t.message ?? 'promoted_at: 2026-10-01T05:17:00Z'}\0\n`).join(''));
     if (cmd === 'for-each-ref' && rest[0] === '--format=%(contents)') {
       const tag = repo.tags[rest[1]!.replace(/^refs\/tags\//, '')];
       return tag ? ok(tag.message ?? '') : fail;
@@ -414,6 +415,71 @@ describe('promote', () => {
     await refusedAsync(promote(moved.deps, inputs({ rollback: true, reason: 'restore' })), /points at c+, not the release commit b+/);
   });
 
+  test('a forward promotion waits 23 hours after the last one, a maintainer included; a rollback neither waits nor counts', async () => {
+    const ago = (seconds: number) => new Date(NOW.getTime() - seconds * 1000).toISOString();
+    const record = (version: string, at: string, rollback = false) => `version: ${version}\npromoted_at: ${at}\nrollback: ${rollback}\n`;
+    const last = (message: string) => { const h = harness(); h.repo.tags['stable-v0.60.360.0']!.message = message; return h; };
+    for (const seconds of [-3600, 0, 23 * 3600 - 1]) {
+      const h = last(record('0.60.360.0', ago(seconds)));
+      await refusedAsync(promote(h.deps, inputs()), /stable moved to v0\.60\.360\.0 at .* at most once in 23 hours.* A rollback is not limited/);
+      expect(h.calls.filter(c => c.startsWith('tag -a') || c.startsWith('push'))).toEqual([]);
+    }
+    expect(await promote(last(record('0.60.360.0', ago(23 * 3600))).deps, inputs())).toMatchObject({ version: '0.60.361.0' });
+    expect(await promote(last(record('0.60.360.0', ago(3600), true)).deps, inputs())).toMatchObject({ version: '0.60.361.0' });
+    await refusedAsync(promote(last('version: 0.60.360.0\n').deps, inputs()), /stable-v0\.60\.360\.0 tag has no readable promoted_at/);
+
+    const back = harness({ run: { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('a') } });
+    back.repo.tags.stable = { commit: sha('b'), object: 'tagobj-stable-old' };
+    back.repo.tags['stable-v0.60.361.0'] = { commit: sha('b'), object: 'tagobj-record-361', message: record('0.60.361.0', ago(3600)) };
+    expect(await promote(back.deps, inputs({ version: '0.60.360.0', rollback: true, reason: 'sync regression' }))).toMatchObject({ rollback: true });
+    back.repo.tags['v0.60.362.0'] = { commit: sha('c') };
+    const api = back.deps.ghApi;
+    back.deps.ghApi = async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('c') } : api(path));
+    await refusedAsync(promote(back.deps, inputs({ version: '0.60.362.0' })), /stable moved to v0\.60\.361\.0 at/);
+  });
+
+  test('rollback=true on a newer release that was never stable is a forward move: it waits, and it counts', async () => {
+    const at = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+    const forward = inputs({ rollback: true, reason: 'labelled a rollback' });
+    const h = harness();
+    h.repo.tags['stable-v0.60.360.0']!.message = `version: 0.60.360.0\npromoted_at: ${at(1)}\nprevious: none\nrollback: false\n`;
+    await refusedAsync(promote(h.deps, forward), /stable moved to v0\.60\.360\.0 at .* at most once in 23 hours/);
+    expect(h.calls.filter(c => c.startsWith('push'))).toEqual([]);
+
+    const moved = harness();
+    await promote(moved.deps, forward);
+    moved.repo.tags['v0.60.362.0'] = { commit: sha('c') };
+    const api = moved.deps.ghApi;
+    moved.deps.ghApi = async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: sha('c') } : api(path));
+    await refusedAsync(promote(moved.deps, inputs({ version: '0.60.362.0' })), /stable moved to v0\.60\.361\.0 at/);
+  });
+
+  test('restoring a release that was stable before is not limited', async () => {
+    const h = harness();
+    h.repo.tags['stable-v0.60.360.0']!.message = `version: 0.60.360.0\npromoted_at: 2026-10-21T14:00:00Z\nprevious: none\nrollback: false\n`;
+    h.repo.tags['stable-v0.60.361.0'] = { commit: sha('b'), object: 'tagobj-record-361', message: `version: 0.60.361.0\npromoted_at: 2026-10-21T15:00:00Z\nprevious: 0.60.360.0\nrollback: false\n` };
+    expect(await promote(h.deps, inputs({ rollback: true, reason: 'the regression was elsewhere' }))).toMatchObject({ version: '0.60.361.0', recordCreated: false });
+  });
+
+  test('A, B, back to A, B restored: the restore counts, so a third release an hour later is refused', async () => {
+    const h = harness();
+    const heads: Record<string, string> = { '0.60.360.0': sha('a'), '0.60.361.0': sha('b'), '0.60.362.0': sha('c') };
+    h.repo.tags = { 'v0.60.360.0': { commit: sha('a') }, 'v0.60.361.0': { commit: sha('b') }, 'v0.60.362.0': { commit: sha('c') } };
+    h.repo.remote = {};
+    const api = h.deps.ghApi;
+    const go = (version: string, hours: number, over: Partial<PromoteInputs> = {}) => {
+      h.deps.now = () => new Date(NOW.getTime() + hours * 3_600_000);
+      h.deps.ghApi = async path => (path.includes('/actions/runs/') ? { status: 'completed', conclusion: 'success', path: SOAK, head_sha: heads[version]! } : api(path));
+      return promote(h.deps, inputs({ version, ...over }));
+    };
+    await go('0.60.360.0', 0);
+    await go('0.60.361.0', 23);
+    await go('0.60.360.0', 40, { rollback: true, reason: 'sync regression' });
+    await go('0.60.361.0', 46, { rollback: true, reason: 'the regression was elsewhere' });
+    await refusedAsync(go('0.60.362.0', 47), /stable moved to v0\.60\.361\.0 at 2026-10-23T15:00:00Z/);
+    expect(await go('0.60.362.0', 69)).toMatchObject({ version: '0.60.362.0', previous: '0.60.361.0' });
+  });
+
   test('stable on a commit with no release tag refuses', async () => {
     const h = harness();
     h.repo.tags.stable = { commit: sha('c'), object: 'tagobj-stable-old' };
@@ -552,6 +618,68 @@ describe('promote against real git', () => {
     return r.stdout.trim();
   };
 
+  test('two promotions that start together on separate clones: exactly one moves stable, whether they meet at the push or before it', async () => {
+    for (const meetAtPush of [true, false]) {
+      const dir = mkdtempSync(join(tmpdir(), 'promote-stable-race-'));
+      try {
+        const origin = join(dir, 'origin.git');
+        const seed = join(dir, 'seed');
+        git(dir, 'init', '-q', '--bare', origin);
+        git(dir, 'init', '-q', seed);
+        const identify = (at: string) => { for (const [k, v] of [['user.name', 'test-bot'], ['user.email', 'test-bot@example.com'], ['commit.gpgsign', 'false'], ['tag.gpgsign', 'false']] as const) git(at, 'config', k, v); };
+        identify(seed);
+        git(seed, 'remote', 'add', 'origin', origin);
+        for (const version of ['1.0.0', '1.0.1', '1.0.2']) {
+          writeFileSync(join(seed, 'VERSION'), `${version}\n`);
+          git(seed, 'add', 'VERSION');
+          git(seed, 'commit', '-q', '-m', `release ${version}`);
+          git(seed, 'tag', `v${version}`);
+        }
+        git(seed, 'push', '-q', 'origin', 'HEAD:refs/heads/master', '--tags');
+        const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+        const deps = (work: string, version: string, now: Date): PromoteDeps => ({
+          ...processDeps(env, work), repo: REPO, actor: 'alice-example', soakWorkflow: 'soak.yml', now: () => now, log: () => {}, summary: () => {},
+          ghApi: async path => (path.endsWith('/permission') ? { permission: 'admin', role_name: 'admin' }
+            : path.includes('/releases/tags/') ? { draft: false, id: 7 }
+            : path.includes('/statuses') ? [canaryStatus(version)]
+            : { status: 'completed', conclusion: 'success', path: SOAK, head_sha: git(work, 'rev-parse', `v${version}^{commit}`) }),
+          ghApiWrite: async () => ({}),
+        });
+        await promote(deps(seed, '1.0.0', new Date(NOW.getTime() - 24 * 3_600_000)), inputs({ version: '1.0.0' }));
+
+        let arrived = 0;
+        let open = () => {};
+        const both = new Promise<void>(resolve => { open = resolve; });
+        const racers = ['1.0.1', '1.0.2'].map((version, i) => {
+          const work = join(dir, `clone-${i}`);
+          git(dir, 'clone', '-q', origin, work);
+          identify(work);
+          const d = deps(work, version, NOW);
+          const run = d.git;
+          d.git = async (args, input) => {
+            const wait = meetAtPush ? args[0] === 'push' : i === 1 && args[0] === 'fetch' && args.at(-1)!.includes('stable-v');
+            if (wait && meetAtPush) { if (++arrived === 2) open(); await both; }
+            if (wait && !meetAtPush) await both;
+            const result = await run(args, input);
+            if (!meetAtPush && args[0] === 'push') open();
+            return result;
+          };
+          return promote(d, inputs({ version }));
+        });
+        const results = await Promise.allSettled(racers);
+        expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+        const refused = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
+        expect(String(refused.reason)).toMatch(meetAtPush ? /nothing changed on the remote/ : /stable moved to v1\.0\.1 at .* at most once in 23 hours/);
+        const records = git(dir, '--git-dir', origin, 'for-each-ref', '--format=%(refname:short)', 'refs/tags/stable-v*').split('\n');
+        const winner = (results.find(r => r.status === 'fulfilled') as PromiseFulfilledResult<{ version: string }>).value.version;
+        expect(records.sort()).toEqual(['stable-v1.0.0', `stable-v${winner}`]);
+        expect(git(dir, '--git-dir', origin, 'rev-parse', 'refs/tags/stable^{commit}')).toBe(git(seed, 'rev-parse', `v${winner}^{commit}`));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   test('creates the annotated tags, pushes them and peels stable to the release commit', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'promote-stable-'));
     try {
@@ -584,7 +712,8 @@ describe('promote against real git', () => {
       });
 
       await promote(deps('1.0.0'), inputs({ version: '1.0.0' }));
-      await promote(deps('1.0.1'), inputs({ version: '1.0.1' }));
+      await refusedAsync(promote(deps('1.0.1'), inputs({ version: '1.0.1' })), /stable moved to v1\.0\.0 at .* at most once in 23 hours/);
+      await promote({ ...deps('1.0.1'), now: () => new Date(NOW.getTime() + 23 * 3_600_000) }, inputs({ version: '1.0.1' }));
       expect(git(work, 'ls-remote', origin, 'refs/tags/stable^{}').split('\t')[0]).toBe(head);
       expect(git(work, 'cat-file', '-t', 'refs/tags/stable')).toBe('tag');
       expect(git(work, 'cat-file', '-t', 'refs/tags/stable-v1.0.1')).toBe('tag');

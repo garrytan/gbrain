@@ -77,7 +77,7 @@ function world(w: World) {
   const logs: string[] = [];
   const tags: Record<string, { commit: number; object: string; message?: string }> = {
     stable: { commit: w.stable.commit, object: 'tagobj-stable', message: w.stable.message },
-    [`stable-v${w.stable.version}`]: { commit: w.stable.commit, object: 'tagobj-record' },
+    [`stable-v${w.stable.version}`]: { commit: w.stable.commit, object: 'tagobj-record', message: w.stable.message },
   };
   for (const [v, c] of Object.entries(w.releases)) tags[`v${v}`] = { commit: c, object: sha(c) };
   const commitOf = (spec: string): number | null => {
@@ -109,6 +109,7 @@ function world(w: World) {
       const name = m[1]!.replace(/^refs\/tags\//, '');
       return ok(tags[name]?.object ?? sha(c));
     }
+    if (cmd === 'for-each-ref' && rest[1] === 'refs/tags/stable-v*') return ok(Object.entries(tags).filter(([n]) => rest.includes(`refs/tags/${n}`) || n.startsWith('stable-v')).map(([n, t]) => `${n}\n${t.message ?? stableMessage(n.slice(8), '2026-10-01T05:17:00Z')}\0\n`).join(''));
     if (cmd === 'for-each-ref') return ok(tags.stable!.message ?? '');
     if (cmd === 'tag' && rest[0] === '--list') return ok(Object.keys(tags).filter(t => t.startsWith('v')).join('\n'));
     if (cmd === 'tag' && rest[0] === '--points-at') {
@@ -823,6 +824,104 @@ describe('daily: the install canary gates stable', () => {
     const r = await daily(w.deps);
     expect(r).toMatchObject({ action: 'promoted' });
     expect(w.tags.stable!.commit).toBe(4);
+  });
+});
+
+describe('stable moves forward at most once in 23 hours', () => {
+  const HOUR = 3_600_000;
+  /** 1.0.3 qualifies now; ready4() makes 1.0.4 qualify too, so after the first move only the limit can stop a second. */
+  const busy = (over: Partial<World> = {}) => {
+    const runs = [soak(9, 3)];
+    const w = world(base({ importantPrs: [{ number: 30, merge: 3 }, { number: 40, merge: 4 }], runs, ...over }));
+    const at = (hours: number) => { w.deps.now = () => new Date(NOW.getTime() + hours * HOUR); return daily(w.deps); };
+    return { w, at, ready4: () => { runs.unshift(soak(10, 4)); } };
+  };
+  const movedAgo = (hours: number) => ({ version: '1.0.1', commit: 1, message: stableMessage('1.0.1', new Date(NOW.getTime() - hours * HOUR).toISOString()) });
+
+  test('repeated green signals and back-to-back runs move it once, and the first check at the limit promotes the held release', async () => {
+    const { w, at, ready4 } = busy();
+    expect(await at(0)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.3' } });
+    ready4();
+    for (const h of [0, 0.01, 8, 16, 23 - 1 / 3600]) expect(await at(h)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    w.deps.dryRun = true;
+    expect(await at(8)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    w.deps.dryRun = false;
+    expect(w.pushes.length).toBe(1);
+    expect(w.posts).toEqual([]);
+    expect(await at(23)).toMatchObject({ action: 'promoted', promotion: { version: '1.0.4' } });
+    expect(w.pushes.length).toBe(2);
+  });
+
+  test('two runs that both read the old stable: one push lands, the other is refused, and a fresh retry waits', async () => {
+    let remote = 'tagobj-stable';
+    const clone = (n: number) => {
+      const w = world(base({ importantPrs: [{ number: 30, merge: 3 }, { number: 40, merge: 4 }], runs: [soak(8 + n, 2 + n)] }));
+      const git = w.deps.git;
+      w.deps.git = async (args, input) => {
+        if (args[0] !== 'push') return git(args, input);
+        if (!args.includes(`--force-with-lease=refs/tags/stable:${remote}`)) return { code: 1, stdout: '', stderr: 'stale info' };
+        remote = `moved-by-${n}`;
+        return git(args, input);
+      };
+      return w;
+    };
+    const both = [clone(1), clone(2)];
+    const results = await Promise.allSettled(both.map(w => daily(w.deps)));
+    expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(both.flatMap(w => w.pushes).length).toBe(1);
+    const retry = world(base({ stable: { version: '1.0.3', commit: 3, message: stableMessage('1.0.3', NOW.toISOString()) }, importantPrs: [{ number: 40, merge: 4 }], runs: [soak(10, 4)] }));
+    expect(await daily(retry.deps)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(retry.pushes).toEqual([]);
+  });
+
+  test('a retry after a failed push promotes once; a retry after the push landed waits', async () => {
+    const failed = busy();
+    const git = failed.w.deps.git;
+    failed.w.deps.git = async (args, input) => (args[0] === 'push' ? { code: 1, stdout: '', stderr: 'timeout' } : git(args, input));
+    await expect(failed.at(0)).rejects.toThrow(/nothing changed on the remote/);
+    expect(failed.w.pushes).toEqual([]);
+    const retry = busy();
+    expect(await retry.at(0.1)).toMatchObject({ action: 'promoted' });
+
+    const late = busy();
+    late.w.deps.ghApiWrite = async () => { throw new Error('HTTP 502'); };
+    await late.at(0).catch(() => null);
+    expect(late.w.pushes.length).toBe(1);
+    late.ready4();
+    expect(await late.at(0.1)).toMatchObject({ action: 'waiting', version: '1.0.4' });
+    expect(late.w.pushes.length).toBe(1);
+  });
+
+  test('no fix is exempt, and a maintainer dispatch or an earlier manual move does not change that', async () => {
+    const releases = { '1.0.1': 1, '1.0.2': 2, '1.0.3': 3 };
+    for (const important of ['security', 'data-loss', 'regression']) {
+      const w = world(base({ releases, stable: movedAgo(22.9), importantPrs: [{ number: 30, merge: 3, important }], runs: [soak(9, 3)] }));
+      expect(await daily(w.deps)).toMatchObject({ action: 'waiting', version: '1.0.3' });
+      expect(w.pushes).toEqual([]);
+    }
+    const stable = { ...movedAgo(8), message: `${movedAgo(8).message}promoted_by: alice-example\n` };
+    const w = world(base({ releases, stable, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)], scheduled: false }));
+    const api = w.deps.ghApi;
+    w.deps.ghApi = async path => (path.endsWith('/permission') ? { permission: 'admin', role_name: 'admin' } : api(path));
+    expect(await daily(w.deps)).toMatchObject({ action: 'waiting', version: '1.0.3' });
+    expect(w.pushes).toEqual([]);
+  });
+
+  test('while a release is held, the check still starts a missing soak on the newest release, once', async () => {
+    const held = busy({ stable: movedAgo(8) });
+    expect(await held.at(0)).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
+    expect(held.w.pushes).toEqual([]);
+    const running = busy({ stable: movedAgo(8), runs: [soak(10, 4, { status: 'in_progress', conclusion: null }), soak(9, 3)] });
+    expect(await running.at(0)).toMatchObject({ action: 'waiting' });
+    const failed = busy({ stable: movedAgo(8), runs: [soak(10, 4, { conclusion: 'failure' }), soak(9, 3)] });
+    expect(await failed.at(0)).toMatchObject({ action: 'waiting' });
+    expect([...running.w.posts, ...failed.w.posts]).toEqual([]);
+  });
+
+  test('a record without a readable promoted_at stops the check instead of promoting', async () => {
+    const w = world(base({ stable: { version: '1.0.1', commit: 1, message: stableMessage('1.0.1', '-') }, importantPrs: [{ number: 30, merge: 3 }], runs: [soak(9, 3)] }));
+    await expect(daily(w.deps)).rejects.toThrow(/The stable(-v1\.0\.1)? tag has no readable promoted_at/);
+    expect(w.pushes).toEqual([]);
   });
 });
 
