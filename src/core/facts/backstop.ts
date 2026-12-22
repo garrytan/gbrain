@@ -543,7 +543,7 @@ export async function runFactsBackstop(
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
             // #13122: the policy is part of it, so an offer under a new policy is not answered with the old job.
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}:${resolvedVis}:${ctx.notabilityFilter ?? 'all'}${ctx.remote === true ? ':remote' : ''}`,
+            idempotency_key: ['facts-absorb', ctx.sourceId, parsedPage.slug, contentHash, resolvedVis, ctx.notabilityFilter ?? 'all', ...(ctx.remote === true ? ['remote'] : [])].join(':'),
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would
