@@ -174,7 +174,7 @@ export async function scan(engine: BrainEngine, opts: { kind?: DuplicateKind; so
   const { result, kindOf, pages } = await findTypedDuplicateGroups(engine, { ...opts, decided: decidedSets(read) });
   const inIdentity = await identitiesOf(engine, result.groups);
   const settled = (g: DuplicateGroup) => {
-    if (g.members.length === 0) return false;
+    if (g.kind !== 'cross_source' || sharesSource(g) || g.class === 'conflict' || g.members.length === 0) return false;
     const ids = g.members.map(m => inIdentity.get(memberText(m)));
     return ids.every(id => id !== undefined && id === ids[0]);
   };

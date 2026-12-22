@@ -67,4 +67,46 @@ describe('#11863: dedupe scan excludes groups whose members already share one id
     expect(sumByKind).toBe(after.result.groups.length);
     expect(sumByClass).toBe(after.result.groups.length);
   });
+
+  test('keeps conflict and in_source groups visible even when members share an identity', async () => {
+    await engine.putPage('people/carol-example', {
+      type: 'person',
+      title: 'Carol Example',
+      frontmatter: { email: 'carol@acme-example.invalid', github: 'carol-a' },
+      compiled_truth: 'Carol in source A.',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+    await engine.putPage('people/carol-example', {
+      type: 'person',
+      title: 'Carol Example',
+      frontmatter: { email: 'carol@acme-example.invalid', github: 'carol-b' },
+      compiled_truth: 'Carol in source B.',
+      timeline: '',
+    }, { sourceId: 'src-b' });
+    await engine.putPage('people/erin-example', {
+      type: 'person',
+      title: 'Erin Example',
+      frontmatter: { email: 'erin@acme-example.invalid' },
+      compiled_truth: 'Erin copy 1.',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+    await engine.putPage('people/erin-example-2', {
+      type: 'person',
+      title: 'Erin Example',
+      frontmatter: { email: 'erin@acme-example.invalid' },
+      compiled_truth: 'Erin copy 2.',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+
+    await linkEntityIdentity(engine, { entityId: 'person/carol-example', slug: 'people/carol-example', sourceId: 'src-a', establishedBy: 'manual' });
+    await linkEntityIdentity(engine, { entityId: 'person/carol-example', slug: 'people/carol-example', sourceId: 'src-b', establishedBy: 'manual' });
+    await linkEntityIdentity(engine, { entityId: 'person/erin-example', slug: 'people/erin-example', sourceId: 'src-a', establishedBy: 'manual' });
+    await linkEntityIdentity(engine, { entityId: 'person/erin-example', slug: 'people/erin-example-2', sourceId: 'src-a', establishedBy: 'manual' });
+
+    const scanned = await scan(engine);
+    const carol = scanned.result.groups.find(g => g.members.some(m => m.slug === 'people/carol-example'));
+    const erin = scanned.result.groups.find(g => g.kind === 'in_source' && g.members.some(m => m.slug === 'people/erin-example'));
+    expect(carol?.class).toBe('conflict');
+    expect(erin?.kind).toBe('in_source');
+  });
 });

@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { ChunkInput } from '../src/core/types.ts';
-import { resetGateway } from '../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { findExperts } from '../src/commands/whoknows.ts';
+import { hybridSearch } from '../src/core/search/hybrid.ts';
 import { readFixture, runEvalWhoknows } from '../src/commands/eval-whoknows.ts';
 import { resolveWhoknowsFixturePath, whoknowsHealthCheck } from '../src/commands/doctor.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
@@ -31,6 +32,8 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
     await engine.connect({});
     await engine.initSchema();
 
+    await engine.setConfig('ai.models.embedding', 'openai:text-embedding-3-small');
+    await engine.setConfig('embedding_model', 'openai:text-embedding-3-small');
     const dimRows = await engine.executeRaw<{ atttypmod: number }>(
       "SELECT atttypmod FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'",
     );
@@ -48,6 +51,7 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
         chunk_text: 'Alice Example specializes in robotics hardware and actuator design.',
         chunk_source: 'compiled_truth',
         embedding: unitVec([[0, 0.3], [1, 0.95]], schemaDim),
+        model: 'openai:text-embedding-3-small',
         token_count: 12,
       },
     ];
@@ -60,7 +64,7 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('abstains on uncorroborated relaxed lexical hit and weak vector-only match while keeping evidence-backed matches', async () => {
+  test('abstains on uncorroborated relaxed lexical hit while keeping evidence-backed matches', async () => {
     // 1. Evidence-backed lexical match returns Alice Example
     const supported = await findExperts(engine, { topic: 'robotics hardware', limit: 5 });
     expect(supported.map(r => r.slug)).toContain('people/alice-example');
@@ -68,7 +72,9 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
     // 2. Uncorroborated OR-relaxed lexical hit (only 'hardware' matches, two other terms absent) abstains
     const weakRelaxed = await findExperts(engine, { topic: 'medieval pottery hardware', limit: 5 });
     expect(weakRelaxed).toEqual([]);
+  });
 
+  test('abstains on weak vector-only nearest-neighbor hit', async () => {
     // 3. Weak vector-only nearest-neighbor hit (cosine ~0.30, zero lexical match) via local mock embedding server abstains
     const queryVec = Array.from(unitVec([[0, 1.0]], schemaDim));
     let embedHits = 0;
@@ -89,17 +95,18 @@ describe('#9543 / #9006: whoknows abstains without supporting retrieval evidence
       },
     });
     try {
-      await engine.setConfig('ai.models.embedding', 'openai:text-embedding-3-small');
       await withEnv(
         {
           OPENAI_API_KEY: 'test-local-key',
           OPENAI_BASE_URL: `http://127.0.0.1:${server.port}/v1`,
           VOYAGE_API_KEY: undefined,
-          GBRAIN_EMBEDDING_MODEL: 'text-embedding-3-small',
+          GBRAIN_EMBEDDING_MODEL: 'openai:text-embedding-3-small',
           GBRAIN_EMBEDDING_DIMENSIONS: String(schemaDim),
         },
         async () => {
-          resetGateway();
+          configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: schemaDim, env: { ...process.env } });
+          const raw = await hybridSearch(engine, 'medieval pottery restoration', { types: ['person', 'company'], limit: 50, salience: 'off', recency: 'off' });
+          expect(raw.map(r => r.slug)).toContain('people/alice-example');
           const weakVec = await findExperts(engine, { topic: 'medieval pottery restoration', limit: 5 });
           expect(embedHits).toBeGreaterThan(0);
           expect(weakVec).toEqual([]);

@@ -120,4 +120,30 @@ describe('#13064: ontology_propose rejects valid_to <= valid_from', () => {
     expect(out.isError).toBe(false);
     expect(await currentRoles(slugLater)).toEqual(['advisor']);
   }, 60_000);
+
+  test('refuses non-ISO Postgres date literals and extreme dates without ending current role or throwing RangeError', async () => {
+    const slug = 'people/erin-example';
+    await seedAdvisor(slug);
+    for (const params of [
+      { valid_from: '2026-06-01', valid_to: '20260301' },
+      { valid_from: '2026-06-01', valid_to: 'epoch' },
+      { valid_from: '2026-06-01', valid_to: '-infinity' },
+      { valid_from: 'epoch', valid_to: '2026-06-01' },
+      { valid_from: '+275760-09-13', valid_to: '2026-06-01' },
+      { valid_from: '9999-12-31', valid_to: '9999-12-30' },
+      { valid_from: '2026-06-01', valid_to: '2026-06-01T00:00:00' },
+      { valid_from: '2026-06-01T12:00:00', valid_to: '2026-06-01T12:00:00Z' },
+    ]) {
+      const out = await callTool('ontology_propose', {
+        entity: slug,
+        dimension: 'role',
+        value: 'manager',
+        visibility: 'world',
+        ...params,
+      });
+      expect(out.isError).toBe(true);
+      expect(out.json.code).toBe('invalid_params');
+    }
+    expect(await currentRoles(slug)).toEqual(['advisor']);
+  }, 60_000);
 });

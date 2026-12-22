@@ -240,15 +240,38 @@ const ontology_propose: Operation = {
   },
   handler: async (ctx, p) => {
     rejectDryRun(ctx, p, 'ontology_propose', 'Use ontology_get to check the current values for this entity.');
-    const from = typeof p.valid_from === 'string' ? new Date(p.valid_from) : new Date();
-    const to = typeof p.valid_to === 'string' ? new Date(p.valid_to) : null;
-    if (to && !Number.isNaN(to.getTime()) && !Number.isNaN(from.getTime()) && to.getTime() <= from.getTime()) {
+    const { isStrictIsoDateTime } = await import('../utils.ts');
+    if (p.valid_from !== undefined && !isStrictIsoDateTime(p.valid_from)) {
+      throw invalidParam(
+        ctx,
+        'ontology_propose',
+        'valid_from',
+        `ontology_propose: valid_from must be an ISO 8601 date or time in years 0001-9999 (got ${JSON.stringify(p.valid_from)}); nothing was recorded.`,
+        { def: ontology_propose.params.valid_from, example: '2026-03-01' },
+      );
+    }
+    if (p.valid_to !== undefined && !isStrictIsoDateTime(p.valid_to)) {
+      throw invalidParam(
+        ctx,
+        'ontology_propose',
+        'valid_to',
+        `ontology_propose: valid_to must be an ISO 8601 date or time in years 0001-9999 (got ${JSON.stringify(p.valid_to)}); nothing was recorded.`,
+        { def: ontology_propose.params.valid_to, example: '2026-06-01' },
+      );
+    }
+    const parseIsoUtc = (s: string): number =>
+      !s.includes('T') ? Date.parse(`${s}T00:00:00Z`) : /(?:Z|[+-]\d{2}:\d{2})$/.test(s) ? Date.parse(s) : Date.parse(`${s}Z`);
+    const fromMs = typeof p.valid_from === 'string' ? parseIsoUtc(p.valid_from) : Date.now();
+    const toMs = typeof p.valid_to === 'string' ? parseIsoUtc(p.valid_to) : null;
+    if (toMs !== null && toMs <= fromMs) {
+      const nextDay = new Date(fromMs + 86_400_000);
+      const example = nextDay.getUTCFullYear() <= 9999 ? nextDay.toISOString().slice(0, 10) : '9999-12-31';
       throw invalidParam(
         ctx,
         'ontology_propose',
         'valid_to',
         `ontology_propose: valid_to ${p.valid_to} is on or before valid_from ${typeof p.valid_from === 'string' ? p.valid_from : '(now)'}, so the value would never be true and would still end the current ${String(p.dimension)}; nothing was recorded.`,
-        { def: ontology_propose.params.valid_to, example: new Date(from.getTime() + 86_400_000).toISOString().slice(0, 10) },
+        { def: ontology_propose.params.valid_to, example },
       );
     }
     // [ENG-8] Same unset-vs-explicit ladder as extract_facts: explicit
