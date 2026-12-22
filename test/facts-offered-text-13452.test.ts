@@ -19,9 +19,11 @@ import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { __resetShortLivedCliForTests, markShortLivedCliProcess } from '../src/core/facts/cli-process-mode.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
+import { __resetFactsQueueForTests, getFactsQueue } from '../src/core/facts/queue.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -251,27 +253,93 @@ for (const backend of testBackends()) {
       expect(sent[0]).toContain(OFFERED);
     }, 60_000);
 
-    describe('a job queued by an older version, without a page id, revision or waiting mark', () => {
-      async function olderOffer(): Promise<void> {
-        await offer();
-        await engine.executeRaw("UPDATE minion_jobs SET data = data - 'page_id' - 'revision'");
-        await engine.executeRaw('DELETE FROM page_extraction_state');
-      }
-      test('is extracted when the page was not saved since', async () => {
-        await olderOffer();
-        await drainTwice();
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toContain(OFFERED);
-      }, 60_000);
-      for (const [name, body, tag] of [['text', `${OFFERED} ${NOT_OFFERED}`, 'draft'], ['tag', OFFERED, 'final']] as const) {
-        test(`does not send a page saved since with another ${name}`, async () => {
-          await olderOffer();
-          await save(body, { noExtract: true, tag });
-          await drainTwice();
-          expect(sent).toEqual([]);
-        }, 60_000);
-      }
-    });
+    /** `gbrain tag`, on a source whose folder is no longer connected: with one, Postgres refuses the write and PGLite claims the folder. */
+    async function addTag(): Promise<void> {
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'");
+      await engine.executeRaw("DELETE FROM config WHERE key = 'sync.repo_path'");
+      await withEnv({ GBRAIN_HOME: home }, () => operationsByName.add_tag!.handler({
+        engine, config: { engine: engine.kind }, dryRun: false, remote: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} },
+      } as unknown as OperationContext, { slug: 'notes/plan', tag: 'reviewed' }));
+      expect(await engine.getTags('notes/plan', { sourceId: 'default' })).toContain('reviewed');
+    }
+
+    test('a tag added later does not bring back an offer that a --no-extract save ended', async () => {
+      await offer();
+      await save(OFFERED, { noExtract: true, tag: "draft]\ndate: '2026-03-02'\naliases: [plan-b" });
+      await addTag();
+      await drainTwice();
+      expect(sent).toEqual([]);
+    }, 60_000);
+
+    test('a tag added while the offer waits keeps the offer', async () => {
+      await offer();
+      await addTag();
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain(OFFERED);
+    }, 60_000);
+
+    test('a long-running process does not start a queued call for a page saved with --no-extract since', async () => {
+      __resetShortLivedCliForTests();
+      __resetFactsQueueForTests();
+      let finishFirst!: () => void;
+      const firstCall = new Promise<void>(resolve => { finishFirst = resolve; });
+      __setChatTransportForTests(async (request) => {
+        sent.push(JSON.stringify(request));
+        await firstCall;
+        throw new Error('connection reset');
+      });
+      await save(OFFERED);
+      const deadline = Date.now() + 10_000;
+      while (sent.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+      expect(sent).toHaveLength(1);
+      await save(`${OFFERED} The summary now goes out on Thursdays.`);
+      await save(`${OFFERED} The summary now goes out on Thursdays.`, { noExtract: true, tag: 'final' });
+      finishFirst();
+      await getFactsQueue().drainPending({ timeout: 10_000 });
+      expect(sent).toHaveLength(1);
+      __resetFactsQueueForTests();
+      markShortLivedCliProcess();
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+    }, 60_000);
+
+    test('a job queued by an older version, which names no revision, sends nothing', async () => {
+      await offer();
+      await engine.executeRaw("UPDATE minion_jobs SET data = data - 'page_id' - 'revision'");
+      await engine.executeRaw('DELETE FROM page_extraction_state');
+      await drainTwice();
+      expect(sent).toEqual([]);
+      expect((await jobs())[0]).toEqual({ status: 'completed', error_text: null, skipped: 'superseded' });
+    }, 60_000);
+
+    test('a page whose old offer ended can be extracted by hand', async () => {
+      await offer();
+      await save(OFFERED, { noExtract: true, tag: 'final' });
+      await drainTwice();
+      expect(sent).toEqual([]);
+      await new MinionQueue(engine).add('facts-absorb', { slug: 'notes/plan', source: 'sync:import', notabilityFilter: 'high-only' }, { queue: 'default' });
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+    }, 60_000);
+
+    test('a job submitted by hand survives a failed first call', async () => {
+      await save(OFFERED, { noExtract: true });
+      let calls = 0;
+      const answer = { text: '{"facts":[]}', model: 'gpt-4o-mini', stopReason: 'end' as const, blocks: [], providerId: 'test',
+        usage: { input_tokens: 40, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+      __setChatTransportForTests(async (request) => {
+        sent.push(JSON.stringify(request));
+        if (++calls === 1) throw new Error('connection reset');
+        return answer;
+      });
+      await new MinionQueue(engine).add('facts-absorb', { slug: 'notes/plan' }, { queue: 'default', max_attempts: 1 });
+      await drain();
+      expect(sent).toHaveLength(1);
+      await engine.executeRaw('UPDATE page_extraction_state SET next_retry_at = NULL');
+      await drain();
+      expect(sent).toHaveLength(2);
+    }, 60_000);
 
     test('the lost job of an unchanged page is still recovered', async () => {
       await offer();

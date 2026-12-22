@@ -203,6 +203,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
           await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
             pageId: Number(snapshot.page.id),
             readRevision: snapshot.revision,
+            previousRevision: prepared?.observedRevision ?? null,
             extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
             bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
             inTransaction: true,

@@ -369,6 +369,8 @@ export function transitionMarkPending(
 
 export interface AdvanceNonBodyWriteInput {
   readRevision: string;
+  /** The revision this write replaced. A waiting mark made for an older one stays behind, so it cannot offer what another write saved in between (#13452). */
+  previousRevision?: string | null;
   extractableHash: string | null;
   bodyGeneration?: number | null;
 }
@@ -402,6 +404,13 @@ export function transitionAdvanceNonBodyWrite(
   }
 
   if (!bodyMatches) return { write: null, result: false };
+  if (
+    input.previousRevision !== undefined
+    && !isContentCoveredOutcome(existing.outcome)
+    && (policyScopeRevision(existing.write_policy) ?? existing.last_attempted_revision) !== input.previousRevision
+  ) {
+    return { write: null, result: false };
+  }
 
   const updatedPolicy = existing.write_policy && (existing.write_policy.authority_revision || existing.write_policy.pending_revision)
     ? {
@@ -690,7 +699,9 @@ export function transitionClaimLease(
     const sameVer = existing.pipeline_version === targetVer;
     const samePolicy = !input.policyHash || existing.policy_hash === null || existing.policy_hash === input.policyHash;
 
-    if (sameVer && samePolicy && isTerminalCoveredOutcome(existing.outcome)) {
+    // A page skipped because its old offer no longer counted is not done: this attempt has an offer of its own.
+    const offeredAgain = existing.outcome === 'skipped_policy' && existing.last_error_code === 'superseded';
+    if (sameVer && samePolicy && isTerminalCoveredOutcome(existing.outcome) && !offeredAgain) {
       if (existing.covered_revision === input.readRevision) {
         return { write: null, result: { claimed: false, reason: 'already_covered', row: existing } };
       }

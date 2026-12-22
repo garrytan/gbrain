@@ -615,7 +615,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
   }
   // silent-read-ok: in-process queue skips when page snapshot vanished before execution
   const live = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
-  if (!live || live.page.deleted_at || Number(live.page.id) !== params.unmanaged.pageId || !params.matchesSnapshot(live)) {
+  if (!live || live.page.deleted_at || Number(live.page.id) !== params.unmanaged.pageId || live.revision !== params.unmanaged.revision || !params.matchesSnapshot(live)) {
     return;
   }
   const readRevision = live.revision;

@@ -10,20 +10,19 @@ import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { DueDerivedPageRow } from '../engine-sql/derived-coverage-queries.ts';
 
-/** The revision a job submitted without one stands for: the page as it is at submission, null when there is no page yet. */
-export async function revisionOfferedNow(engine: BrainEngine, data: Record<string, unknown> | undefined): Promise<string | null> {
-  if (typeof data?.slug !== 'string') return null;
-  const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
-  return (await engine.readPageSnapshot(data.slug, { sourceId }))?.revision ?? null;
+/** What a job submitted without a revision stands for: the page as it is at submission, null when there is no page yet. */
+export async function pageOfferedNow(engine: BrainEngine, data: Record<string, unknown> | undefined): Promise<{ page_id: number | null; revision: string | null }> {
+  const sourceId = typeof data?.sourceId === 'string' ? data.sourceId : 'default';
+  const snapshot = typeof data?.slug === 'string' ? await engine.readPageSnapshot(data.slug, { sourceId }) : null;
+  return { page_id: snapshot ? Number(snapshot.page.id) : null, revision: snapshot?.revision ?? null };
 }
 
-/** Whether the page is still the revision this job was submitted for. A job queued by an older version names none; it counts while the page has not been saved since. */
-export function jobStillOffered(snapshot: PageSnapshot, job: { data: Record<string, unknown>; created_at?: Date | null }): boolean {
-  if (job.data.revision !== undefined) return job.data.revision === snapshot.revision;
-  return !job.created_at || new Date(snapshot.page.updated_at) <= new Date(job.created_at);
+/** Whether the page is still the revision this job was submitted for. A job queued before v0.60.880.0 names none and cannot show what it was submitted for. */
+export function jobStillOffered(snapshot: PageSnapshot, data: Record<string, unknown>): boolean {
+  return data.revision === snapshot.revision;
 }
 
-/** Whether the page is still the revision its waiting mark was made for. */
-export function markStillOffered(snapshot: PageSnapshot, { write_policy: offer }: Pick<DueDerivedPageRow, 'write_policy'>): boolean {
-  return (offer?.authority_revision ?? offer?.pending_revision) === snapshot.revision;
+/** Whether the page is still the revision its waiting mark was made for. A mark without a write policy was made by an attempt, which only runs for an offered revision. */
+export function markStillOffered(snapshot: PageSnapshot, row: Pick<DueDerivedPageRow, 'write_policy' | 'last_attempted_revision'>): boolean {
+  return (row.write_policy?.authority_revision ?? row.write_policy?.pending_revision ?? row.last_attempted_revision) === snapshot.revision;
 }

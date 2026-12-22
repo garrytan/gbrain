@@ -146,7 +146,7 @@ export async function prepareFactsBackstop(engine: BrainEngine, row: WriteReques
 }
 
 /** A managed job is bound to its write request; any other job to the page revision it was submitted for (#13452). */
-export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record<string, unknown>, queuedAt?: Date | null) {
+export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record<string, unknown>) {
   const slug = typeof data.slug === 'string' ? data.slug : '';
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
   if (await readManagedMode(engine) && data.persistence_request_id === undefined) return { skipped: 'missing_write_authority' } as const;
@@ -163,7 +163,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  } else if (!jobStillOffered(snapshot, { data, created_at: queuedAt })) return { skipped: 'superseded' } as const;
+  } else if (!jobStillOffered(snapshot, data)) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 

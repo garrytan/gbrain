@@ -485,10 +485,12 @@ describe('facts-absorb minion handler honors the queued notabilityFilter (#4870)
       { fact: 'queued-medium-up-medium', kind: 'event', notability: 'medium', entity: 'people/queue-test' },
       { fact: 'queued-medium-up-low', kind: 'event', notability: 'low', entity: 'people/queue-test' },
     ]);
+    // The queue stamps every job with the page revision it stands for (#13452).
+    const { revision } = (await engine.readPageSnapshot(page.slug, { sourceId: 'default' }))!;
     const job: MinionJobContext = {
       id: 1,
       name: 'facts-absorb',
-      data: { slug: page.slug, sourceId: 'default', source: 'mcp:put_page', notabilityFilter: 'medium-and-up' },
+      data: { slug: page.slug, sourceId: 'default', source: 'mcp:put_page', notabilityFilter: 'medium-and-up', revision },
       attempts_made: 0,
       idempotency_key: null,
       signal: new AbortController().signal,

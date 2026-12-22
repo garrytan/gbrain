@@ -43,6 +43,12 @@ call. The page is offered again the next time a write or a sync without the
 flag changes it. A sync that finds nothing to change in a page leaves its job
 waiting, because that version was offered.
 
+A tag added with `gbrain tag` while a job waits keeps the offer. It never
+brings back an offer that a `--no-extract` save ended. Jobs still waiting from
+a version before v0.60.880.0 don't say which version of the page they were
+queued for, so they end as `superseded` too. To extract such a page, run
+`gbrain jobs submit facts-absorb --params '{"slug":"<slug>"}'`.
+
 ## When it runs
 
 `gbrain serve` (stdio and `--http`) checks every 10 minutes on its own timer.

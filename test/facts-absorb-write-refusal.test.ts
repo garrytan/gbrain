@@ -61,7 +61,9 @@ test('a claimed-worktree refusal is logged with its code and dead-letters withou
     await engine.putPage('notes/weekly-review', { type: 'note', title: 'Weekly review', compiled_truth: body }, { sourceId: 'claimed-example' });
     await claimWorktree(engine, 'claimed-example', root);
     const handler = makeFactsAbsorbHandler(engine);
-    const error = await handler({ id: 4242, name: 'facts-absorb', data: { slug: 'notes/weekly-review', sourceId: 'claimed-example', source: 'sync:import' } } as never)
+    // The queue stamps every job with the page revision it stands for (#13452).
+    const { revision } = (await engine.readPageSnapshot('notes/weekly-review', { sourceId: 'claimed-example' }))!;
+    const error = await handler({ id: 4242, name: 'facts-absorb', data: { slug: 'notes/weekly-review', sourceId: 'claimed-example', source: 'sync:import', revision } } as never)
       .catch((e: Error) => e) as Error;
     // The bound-root precheck refuses before any inference is paid for.
     expect(chatCalls).toBe(0);

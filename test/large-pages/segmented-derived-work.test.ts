@@ -242,8 +242,10 @@ describe('page-write effects on segmented pages', () => {
         await engine.setConfig('facts.extraction_enabled', 'true');
         await importFromContent(engine, 'notes/segmented-absorb', note('Absorb'), { sourceId: 'default', noEmbed: true });
         expect((await storage(engine, 'notes/segmented-absorb')).body_storage).toBe('segmented');
-        const run = () => withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine)({ id: 1, name: 'facts-absorb', signal: new AbortController().signal,
-          data: { slug: 'notes/segmented-absorb', sourceId: 'default', source: 'sync:import' } } as never));
+        // The queue stamps every job with the page revision it stands for (#13452).
+        const run = () => withEnv({ GBRAIN_HOME: home }, async () => makeFactsAbsorbHandler(engine)({ id: 1, name: 'facts-absorb', signal: new AbortController().signal,
+          data: { slug: 'notes/segmented-absorb', sourceId: 'default', source: 'sync:import',
+            revision: (await engine.readPageSnapshot('notes/segmented-absorb', { sourceId: 'default' }))!.revision } } as never));
         const first = await run();
         expect(first).not.toHaveProperty('skipped');
         expect(prompts.some(p => p.includes('See [[people/alice-example]]'))).toBe(true);
