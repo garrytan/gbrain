@@ -30,6 +30,7 @@ import {
   ownsEventPage,
   verifiedChronicleRetirement,
 } from '../src/core/generations/adapters/chronicle-events.ts';
+import { moveChronicleGenerations } from '../src/core/engine-sql/rename-derived-bindings.ts';
 import { pageIdentityHash } from '../src/core/generations/adapters/page.ts';
 import { generationsRepair } from '../src/core/generations/repair.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -1230,6 +1231,27 @@ for (const backend of testBackends()) {
         for (let night = 0; night < 2; night++) expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 0 });
         expect(await liveWhats(engine)).toEqual(['Commitment for Moved']);
         expect(await meetingTimelineSummaries(engine, 'meetings/onto')).toEqual(['Commitment for Moved']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('when both pages of a carry have live events, the destination keeps its own unless the caller prefers the moved page\'s', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/from', 'Moved');
+        await meeting(engine, 'meetings/onto', 'Own');
+        expect(await runTitled(engine)).toMatchObject({ written: 2 });
+        const filed = async (slug: string) => (await engine.executeRaw<{ what: string }>(
+          `SELECT e.frontmatter->'event'->>'what' AS what FROM derived_generations g JOIN derived_generation_items i ON i.generation_id = g.id JOIN pages e ON e.source_id = g.source_id AND e.slug = i.item_key
+            WHERE g.kind = 'chronicle_event' AND g.state = 'live' AND g.owner_key = $1`, [`depth:${slug}`])).map(row => row.what);
+        await engine.transaction(tx => moveChronicleGenerations(tx, 'default', 'meetings/from', 'meetings/onto'));
+        expect([await filed('meetings/from'), await filed('meetings/onto')]).toEqual([['Commitment for Moved'], ['Commitment for Own']]);
+        await engine.transaction(tx => moveChronicleGenerations(tx, 'default', 'meetings/from', 'meetings/onto', { preferMoved: true }));
+        expect([await filed('meetings/from'), await filed('meetings/onto')]).toEqual([[], ['Commitment for Moved']]);
+        expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 1 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Moved']);
       } finally {
         await close();
       }
