@@ -17,7 +17,7 @@ import {
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
-import { rewriteLossyFactsBlock } from './withdrawal-overlay.ts';
+import { strikeFactsFenceRows } from './withdrawal-overlay.ts';
 
 type NumberedRow = NewFactRow & { rowNum: number };
 
@@ -60,7 +60,7 @@ export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact)
   if (hasRepeatedSectionFactsFence(body)) return null;
   const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
   const blockEnd = endIdx + FACTS_FENCE_END.length;
-  const next = body.slice(0, beginIdx) + rewriteLossyFactsBlock(body.slice(beginIdx, blockEnd), new Set(), new Map([[rowNum, ended]])) + body.slice(blockEnd);
+  const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, ended]])) + body.slice(blockEnd);
   const after = parseFactsFenceFor(next, opts);
   return after.warnings.length === 0 && after.facts.some(fact => fact.rowNum === rowNum && !fact.active) && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
 }

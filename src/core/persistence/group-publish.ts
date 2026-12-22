@@ -415,9 +415,12 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             // G7a (git-declared.ts): a strict member never writes or commits a private page's bytes; one refusal rolls the group back.
             await assertNoPrivateCommit(tx, row, member, snapshot, binding);
             if (file) {
-              if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
+              const assertUnedited = () => {
+                if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
+              };
+              assertUnedited();
               await seam('before_publication', row);
-              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path));
+              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path, assertUnedited));
               await seam('after_publication', row);
               if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
             }

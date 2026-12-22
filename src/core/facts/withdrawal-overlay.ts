@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
-import { escapeFenceCell, fenceRewriteWarnings, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
@@ -180,17 +180,16 @@ export function partialFenceRuns(text: string, entryOpen: boolean): { head: numb
   return { head, tail: open === null ? text.length : Math.max(open, 0) };
 }
 
+/** One complete facts fence without the rows in `rowNums`; every other line stays as it is. The fence must parse without warnings. */
+export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>): string {
+  return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, header => header.findIndex(cell => cell.trim() === '#')) + FACTS_FENCE_END;
+}
+
 /**
- * Surgically drop purged rows and strike withdrawn rows inside a facts fence
- * block that parsed with zero strict warnings but carries lossy content
- * (`rewriteWarnings`, e.g. non-table prose notes), keeping every other line
- * byte-for-byte intact while ensuring purged/withdrawn claims never stay active.
+ * Strike the rows in `strikeRows` inside a facts fence that parses without warnings, keeping every other line, such as a
+ * person's note, byte for byte.
  */
-export function rewriteLossyFactsBlock(
-  blockText: string,
-  dropRowNums: ReadonlySet<number>,
-  strikeRows: ReadonlyMap<number, ParsedFact>,
-): string {
+export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
@@ -217,7 +216,7 @@ export function rewriteLossyFactsBlock(
           claimCol = layout.indexOf('claim');
           validUntilCol = layout.indexOf('valid_until');
           contextCol = layout.indexOf('context');
-          if (strikeRows.size > 0 && contextCol === -1) {
+          if (contextCol === -1) {
             const cr = line.endsWith('\r') ? '\r' : '';
             contextCol = layout.length;
             layout = [...layout, 'context'];
@@ -246,7 +245,6 @@ export function rewriteLossyFactsBlock(
     }
     const rowNum = parseInt(cells[rowNumCol] ?? '', 10);
     if (!Number.isFinite(rowNum)) { kept.push(line); continue; }
-    if (dropRowNums.has(rowNum)) continue;
     const struck = strikeRows.get(rowNum);
     if (!struck) { kept.push(line); continue; }
     const cr = line.endsWith('\r') ? '\r' : '';
@@ -262,6 +260,15 @@ export function rewriteLossyFactsBlock(
   return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
 }
 
+/** `body` with each facts fence that parses without warnings rendered again from its rows, which loses whatever a row can't hold. For comparing only, never for storing. */
+export function renderFactsFences(body: string): string {
+  if (!body.includes('gbrain:facts:begin')) return body;
+  for (const block of withdrawalFenceBlocks(body).reverse()) {
+    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts) + body.slice(block.end);
+  }
+  return body;
+}
+
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
 export function overlayWithdrawalBody(body: string, normalizedBody: string, withdrawals: PageWithdrawal[]): string {
   if (!withdrawals.length || !body.includes('gbrain:facts:begin')) return body;
@@ -275,30 +282,24 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
     const block = blocks[i], norm = normalized[i];
     if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length) continue;
     const claims = new Map(norm.parsed.facts.map(f => [f.rowNum, f.claim]));
-    let changed = false;
-    const dropRowNums = new Set<number>();
+    const drop = new Set<number>();
     const strikeRows = new Map<number, ParsedFact>();
     // A purge tombstone drops the row (the claim leaves the canonical text); a withdrawal strikes it.
-    const facts = block.parsed.facts.flatMap(f => {
+    for (const f of block.parsed.facts) {
       const claim = claims.get(f.rowNum);
-      if (claim === undefined) return [f];
+      if (claim === undefined) continue;
       const entry = ledger.get(`${f.visibility}:${createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex')}`)
         ?? ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`);
-      if (!entry) return [f];
-      changed = true;
-      if (entry.purged) {
-        dropRowNums.add(f.rowNum);
-        return [];
-      }
-      const next = withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10));
-      strikeRows.set(f.rowNum, next);
-      return [next];
-    });
-    if (!changed) continue;
-    const replacement = fenceRewriteWarnings(block.parsed).length
-      ? rewriteLossyFactsBlock(body.slice(block.start, block.end), dropRowNums, strikeRows)
-      : renderFactsTable(facts);
-    body = body.slice(0, block.start) + replacement + body.slice(block.end);
+      if (entry?.purged) drop.add(f.rowNum);
+      else if (entry) strikeRows.set(f.rowNum, withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10)));
+    }
+    if (!drop.size && !strikeRows.size) continue;
+    // Line by line, never rendered again from the parsed rows: this text replaces the stored page, so a note, a currency
+    // sign or a digit lost here is lost for good (#13031).
+    let fence = body.slice(block.start, block.end);
+    if (drop.size) fence = dropFactsFenceRows(fence, drop);
+    if (strikeRows.size) fence = strikeFactsFenceRows(fence, strikeRows);
+    body = body.slice(0, block.start) + fence + body.slice(block.end);
   }
   return body;
 }

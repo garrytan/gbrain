@@ -353,6 +353,8 @@ for (const backend of testBackends()) {
               writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...failure, last_code: code }));
             }
           });
+          // Facts refused under an embedding setting wait until the process that refused them has stopped (#8526).
+          await disposePersistenceConsumer(brain.engine);
           await sweeps(4);
           // Every refusal this build knows is tried again with the facts it kept, unpaid. Facts for a page that is another page
           // now are read again once, and a refusal this build does not know waits, unpaid too.
