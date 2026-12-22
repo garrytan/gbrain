@@ -352,9 +352,10 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
     }, 120_000);
 
     for (const [what, replace] of [
-      ['a symlink', () => { rmSync(join(repo, 'archive/plan.md')); symlinkSync('notes.md', join(repo, 'archive/plan.md')); }],
-      ['a draft', () => write('archive/plan.md', '---\nslug: wrong-slug\n---\n# Draft\n\nAn unrelated draft.\n')],
-    ] as const) test(`${what} that stands in for the waiting file for one sync, uncommitted, does not end its rename`, async () => {
+      ['a committed draft', () => { write('archive/plan.md', '---\nslug: wrong-slug\n---\n# Draft\n\nAn unrelated draft.\n'); commit('a draft'); }],
+      ['an uncommitted symlink', () => { rmSync(join(repo, 'archive/plan.md')); symlinkSync('notes.md', join(repo, 'archive/plan.md')); }],
+      ['an uncommitted draft', () => write('archive/plan.md', '---\nslug: wrong-slug\n---\n# Draft\n\nAn unrelated draft.\n')],
+    ] as const) test(`${what} that stands in for the waiting file for one sync does not end its rename`, async () => {
       write('archive/old.md', original);
       commit('an old page');
       await sync(archive, 'archive');
