@@ -836,7 +836,7 @@ export class PostgresEngine implements BrainEngine {
         this.connectionManager.setReadPool(db.getConnection());
       }
     }
-    this._savedConfig = config;
+    this._savedConfig = { ...config, database_url: url };
   }
 
   async disconnect(): Promise<void> {

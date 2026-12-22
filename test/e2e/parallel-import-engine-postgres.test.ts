@@ -152,6 +152,23 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     }), 180_000);
   }
 
+  test('an engine stays on its brain after the caller reuses its settings for another one', () => asOwnComputer(async () => {
+    const settings = { database_url: teamUrl, poolSize: 2 };
+    const team = new PostgresEngine();
+    await team.connect(settings);
+    try {
+      for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
+      settings.database_url = ownUrl;
+      const expected = notes(join(root, 'notes'), 'imported', 4);
+      await runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2']);
+      await team.reconnect();
+      expect(await slugs(own)).toEqual([]);
+      expect(await slugs(team)).toEqual(expected);
+    } finally {
+      await team.disconnect();
+    }
+  }), 120_000);
+
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
     try {
