@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import type { MovedTake } from '../core/cycle/extract-takes.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
@@ -179,7 +180,7 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
     const delegated = await maybeDelegateLocalOperation('takes_rebuild', params, config, {
       brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
     });
-    let result: { source_id: string; pagesScanned: number; takesUpserted: number; warnings: string[] };
+    let result: { source_id: string; pagesScanned: number; takesUpserted: number; takesKept?: number; takesMoved?: MovedTake[]; warnings: string[] };
     if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
@@ -195,6 +196,9 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
     else {
       for (const warning of result.warnings) console.error(`[takes rebuild] ${warning}`);
       console.log(`Rebuilt ${result.takesUpserted} take row(s) on ${slug} from its takes fence.`);
+      const { movedTakeLine } = await import('../core/cycle/extract-takes.ts');
+      for (const move of result.takesMoved ?? []) console.log(movedTakeLine(move));
+      if (result.takesKept) console.log(`Kept ${result.takesKept} take(s) of ${slug} that its takes fence is not known to have listed. To remove one, list it in the fence with its stored number, claim, kind and holder, sync and rebuild, then take the row out, sync and rebuild again.`);
     }
     if (result.pagesScanned === 0 || result.warnings.length) setCliExitVerdict(1);
   } catch (error) {

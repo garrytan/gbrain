@@ -90,6 +90,19 @@ reconcile still treats rows its fence lacks as drift. Rows an earlier release re
 restored by `gbrain repair unwithdrawn-facts`; on an unmanaged brain it lists them as `excluded:unmanaged_reconcile`,
 since the next reconcile would retire a restored row again.
 
+#13212: the takes reconcile (`gbrain takes rebuild`, `extractTakes`) deletes or replaces a stored take only when the
+page's takes fence held it (`takesFenceHeld`) at the same row number, claim, kind and holder: the live `take_fence`
+generation recorded it, or the stored body or a version replaced after the take was last written lists it. The generation
+does not count for a take stored after it or for a number the fence reserves, because `takes_remove` deletes a take
+without a new generation. A take that the stored body's own write added, and that nothing wrote since, is that body's
+row, so one whose claim drifted is restored from the fence. Any other take, such as one `consolidate` promoted, is stored in the database
+only: it is kept and counted (`takesKept`). When a fence row has its number, the row takes the number and the take moves
+(`takesMoved`) with its id, its grade and the rows that name it by number (`synthesis_evidence`, a kept take it
+replaced); a take more trusted than the page stays where it is and the write guard asks the owner instead. A writer that
+moves a take to a page or a number picks one above `highestTakeNumber` and stamps `updated_at` with `clock_timestamp()`:
+otherwise the next write of the page, or a record of another take like it, deletes it. The reconcile and the upsert of a
+page run in one transaction that holds the page row, so no take is stored on the page between them.
+
 The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
 `adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and
 `consolidated_into` before it closes them (unmanaged and managed), a same-instant tie (#6023) is held `tie` with nothing
