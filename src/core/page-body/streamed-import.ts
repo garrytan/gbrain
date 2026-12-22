@@ -485,7 +485,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
         refs.map(ref => ({ codeSlug: slugifyCodePath(ref.path), path: ref.path, line: ref.line })))).catch(() => undefined);
     }
     const { verifyPageReadable } = await import('../import-file.ts');
-    imported.revision = (await verifyPageReadable(tx, slug, hash, sourceId, 'importStreamedMarkdownFile')).knowledge_revision;
+    await verifyPageReadable(tx, slug, hash, sourceId, 'importStreamedMarkdownFile');
     await disposition.persistReceipt(tx, { existed: !!existing });
     return result;
   };

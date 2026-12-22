@@ -41,7 +41,8 @@ page it was queued for. If the page is saved again before the job runs, with
 other text, tags, title or date, the job ends as `superseded` without a model
 call. The page is offered again the next time a write or a sync without the
 flag changes it. A sync that finds nothing to change in a page leaves its job
-waiting, because that version was offered.
+waiting, because that version was offered. If something else changes a page
+while a sync is still running, that sync doesn't offer it.
 
 A tag added with `gbrain tag` while a job waits keeps the offer. It never
 brings back an offer that a `--no-extract` save ended. Jobs still waiting from

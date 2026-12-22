@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
 import { performSync, runSync } from '../src/commands/sync.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -129,6 +129,14 @@ for (const backend of testBackends()) {
       try { await act(); } finally { engine.logIngest = logIngest; }
       expect(ran).toBe(true);
     }
+    /** A write by the owner, on a source whose folder is no longer connected: with one, Postgres refuses the write and PGLite claims the folder. */
+    async function ownerOperation(name: string, params: Record<string, unknown>): Promise<void> {
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'");
+      await engine.executeRaw("DELETE FROM config WHERE key = 'sync.repo_path'");
+      await withEnv({ GBRAIN_HOME: home }, () => operationsByName[name]!.handler({
+        engine, config: { engine: engine.kind }, dryRun: false, remote: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} },
+      } as unknown as OperationContext, params));
+    }
     const jobs = () => engine.executeRaw<{ status: string; error_text: string | null; skipped: string | null }>(
       "SELECT status, error_text, result->>'skipped' AS skipped FROM minion_jobs WHERE name = 'facts-absorb' ORDER BY id");
 
@@ -223,6 +231,43 @@ for (const backend of testBackends()) {
       }, 60_000);
     }
 
+    test('an owner edit in the file between the save and the offer is offered by the next sync, imported text never', async () => {
+      const ownerEdit = `${OFFERED} The summary now goes out on Thursdays.`;
+      writePlan(repo, OFFERED, 'draft');
+      git('add', '-A');
+      git('commit', '-qm', 'plan');
+      await beforeOffer(async () => {
+        await importPlan(`${OFFERED} ${NOT_OFFERED}`, 'draft');
+        writePlan(repo, ownerEdit, 'draft');
+        git('add', '-A');
+        git('commit', '-qm', 'owner edit');
+      }, () => sync());
+      await drainTwice();
+      expect(sent).toEqual([]);
+      await sync();
+      expect((await engine.getPage('notes/plan', { sourceId: 'default' }))!.compiled_truth).toContain(ownerEdit);
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('goes out on Thursdays');
+      expect(sent[0]).not.toContain(NOT_OFFERED);
+    }, 60_000);
+
+    test('an owner edit with put_page between the save and the offer keeps its own offer, imported text is never sent', async () => {
+      const ownerEdit = `${OFFERED} The summary now goes out on Thursdays.`;
+      writePlan(repo, OFFERED, 'draft');
+      git('add', '-A');
+      git('commit', '-qm', 'plan');
+      await beforeOffer(async () => {
+        await importPlan(`${OFFERED} ${NOT_OFFERED}`, 'draft');
+        const { revision } = (await engine.readPageSnapshot('notes/plan', { sourceId: 'default' }))!;
+        await ownerOperation('put_page', { slug: 'notes/plan', expected_revision: revision, content: `---\ntype: note\ntitle: plan\n---\n\n${ownerEdit}\n` });
+      }, () => sync());
+      await drainTwice();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('goes out on Thursdays');
+      expect(sent[0]).not.toContain(NOT_OFFERED);
+    }, 60_000);
+
     for (const changed of [false, true]) {
       test(`a renamed page is offered as the sync saved it (${changed ? 'new' : 'same'} text)`, async () => {
         await save(OFFERED, { noExtract: true });
@@ -238,29 +283,58 @@ for (const backend of testBackends()) {
       }, 60_000);
     }
 
-    test('a connector sync with --no-extract ends the offer when only the link of a meeting changed', async () => {
+    describe('a meetings connector', () => {
       const now = Date.parse('2026-06-15T12:00:00Z');
-      const meeting: MeetingRecord = { id: 'mtg-aaa111', title: 'Weekly planning', startedAt: '2026-06-14T09:00:00Z', durationSec: 1800,
-        attendees: [{ email: 'alice@example.invalid', name: 'Alice Example' }, { email: 'bob@example.invalid', name: 'Bob Example' }],
-        organizerEmail: 'alice@example.invalid', summary: `${OFFERED} ${OFFERED}`, actionItems: [], keywords: [], transcript: null, url: null, isFinal: true };
-      const provider: MeetingProvider = {
-        name: 'fireflies',
-        probe: async () => ({ userId: 'user-1', email: 'alice@example.invalid', name: 'Alice Example' }),
-        listMeetings: async ({ fromDate, toDate, skip }) => skip === 0 && meeting.startedAt >= fromDate && meeting.startedAt < toDate ? [meeting] : [],
-        fetchMeeting: async () => ({ ...meeting }),
-      };
       const config = { kind: 'meetings', m_provider: 'fireflies', m_record: 'database', federated: false };
-      await engine.executeRaw("DELETE FROM sources WHERE id = 'meetings-example'");
-      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('meetings-example', 'meetings-example', $1::text::jsonb)", [JSON.stringify(config)]);
-      const syncMeetings = (opts: { noExtract: boolean; full?: boolean }) => withEnv({ GBRAIN_HOME: home }, () =>
-        runMeetingsSync(engine, 'meetings-example', parseMeetingsSourceConfig(config, ''), { noEmbed: true, noSchemaPack: true, ...opts }, { provider, now: () => now }));
-      await syncMeetings({ noExtract: false });
-      expect(await jobs()).toEqual([{ status: 'waiting', error_text: null, skipped: null }]);
-      meeting.url = 'https://meetings.example.invalid/view/mtg-aaa111';
-      expect((await syncMeetings({ noExtract: true, full: true })).modified).toBe(1);
-      await drainTwice();
-      expect(sent).toEqual([]);
-    }, 60_000);
+      const meeting = (id: string, startedAt: string): MeetingRecord => ({ id, title: 'Weekly planning', startedAt, durationSec: 1800,
+        attendees: [{ email: 'alice@example.invalid', name: 'Alice Example' }, { email: 'bob@example.invalid', name: 'Bob Example' }],
+        organizerEmail: 'alice@example.invalid', summary: `${OFFERED} ${OFFERED}`, actionItems: [], keywords: [], transcript: null, url: null, isFinal: true });
+      async function syncMeetings(meetings: MeetingRecord[], opts: { noExtract: boolean; full?: boolean }, onFetch?: (id: string) => Promise<void>) {
+        const provider: MeetingProvider = {
+          name: 'fireflies',
+          probe: async () => ({ userId: 'user-1', email: 'alice@example.invalid', name: 'Alice Example' }),
+          listMeetings: async ({ fromDate, toDate, skip }) => skip === 0 ? meetings.filter(m => m.startedAt >= fromDate && m.startedAt < toDate) : [],
+          fetchMeeting: async (id) => { await onFetch?.(id); return { ...meetings.find(m => m.id === id)! }; },
+        };
+        return withEnv({ GBRAIN_HOME: home }, () =>
+          runMeetingsSync(engine, 'meetings-example', parseMeetingsSourceConfig(config, ''), { noEmbed: true, noSchemaPack: true, ...opts }, { provider, now: () => now }));
+      }
+      beforeEach(async () => {
+        await engine.executeRaw("DELETE FROM sources WHERE id = 'meetings-example'");
+        await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('meetings-example', 'meetings-example', $1::text::jsonb)", [JSON.stringify(config)]);
+      });
+
+      test('a sync with --no-extract ends the offer when only the link of a meeting changed', async () => {
+        const planning = meeting('mtg-aaa111', '2026-06-14T09:00:00Z');
+        await syncMeetings([planning], { noExtract: false });
+        expect(await jobs()).toEqual([{ status: 'waiting', error_text: null, skipped: null }]);
+        planning.url = 'https://meetings.example.invalid/view/mtg-aaa111';
+        expect((await syncMeetings([planning], { noExtract: true, full: true })).modified).toBe(1);
+        await drainTwice();
+        expect(sent).toEqual([]);
+      }, 60_000);
+
+      test('text that gbrain import writes between the save and the offer of a sync is not sent', async () => {
+        let replaced = '';
+        await syncMeetings([meeting('mtg-aaa111', '2026-06-14T09:00:00Z'), meeting('mtg-bbb222', '2026-06-13T09:00:00Z')], { noExtract: false }, async () => {
+          const saved = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'meetings-example'");
+          if (!saved.length || replaced) return;
+          replaced = saved[0]!.slug;
+          const dir = mkdtempSync(join(tmpdir(), 'gbrain-offered-text-import-'));
+          try {
+            const file = join(dir, `${replaced}.md`);
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(file, `---\ntype: meeting\ntitle: Weekly planning\n---\n\n${OFFERED} ${NOT_OFFERED}\n`);
+            await runImport(engine, [dir, '--no-embed', '--source', 'meetings-example', '--allow-noncanonical-root']);
+          } finally { rmSync(dir, { recursive: true, force: true }); }
+          expect((await engine.getPage(replaced, { sourceId: 'meetings-example' }))!.compiled_truth).toContain(NOT_OFFERED);
+        });
+        expect(replaced).not.toBe('');
+        await drainTwice();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).not.toContain(NOT_OFFERED);
+      }, 60_000);
+    });
 
     test('a date changed by gbrain import is not sent with the unchanged text', async () => {
       await offer();
@@ -319,13 +393,8 @@ for (const backend of testBackends()) {
       expect(sent[0]).toContain(OFFERED);
     }, 60_000);
 
-    /** `gbrain tag`, on a source whose folder is no longer connected: with one, Postgres refuses the write and PGLite claims the folder. */
     async function addTag(): Promise<void> {
-      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'");
-      await engine.executeRaw("DELETE FROM config WHERE key = 'sync.repo_path'");
-      await withEnv({ GBRAIN_HOME: home }, () => operationsByName.add_tag!.handler({
-        engine, config: { engine: engine.kind }, dryRun: false, remote: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} },
-      } as unknown as OperationContext, { slug: 'notes/plan', tag: 'reviewed' }));
+      await ownerOperation('add_tag', { slug: 'notes/plan', tag: 'reviewed' });
       expect(await engine.getTags('notes/plan', { sourceId: 'default' })).toContain('reviewed');
     }
 
