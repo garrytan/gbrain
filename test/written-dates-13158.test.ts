@@ -20,7 +20,8 @@ import { performSync } from '../src/commands/sync.ts';
 import { resolveObservationDate } from '../src/core/ai/date-grounding.ts';
 import { backfillEffectiveDate } from '../src/core/backfill-effective-date.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import { parseDateLoose } from '../src/core/effective-date.ts';
+import { isChronicleEligible } from '../src/core/chronicle/eligibility.ts';
+import { computeEffectiveDate, parseDateLoose } from '../src/core/effective-date.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { extractFactsFromFenceText } from '../src/core/facts/extract-from-fence.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
@@ -84,6 +85,26 @@ describe('one reader for written dates', () => {
     for (const [text, day] of [['31.12.2027', '2027-12-31'], ['1. Dezember 2027', '2027-12-01'], ['décembre 2027', '2027-12-01'], ['diciembre de 2027', '2027-12-01']] as const) {
       expect([text, cells('', text).valid_until?.toISOString()]).toEqual([text, `${day}T00:00:00.000Z`]);
     }
+  });
+
+  test('a meeting that has not happened waits for its end, read in the order of brain.date_order', () => {
+    const now = new Date('2026-12-22T00:00:00Z');
+    const check = (start: string, end: string, dateOrder?: 'day_first' | 'month_first') =>
+      isChronicleEligible({ type: 'meeting', slug: 'meetings/review', body: 'x'.repeat(100), frontmatter: { start, end } }, { now, recentDays: 30, dateOrder });
+    expect(check('01/05/2027 09:00', '01/05/2027 10:00')).toEqual({ ok: false, reason: 'not_yet_happened', wait: true, until: new Date('2027-01-05T10:00:00Z') });
+    expect(check('01/05/2027 09:00', '01/05/2027 10:00', 'day_first')).toEqual({ ok: false, reason: 'not_yet_happened', wait: true, until: new Date('2027-05-01T10:00:00Z') });
+    expect(check('01.05.2027', '')).toMatchObject({ reason: 'not_yet_happened', until: new Date('2027-05-01T00:00:00Z') });
+    expect(check('05/06/2024 09:00', '05/06/2024 10:00')).toEqual({ ok: false, reason: 'history' });
+  });
+
+  test('a page keeps its stored date only while its filename still says the same day', () => {
+    const never = new Date(NaN);
+    const compute = (slug: string, filename: string, source: string, frontmatter: Record<string, unknown>) => computeEffectiveDate({ slug, filename, frontmatter, createdAt: never, updatedAt: never,
+      stored: { effective_date: new Date('2024-06-05T00:00:00Z'), effective_date_source: source, frontmatter } }).date?.toISOString().slice(0, 10);
+    expect(compute('notes/call', '2024-06-06-call.md', 'filename', { created: '05.07.2024' })).toBe('2024-06-06');
+    expect(compute('notes/call', '2024-06-05-call.md', 'filename', { created: '05.07.2024' })).toBe('2024-06-05');
+    expect(compute('meetings/call', '2024-06-06-call.md', 'filename', { date: '05.07.2024' })).toBe('2024-06-06');
+    expect(compute('notes/call', '2024-06-06-call.md', 'date', { date: '05.07.2024' })).toBe('2024-06-05');
   });
 
   test('an end date with two possible days takes the later one, and one that names none closes nothing', () => {

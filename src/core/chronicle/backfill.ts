@@ -143,10 +143,10 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
         type: page.type as never, slug: page.slug, body: page.compiled_truth ?? '',
         dreamGenerated: page.frontmatter?.dream_generated === true, effectiveDate: page.effective_date,
         effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter,
-      }, { now, recentDays: opts.recent ? settings.recentDays : null });
+      }, { now, recentDays: opts.recent ? settings.recentDays : null, dateOrder: settings.dateOrder });
       if (!eligible.ok) { skip(eligible.reason.startsWith('kind:') ? 'not_chronicle_shaped' : eligible.reason); continue; }
       if (datedSince) {
-        const dated = chroniclePageDate({ effectiveDate: page.effective_date, effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter });
+        const dated = chroniclePageDate({ effectiveDate: page.effective_date, effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter }, settings.dateOrder);
         if (!dated || dated.getTime() < datedSince.getTime()) { skip('before_dated_since'); continue; }
       }
       if (!page.content_hash) { skip('no_content_hash'); continue; }

@@ -226,8 +226,12 @@ function unsettledText(value: unknown): boolean {
 }
 
 /** The stored page's date when this write must keep it (`ComputeEffectiveDateOpts.stored`), else null. */
-function keptStoredDate(stored: StoredPageDate | null | undefined, frontmatter: Record<string, unknown>): EffectiveDateResult | null {
+function keptStoredDate({ stored, frontmatter, slug, filename }: ComputeEffectiveDateOpts): EffectiveDateResult | null {
   if (!stored?.effective_date || !stored.effective_date_source || !DATE_KEYS.some(key => unsettledText(frontmatter[key]))) return null;
+  // A file renamed to another day dates its page again, unless a date field that outranks the filename dated it.
+  const named = extractFilenameDate(filename);
+  const filenameRules = hasFilenameFirstPrefix(slug) || !(CONTENT_DATE_KEYS as readonly string[]).includes(stored.effective_date_source);
+  if (named && filenameRules && named.getTime() !== new Date(stored.effective_date).getTime()) return null;
   const before = stored.frontmatter ?? {};
   const same = (a: unknown, b: unknown) => a === b || (!unsettledText(a) && !unsettledText(b) && parseDateLoose(a)?.getTime() === parseDateLoose(b)?.getTime());
   return DATE_KEYS.every(key => same(before[key], frontmatter[key]))
@@ -270,7 +274,7 @@ export function pageDateNotes(page: { slug: string; frontmatter: Record<string, 
 export function computeEffectiveDate(opts: ComputeEffectiveDateOpts): EffectiveDateResult {
   const { slug, frontmatter, filename, updatedAt, createdAt } = opts;
   const filenameFirst = hasFilenameFirstPrefix(slug);
-  const kept = keptStoredDate(opts.stored, frontmatter);
+  const kept = keptStoredDate(opts);
   if (kept) return kept;
   const reading: DateReading = { timeZone: opts.timeZone && isValidTimeZone(opts.timeZone) ? opts.timeZone : undefined, dateOrder: opts.dateOrder };
 

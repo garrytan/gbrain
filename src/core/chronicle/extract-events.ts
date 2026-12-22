@@ -220,11 +220,12 @@ export function lastMessageAt(body: string, fallbackDate: string | undefined): D
   return last;
 }
 
+/** A page date as the bound on its events: the later of two possible days, so neither reading drops an event. */
 function asDate(value: unknown): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof value !== 'string' || !value.trim()) return null;
   const written = readWrittenDate(value);
-  return written && !written.other ? written.date : null;
+  return written && (written.other && written.other > written.date ? written.other : written.date);
 }
 
 /**

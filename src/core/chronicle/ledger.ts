@@ -47,7 +47,7 @@ export type ChronicleDecision =
  */
 export function decideChronicle(input: {
   page: ChronicleDecisionPage; authority: Pick<WriteAuthority, 'restrictedNamespace' | 'delegated' | 'slugPrefixes' | 'operations'> | null;
-  noExtract: boolean; enabled: boolean; settings: Pick<ChronicleSettings, 'recentDays' | 'settleSeconds'>; now: Date;
+  noExtract: boolean; enabled: boolean; settings: Pick<ChronicleSettings, 'recentDays' | 'settleSeconds' | 'dateOrder'>; now: Date;
   /** The stored auto_chronicle word was neither true nor false (reads as off). */
   invalidSetting?: boolean;
 }): ChronicleDecision {
@@ -62,7 +62,7 @@ export function decideChronicle(input: {
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null,
-  }, { now: input.now, recentDays: input.settings.recentDays });
+  }, { now: input.now, recentDays: input.settings.recentDays, dateOrder: input.settings.dateOrder });
   if (!eligible.ok) {
     if ('wait' in eligible) {
       return { state: 'pending', reason: 'not_yet_happened', nextAttemptAt: new Date(eligible.until.getTime() + input.settings.settleSeconds * 1000) };

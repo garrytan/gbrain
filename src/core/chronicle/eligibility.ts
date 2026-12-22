@@ -8,7 +8,7 @@
 // phase and `chronicle-backfill` all call it; time rules (recency, invite
 // end, settle window) apply only when the caller passes the policy for them.
 import type { PageType } from '../types.ts';
-import { readWrittenDate } from '../written-date.ts';
+import { readWrittenDate, type DateOrder } from '../written-date.ts';
 import { isRetiredPageFrontmatter } from '../entities/resolve.ts';
 
 export type ChronicleEligibility =
@@ -46,6 +46,8 @@ export interface ChronicleTimePolicy {
   recentDays: number | null;
   /** D4: content changed less than this many seconds ago waits. null = no settle rule. */
   settleSeconds?: number | null;
+  /** `brain.date_order`, for a `date`, `start` or `end` such as 05/06/2027. */
+  dateOrder?: DateOrder;
 }
 
 /** A meeting, conversation or calendar page by type or directory; the only pages a receipt or ledger row mentions. */
@@ -55,28 +57,27 @@ export function isChronicleShaped(type: string, slug: string): boolean {
   return (ELIGIBLE_TYPES as string[]).includes(type) || RESCUE_SLUG_PREFIXES.some((p) => slug.startsWith(p));
 }
 
-function toDate(value: unknown): Date | null {
+function toDate(value: unknown, dateOrder?: DateOrder): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof value !== 'string' || !value.trim()) return null;
-  const written = readWrittenDate(value);
-  return written && !written.other ? written.date : null;
+  return readWrittenDate(value, { dateOrder })?.date ?? null;
 }
 
 /** The page's own date: an authored effective_date, else frontmatter `date`/`start`. null = undated. */
-export function chroniclePageDate(input: Pick<ChronicleEligibilityInput, 'effectiveDate' | 'effectiveDateSource' | 'frontmatter'>): Date | null {
+export function chroniclePageDate(input: Pick<ChronicleEligibilityInput, 'effectiveDate' | 'effectiveDateSource' | 'frontmatter'>, dateOrder?: DateOrder): Date | null {
   const authored = input.effectiveDateSource != null && !UNAUTHORED_DATE_SOURCES.has(input.effectiveDateSource);
   if (authored) {
     const d = toDate(input.effectiveDate);
     if (d) return d;
   }
   const fm = input.frontmatter ?? {};
-  return toDate(fm.date) ?? toDate(fm.start);
+  return toDate(fm.date, dateOrder) ?? toDate(fm.start, dateOrder);
 }
 
 /** C13: the meeting's end (else start) when the page declares one. */
-function meetingEnd(fm: Record<string, unknown> | null | undefined): Date | null {
+function meetingEnd(fm: Record<string, unknown> | null | undefined, dateOrder?: DateOrder): Date | null {
   if (!fm) return null;
-  return toDate(fm.end) ?? toDate(fm.start);
+  return toDate(fm.end, dateOrder) ?? toDate(fm.start, dateOrder);
 }
 
 export function isChronicleEligible(input: ChronicleEligibilityInput, policy?: ChronicleTimePolicy): ChronicleEligibility {
@@ -93,10 +94,10 @@ export function isChronicleEligible(input: ChronicleEligibilityInput, policy?: C
   const slugOk = RESCUE_SLUG_PREFIXES.some((p) => slug.startsWith(p));
   if (!typeOk && !slugOk) return { ok: false, reason: `kind:${type}` };
   if (!policy) return { ok: true };
-  const end = meetingEnd(input.frontmatter);
+  const end = meetingEnd(input.frontmatter, policy.dateOrder);
   if (end && end.getTime() > policy.now.getTime()) return { ok: false, reason: 'not_yet_happened', wait: true, until: end };
   if (policy.recentDays !== null) {
-    const dated = chroniclePageDate(input);
+    const dated = chroniclePageDate(input, policy.dateOrder);
     if (dated && dated.getTime() < policy.now.getTime() - policy.recentDays * 86_400_000) return { ok: false, reason: 'history' };
   }
   if (policy.settleSeconds != null && policy.settleSeconds > 0) {
