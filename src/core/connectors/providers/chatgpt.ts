@@ -10,6 +10,8 @@
  * Endpoints (provisional — see CHATGPT_BACKEND_API_SPEC_TARGET):
  *   GET /api/auth/session                      cookie → {accessToken, expires}
  *   GET /backend-api/conversations?offset&limit&order[&is_archived]  → {items,total,offset,limit}
+ *   GET /backend-api/gizmos/snorlax/sidebar?cursor         → the user's Projects, {items, cursor}
+ *   GET /backend-api/gizmos/{id}/conversations?cursor&limit → one Project's chats, {items, cursor}
  *   GET /backend-api/conversation/{id}         → export-shaped conversation
  *
  * The durable credential is the raw Cookie header; the accessToken is a
@@ -18,7 +20,7 @@
  */
 
 import type { HostSpecTarget } from '../../bootstrap/host-specs.ts';
-import { probeFailure } from '../client.ts';
+import { ConnectorHttpError, ConnectorRunLimitError, probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
 import type {
   ChatHistoryProvider,
@@ -36,6 +38,7 @@ export const CHATGPT_BACKEND_API_SPEC_TARGET: HostSpecTarget = {
   verifiedAt: '2026-08-25',
   references: [
     'chatgpt.com web app backend-api (undocumented): /api/auth/session, /backend-api/conversations, /backend-api/conversation/{id}',
+    'Projects: pionxzh/chatgpt-exporter issue #426 and its src/api.ts (/backend-api/gizmos/snorlax/sidebar, /backend-api/gizmos/{id}/conversations)',
     'src/core/transcripts/chatgpt-export.ts (the export shape this normalizes to)',
     'test/fixtures/connectors/chatgpt-*.json',
   ],
@@ -44,6 +47,7 @@ export const CHATGPT_BACKEND_API_SPEC_TARGET: HostSpecTarget = {
     '/backend-api/conversations?offset&limit&order=updated returns ' +
     '{items:[{id,title,create_time,update_time}], total, offset, limit}; an ' +
     'is_archived=true variant lists archived threads (SECOND pass). ' +
+    'The main list leaves out every chat of a pinned Project without saying so; each Project lists its own chats by cursor (THIRD pass). ' +
     '/backend-api/conversation/{id} returns the export-shaped {mapping, current_node, ...}. ' +
     'PROVISIONAL: shapes assembled from public documentation + the export ' +
     'adapter fixtures, not probed against a live account in this repo; the ' +
@@ -63,6 +67,7 @@ export const CHATGPT_OAUTH: OAuthPkceConfig = {
 
 const LIST_PAGE_LIMIT = 28; // the UI's max page size; a longer page is truncated to it (#7515)
 const MAX_LIST_PAGES = 500; // safety cap PER PASS; never treat a truncated list as complete
+const PROJECT_PAGE_LIMIT = 50; // the web app's page size for one Project's chats
 
 interface SessionResponse {
   accessToken?: string;
@@ -174,9 +179,91 @@ async function* listPass(
   }
 }
 
+/** Every page of a list that pages by cursor. No items array, a repeated cursor or the page cap is an error, never the end. */
+async function* cursorPages(
+  client: ConnectorClient,
+  path: string,
+  params: Record<string, string>,
+  signal?: AbortSignal,
+): AsyncGenerator<ListItem[]> {
+  const used = new Set<string>();
+  let cursor = params.cursor;
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const q = new URLSearchParams({ ...params, ...(cursor === undefined ? {} : { cursor }) });
+    const res = await client.fetchJSON<{ items?: ListItem[]; cursor?: string | number | null }>(`${path}?${q.toString()}`, { signal });
+    if (!res || !Array.isArray(res.items)) throw new Error(`${path} returned no items array (shape drift)`);
+    yield res.items;
+    if (res.items.length === 0 || res.cursor === undefined || res.cursor === null) return;
+    cursor = String(res.cursor);
+    if (used.has(cursor)) throw new Error(`${path} repeated a cursor; refusing to treat a truncated list as complete`);
+    used.add(cursor);
+  }
+  throw new Error(`${path} hit the ${MAX_LIST_PAGES}-page cap; refusing to treat a truncated list as complete`);
+}
+
+/**
+ * #13304: the chats inside the user's Projects. The main list leaves out every chat of a pinned Project and nothing says
+ * which Projects are pinned, so each Project is listed; `seen` drops what the main list already gave. An account without
+ * Projects (404) has none.
+ *
+ * The main list worked, so a refusal or a rate limit here must not end the run before its chats are fetched: every failure
+ * but the run's own limits is thrown as an ordinary error, which leaves the listing incomplete and the watermark where it
+ * is. One Project that cannot be listed does not hide the others.
+ */
+async function* projectPass(
+  client: ConnectorClient,
+  stopBefore: string | undefined,
+  seen: Set<string>,
+  signal?: AbortSignal,
+): AsyncGenerator<ConversationStub> {
+  const failures: string[] = [];
+  const keep = (e: unknown) => {
+    if (e instanceof ConnectorRunLimitError || signal?.aborted) throw e;
+    failures.push(e instanceof Error ? e.message : String(e));
+  };
+  const projects = new Set<string>();
+  try {
+    for await (const page of cursorPages(client, '/backend-api/gizmos/snorlax/sidebar', { conversations_per_gizmo: '0' }, signal)) {
+      for (const item of page as Array<{ gizmo?: { gizmo?: { id?: unknown } } } | null>) {
+        const id = item?.gizmo?.gizmo?.id;
+        if (typeof id !== 'string' || !id) throw new Error('/backend-api/gizmos/snorlax/sidebar listed a Project without an id (shape drift)');
+        projects.add(id);
+      }
+    }
+  } catch (e) {
+    if (projects.size === 0 && e instanceof ConnectorHttpError && e.status === 404) return;
+    keep(e);
+  }
+  for (const project of projects) {
+    try {
+      const path = `/backend-api/gizmos/${encodeURIComponent(project)}/conversations`;
+      for await (const page of cursorPages(client, path, { cursor: '0', limit: String(PROJECT_PAGE_LIMIT) }, signal)) {
+        let anyInWindow = false;
+        for (const it of page) {
+          const id = typeof it?.id === 'string' ? it.id : '';
+          if (!id) throw new Error(`${path} listed a chat without an id (shape drift)`);
+          const updatedAt = toIso(it.update_time) || toIso(it.create_time);
+          if (stopBefore && updatedAt && updatedAt <= stopBefore) continue;
+          anyInWindow = true;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          yield { id, title: typeof it.title === 'string' ? it.title : undefined, updatedAt, createdAt: toIso(it.create_time) || undefined };
+        }
+        if (!anyInWindow) break; // the web app lists a Project's newest chats first: the rest are older
+      }
+    } catch (e) {
+      keep(e);
+    }
+  }
+  if (failures.length) {
+    throw new Error(`chatgpt: some chats inside Projects could not be listed: ${failures[0]}${failures.length > 1 ? ` (and ${failures.length - 1} more)` : ''}`);
+  }
+}
+
 export const chatgptProvider: ChatHistoryProvider = {
   name: 'chatgpt',
   spoolFormat: 'chatgpt',
+  listsProjects: true,
   strategies: ['browser-session', 'oauth-pkce'],
   specTarget: CHATGPT_BACKEND_API_SPEC_TARGET,
   oauth: CHATGPT_OAUTH,
@@ -223,14 +310,16 @@ export const chatgptProvider: ChatHistoryProvider = {
 
   async *listConversations(
     client: ConnectorClient,
-    opts: { signal?: AbortSignal; stopBefore?: string } = {},
+    opts: { signal?: AbortSignal; stopBefore?: string; wholeProjects?: boolean } = {},
   ): AsyncGenerator<ConversationStub> {
-    // Pass 1: active threads. Pass 2: archived (D3.1). Each pass breaks at its
-    // own since-bound; the run watermark is the max updatedAt seen across BOTH
-    // passes (the orchestrator tracks it).
+    // Pass 1: active threads. Pass 2: archived (D3.1). Pass 3: each Project's
+    // chats (#13304). Each pass breaks at its own since-bound; the run
+    // watermark is the max updatedAt seen across ALL passes (the orchestrator
+    // tracks it).
     const seen = new Set<string>();
     yield* listPass(client, false, opts.stopBefore, seen, opts.signal);
     yield* listPass(client, true, opts.stopBefore, seen, opts.signal);
+    yield* projectPass(client, opts.wholeProjects ? undefined : opts.stopBefore, seen, opts.signal);
   },
 
   async fetchConversation(

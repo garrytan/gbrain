@@ -129,6 +129,12 @@ export interface ChatHistoryProvider {
    */
   routesByOrg?: boolean;
   /**
+   * True when the provider also lists the chats inside Projects (#13304). The
+   * first complete listing of a source takes them whole (`wholeProjects`), so
+   * a brain synced before Projects were listed gets their older chats too.
+   */
+  listsProjects?: boolean;
+  /**
    * Build the auth headers for a request from a resolved credential. Default
    * shape is `{ cookie, authorization: Bearer <accessToken> }` (either/both).
    * The orchestrator wires this into the client's `headers()`.
@@ -153,7 +159,7 @@ export interface ChatHistoryProvider {
    */
   listConversations(
     client: ConnectorClient,
-    opts?: { signal?: AbortSignal; stopBefore?: string },
+    opts?: { signal?: AbortSignal; stopBefore?: string; wholeProjects?: boolean },
   ): AsyncGenerator<ConversationStub>;
   /**
    * Fetch one conversation, normalized to the provider's NATIVE EXPORT object

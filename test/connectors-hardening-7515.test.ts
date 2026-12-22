@@ -399,12 +399,13 @@ describe('#7515 (d) a run is bounded', () => {
     const all = Array.from({ length: 100 }, (_, i) => ({ id: `g-${i}`, title: `t${i}`, update_time: T0 - i }));
     const seen: string[] = [];
     const client = fakeClient(CHATGPT_BASE_URL, (u) => {
+      if (u.pathname !== '/backend-api/conversations') return json({}, 404);
       if (u.searchParams.get('is_archived')) return json({ items: [], total: 0 });
       return json({ items: all.slice(Number(u.searchParams.get('offset'))), total: all.length });
     }, seen);
     const stubs = await collect(chatgptProvider.listConversations(client));
     expect(stubs.map((s) => s.id)).toEqual(all.map((a) => a.id));
-    expect(seen.filter((p) => !p.includes('is_archived')).map(offsetOf)).toEqual(['0', '28', '56', '84']);
+    expect(seen.filter((p) => p.startsWith('/backend-api/conversations?') && !p.includes('is_archived')).map(offsetOf)).toEqual(['0', '28', '56', '84']);
   });
 
   test('chatgpt: an over-long page that ignores offset is drift, never a silently truncated list', async () => {

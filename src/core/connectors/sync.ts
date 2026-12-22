@@ -293,12 +293,20 @@ export async function runConnectorSync(
   };
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
+  // #13304: until this source had one complete listing with Projects in it, their chats are listed without the bound.
+  const projectsListedKey = connectorSourceKey(opts.provider, sourceId, 'projects_listed_at');
+  const wholeProjects = !!provider.listsProjects && !(await engine.getConfig(projectsListedKey));
+  const stampProjectsListed = async () => {
+    if (wholeProjects) await engine.setConfig(projectsListedKey, new Date(now()).toISOString());
+  };
+
   // LIST (metadata) — collect stubs newer than the window bound, newest-first.
   const stubs: ConversationStub[] = [];
   let maxUpdatedAt = watermark;
   let listErrored = false;
+  let listError = '';
   try {
-    for await (const stub of provider.listConversations(client, { signal: opts.signal, stopBefore })) {
+    for await (const stub of provider.listConversations(client, { signal: opts.signal, stopBefore, wholeProjects })) {
       stubs.push(stub);
       if (stub.updatedAt && stub.updatedAt > maxUpdatedAt) maxUpdatedAt = stub.updatedAt;
       opts.onProgress?.({ phase: 'list', listed: stubs.length, fetched: 0, imported: 0 });
@@ -311,7 +319,8 @@ export async function runConnectorSync(
       if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, opts.provider, now);
       return { ...base, status: term, hint: terminalHint(term, provider) };
     }
-    log(`[connector] list error: ${e instanceof Error ? e.message : String(e)}`);
+    listError = e instanceof Error ? e.message : String(e);
+    log(`[connector] list error: ${listError}`);
   }
   base.listed = stubs.length;
 
@@ -328,7 +337,10 @@ export async function runConnectorSync(
   }
 
   if (stubs.length === 0 && !listErrored && Object.keys(failed).length === 0) {
-    if (!opts.dryRun) await writeConnectorState(engine, opts.provider, sourceId, 'last_sync_at', new Date(now()).toISOString());
+    if (!opts.dryRun) {
+      await stampProjectsListed();
+      await writeConnectorState(engine, opts.provider, sourceId, 'last_sync_at', new Date(now()).toISOString());
+    }
     return { ...base, status: 'nothing_new' };
   }
 
@@ -482,6 +494,7 @@ export async function runConnectorSync(
   // Quarantined conversations no longer hold the watermark back.
   const clean = !listErrored && blockingFailures === 0 && !capped && !opts.signal?.aborted && !base.stopReason;
 
+  if (clean) await stampProjectsListed();
   // Advance the watermark ONLY on a clean run.
   if (clean && maxUpdatedAt && maxUpdatedAt !== watermark) {
     await writeConnectorState(engine, opts.provider, sourceId, 'watermark_iso', maxUpdatedAt);
@@ -519,6 +532,9 @@ export async function runConnectorSync(
 
   base.unresolved = Object.keys(failed).length;
   base.hint = unresolvedHint(base, opts.provider, sourceId) ?? base.hint;
+  if (listErrored && !base.stopReason && !opts.signal?.aborted) {
+    base.hint = [`The list of conversations is incomplete (${listError}). What was listed is imported; the next sync lists it again.`, base.hint].filter(Boolean).join(' ');
+  }
   base.status =
     fetchErrors > 0 || capped || !allBatchesClean || listErrored || aborted || base.stopReason || base.unresolved > 0 || base.pending.length > 0
       ? 'partial'

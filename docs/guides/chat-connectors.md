@@ -79,7 +79,7 @@ lane (`gbrain transcripts ingest <export-file>`). Verify with
         │
         ▼
   ConnectorClient ── list (metadata, newest-first, stop at watermark−7d)
-        │                 └─ archived second pass (ChatGPT)
+        │                 └─ archived second pass, then each Project's chats (ChatGPT)
         ▼
   fetch each new conversation ──▶ spool (native-export shape, 0600, batched)
         │                              │
@@ -101,6 +101,13 @@ imported. Later runs list newest-first and stop at `watermark − windowDays`
   part; the metadata list is cheap and paginated), and
 - a conversation edited just behind the watermark (within the trailing window)
   is re-listed and re-imported in place — no silent gap.
+
+ChatGPT leaves the chats of a pinned Project out of its main conversation list,
+so the connector also asks each Project for its chats. The first sync that lists
+every Project takes their chats whole, however old they are; after that they
+follow the watermark like the rest. If a Project can't be listed, the run is
+`partial`, its hint says so, and the other chats still arrive. In a Project
+shared with other people, gbrain imports whatever chats ChatGPT lists for it.
 
 The watermark moves forward only when nothing in the run still holds it back:
 the conversation list loaded completely, no `--limit` cap cut the run short,
