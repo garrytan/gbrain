@@ -24,6 +24,7 @@ import { reembedPageWithContextualRetrieval } from '../../src/core/contextual-re
 import { DEFAULT_SYNOPSIS_MODEL, SYNOPSIS_DOC_MAX_CHARS, segmentSynopsisWindows, type GeneratePerChunkSynopsisArgs, type GeneratePerChunkSynopsisResult } from '../../src/core/page-summary.ts';
 import { embeddingInputHash } from '../../src/core/embedding-input-hash.ts';
 import { embeddingInputContext, embeddingWriteTarget } from '../../src/core/page-state/projections.ts';
+import { recordDerivationPurge } from '../../src/core/page-body/segment-derive.ts';
 import { segmentSynopsisInputHashes, segmentSynopsisLead } from '../../src/core/page-body/segment-synopsis.ts';
 import { PAGE_EMBED_CAP_KEY } from '../../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../src/core/page-spend.ts';
@@ -642,6 +643,12 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(elsewhere.asked.length).toBeGreaterThan(0);
     expect(elsewhere.asked.filter(text => text.includes(withdrawn) || text.includes(earlier))).toEqual([]);
 
+    const approval = await held(() => brain.engine.holdPageEmbedding(id, 'archive_backfill'));
+    expect(approval).toMatchObject({ result: { kind: 'skipped', reason: 'budget_limited' }, asked: [], embedded: [] });
+    await brain.engine.executeRaw('DELETE FROM page_embedding_budget WHERE page_id = $1', [id]);
+    const purged = await held(() => recordDerivationPurge(brain.engine, randomUUID(), 'default', [id], ['purge example never stated']));
+    expect(purged).toMatchObject({ result: { kind: 'skipped', reason: 'purge_sweep_pending' }, asked: [], embedded: [] });
+    await brain.engine.executeRaw('DELETE FROM page_segment_derivation_purges');
     const deleted = await held(() => brain.engine.softDeletePage(slug, { sourceId: 'default' }));
     expect(deleted).toMatchObject({ result: { kind: 'skipped', reason: 'soft_deleted' }, asked: [], embedded: [] });
   }, 300_000);

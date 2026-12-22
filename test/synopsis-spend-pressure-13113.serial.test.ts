@@ -234,6 +234,17 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
       .toMatchObject({ skip_reason: 'embed_skip', chunks_embedded: 0 });
   }, 60_000);
 
+  test('a page put on hold for the owner\'s approval while its call waits is not sent', async () => {
+    await seed('notes/upsilon-example');
+    const page = (await engine.getPage('notes/upsilon-example', { sourceId: 'default' }))!;
+    expect(await whileWaiting('notes/upsilon-example', () => engine.holdPageEmbedding(page.id, 'archive_backfill')))
+      .toMatchObject({ skip_reason: 'budget_limited', chunks_embedded: 0 });
+    await engine.executeRaw('DELETE FROM page_embedding_budget WHERE page_id = $1', [page.id]);
+    expect(await whileWaiting('notes/upsilon-example', () => engine.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"call_import": {"embedding_hold": "call_import"}}'::jsonb WHERE id = $1`, [page.id])))
+      .toMatchObject({ skip_reason: 'budget_limited', chunks_embedded: 0 });
+    await engine.executeRaw('DELETE FROM pages WHERE id = $1', [page.id]);
+  }, 60_000);
+
   test('text taken off a page while its call waits is not sent', async () => {
     await seed('notes/nu-example');
     expect(await whileWaiting('notes/nu-example', () => importFromContent(engine, 'notes/nu-example', body('notes/nu-example', 4), { sourceId: 'default', noEmbed: true }))).toBeInstanceOf(Error);

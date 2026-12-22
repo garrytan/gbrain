@@ -390,7 +390,7 @@ src/core/context/proactive-brief.ts	execute_raw	10
 src/core/context/session-state.ts	execute_raw	7
 src/core/context/volunteer-events.ts	execute_raw	2
 src/core/context/volunteer.ts	execute_raw	1
-src/core/contextual-retrieval-service.ts	execute_raw	3
+src/core/contextual-retrieval-service.ts	execute_raw	1
 src/core/conversation-parser/llm-base.ts	execute_raw	2
 src/core/core-memory.ts	execute_raw	2
 src/core/cycle.ts	execute_raw	2

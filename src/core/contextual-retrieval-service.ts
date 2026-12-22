@@ -77,7 +77,8 @@ import { acquirePageEmbeddingLease, pageEmbeddingLeaseUnavailable } from './page
 import { planSegmentDerivations, segmentDerivationContextHash } from './page-body/derivations.ts';
 import { embeddingInputHash, synopsisDocumentHash, type EmbeddingTier } from './embedding-input-hash.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
-import { estimatePageEmbedUsd, meterPaidCall } from './page-embedding-budget.ts';
+import { estimatePageEmbedUsd, meterPaidCall, pageEmbeddingOnHold } from './page-embedding-budget.ts';
+import { derivationSweepCoversPage } from './page-body/segment-derive.ts';
 import { segmentSynopsisLead } from './page-body/segment-synopsis.ts';
 
 /**
@@ -350,9 +351,9 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
 interface SendCheck { refused?: () => Promise<ReembedPageResult | null> }
 
 /**
- * The check of a call built from `page`, resolved to `mode`: the page is live, in a live source, unmarked, still resolves
- * to that mode, and `sameText` finds the call's text on it. It reads the text itself: a purge can take chunks off a page
- * without moving its revision.
+ * The check of a call built from `page`, resolved to `mode`: the page is live, in a live source, unmarked, not on hold,
+ * not under a purge's sweep (a segmented page), still resolves to that mode, and `sameText` finds the call's text on it. It
+ * reads the text itself: a purge can take chunks off a page without moving its revision.
  */
 function pageSendCheck(args: ReembedPageArgs, page: { id: number; slug: string; source_id: string; title: string }, mode: CRMode,
   sameText: () => Promise<boolean>): () => Promise<ReembedPageResult | null> {
@@ -362,6 +363,8 @@ function pageSendCheck(args: ReembedPageArgs, page: { id: number; slug: string; 
     const now = await engine.getPage(page.slug, { sourceId: page.source_id });
     if (!now || now.deleted_at != null || now.id !== page.id) return { kind: 'skipped', reason: 'soft_deleted' };
     if (isEmbedSkipped(now.frontmatter)) return { kind: 'skipped', reason: 'embed_skip' };
+    if (await pageEmbeddingOnHold(engine, now)) return { kind: 'skipped', reason: 'budget_limited' };
+    if (isSegmentedPage(now) && await derivationSweepCoversPage(engine, now.id)) return { kind: 'skipped', reason: 'purge_sweep_pending' };
     const source = await loadSourceRow(engine, page.source_id);
     const policy = await args.readGlobalPolicy?.() ?? args;
     const resolved = resolveContextualRetrievalMode({ pageFrontmatter: now.frontmatter ?? {}, source, ...policy });
@@ -475,7 +478,7 @@ async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<R
   // Large pages: the title tier until per-chunk synopses are metered per page
   // (plan B8), and no re-embed while the per-page cap holds or capped the page.
   const large = isLargePageBytes(pageBodyBytes(page));
-  if (large && (await args.engine.executeRaw(`SELECT 1 FROM page_embedding_budget WHERE page_id = $1 AND state <> 'open'`, [page.id])).length) {
+  if (await pageEmbeddingOnHold(args.engine, page)) {
     return { kind: 'skipped', reason: 'budget_limited' };
   }
   let attemptMode: CRMode = large && resolution.mode === 'per_chunk_synopsis' ? 'title' : resolution.mode;
@@ -597,7 +600,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
     killSwitchDisabled: args.killSwitchDisabled ?? false,
   });
   if (resolution.mode !== 'per_chunk_synopsis') return { kind: 'skipped', reason: 'page_body_segmented' };
-  if ((await engine.executeRaw(`SELECT 1 FROM page_embedding_budget WHERE page_id = $1 AND state <> 'open'`, [page.id])).length) {
+  if (await pageEmbeddingOnHold(engine, page)) {
     return { kind: 'skipped', reason: 'budget_limited' };
   }
   const superseded: ReembedPageResult = { kind: 'transient_error', cause: 'db',
