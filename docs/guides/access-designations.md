@@ -138,7 +138,10 @@ These rules follow the origin, so nobody writes them by hand:
   origin may be a private transcript);
 - an atom whose origin page is private (also after a rename moved that page), a concept with a private input or an
   input atom whose origin is private, a chronicle event from a private meeting,
-  and any page whose `derived_from` names a private page are private whatever their own field says;
+  and any page whose `derived_from` names a private page are private whatever their own field says. `derived_from` is
+  followed the whole way: across a rename of the page it names, through the origins of that page (its own `derived_from`,
+  an atom's source, an event's meeting), and to a page private by any rule above (a privacy alias, a pinned question). A
+  loop is fine; a page with more than 10,000 origins to follow is private;
 - anything derived from a page that names `readable_by` or sits under a folder or page rule is hidden from every
   remote caller, except a credential bound to the owner: the owner reads a derived page or a fact when it reads every
   origin of it (a folder rule kept to the owner, or readers that list the owner). Three operator settings change this,
@@ -147,6 +150,11 @@ These rules follow the origin, so nobody writes them by hand:
   rule (all below).
 
 `gbrain repair visibility` stamps the explicit value on derived pages (tighten-only). The owner reads them all.
+
+`gbrain access derived` lists the pages only the owner reads because of a page they were derived from, each with the way to
+that page and why it is private (read-only; `--source <id>`, `--limit <n>`, `--json`, where `direct: false` marks a page
+that does not name a `visibility: private` page itself). To open one, check that its text holds nothing from the private
+page, then take that origin out of its `derived_from`. `visibility: world` alone does not open it.
 
 When you delete a page that keeps others private, gbrain gives each page whose only privacy came from it its own
 `visibility: private` label, so it stays hidden once the deleted page's row is gone (a page that names readers keeps its
