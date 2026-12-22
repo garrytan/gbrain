@@ -33,6 +33,9 @@ import { readFix } from '../ops/op-fix.ts';
 import { factsFenceSection, factsFenceSections, normalizeClaimWhitespace, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { claimDate, findBulkFactDays, type BulkFactDay } from '../facts/bulk-days.ts';
+import { readFactDateCell } from '../facts/extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
+import type { DateReading } from '../written-date.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -61,23 +64,19 @@ interface Plan { hash: string; days: BulkFactDay[]; pages: PagePlan[]; facts: Fa
 const previewCommand = (sourceId: string, day: string | null) => `gbrain repair fact-claim-dates --source ${sourceId}${day ? ` --day ${day}` : ''}`;
 
 /** The UTC day a fence valid_from cell projects to, read the way the fence projection reads it. */
-function cellDay(cell: string | undefined): string | null {
-  if (!cell) return null;
-  const date = new Date(cell);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : null;
-}
+const cellDay = (cell: string | undefined, dates: DateReading): string | null => readFactDateCell(cell, false, dates)?.at.toISOString().slice(0, 10) ?? null;
 
 /**
  * The section's text with each planned row's valid_from cell set to its claim date, or null when the fence does not
  * parse cleanly, a planned row is gone, inactive or no longer on its bulk day, or the rewritten fence would not read
  * back as exactly the planned rows.
  */
-function rewriteFence(page: Page, section: Section, rows: PlannedRow[]): string | null {
+function rewriteFence(page: Page, section: Section, rows: PlannedRow[], dates: DateReading): string | null {
   const text = page[section] ?? '';
   const parsed = parseFactsFence(text);
   if (fenceRewriteWarnings(parsed).length) return null;
   const planned = new Map(rows.map(row => [row.row, row]));
-  if (rows.some(row => { const fact = parsed.facts.find(f => f.rowNum === row.row); return !fact?.active || cellDay(fact.validFrom) !== row.day; })) return null;
+  if (rows.some(row => { const fact = parsed.facts.find(f => f.rowNum === row.row); return !fact?.active || cellDay(fact.validFrom, dates) !== row.day; })) return null;
   const next = parsed.facts.map(fact => planned.has(fact.rowNum) ? { ...fact, validFrom: planned.get(fact.rowNum)!.date } : fact);
   const rewritten = replaceOrInsertFactsFence(text, renderFactsTable(next));
   const reread = parseFactsFence(rewritten);
@@ -103,14 +102,15 @@ async function planPage(engine: BrainEngine, sourceId: string, slug: string, can
   const parsed = parseFactsFence(snapshot.page[section] ?? '');
   if (fenceRewriteWarnings(parsed).length) return { residual: 'unparsed' };
   const rows: PlannedRow[] = [];
+  const dates = await loadDateReading(engine);
   for (const { row, day, date } of candidates) {
     const fact = parsed.facts.find(f => f.rowNum === Number(row.row_num));
-    if (fact?.active && cellDay(fact.validFrom) === day && normalizeClaimWhitespace(fact.claim) === normalizeClaimWhitespace(row.fact)) rows.push({ row: fact.rowNum, day, date });
+    if (fact?.active && cellDay(fact.validFrom, dates) === day && normalizeClaimWhitespace(fact.claim) === normalizeClaimWhitespace(row.fact)) rows.push({ row: fact.rowNum, day, date });
     else count('fence_mismatch');
   }
   if (!rows.length) return null;
   rows.sort((a, b) => a.row - b.row);
-  if (rewriteFence(snapshot.page, section, rows) === null) return { residual: 'not_conserved' };
+  if (rewriteFence(snapshot.page, section, rows, dates) === null) return { residual: 'not_conserved' };
   return { plan: { source_id: sourceId, slug, revision: snapshot.revision, section, rows } };
 }
 
@@ -230,7 +230,7 @@ async function movePage(ctx: Parameters<RepairHandler['apply']>[0], entry: Repai
   if (!snapshot || snapshot.revision !== plan.revision || isSegmentedPage(snapshot.page)) {
     return { applied: false, outcome: 'changed_since_preview', reason: 'the page changed since the preview' };
   }
-  const text = rewriteFence(snapshot.page, plan.section, plan.rows);
+  const text = rewriteFence(snapshot.page, plan.section, plan.rows, await loadDateReading(ctx.engine));
   if (text === null) return { applied: false, outcome: 'changed_since_preview', reason: 'the planned fence rows no longer read their bulk day' };
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug: plan.slug, source_id: plan.source_id,
     content: serializePageToMarkdown({ ...snapshot.page, [plan.section]: text }, snapshot.tags), expected_revision: snapshot.revision,

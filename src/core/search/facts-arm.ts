@@ -26,6 +26,7 @@ import { pageReadFilter } from './read-policy-sql.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import type { TrustTier } from '../trust/tier.ts';
@@ -245,9 +246,9 @@ export async function matchQueryFacts(engine: BrainEngine, query: string, scope:
  * when the read failed: its rows then carry `observed_unavailable` and the response is marked degraded.
  */
 async function observedDates(engine: BrainEngine, facts: FactCandidate[], readScope: PageReadScope | undefined): Promise<{ dates: Map<number, string> | null; timeZone: string | null }> {
-  const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
+  const { timeZone = null, dateOrder } = await loadDateReading(engine);
   try {
-    return { dates: await factObservationDates(engine, facts, timeZone, readScope), timeZone };
+    return { dates: await factObservationDates(engine, facts, timeZone, readScope, dateOrder), timeZone };
   } catch {
     return { dates: null, timeZone };
   }

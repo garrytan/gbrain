@@ -34,6 +34,7 @@ import { parseStoredActor } from '../access/actor-model.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { pageFactDate } from '../facts/extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
 
 function conflict(row: WriteRequest): never {
   throw opError('revision_conflict', 'The memory changed during semantic preparation.',
@@ -96,7 +97,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     ...(claim ? { slot: { ...claim, valid_from: p.valid_from == null ? null : String(p.valid_from) } } : {}) };
   const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   // #10288: a fact with no event date takes the page's fact date, as the projection of its empty fence cell does.
-  const pageDate = p.valid_from == null && snapshot ? pageFactDate({ slug: row.slug, frontmatter: snapshot.page.frontmatter, timeZone: await engine.getConfig('brain.timezone') }) : null;
+  const pageDate = p.valid_from == null && snapshot ? pageFactDate({ slug: row.slug, frontmatter: snapshot.page.frontmatter, stored: snapshot.page, ...await loadDateReading(engine) }) : null;
   const statedFrom = p.valid_from == null ? pageDate?.toISOString() ?? null : String(p.valid_from);
   if (input.slot) input.slot = { ...input.slot, valid_from: statedFrom };
   if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted entity was deleted or recreated.');

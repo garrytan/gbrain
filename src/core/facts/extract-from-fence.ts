@@ -41,7 +41,8 @@
 import { attributionCompatible } from './attribution.ts';
 import type { NewFact, FactKind, FactVisibility } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
-import { computeEffectiveDate } from '../effective-date.ts';
+import { computeEffectiveDate, type StoredPageDate } from '../effective-date.ts';
+import { readWrittenDate, type DateReading, type WrittenDate } from '../written-date.ts';
 
 /** #7247: the page dates that say when its content happened. A page's creation or import time is not one. */
 /**
@@ -56,11 +57,14 @@ import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts
 
 export const FACT_DATE_SOURCES: ReadonlySet<string> = new Set(['event_date', 'date', 'published', 'filename']);
 
-/** #7247: the fallback valid_from for a page's fence rows without a cell, or null when the page states no such date. */
-export function pageFactDate(page: { slug: string; frontmatter?: Record<string, unknown> | null; timeZone?: string | null }): Date | null {
+/**
+ * #7247: the fallback valid_from for a page's fence rows without a cell, or null when the page states no such date.
+ * `stored` is the page as the database holds it: a date it must keep (#13158, `StoredPageDate`) dates its facts too.
+ */
+export function pageFactDate(page: { slug: string; frontmatter?: Record<string, unknown> | null; stored?: StoredPageDate | null } & DateReading): Date | null {
   const invalid = new Date(Number.NaN);
   const { date, source } = computeEffectiveDate({ slug: page.slug, frontmatter: page.frontmatter ?? {}, filename: page.slug.split('/').pop() ?? null,
-    timeZone: page.timeZone ?? undefined, createdAt: invalid, updatedAt: invalid });
+    timeZone: page.timeZone, dateOrder: page.dateOrder, stored: page.stored, createdAt: invalid, updatedAt: invalid });
   return date && source && FACT_DATE_SOURCES.has(source) ? date : null;
 }
 
@@ -116,12 +120,15 @@ export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
   return duplicates;
 }
 
-function parseValidDate(s: string | undefined): Date | undefined {
-  if (!s) return undefined;
-  // Be lenient on date shape — accept 'YYYY-MM-DD' or full ISO.
-  // Invalid → undefined (caller decides whether to default or skip).
-  const d = new Date(s);
-  return Number.isFinite(d.getTime()) ? d : undefined;
+/**
+ * #13158: a valid_from or valid_until cell, read by the one written-date reader. An end date with two possible days
+ * takes the later one, so a fact that still holds never leaves recall early; an end that names only a part of a month
+ * or year ("end of June 2027") is no date. Undefined when the cell names none (the caller decides what stands in).
+ */
+export function readFactDateCell(cell: string | undefined, end: boolean, dates: DateReading = {}): (WrittenDate & { at: Date }) | undefined {
+  const written = cell ? readWrittenDate(cell, dates) : null;
+  if (!written || (end && written.loose)) return undefined;
+  return { ...written, at: end && written.other && written.other > written.date ? written.other : written.date };
 }
 
 /**
@@ -159,6 +166,8 @@ export interface ExtractFromFenceOpts {
    * treated identically: fall through to behavior (3).
    */
   pageEffectiveDate?: Date | null;
+  /** How this brain reads written dates (loadDateReading); unset reads dots day first and slashes month first. */
+  dates?: DateReading;
 }
 
 /**
@@ -259,7 +268,7 @@ export function extractFactsFromFenceText(
 
   return facts.map(f => {
     // v0.35.4 (D-ENG-1) valid_from precedence: fence > pageEffectiveDate > unknown (NULL, #10288).
-    const fenceDate = parseValidDate(f.validFrom);
+    const fenceDate = readFactDateCell(f.validFrom, false, opts.dates)?.at;
     const validFrom = fenceDate ?? pageDateFallback ?? null;
 
     // valid_until derivation. Three branches:
@@ -270,7 +279,7 @@ export function extractFactsFromFenceText(
     // consolidator phase populates it later from the newer row's
     // valid_from.
     let validUntil: Date | null;
-    const explicitUntil = parseValidDate(f.validUntil);
+    const explicitUntil = readFactDateCell(f.validUntil, true, opts.dates)?.at;
     if (explicitUntil) {
       validUntil = explicitUntil;
     } else if (!f.active && (f.forgotten || f.supersededBy === undefined)) {

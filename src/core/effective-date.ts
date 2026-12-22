@@ -27,7 +27,7 @@
  * published, created keys) written as a calendar date, datetime or YAML date
  * accepts any year >= 1 up to NOW + 1 year, so historical works keep their
  * real date; the epoch-0 and 0001-01-01 placeholders are dropped. Inferred
- * dates (the filename, loosely parsed free text, bare numbers) and the
+ * dates (the filename, a bare month or year, bare numbers) and the
  * fallback timestamps must be in [1990-01-01, NOW + 1 year]. Out-of-range
  * values are dropped (the chain falls through to the next element). NaN /
  * unparseable strings drop the same way. Timeline entries keep their own
@@ -37,6 +37,7 @@
  */
 
 import type { EffectiveDateSource } from './types.ts';
+import { readWrittenDate, zonedWallTime, type DateOrder, type DateReading } from './written-date.ts';
 
 export interface EffectiveDateResult {
   date: Date | null;
@@ -48,10 +49,24 @@ export interface ComputeEffectiveDateOpts {
   frontmatter: Record<string, unknown>;
   /** `brain.timezone`: IANA zone for offset-less datetimes. Unset or invalid = UTC. */
   timeZone?: string;
+  /** `brain.date_order`: the reading of `05.06.2024` and `05/06/2024`. Unset = dots day first, slashes month first. */
+  dateOrder?: DateOrder;
+  /**
+   * The page as it is stored. Its date stands when this write leaves the date fields as they are and one of them is
+   * written in a form an earlier release read differently (#13158): only `gbrain reindex-frontmatter`, with the user's
+   * yes, moves a stored date to the current reading.
+   */
+  stored?: StoredPageDate | null;
   /** Basename without extension, e.g. "2024-03-15-acme-call". May be null/empty. */
   filename?: string | null;
   updatedAt: Date;
   createdAt: Date;
+}
+
+export interface StoredPageDate {
+  frontmatter?: Record<string, unknown> | null;
+  effective_date?: Date | string | null;
+  effective_date_source?: string | null;
 }
 
 /**
@@ -100,32 +115,6 @@ function maxDateMs(): number {
   return Date.now() + 365 * 24 * 60 * 60 * 1000;
 }
 
-const MONTHS: Record<string, number> = {
-  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5, jun: 6, june: 6,
-  jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9, oct: 10, october: 10,
-  nov: 11, november: 11, dec: 12, december: 12,
-};
-const NUMERIC_DATE_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/;
-const DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
-const MONTH_DAY_YEAR_RE = /^(?:[a-z]+,?\s+)?([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i;
-const DAY_MONTH_YEAR_RE = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\.?,?\s+(\d{4})$/i;
-// #11601: loose calendar-only forms parsed directly into UTC calendar dates so host timezone and DST spring-forward midnights never shift them.
-const LOOSE_DAY_MONTH_YEAR_RE = /^(?:[a-z]+,?\s+)?(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]{3,9})\.?,?[\s-]+(\d{4})$/i;
-const LOOSE_MONTH_DAY_YEAR_RE = /^(?:[a-z]+,?\s+)?([a-z]{3,9})\.?[\s-]+(\d{1,2})(?:st|nd|rd|th)?,?[\s-]+(\d{4})$/i;
-const LOOSE_YEAR_MONTH_DAY_RE = /^(\d{4})[\s-]+([a-z]{3,9})\.?[\s-]+(\d{1,2})(?:st|nd|rd|th)?$/i;
-const LOOSE_MDY_NUMERIC_RE = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/;
-const LOOSE_YEAR_MONTH_RE = /^(\d{4})-(\d{2})$/;
-const LOOSE_MONTH_YEAR_RE = /^([a-z]{3,9})\.?,?\s+(\d{4})$/i;
-/** Chat-export style "1:56 pm on 8 May, 2023": the clock time is dropped and the date parsed. */
-const TIME_ON_PREFIX_RE = /^\d{1,2}:\d{2}\s*(?:am|pm)?\s+on\s+/i;
-
-/** A UTC calendar date, or null when Y/M/D does not name a real day (2024-02-30). */
-function utcCalendarDate(year: number, month: number, day: number, h = 0, m = 0, sec = 0, ms = 0): Date | null {
-  const d = new Date(Date.UTC(2000, 0, 1, h, m, sec, ms));
-  d.setUTCFullYear(year, month - 1, day);
-  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d : null;
-}
-
 /**
  * Marks a frontmatter Date the YAML parser built from an offset-less datetime
  * (`2024-03-15T10:00:00`): its UTC fields hold the author's wall-clock time.
@@ -164,76 +153,21 @@ export function formatBrainDay(value: Date | string | null | undefined, timeZone
   return dayInZone(d, timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC');
 }
 
-/** The instant a wall-clock time (held in `wall`'s UTC fields) names in `timeZone`, DST included. */
-function zonedWallTime(wall: Date, timeZone: string): Date {
-  const format = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric',
-    day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
-  const offsetAt = (instant: number) => {
-    const part = (type: string) => +format.formatToParts(instant).find(p => p.type === type)!.value;
-    return Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second')) - (instant - instant % 1000);
-  };
-  const first = wall.getTime() - offsetAt(wall.getTime());
-  return new Date(wall.getTime() - offsetAt(first));
-}
-
 /**
  * Parse a frontmatter value as a Date. Returns null on any failure.
  *
- * Calendar shapes never depend on the syncing host's timezone: date-only
- * values (`2024-03-15`, `2024/03/15`, `March 5, 2024`, `5 March 2024`) are UTC
- * calendar dates, and a datetime without an offset is read in `timeZone`
- * (the brain's `brain.timezone`; UTC when unset). A calendar-invalid date
- * (`2024-02-30`) is rejected rather than rolled over. Other strings fall back
- * to Date.parse.
+ * Text goes through the one written-date reader (written-date.ts): the same
+ * day on every host, a datetime without an offset read in `timeZone`
+ * (the brain's `brain.timezone`; UTC when unset), and `05.06.2024` in
+ * `dateOrder` (`brain.date_order`).
  */
-export function parseDateLoose(value: unknown, timeZone?: string): Date | null {
+export function parseDateLoose(value: unknown, timeZone?: string, dateOrder?: DateOrder): Date | null {
   if (value == null) return null;
-  const zone = timeZone && timeZone !== 'UTC' ? timeZone : null;
   if (value instanceof Date) {
     if (!Number.isFinite(value.getTime())) return null;
-    return zone && (value as Date & { [NAIVE_DATETIME]?: boolean })[NAIVE_DATETIME] ? zonedWallTime(value, zone) : value;
+    return timeZone && timeZone !== 'UTC' && (value as Date & { [NAIVE_DATETIME]?: boolean })[NAIVE_DATETIME] ? zonedWallTime(value, timeZone) : value;
   }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return null;
-    const numeric = NUMERIC_DATE_RE.exec(trimmed);
-    if (numeric) return utcCalendarDate(+numeric[1], +numeric[2], +numeric[3]);
-    const datetime = DATETIME_RE.exec(trimmed);
-    if (datetime) {
-      const [, y, mo, d, h, mi, sec, frac, offset] = datetime;
-      const wall = utcCalendarDate(+y, +mo, +d, +h, +mi, +(sec ?? 0), frac ? Math.round(+frac * 1000) : 0);
-      if (!wall || +h > 23 || +mi > 59 || +(sec ?? 0) > 59) return null;
-      if (!offset) return zone ? zonedWallTime(wall, zone) : wall;
-      if (offset.toUpperCase() === 'Z') return wall;
-      const sign = offset.startsWith('-') ? -1 : 1;
-      const [zh, zm] = [+offset.slice(1, 3), +offset.slice(-2)];
-      return new Date(wall.getTime() - sign * (zh * 60 + zm) * 60_000);
-    }
-    const dated = trimmed.replace(TIME_ON_PREFIX_RE, '');
-    const mdy = MONTH_DAY_YEAR_RE.exec(dated) ?? LOOSE_MONTH_DAY_YEAR_RE.exec(dated);
-    if (mdy && MONTHS[mdy[1].toLowerCase()]) return utcCalendarDate(+mdy[3], MONTHS[mdy[1].toLowerCase()], +mdy[2]);
-    const dmy = DAY_MONTH_YEAR_RE.exec(dated) ?? LOOSE_DAY_MONTH_YEAR_RE.exec(dated);
-    if (dmy && MONTHS[dmy[2].toLowerCase()]) return utcCalendarDate(+dmy[3], MONTHS[dmy[2].toLowerCase()], +dmy[1]);
-    const ymdWord = LOOSE_YEAR_MONTH_DAY_RE.exec(dated);
-    if (ymdWord && MONTHS[ymdWord[2].toLowerCase()]) return utcCalendarDate(+ymdWord[1], MONTHS[ymdWord[2].toLowerCase()], +ymdWord[3]);
-    const mdyNum = LOOSE_MDY_NUMERIC_RE.exec(dated);
-    if (mdyNum) return utcCalendarDate(+mdyNum[3], +mdyNum[1], +mdyNum[2]);
-    const ym = LOOSE_YEAR_MONTH_RE.exec(dated);
-    if (ym) return utcCalendarDate(+ym[1], +ym[2], 1);
-    const my = LOOSE_MONTH_YEAR_RE.exec(dated);
-    if (my && MONTHS[my[1].toLowerCase()]) return utcCalendarDate(+my[2], MONTHS[my[1].toLowerCase()], 1);
-    const ms = Date.parse(trimmed);
-    if (!Number.isFinite(ms)) return null;
-    const parsed = new Date(ms);
-    // Fallback for any other calendar-only string without time/zone: keep local calendar day (including DST spring-forward 01:00 midnights).
-    if (!/:|\b(?:am|pm|gmt|utc)\b|[+-]\d{2}:?\d{2}\s*$/i.test(trimmed)
-      && !(/\s[a-z]{2,5}\s*$/i.test(trimmed) && !/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*$/i.test(trimmed))
-      && !/^\d{4}$/.test(trimmed)
-      && parsed.getMinutes() === 0 && parsed.getSeconds() === 0 && parsed.getMilliseconds() === 0 && parsed.getHours() <= 1) {
-      return utcCalendarDate(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
-    }
-    return parsed;
-  }
+  if (typeof value === 'string') return readWrittenDate(value, { timeZone, dateOrder })?.date ?? null;
   if (typeof value === 'number') {
     // Plausibility: numbers are usually ms since epoch but YAML can yield
     // bare integers (year? month? day?) — accept only if the resulting Date
@@ -253,15 +187,14 @@ function validateInRange(d: Date | null): Date | null {
 }
 
 /**
- * #5742: an explicit frontmatter date in a structured shape keeps any year >= 1
- * (up to NOW + 1 year) except the epoch-0 and 0001-01-01 placeholders. Loosely
- * parsed strings and bare numbers are inference, so they keep the 1990 floor.
+ * #5742: an explicit frontmatter date that names a whole day keeps any year >= 1
+ * (up to NOW + 1 year) except the epoch-0 and 0001-01-01 placeholders. A bare
+ * month or year and a bare number are inference, so they keep the 1990 floor.
  */
-function validateExplicit(value: unknown, timeZone?: string): Date | null {
-  const d = parseDateLoose(value, timeZone);
-  const structured = value instanceof Date || (typeof value === 'string'
-    && [NUMERIC_DATE_RE, DATETIME_RE, MONTH_DAY_YEAR_RE, DAY_MONTH_YEAR_RE].some(re => re.test(value.trim().replace(TIME_ON_PREFIX_RE, ''))));
-  if (!structured) return validateInRange(d);
+function validateExplicit(value: unknown, reading: DateReading): Date | null {
+  const written = typeof value === 'string' ? readWrittenDate(value, reading) : null;
+  const d = typeof value === 'string' ? written?.date ?? null : parseDateLoose(value, reading.timeZone);
+  if (!(value instanceof Date) && !written?.wholeDay) return validateInRange(d);
   if (d === null) return null;
   const ms = d.getTime();
   if (!Number.isFinite(ms) || ms === 0 || ms > maxDateMs()) return null;
@@ -284,6 +217,51 @@ function hasFilenameFirstPrefix(slug: string): boolean {
   return false;
 }
 
+const CONTENT_DATE_KEYS = ['event_date', 'date', 'published'] as const;
+const DATE_KEYS = [...CONTENT_DATE_KEYS, ...CREATED_KEYS];
+
+/** A date field an earlier release may have read as another day: text that is neither ISO nor a full English date. */
+function unsettledText(value: unknown): boolean {
+  return typeof value === 'string' && /\d/.test(value) && !readWrittenDate(value)?.settled;
+}
+
+/** The stored page's date when this write must keep it (`ComputeEffectiveDateOpts.stored`), else null. */
+function keptStoredDate(stored: StoredPageDate | null | undefined, frontmatter: Record<string, unknown>): EffectiveDateResult | null {
+  if (!stored?.effective_date || !stored.effective_date_source || !DATE_KEYS.some(key => unsettledText(frontmatter[key]))) return null;
+  const before = stored.frontmatter ?? {};
+  const same = (a: unknown, b: unknown) => a === b || (!unsettledText(a) && !unsettledText(b) && parseDateLoose(a)?.getTime() === parseDateLoose(b)?.getTime());
+  return DATE_KEYS.every(key => same(before[key], frontmatter[key]))
+    ? { date: new Date(stored.effective_date), source: stored.effective_date_source as EffectiveDateSource } : null;
+}
+
+/** What a person should know about how a page's date field was read. */
+export type PageDateNote =
+  | { kind: 'unclear'; field: string; text: string; read: string; other: string }
+  | { kind: 'unreadable'; field: string; text: string };
+
+/**
+ * #13158: the date fields of a page that were guessed at or skipped, in the order the page's date is looked for: a field
+ * with two possible days, and every field above the one that dates the page whose text names no date. A field without a
+ * digit ("TBD") states no date and is left out.
+ */
+export function pageDateNotes(page: { slug: string; frontmatter: Record<string, unknown>; filename?: string | null } & DateReading): PageDateNote[] {
+  if (hasFilenameFirstPrefix(page.slug) && extractFilenameDate(page.filename ?? page.slug.split('/').pop())) return [];
+  const notes: PageDateNote[] = [];
+  for (const field of DATE_KEYS) {
+    const value = page.frontmatter[field];
+    if (typeof value === 'string' && /\d/.test(value)) {
+      const text = value.trim(), written = readWrittenDate(text, page);
+      if (!written) notes.push({ kind: 'unreadable', field, text });
+      else if (written.other) {
+        const day = (d: Date) => formatBrainDay(d, page.timeZone)!;
+        notes.push({ kind: 'unclear', field, text, read: day(written.date), other: day(written.other) });
+      }
+    }
+    if (validateExplicit(value, page) !== null) break;
+  }
+  return notes;
+}
+
 /**
  * Run the precedence chain. Returns the first valid (in-range) date and its
  * source label. Falls all the way through to updated_at / created_at as
@@ -292,13 +270,13 @@ function hasFilenameFirstPrefix(slug: string): boolean {
 export function computeEffectiveDate(opts: ComputeEffectiveDateOpts): EffectiveDateResult {
   const { slug, frontmatter, filename, updatedAt, createdAt } = opts;
   const filenameFirst = hasFilenameFirstPrefix(slug);
-  const timeZone = opts.timeZone && isValidTimeZone(opts.timeZone) ? opts.timeZone : undefined;
+  const kept = keptStoredDate(opts.stored, frontmatter);
+  if (kept) return kept;
+  const reading: DateReading = { timeZone: opts.timeZone && isValidTimeZone(opts.timeZone) ? opts.timeZone : undefined, dateOrder: opts.dateOrder };
 
-  const fmEvent = validateExplicit(frontmatter.event_date, timeZone);
-  const fmDate = validateExplicit(frontmatter.date, timeZone);
-  const fmPublished = validateExplicit(frontmatter.published, timeZone);
+  const [fmEvent, fmDate, fmPublished] = CONTENT_DATE_KEYS.map(key => validateExplicit(frontmatter[key], reading)) as [Date | null, Date | null, Date | null];
   const filenameDate = extractFilenameDate(filename);
-  const fmCreated = CREATED_KEYS.map(key => validateExplicit(frontmatter[key], timeZone)).find(d => d !== null) ?? null;
+  const fmCreated = CREATED_KEYS.map(key => validateExplicit(frontmatter[key], reading)).find(d => d !== null) ?? null;
 
   // Build the ordered candidate list. For filename-first prefixes
   // (daily/, meetings/) the filename moves to the head of the chain.

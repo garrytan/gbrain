@@ -38,6 +38,7 @@
  */
 
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { factEventTime } from './event-time.ts';
 import type { BrainEngine, FactAttribution, FactInsertStatus, NewFact } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -765,7 +766,7 @@ async function runPipeline(
       // (runFactsPipeline) has no page, so it leaves this unset.
       pageSlug: parsedPage.slug,
       pageFrontmatter: parsedPage.frontmatter,
-      observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
+      observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter, ...await loadDateReading(ctx.engine) }),
     },
     ctx,
     abortSignal,
@@ -786,7 +787,7 @@ async function runPipeline(
  * cap (backstop-segments.ts), each through the pipeline as its own turn; the window results summed.
  */
 async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number, ctx: FactsBackstopCtx, abortSignal?: AbortSignal): Promise<PipelineResult> {
-  const observationDate = resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter });
+  const observationDate = resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter, ...await loadDateReading(ctx.engine) });
   const { getFactsExtractionModel } = await import('./extract.ts');
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },

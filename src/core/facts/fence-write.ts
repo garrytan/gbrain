@@ -55,6 +55,9 @@ import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
+import type { StoredPageDate } from '../effective-date.ts';
+import type { DateReading } from '../written-date.ts';
 import { logStubGuardEvent } from './stub-guard-audit.ts';
 import { assertFactNotPurged, isBoundFactWithdrawn } from './withdrawal.ts';
 import { findUnrestrictedOriginalDuplicate } from './visibility.ts';
@@ -282,8 +285,9 @@ export async function commitFactFenceFile(
 }
 
 /** #10288: the date an empty fence cell on this page projects to (the page's fact date), as sync reads it. */
-async function bodyFactDate(engine: BrainEngine, slug: string, body: string): Promise<Date | undefined> {
-  return pageFactDate({ slug, frontmatter: parseMarkdown(body, `${slug}.md`).frontmatter, timeZone: await engine.getConfig('brain.timezone') }) ?? undefined;
+async function bodyFactDate(engine: BrainEngine, sourceId: string, slug: string, body: string, dates: DateReading): Promise<Date | undefined> {
+  const [stored] = await engine.executeRaw<StoredPageDate>('SELECT frontmatter, effective_date, effective_date_source FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  return pageFactDate({ slug, frontmatter: parseMarkdown(body, `${slug}.md`).frontmatter, stored, ...dates }) ?? undefined;
 }
 
 /**
@@ -626,7 +630,8 @@ export async function writeFactsToFence(
         return { inserted: 0, ids: [], fenceWriteFailed: true };
       }
 
-      const allExtracted = extractFactsFromFenceText(parsed.facts, target.slug, target.sourceId, { pageEffectiveDate: await bodyFactDate(engine, target.slug, tmpBody) });
+      const dates = await loadDateReading(engine);
+      const allExtracted = extractFactsFromFenceText(parsed.facts, target.slug, target.sourceId, { pageEffectiveDate: await bodyFactDate(engine, target.sourceId, target.slug, tmpBody, dates), dates });
       const newRowSet = new Set(assignedRowNums);
       const toInsert = allExtracted.filter(r => newRowSet.has(r.row_num));
 

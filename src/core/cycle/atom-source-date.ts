@@ -11,6 +11,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { computeEffectiveDate } from '../effective-date.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { transcriptFrontmatter } from './transcript-discovery.ts';
 
 export async function atomSourceDate(engine: Pick<BrainEngine, 'getConfig'>, page: Page | null): Promise<string | null> {
@@ -19,7 +20,7 @@ export async function atomSourceDate(engine: Pick<BrainEngine, 'getConfig'>, pag
   const { date } = computeEffectiveDate({
     slug: page.slug, frontmatter: page.frontmatter ?? {}, filename: page.slug.split('/').pop(),
     createdAt: new Date(page.created_at), updatedAt: new Date(page.updated_at),
-    timeZone: (await engine.getConfig('brain.timezone')) ?? undefined,
+    ...await loadDateReading(engine),
   });
   return date ? date.toISOString() : null;
 }
@@ -35,7 +36,7 @@ export async function transcriptAtomSourceDate(engine: Pick<BrainEngine, 'getCon
   const { date } = computeEffectiveDate({
     slug: '', frontmatter: transcriptFrontmatter(content), filename: pathDate,
     createdAt: new Date(NaN), updatedAt: new Date(NaN),
-    timeZone: (await engine.getConfig('brain.timezone').catch(() => null)) ?? undefined,
+    ...await loadDateReading(engine),
   });
   return date ? date.toISOString() : null;
 }

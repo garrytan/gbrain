@@ -22,6 +22,7 @@ import { assertNotOwnedRoot } from '../../core/owned-folder/paths.ts';
 import { recordUpstreamObservation } from '../../core/sync-upstream.ts';
 import { assertManagedRepoPathApplicable, assertSyncApplicable } from '../../core/sync-applicability.ts';
 import { performPlainDirectorySync, plainDirectorySyncRoot } from './plain-directory.ts';
+import { writtenDateRunNotice } from '../../core/written-date-report.ts';
 import { noteIdentityDowngrades } from '../../core/sync-identity-downgrades.ts';
 import { SyncLockBusyError, formatLockBusyMessage, buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
@@ -113,10 +114,15 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
       }
     }
     if (stopped()) return result;
-    if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
-    const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync'));
-    if (stopped()) return result;
-    return notice ? { ...result, privacy_label_notice: notice } : result;
+    if (!since || result.status === 'up_to_date' || result.status === 'dry_run') return result;
+    const changed = result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since };
+    if (!result.privacy_label_notice) {
+      const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, changed, 'sync'));
+      if (stopped()) return result;
+      if (notice) result = { ...result, privacy_label_notice: notice };
+    }
+    const dateNotice = await runTail(() => writtenDateRunNotice(engine, sourceId, changed));
+    return dateNotice ? { ...result, written_date_notice: dateNotice } : result;
   } finally {
     if (tailTimer) clearTimeout(tailTimer);
   }

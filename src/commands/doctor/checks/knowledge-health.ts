@@ -8,6 +8,8 @@
  */
 
 import { parseFrontmatter } from '../../../core/backfill-effective-date.ts';
+import { loadDateReading } from '../../../core/date-reading.ts';
+import { scanWrittenDates, writtenDateSentences, WRITTEN_DATE_DOCS } from '../../../core/written-date-report.ts';
 import { computeEffectiveDate } from '../../../core/effective-date.ts';
 import { zeroTotalContradictionsCheck } from '../../../core/eval-contradictions/run-health.ts';
 import type { Check } from '../../doctor.ts';
@@ -905,6 +907,7 @@ async function runEffectiveDate(ctx: DoctorContext): Promise<Check[]> {
           AND (frontmatter ? 'event_date' OR frontmatter ? 'date' OR frontmatter ? 'published')`,
     );
     let fallbackWithFm = 0;
+    const dates = await loadDateReading(engine);
     for (const row of candidates) {
       // filename: null — this arm asks "does the frontmatter ALONE have a
       // parseable date", independent of whichever source wins the full
@@ -921,6 +924,7 @@ async function runEffectiveDate(ctx: DoctorContext): Promise<Check[]> {
         slug: row.slug,
         frontmatter: parseFrontmatter(row.frontmatter),
         filename: null,
+        ...dates,
         updatedAt: new Date(row.updated_at),
         createdAt: new Date(row.created_at),
       });
@@ -929,7 +933,17 @@ async function runEffectiveDate(ctx: DoctorContext): Promise<Check[]> {
       }
     }
 
-    if (fallbackWithFm > 0 || future > 0 || pre1990 > 0) {
+    // #13158: dates read by a guess, not read at all, or stored under another day than their text says.
+    const written = await scanWrittenDates(engine);
+    const { pages_moved: pagesMoved, facts_moved: factsMoved } = written;
+    const sentences = [
+      ...writtenDateSentences(written),
+      ...(pagesMoved.count ? [`${pagesMoved.count} page(s) are stored under another day than they say: ${pagesMoved.examples.join('; ')}. `
+        + 'Preview the correction with `gbrain reindex-frontmatter --dry-run`; no stored page date changes until you approve it'] : []),
+      ...(factsMoved.count ? [`${factsMoved.count} stored fact date(s) differ from their facts table: ${factsMoved.examples.join('; ')}. `
+        + 'Each is corrected when its page\'s facts table is next read'] : []),
+    ];
+    if (fallbackWithFm > 0 || future > 0 || pre1990 > 0 || sentences.length) {
       const parts: string[] = [];
       if (fallbackWithFm > 0) parts.push(`${fallbackWithFm} fell back to updated_at despite parseable frontmatter date`);
       if (future > 0) parts.push(`${future} dated > NOW() + 1y`);
@@ -937,7 +951,8 @@ async function runEffectiveDate(ctx: DoctorContext): Promise<Check[]> {
       checks.push({
         name: 'effective_date_health',
         status: 'warn',
-        message: `${parts.join('; ')} (sample of last 1000 pages). Run \`gbrain reindex-frontmatter\` to recompute.`,
+        message: [...(parts.length ? [`${parts.join('; ')} (sample of last 1000 pages). Run \`gbrain reindex-frontmatter\` to recompute`] : []), ...sentences].join('. ') + '.',
+        ...(sentences.length ? { details: { written_dates: written, docs: WRITTEN_DATE_DOCS } } : {}),
       });
     } else {
       checks.push({

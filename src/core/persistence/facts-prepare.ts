@@ -21,6 +21,7 @@ import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
 import { authorizeWrite } from './authority.ts';
 import { authorizePageVisibility, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import { findUnrestrictedOriginalDuplicate, originAccessRestricted, tightenToStoredPage } from '../facts/visibility.ts';
@@ -323,7 +324,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const lockKeys = { keys: additionalPageKeys, seen: new Set(additionalPageKeys.map(key => `${key.sourceId}\0${key.slug}`)) };
   const restrictedCache = new Map<string, boolean>();
   // #10288: a filed fact with no event date keeps an empty cell and is indexed at the page's fact date, as its projection is.
-  const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
+  const dates = await loadDateReading(engine);
+  const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, stored: page0, ...dates });
   for (const { fact, originalSubject } of facts) {
     if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
     const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
@@ -363,7 +365,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   }
   const next = fence.page();
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
-  const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
+  const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined, dates });
   for (const entry of entries) {
     if (entry.rowNum === undefined) continue;
     const canonical = canonicalFacts.find(fact => fact.row_num === entry.rowNum);

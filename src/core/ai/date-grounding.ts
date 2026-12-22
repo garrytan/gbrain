@@ -30,6 +30,7 @@
  */
 
 import { computeEffectiveDate, parseDateLoose } from '../effective-date.ts';
+import type { DateReading } from '../written-date.ts';
 
 /** Prompt-text identity for the grounding rule (provenance; bump on rule edits). */
 export const DATE_GROUNDING_RULE_VERSION = 'date-grounding-v2';
@@ -61,9 +62,7 @@ export function resolveObservationDate(page: {
   frontmatter?: Record<string, unknown> | null;
   /** Import basename without extension, when known. Defaults to the slug's last segment. */
   filename?: string | null;
-  /** `brain.timezone` for offset-less datetimes. */
-  timeZone?: string;
-}): ObservationDate | null {
+} & DateReading): ObservationDate | null {
   const { event_date: _eventDate, ...frontmatter } = page.frontmatter ?? {};
   const invalid = new Date(Number.NaN);
   const result = computeEffectiveDate({
@@ -71,6 +70,7 @@ export function resolveObservationDate(page: {
     frontmatter,
     filename: page.filename ?? page.slug.split('/').pop() ?? null,
     timeZone: page.timeZone,
+    dateOrder: page.dateOrder,
     createdAt: invalid,
     updatedAt: invalid,
   });

@@ -27,6 +27,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from './effective-date.ts';
+import { loadDateReading } from './date-reading.ts';
 import type { EffectiveDateSource } from './types.ts';
 
 const BATCH_SIZE = 1000;
@@ -163,8 +164,8 @@ export async function backfillEffectiveDate(
   // batch otherwise; PGLite ignores SET LOCAL outside transactions but
   // doesn't have the timeout problem in the first place (single writer).
   const isPostgres = engine.kind === 'postgres';
-  // Same zone the importer reads offset-less datetimes in (brain.timezone).
-  const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || undefined;
+  // Dates are read as the importer reads them (brain.timezone, brain.date_order).
+  const dateReading = await loadDateReading(engine);
 
   while (true) {
     if (opts.maxRows && examined >= opts.maxRows) break;
@@ -221,7 +222,7 @@ export async function backfillEffectiveDate(
             slug: r.slug,
             frontmatter: fm,
             filename,
-            timeZone,
+            ...dateReading,
             updatedAt: new Date(r.updated_at),
             createdAt: fallbackCreatedAt({ existing: r, now: new Date(r.created_at) }),
           });
@@ -255,7 +256,7 @@ export async function backfillEffectiveDate(
           slug: r.slug,
           frontmatter: fm,
           filename,
-          timeZone,
+          ...dateReading,
           updatedAt: new Date(r.updated_at),
           createdAt: fallbackCreatedAt({ existing: r, now: new Date(r.created_at) }),
         });

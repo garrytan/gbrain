@@ -112,6 +112,8 @@ import {
   FACT_DATE_SOURCES,
   type FenceExtractedFact,
 } from '../facts/extract-from-fence.ts';
+import { loadDateReading } from '../date-reading.ts';
+import type { DateReading } from '../written-date.ts';
 import {
   runPhantomRedirectPass,
   emptyPhantomPassResult,
@@ -489,7 +491,7 @@ interface FenceReconcilePlan {
  * row no fence of the page ever held is not drift to wipe but a fact nobody withdrew; an unmanaged brain's reconcile
  * keeps treating rows its fence lacks as drift.
  */
-async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: string, sourceId: string, warnings: string[], managed: boolean): Promise<FenceReconcilePlan | null> {
+async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: string, sourceId: string, warnings: string[], managed: boolean, dates: DateReading): Promise<FenceReconcilePlan | null> {
   // A segmented page's view and fence text come from its fences rows: only runs changed since their row was written are read.
   const segmented = isSegmentedPage(page) ? await incrementalFactsFence(db, page) : null;
   const view = segmented?.view ?? factsFenceView({ ...page, slug });
@@ -542,7 +544,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     db,
     sourceId,
     slug,
-    extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
+    extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate, dates })
       .filter(f => !duplicates.has(f.row_num)),
   );
   // Reconcile by row number, the fence's own unique identity. A DB row whose
@@ -767,7 +769,7 @@ export async function prepareFenceFactsReconcile(engine: BrainEngine, row: Write
     apply: async tx => {
       const current = await tx.getPage(row.slug, { sourceId: row.source_id });
       const warnings: string[] = [];
-      const plan = current ? await planFenceReconcile(tx, current, row.slug, row.source_id, warnings, true) : null;
+      const plan = current ? await planFenceReconcile(tx, current, row.slug, row.source_id, warnings, true, await loadDateReading(tx)) : null;
       if (plan?.inSync) await answerFenceHold(tx, row.source_id, row.slug, plan);
       if (!plan || plan.inSync) return { status: 'completed', inserted: 0, updated: 0, deleted: 0, deferred: false, warnings };
       const signature = await resolveManagedFactsEmbedding(tx, config, true);
@@ -1207,6 +1209,7 @@ export async function runExtractFacts(
   let revision: string | null | undefined;
   // #10067: an in-sync page answers a fence hold, so the walk reads the source's held fact fences once.
   const heldFences = new Set(opts.dryRun ? [] : (await listFenceHolds(engine, [sourceId])).filter(hold => hold.kind === FACT_FENCE_KIND).map(hold => hold.slug));
+  const dates = await loadDateReading(engine);
   const reconcilePage = async (slug: string): Promise<PageOutcome> => {
     const page = await engine.getPage(slug, { sourceId });
     if (!page) {
@@ -1217,7 +1220,7 @@ export async function runExtractFacts(
     revision = page.knowledge_revision ?? null;
     // #6259: a quarantined page projects no fence facts; its existing index is left as it is.
     if (isQuarantined(page.frontmatter as Record<string, unknown> | null)) return 'skipped';
-    const plan = await planFenceReconcile(engine, page, slug, sourceId, result.warnings, managed);
+    const plan = await planFenceReconcile(engine, page, slug, sourceId, result.warnings, managed, dates);
     if (!plan) return 'invalid';
     if (plan.fenceRows > 0) result.pagesWithFacts += 1;
     if (opts.dryRun) return 'skipped';

@@ -17,6 +17,7 @@ import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-ment
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
 import { sourceIsOwnerOnly } from './access/owner-only.ts';
 import { computeEffectiveDate } from './effective-date.ts';
+import { loadDateReading } from './date-reading.ts';
 import { parseFrontmatter } from './backfill-effective-date.ts';
 import { folderRestrictedSql, isDerivationPrivate } from './search/private-visibility.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
@@ -113,6 +114,7 @@ export async function extractTimelineFromMeetings(
   const managed = !dryRun && await managedPersistenceEnabled(engine);
   const perPage = new Map<string, { slug: string; source_id: string; rows: MeetingTimelineRow[] }>();
   const sinceMs = opts.since ? new Date(opts.since).getTime() : null;
+  const dateReading = await loadDateReading(engine);
 
   // 1. Fetch all meeting pages (one round-trip).
   const sourceFilter = opts.sourceIdFilter ? `AND source_id = $1` : '';
@@ -264,6 +266,7 @@ export async function extractTimelineFromMeetings(
         slug: meeting.slug,
         frontmatter,
         filename: meeting.import_filename || meeting.slug.split('/').pop()!,
+        ...dateReading,
         createdAt: new Date(meeting.created_at),
         updatedAt: new Date(meeting.updated_at),
       });

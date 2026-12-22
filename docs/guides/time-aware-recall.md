@@ -30,6 +30,49 @@ against today, "yesterday" inside a meeting note against that note's date.
   `effective_date_source`, so an agent reading `search` or `query` output
   directly can apply the same rule.
 
+## Dates you write
+
+A page's date comes from its `event_date`, `date` or `published` field, and a
+fact's dates from the `valid_from` and `valid_until` cells of its facts table.
+Both are read by the same rules, whatever the machine's timezone:
+
+- `2024-06-05` and `2024年6月5日`, and dates that name the month, such as
+  `12 juin 2024` or `June 5, 2024`, are the day they say. Month names are read
+  in English, Czech, Danish, Dutch, Finnish, French, German, Greek, Indonesian,
+  Italian, Norwegian, Polish, Portuguese, Romanian, Russian, Spanish, Swedish,
+  Turkish and Ukrainian.
+- A date in numbers with a part over 12, such as `15.06.2024`, has only one
+  reading.
+- `05.06.2024` and `05/06/2024` can each be two days. Tell gbrain which part
+  your notes write first:
+
+  ```bash
+  gbrain config set brain.date_order day_first    # 05.06.2024 and 05/06/2024 are 5 June
+  gbrain config set brain.date_order month_first  # both are 6 May
+  ```
+
+  Until you do, dots are read day first (5 June) and slashes and dashes month
+  first (6 May). A fact whose end date is unclear keeps the later of its two
+  days, so it isn't closed too early.
+- Text that names no month or day, such as `end of 2027`, is not used as a date.
+- A timeline line files an entry only when its date is written `2024-06-05` or
+  `2024年6月5日`.
+
+`gbrain sync` names the dates it was not sure of (`written_date_unclear`), and
+`gbrain doctor --only effective_date_health` lists them for the whole brain.
+
+A page's stored date never moves by itself. After an upgrade, or after you set
+`brain.date_order`, preview the pages that would change and then approve them:
+
+```bash
+gbrain reindex-frontmatter --dry-run
+gbrain reindex-frontmatter
+```
+
+A stored fact follows its facts table: it is corrected when that page's table is
+next read, by a dream cycle or `gbrain dream --phase extract_facts`. Doctor
+counts those facts before that.
+
 ## Measured effect
 
 On held-out LoCoMo conversations, `think` answered 88.2% of questions

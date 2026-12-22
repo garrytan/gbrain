@@ -8,6 +8,7 @@
 // phase and `chronicle-backfill` all call it; time rules (recency, invite
 // end, settle window) apply only when the caller passes the policy for them.
 import type { PageType } from '../types.ts';
+import { readWrittenDate } from '../written-date.ts';
 import { isRetiredPageFrontmatter } from '../entities/resolve.ts';
 
 export type ChronicleEligibility =
@@ -57,8 +58,8 @@ export function isChronicleShaped(type: string, slug: string): boolean {
 function toDate(value: unknown): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof value !== 'string' || !value.trim()) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const written = readWrittenDate(value);
+  return written && !written.other ? written.date : null;
 }
 
 /** The page's own date: an authored effective_date, else frontmatter `date`/`start`. null = undated. */

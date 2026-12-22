@@ -15,7 +15,8 @@
 import type { BrainEngine } from './engine.ts';
 import type { BackfillSpec } from './backfill-base.ts';
 import { computeEffectiveDate } from './effective-date.ts';
-import { loadBrainTimeZone } from './import-file.ts';
+import { loadDateReading } from './date-reading.ts';
+import type { DateReading } from './written-date.ts';
 import { computeEmotionalWeight } from './cycle/emotional-weight.ts';
 
 export interface RegisteredBackfill {
@@ -76,12 +77,10 @@ function effectiveDateBackfill(): RegisteredBackfill {
       selectColumns: ['slug', 'frontmatter', 'import_filename', 'effective_date', 'effective_date_source', 'created_at', 'updated_at'],
       needsBackfill: 'effective_date IS NULL',
       compute: async (rows, engine, runCache) => {
-        let timeZone: string | undefined;
-        if (runCache?.has('brain.timezone')) {
-          timeZone = runCache.get('brain.timezone') as string | undefined;
-        } else {
-          timeZone = await loadBrainTimeZone(engine);
-          runCache?.set('brain.timezone', timeZone);
+        let dateReading = runCache?.get('date_reading') as DateReading | undefined;
+        if (!dateReading) {
+          dateReading = await loadDateReading(engine);
+          runCache?.set('date_reading', dateReading);
         }
         const updates: Array<{ id: number; updates: Record<string, unknown> }> = [];
         for (const r of rows as unknown as PageRow[]) {
@@ -95,7 +94,7 @@ function effectiveDateBackfill(): RegisteredBackfill {
             slug: r.slug,
             frontmatter: fm,
             filename: filenameStem,
-            timeZone,
+            ...dateReading,
             createdAt: new Date(r.created_at),
             updatedAt: new Date(r.updated_at),
           });
