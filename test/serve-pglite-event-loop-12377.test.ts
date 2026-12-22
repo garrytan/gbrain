@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { shareEventLoop } from '../src/core/pglite-event-loop.ts';
+import { shareEventLoop, withoutEventLoopTurns } from '../src/core/pglite-event-loop.ts';
 import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
 
 let engine: PGLiteEngine;
@@ -45,6 +45,12 @@ test('a shared engine answers another client while a call of many statements run
 
 test('sharing through a wrapper reaches the engine that owns the database', async () => {
   expect(await longCallWithVisitor(wrapped)).toEqual(['visitor', 'long call']);
+});
+
+test('a memory hook is answered without turns, until its own client timeout has passed', async () => {
+  expect(await withoutEventLoopTurns(createReadOnlyEngine(engine, 'test'), 60_000, () => longCallWithVisitor(engine))).toEqual(['long call', 'visitor']);
+  expect(await withoutEventLoopTurns(engine, 0, () => longCallWithVisitor(engine))).toEqual(['visitor', 'long call']);
+  expect(await longCallWithVisitor(engine)).toEqual(['visitor', 'long call']);
 });
 
 test('an engine outside serve is unchanged', async () => {

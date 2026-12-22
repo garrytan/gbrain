@@ -90,7 +90,8 @@ import type {
 const SOCK_NAME = '.gbrain-resolve.sock';
 const SECRET_NAME = '.gbrain-ipc-secret';
 /** Per-kind budgets [G11]: resolve keeps its legacy 250ms client timeout. */
-const CLIENT_TIMEOUT_MS = 250;
+export const RESOLVE_CLIENT_TIMEOUT_MS = 250;
+const CLIENT_TIMEOUT_MS = RESOLVE_CLIENT_TIMEOUT_MS;
 /** turn_context does real assembly work — wider client budget (still <1s). */
 export const TURN_CONTEXT_CLIENT_TIMEOUT_MS = 600;
 /** Server-side self-budget for turn_context assembly (< client timeout). */
