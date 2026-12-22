@@ -71,7 +71,7 @@ import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type Red
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
   addDays, assertTimeZone, keepSavedDay, localDay, pendingStates, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
-  type ArchiveChannel, type ArchiveDayInput, type DayIndexEntry,
+  type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
@@ -990,20 +990,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
-      let dayInput: ArchiveDayInput = {
+      const { before, input: dayInput, ids, state } = await keepSavedDay(engine, prior(outcome.day), {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      };
-      let before = prior(outcome.day);
-      const filteredIds = new Set(conv.session.filteredMessageIds);
-      const gone = before?.ids?.filter(id => !own.includes(id) && !filteredIds.has(id)) ?? [];
-      const lost = before?.ids ? gone.length > 0 : (before?.messages ?? 0) > slice.messages.length;
-      const saved = before && lost ? await keepSavedDay(engine, before, dayInput, conv.session, redact) : null;
-      if (saved === 'waiting') { outcome.status = 'accepted'; continue; }
-      const page = saved?.page;
-      if (saved) before = saved.before;
-      if (page?.added) dayInput = page.input;
-      const ids = page?.added && page.kept ? [...new Set([...gone, ...own])] : own;
+      }, conv.session, own, redact);
+      if (state === 'waiting') { outcome.status = 'accepted'; continue; }
       let rendered = renderArchiveDay(dayInput);
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
       Object.assign(outcome, {
@@ -1016,7 +1007,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
-      if (lost && (page ? !page.added : before?.hash)) {
+      if (state === 'kept') {
         if (!dryRun && before !== prior(outcome.day)) await writeLedger(engine, before!);
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';

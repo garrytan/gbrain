@@ -318,6 +318,19 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(said(await archived())).toEqual([...EARLY, ...LATE]);
   }, 180_000);
 
+  test('a day archived before the ledger kept message ids keeps its turns, run after run', async () => {
+    const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
+    const later: Turn[] = [...LATE, 'Thanks?'].map((t, i) => [i % 2 ? 'assistant' : 'user', at(20 + i), t]);
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:old', list)])];
+    await archive(13, reader(turns));
+    await engine.executeRaw("UPDATE config SET value = (value::jsonb - 'ids')::text WHERE key LIKE 'transcripts.archive.ledger.%'");
+    expect((await readArchiveLedger(engine, 'conversations')).map(l => l.ids)).toEqual([undefined]);
+    expect(await archive(14, reader([...turns.slice(2), ...later.slice(0, 2)]))).toMatchObject({ written: 1, errors: [] });
+    expect(said(await archived())).toEqual([...EARLY, ...LATE]);
+    expect(await archive(15, reader(later))).toMatchObject({ written: 1, errors: [] });
+    expect(said(await archived())).toEqual([...EARLY, ...LATE, 'Thanks?']);
+  }, 180_000);
+
   test('a deleted day is not brought back by a shorter chat', async () => {
     const turns: Turn[] = EARLY.map((t, i) => [i % 2 ? 'assistant' : 'user', at(i), t]);
     const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:gone', list)])];

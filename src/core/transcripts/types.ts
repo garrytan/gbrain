@@ -184,11 +184,11 @@ export interface TranscriptAdapter {
   parse(path: string, opts?: ParseSessionsOpts): AsyncGenerator<ParsedSession, FileDiagnostics>;
 }
 
-const filtered = new WeakMap<ParsedSession, readonly TranscriptMessage[]>();
+let filtered: WeakMap<ParsedSession, readonly TranscriptMessage[]> | undefined;
 /** The messages behind `filteredMessageIds`, which a page saved earlier may still show (saved-turns.ts drops them there). */
-export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered.get(session) ?? [];
+export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered?.get(session) ?? [];
 export function setFilteredMessages(session: ParsedSession, messages: readonly TranscriptMessage[]): void {
-  if (messages.length) filtered.set(session, messages);
+  if (messages.length) (filtered ??= new WeakMap()).set(session, messages);
 }
 
 /** Said when a log dropped turns and does not show whether the user did (`raw.unclear_removals`, Gemini CLI). */

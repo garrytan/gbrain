@@ -217,25 +217,42 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
 export const pendingStates = async (engine: BrainEngine, pending: { requests: string[] }) =>
   (await engine.executeRaw<{ state: WriteRequestState }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [pending.requests])).map(r => r.state);
 
+export interface SavedDay {
+  before: ArchiveLedgerEntry | undefined;
+  input: ArchiveDayInput;
+  /** The messages the day holds once it is written. */
+  ids: string[];
+  /** 'waiting': a write of the day is not published yet, so its page is not the newest. 'kept': the chat has nothing its page lacks, or no page of the day is live. */
+  state: 'write' | 'waiting' | 'kept';
+}
+
 /**
- * The day to write when the chat no longer holds every message archived for it: its page's turns with the chat's new ones
- * (saved-turns.ts). `added` 0: the chat has nothing the page lacks. `page` null: none of the day's pages is live.
- * 'waiting': a write of the day is not published yet, so its page is not the newest.
+ * The day to write: the chat's messages (`own` their ids), with the turns of the day's page that the chat no longer holds
+ * (saved-turns.ts). The page is read when the ledger names a message or a count the chat falls short of, or has no ids.
  */
-export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry, input: ArchiveDayInput, session: ParsedSession,
-  redact: (session: ParsedSession) => RedactedSession): Promise<'waiting' | { before: ArchiveLedgerEntry; page: { input: ArchiveDayInput; added: number; kept: number } | null }> {
-  if (before.pending && !before.hash) {
+export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
+  redact: (session: ParsedSession) => RedactedSession): Promise<SavedDay> {
+  if (!before) return { before, input, ids: own, state: 'write' };
+  const filtered = new Set(session.filteredMessageIds);
+  const gone = before.ids?.filter(id => !own.includes(id) && !filtered.has(id)) ?? [];
+  const fewer = (before.messages ?? 0) > input.slice.messages.length;
+  const lost = before.ids ? gone.length > 0 : fewer;
+  if (!lost && !fewer && before.ids) return { before, input, ids: own, state: 'write' };
+  if (before.pending) {
     const states = await pendingStates(engine, before.pending);
-    if (states.some(s => !isTerminalWriteState(s))) return 'waiting';
+    if (states.some(s => !isTerminalWriteState(s))) return { before, input, ids: own, state: 'waiting' };
     const { pending: { hash, complete, requests }, ...rest } = before;
     if (states.length === requests.length && states.every(s => s === 'committed')) before = { ...rest, hash, complete };
   }
   const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
-  if (!saved) return { before, page: null };
+  if (!saved) return { before, input, ids: own, state: lost && before.hash ? 'kept' : 'write' };
   const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes);
-  if (!merged) return { before, page: { input, added: input.slice.messages.length, kept: 0 } };
+  if (!merged) return { before, input, ids: own, state: 'write' };
   const { messages } = merged.redacted.session;
-  return { before, page: { input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages, indexes: messages.map((_, i) => i) } }, added: merged.added, kept: merged.kept } };
+  return {
+    before, ids: merged.kept ? [...new Set([...gone, ...own])] : own, state: merged.added ? 'write' : 'kept',
+    input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages, indexes: messages.map((_, i) => i) } },
+  };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
