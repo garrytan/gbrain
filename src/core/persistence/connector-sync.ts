@@ -1420,7 +1420,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, carry, 'preserving');
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
-    : await prepareFactsBackstop(engine, row, ready.parsedPage, carry).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
+    : await prepareFactsBackstop(engine, row, ready.parsedPage, carry, ready.segmented !== undefined).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
   const carriedTags = liveSnapshot ? liveSnapshot.tags : moved ? await readNonFrontmatterTags(engine, Number(moved.page.id)) : [];
   const tags = [...new Set([...carriedTags, ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };
