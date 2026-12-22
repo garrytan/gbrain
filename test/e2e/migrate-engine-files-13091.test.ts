@@ -919,8 +919,8 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
   }, 150_000);
 
   test('p5 blockers on real Postgres 16 -> PGLite: refuses masked mandatory guards (visibility:private/broader readable_by + access_rules/soft-deleted collision) and preserves honor_aliases=false without leaking chronicle events or breaking aliased pages', async () => {
-    const pgMasked = await pgTemplate.clone('migrate_files_13091_p5_masked');
-    const pgAlias = await pgTemplate.clone('migrate_files_13091_p5_alias');
+    const pgMasked = await pgTemplate.clone();
+    const pgAlias = await pgTemplate.clone();
     const origLog = console.log;
     const origErr = console.error;
     const origWarn = console.warn;
