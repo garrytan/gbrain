@@ -21,7 +21,7 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { otherFactsWithdrawn, planFactWithdrawal, recordFactWithdrawal } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, recordFactWithdrawal, withdrawsOtherFacts } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -104,14 +104,12 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
 
 /**
  * A withdrawal ends every active fact with the claim's fingerprint, which ignores case and punctuation. An undo is about
- * one learned fact, so it is refused while another active fact would end with it. A remote caller is not told which.
+ * one learned fact, so it is refused while another active fact would end with it. It names none of them: the reader may not see them.
  */
-export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number, remote: boolean): Promise<void> {
-  const others = await otherFactsWithdrawn(tx, id, sourceId);
-  if (!others.length) return;
-  const named = remote ? '' : ` (${others.slice(0, 5).map(other => `#${other}`).join(', ')}${others.length > 5 ? ', …' : ''})`;
+export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number): Promise<void> {
+  if (!await withdrawsOtherFacts(tx, id, sourceId)) return;
   throw verbError('invalid_params',
-    `claim_duplicate: other active facts${named} read the same as fact #${id} once capitals and punctuation are ignored. Undoing it would remove them too and stop them from being saved again. Nothing was forgotten.`,
+    `claim_duplicate: other active facts read the same as fact #${id} once capitals and punctuation are ignored. Undoing it would remove them too and stop them from being saved again. Nothing was forgotten.`,
     `Ask the user whether all of them should go. If so, call forget with id ${id}.`);
 }
 
@@ -270,7 +268,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
         && await ownerReachesFact(tx, id, sourceId, await storedOwnerReader(tx, row.authority))))) throw missing();
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
       if (!ownPage) await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
-      if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id, remote);
+      if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {

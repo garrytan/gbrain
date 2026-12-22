@@ -35,9 +35,6 @@ import { CLAIM_CONFLICT_SWEEP_SQL, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_K
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { recordDuplicateQuestions } from './duplicates.ts';
 import { keylessThinContacts } from '../cycle/enrich-thin.ts';
-import { collapseCopies } from './copies.ts';
-import { applySlotEnds } from '../search/slot-ends.ts';
-import type { FactAttribution, FactRow } from '../engine.ts';
 
 export const LEARNING_WATERMARK_KEY = 'learning.derive.watermark';
 export const LEARNING_WINDOW_MAX_MS = 7 * 86_400_000;
@@ -55,148 +52,15 @@ const ENRICHED_AT_SQL = `CASE WHEN ${ENRICHED_AT} ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-
   THEN CASE WHEN substr(${ENRICHED_AT}, 9, 2)::int <= extract(day FROM (substr(${ENRICHED_AT}, 1, 7) || '-01')::date + interval '1 month' - interval '1 day')
   THEN (${ENRICHED_AT})::timestamptz END END`;
 
-interface FactLearningCandidate {
-  source_id: string;
-  learning_kind: 'fact_added' | 'you_wrote';
-  id: number;
-  entity_slug: string | null;
-  fact: string;
-  kind: FactRow['kind'] | null;
-  visibility: string;
-  source_markdown_slug: string | null;
-  attributed_to: FactAttribution | null;
-  dimension: string | null;
-  valid_from: Date | string | null;
-  valid_until: Date | string | null;
-  created_at: Date | string;
-  expired_at: Date | string | null;
-}
-
-/**
- * Records one item per new fact: facts a newer slot value ended are skipped (applySlotEnds), copies count once
- * (collapseCopies), and a claim a pending or kept item already stands for is not recorded again. Copies with another
- * visibility or page keep an item each, because a reader may see only one of them; `readLearned` shows one.
- */
-async function deriveFactLearningItems(
-  engine: BrainEngine,
-  opts: { since: string; cap: number; runId: string; dryRun: boolean },
-): Promise<{ rows: Array<{ kind: string }>; truncated: boolean }> {
-  const cap = Math.max(0, opts.cap);
-  if (cap === 0) return { rows: [], truncated: false };
-  const batchLimit = Math.max(cap + 1, 50);
-  const surviving: FactLearningCandidate[] = [];
-  const acceptedByKind = new Map<'fact_added' | 'you_wrote', FactLearningCandidate[]>([
-    ['fact_added', []],
-    ['you_wrote', []],
-  ]);
-  let afterId = 0;
-  let truncated = false;
-
-  while (true) {
-    const raw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
-      SELECT f.source_id,
-             CASE WHEN ${FENCE_FACT_SQL} THEN 'you_wrote' ELSE 'fact_added' END AS learning_kind,
-             f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.source_markdown_slug, f.attributed_to,
-             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at
-        FROM facts f
-       WHERE f.created_at >= $1::timestamptz AND f.id > $2::bigint
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND (${FENCE_FACT_SQL} OR ${MACHINE_FACT_SQL})
-         AND ${notRecordedSql("'fact_added', 'you_wrote'", 'facts', 'f.id')}
-       ORDER BY f.id LIMIT $3`, [opts.since, afterId, batchLimit]);
-    if (!raw.length) break;
-    const candidates: FactLearningCandidate[] = raw.map(r => ({ ...r, id: Number(r.id) }));
-    afterId = candidates[candidates.length - 1]!.id;
-
-    const sourceIds = [...new Set(candidates.map(r => r.source_id))];
-    const texts = [...new Set(candidates.map(r => r.fact))];
-    const existingRaw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
-      SELECT f.source_id, li.kind AS learning_kind, f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.source_markdown_slug, f.attributed_to,
-             f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at
-        FROM learning_items li
-        JOIN facts f ON f.id = li.target_id
-       WHERE li.target_table = 'facts' AND li.kind IN ('fact_added', 'you_wrote')
-         AND li.state IN ('pending', 'kept')
-         AND f.source_id = ANY($1::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND f.fact = ANY($2::text[])`, [sourceIds, texts]);
-    const existingCandidates: FactLearningCandidate[] = existingRaw.map(r => ({ ...r, id: Number(r.id) }));
-    const activeExisting = existingCandidates.length
-      ? await applySlotEnds(
-          engine,
-          { sourceIds: [...new Set(existingCandidates.map(r => r.source_id))], worldOnly: false, excludePrivate: false },
-          existingCandidates,
-          { activeOnly: true },
-        )
-      : [];
-    const existingByKind = new Map<'fact_added' | 'you_wrote', FactLearningCandidate[]>([
-      ['fact_added', []],
-      ['you_wrote', []],
-    ]);
-    const existingIds = new Set<number>();
-    for (const item of activeExisting) {
-      existingIds.add(item.id);
-      existingByKind.get(item.learning_kind)?.push(item);
-    }
-
-    for (const learningKind of ['fact_added', 'you_wrote'] as const) {
-      const group = candidates.filter(c => c.learning_kind === learningKind);
-      if (!group.length) continue;
-      const afterSlots = await applySlotEnds(
-        engine,
-        { sourceIds: [...new Set(group.map(r => r.source_id))], worldOnly: false, excludePrivate: false },
-        group,
-        { activeOnly: true },
-      );
-      if (!afterSlots.length) continue;
-      const priorAccepted = acceptedByKind.get(learningKind) ?? [];
-      const priorIds = new Set<number>([...existingIds, ...priorAccepted.map(r => r.id)]);
-      const combined = [...(existingByKind.get(learningKind) ?? []), ...priorAccepted, ...afterSlots];
-      const collapsed = await collapseCopies(engine, combined);
-      const audience = (r: FactLearningCandidate) => JSON.stringify([r.visibility, r.source_markdown_slug]);
-      for (const shown of collapsed) {
-        const groupIds = shown.collapsed_ids ?? [shown.id];
-        const recorded = new Set(combined.filter(r => priorIds.has(r.id) && groupIds.includes(r.id)).map(audience));
-        // The oldest copy first: the one `gbrain repair duplicate-facts` keeps, so retiring the others leaves its item in place.
-        for (const rep of afterSlots.filter(r => groupIds.includes(r.id))) {
-          if (recorded.has(audience(rep))) continue;
-          if (priorAccepted.length >= cap) {
-            truncated = true;
-            break;
-          }
-          recorded.add(audience(rep));
-          surviving.push(rep);
-          priorAccepted.push(rep);
-        }
-        if (truncated) break;
-      }
-      if (truncated) break;
-    }
-    if (truncated || raw.length < batchLimit) break;
-  }
-  if (!surviving.length) return { rows: [], truncated };
-  if (opts.dryRun) {
-    return { rows: surviving.map(r => ({ kind: r.learning_kind })), truncated };
-  }
-  const payload = surviving.map(r => ({
-    source_id: r.source_id,
-    kind: r.learning_kind,
-    target_id: r.id,
-    subject_slug: r.entity_slug,
-  }));
-  const inserted = await engine.executeRaw<{ kind: string }>(`
-    INSERT INTO learning_items (run_id, source_id, kind, target_table, target_id, subject_slug, subject_source_id, prior_revision)
-    SELECT $1::uuid, u.source_id, u.kind, 'facts', u.target_id, u.subject_slug, u.source_id, NULL::text
-      FROM jsonb_to_recordset($2::text::jsonb) AS u(source_id text, kind text, target_id bigint, subject_slug text)
-    ON CONFLICT (kind, target_table, target_id) DO NOTHING
-    RETURNING kind`, [opts.runId, JSON.stringify(payload)]);
-  return { rows: inserted, truncated };
-}
-
 /** One SELECT per kind, each yielding the pointer columns. $1 = window start, $2 = row cap. */
 const PRODUCERS: Array<{ kinds: LearningKind[]; select: string }> = [
+  { kinds: ['fact_added', 'you_wrote'], select: `
+    SELECT f.source_id, CASE WHEN ${FENCE_FACT_SQL} THEN 'you_wrote' ELSE 'fact_added' END AS kind, 'facts' AS target_table, f.id AS target_id,
+           f.entity_slug AS subject_slug, f.source_id AS subject_source_id, NULL::text AS prior_revision
+      FROM facts f
+     WHERE f.created_at >= $1::timestamptz AND f.expired_at IS NULL AND (${FENCE_FACT_SQL} OR ${MACHINE_FACT_SQL})
+       AND ${notRecordedSql("'fact_added', 'you_wrote'", 'facts', 'f.id')}
+     ORDER BY f.id LIMIT $2` },
   { kinds: ['conflict_found'], select: `
     SELECT d.source_id, 'conflict_found' AS kind, 'decide_proposals' AS target_table, d.id AS target_id,
            n.entity_slug AS subject_slug, d.source_id AS subject_source_id, NULL::text AS prior_revision
@@ -261,14 +125,6 @@ export async function runPhaseLearningDerive(engine: BrainEngine, opts: { runId:
     const counts: Record<string, number> = Object.fromEntries(LEARNING_KINDS.filter(k => k !== 'duplicate_to_confirm').map(k => [k, 0]));
     const truncated: LearningKind[] = [];
     const failed: Array<{ kinds: LearningKind[]; error: string }> = [];
-    try {
-      const factOut = await deriveFactLearningItems(engine, { since, cap, runId: opts.runId, dryRun: opts.dryRun });
-      for (const r of factOut.rows) counts[r.kind] = (counts[r.kind] ?? 0) + 1;
-      if (factOut.truncated) truncated.push('fact_added', 'you_wrote');
-    } catch (e) {
-      rethrowCapabilityRefusal(e);
-      failed.push({ kinds: ['fact_added', 'you_wrote'], error: e instanceof Error ? e.message : String(e) });
-    }
     for (const producer of PRODUCERS) {
       let rows: Array<{ kind: string }>;
       try {

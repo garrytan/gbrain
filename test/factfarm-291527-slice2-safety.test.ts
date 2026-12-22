@@ -122,6 +122,17 @@ for (const backend of testBackends()) {
       return Number(row!.n);
     }
 
+    async function remoteAuth(): Promise<AuthInfo> {
+      const provider = new GBrainOAuthProvider({
+        sql: sqlQueryForEngine(engine),
+        transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+      });
+      const minted = await mintLegacyToken(engine, { name: 'remote-writer', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
+      await readsUnscopedOnPurpose(engine, minted.id);
+      __resetPrivateVisibilityCacheForTests();
+      return await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+    }
+
     function localCtx(sourceId = SRC): OperationContext {
       return {
         engine,
@@ -153,6 +164,8 @@ for (const backend of testBackends()) {
       expect({ status: decisions[0]!.status, activeAfter: remaining.length, tombstones: await tombstoneCount() })
         .toEqual({ status: 'refused', activeAfter: 2, tombstones: 0 });
       expect(decisions[0]!.reason).toMatch(/duplicate/i);
+      // Not even a local reader is told which facts: `learned-undo --as` shows the refusal to a member who may not read them.
+      expect(inserted.ids.filter(id => new RegExp(`#${id}\\b`).test(decisions[0]!.reason!))).toHaveLength(1);
     });
 
     test('FF-9b: repair duplicate-facts removes ONLY the surplus row (expired_at + superseded_by), and writes ZERO tombstones', async () => {
@@ -228,14 +241,7 @@ for (const backend of testBackends()) {
       expect(inserted.ids).toHaveLength(2);
       await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
 
-      const provider = new GBrainOAuthProvider({
-        sql: sqlQueryForEngine(engine),
-        transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
-      });
-      const minted = await mintLegacyToken(engine, { name: 'remote-writer', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
-      await readsUnscopedOnPurpose(engine, minted.id);
-      __resetPrivateVisibilityCacheForTests();
-      const auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+      const auth = await remoteAuth();
 
       const listRes = await dispatchToolCall(engine, 'learned', { since: '2000-01-01' }, { remote: true, transport: 'http', auth, sourceId: SRC });
       expect(listRes.isError).toBeFalsy();
@@ -339,58 +345,47 @@ for (const backend of testBackends()) {
       expect(NEAR_DUPLICATE_THRESHOLD).toBe(0.92);
     });
 
-    test('FF-8 pagination & slot recurrence (Capy R1 #3 & #4): discarded duplicates do not starve later facts and Acme -> Northwind -> Acme surfaces current recurrence', async () => {
-      const now = new Date();
-      const dupClaim = 'Alice Example prefers Go.';
-      const uniqueClaim = 'Alice Example prefers TypeScript.';
-      const ins = async (entity: string, factText: string, opts?: { dimension?: string; value?: string; validFrom?: string }) => {
-        const [row] = await engine.executeRaw<{ id: number | string }>(
-          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, dimension, value, value_hash, dim_status, valid_from)
-           VALUES ($1, $2, $3, 'fact', 'world', $4, $5, $6, $7, $8, $9::timestamptz) RETURNING id`,
-          [SRC, entity, factText, CONV_SOURCE, opts?.dimension ?? null, opts?.value ?? null, opts?.value ? valueHash(opts.value) : null, opts?.dimension ? 'active' : null, opts?.validFrom ?? null],
-        );
-        return Number(row!.id);
-      };
-      // Insert 1 initial fact, derive so it is already in learning_items, then insert 4 duplicates
-      // followed by 1 fresh unique fact and derive with maxPerKind=2.
-      await ins(ALICE, dupClaim);
-      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false, now });
+    test('FF-8 slot recurrence: after Acme, Northwind and Acme again, the current stay is listed and the first one is not', async () => {
+      const now = Date.now();
+      const ids = (await engine.executeRaw<{ id: number | string }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, dimension, value, value_hash, dim_status, valid_from)
+         SELECT $1, $2, r.fact, 'fact', 'world', $3, 'employer', r.value, r.hash, 'active', r.at::timestamptz
+           FROM jsonb_to_recordset($4::text::jsonb) AS r(fact text, value text, hash text, at text) RETURNING id`,
+        [SRC, BOB, CONV_SOURCE, JSON.stringify([['Bob Example works at Acme.', 'Acme', 3], ['Bob Example joined Northwind.', 'Northwind', 2], ['Bob Example works at Acme.', 'Acme', 1]]
+          .map(([fact, value, days]) => ({ fact, value, hash: valueHash(String(value)), at: new Date(now - Number(days) * 86_400_000).toISOString() })))])).map(r => String(r.id));
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      const items = (await readLearned(engine, localCtx(), { sourceIds: [SRC], limit: 20 })).items.filter(i => i.kind === 'fact_added');
+      const listed = items.map(i => String(i.evidence.find(e => e.fact_id)?.fact_id));
+      expect([listed.includes(ids[0]!), listed.includes(ids[2]!)]).toEqual([false, true]);
+    });
 
-      for (let i = 0; i < 4; i++) await ins(ALICE, dupClaim);
-      const uniqueId = await ins(ALICE, uniqueClaim);
-      const res = await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false, now, maxPerKind: 2 });
-      expect((res.details as { truncated?: string[] })?.truncated).toEqual([]);
-      const uniqueRows = await engine.executeRaw<{ target_id: number | string }>(
-        `SELECT target_id FROM learning_items WHERE target_table = 'facts' AND target_id = $1`,
-        [uniqueId],
-      );
-      expect(uniqueRows).toHaveLength(1);
+    test('LEARNED-2 (remote=true): a private fact does not change which shared facts another reader sees in learned', async () => {
+      const seen: string[][] = [];
+      for (const hidden of [false, true]) {
+        for (const table of ['learning_items', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
+        const rows = [['Alice Example works at Acme.', 'Acme', '2026-03-01', 'world'], ...(hidden ? [['Alice Example joined Contoso.', 'Contoso', '2026-03-02', 'private']] : []), ['Alice Example works at Northwind.', 'Northwind', '2026-03-03', 'world']];
+        for (const [i, [fact, value, at, visibility]] of rows.entries()) {
+          const slug = `conversations/employer-${i}`;
+          await seedConversationPage(slug, 'Synthetic.');
+          await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, dimension, value, value_hash, dim_status, valid_from) VALUES ($1, $2, $3, 'fact', $4, $5, $6, 1, 'employer', $7, $8, 'active', $9::timestamptz)`,
+            [SRC, ALICE, fact, visibility, CONV_SOURCE, slug, value, valueHash(value!), at]);
+        }
+        await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+        const res = await dispatchToolCall(engine, 'learned', { since: '2000-01-01' }, { remote: true, transport: 'http', auth: await remoteAuth(), sourceId: SRC });
+        expect(res.isError).toBeFalsy();
+        seen.push((JSON.parse((res.content[0] as { text: string }).text) as { items: Array<{ text: string }> }).items.map(i => i.text.replace(/from fact \d+/, 'from a fact')).sort());
+      }
+      expect(seen[0]!.length).toBeGreaterThan(0);
+      expect(seen[1]).toEqual(seen[0]!);
+    });
 
-      // Slot recurrence: Acme (Jan 1, kept) -> Northwind (Jan 2) -> Acme (Jan 3, new candidate).
-      const acme1 = await ins(BOB, 'Bob Example works at Acme.', {
-        dimension: 'employer',
-        value: 'Acme',
-        validFrom: new Date(now.getTime() - 3 * 86_400_000).toISOString(),
-      });
-      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false, now });
-      await engine.executeRaw(`UPDATE learning_items SET state = 'kept' WHERE target_table = 'facts' AND target_id = $1`, [acme1]);
-
-      await ins(BOB, 'Bob Example joined Northwind.', {
-        dimension: 'employer',
-        value: 'Northwind',
-        validFrom: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
-      });
-      const acme2 = await ins(BOB, 'Bob Example works at Acme.', {
-        dimension: 'employer',
-        value: 'Acme',
-        validFrom: new Date(now.getTime() - 86_400_000).toISOString(),
-      });
-      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false, now });
-      const acme2Ledger = await engine.executeRaw<{ target_id: number | string }>(
-        `SELECT target_id FROM learning_items WHERE target_table = 'facts' AND target_id = $1`,
-        [acme2],
-      );
-      expect(acme2Ledger).toHaveLength(1);
+    test('LEARNED-3: a fact id too large for a JavaScript number is recorded exactly, not as another source\'s fact', async () => {
+      const put = (id: string, source: string, fact: string, lane: string) => engine.executeRaw(`INSERT INTO facts (id, source_id, entity_slug, fact, kind, visibility, source) VALUES ($1::text::bigint, $2, $3, $4, 'fact', 'world', $5)`, [id, source, ALICE, fact, lane]);
+      await put('9007199254740992', SRC_B, 'Alice Example keeps bees.', 'mcp:remember');
+      await put('9007199254740993', SRC, 'Alice Example keeps goats.', CONV_SOURCE);
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      expect(await engine.executeRaw(`SELECT source_id, target_id::text AS target_id FROM learning_items`)).toEqual([{ source_id: SRC, target_id: '9007199254740993' }]);
+      expect((await readLearned(engine, localCtx(), { sourceIds: [SRC], limit: 20 })).items.map(i => i.text).join()).not.toContain('bees');
     });
 
     async function call(op: string, params: Record<string, unknown>) {

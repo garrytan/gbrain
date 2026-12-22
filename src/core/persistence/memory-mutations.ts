@@ -621,13 +621,13 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     throw ownerReach ? await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: storedTrustTier(fact.trust_tier), writerTier: 'agent_written' }) : remoteForgetRaced(id);
   }
   if (!ownPage) await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
-  if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id, remote);
   const slug = fact.source_markdown_slug ?? fact.entity_slug ?? UNATTRIBUTED_MEMORY_SLUG;
   enforceClientSlugFence(ctx, slug, operation); enforceSubagentSlugFence(ctx, slug, operation);
   // A page the fact is about that turned private since is one this credential may not write: the brain host withdraws that fact.
   const authority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug)
     .catch((error: unknown) => { throw ownerReach && error instanceof OperationError && error.code === 'page_not_found' ? hostWithdraws() : error; });
   if (ownerReach && !await storedOwnerSpeaksForItself(ctx.engine, authority)) throw hostWithdraws();
+  if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   // The pages a withdrawal strikes publish through the source's canonical worktree, as remember's do. A source whose

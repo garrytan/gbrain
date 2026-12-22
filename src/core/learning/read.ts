@@ -161,8 +161,9 @@ const familyOf = (kind: LearningKind): LearnedItem['family'] =>
 const read = (slug: unknown) => (typeof slug === 'string' && slug ? ['gbrain', 'get', slug] : undefined);
 
 /**
- * The pointers in the window whose live target the caller can read, rendered, best first; copies of one fact are one
- * item, and `collapsedItemIds` receives the items it stands for. `pendingFacts` reads only the pending facts, all of them.
+ * The pointers in the window whose live target the caller can read, rendered, best first. Copies of one fact are one
+ * item, and a fact a newer slot value ended is left out. Both are judged here, over rows this caller can read, and never
+ * in derive.ts, where a hidden fact would change what others see. `collapsedItemIds` receives the items an item stands for. `pendingFacts` reads only the pending facts, all of them.
  */
 export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: CallerFilters,
   window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[]; collapsedItemIds?: Map<string, string[]>; pendingFacts?: boolean }): Promise<LearnedItem[]> {
