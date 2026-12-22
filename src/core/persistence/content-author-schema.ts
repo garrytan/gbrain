@@ -32,7 +32,10 @@ export const TRUSTED_IMPORTER_VIAS: readonly string[] = ['cli:transcripts-ingest
 /** Connector source kinds whose sync is a trusted importer; a connector write declares `connector:<connector>`. */
 export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 'meetings'];
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
-/** Author of a note that `gbrain import` converted from a document; only such a note is replaced when its document is imported again. */
+/**
+ * Author of a note that `gbrain import` converted from a document; only such a note is replaced when its document is
+ * imported again. The importer alone declares it: the put_page operation drops it from a caller's `ingested_via` (#13341).
+ */
 export const DOCUMENT_IMPORT_AUTHOR = 'import-document';
 /**
  * The backfill's author for a page the rule before GST-4056 trusted only through its first-ingest stamp (the live
@@ -163,13 +166,4 @@ export async function verifiedContentAuthor(exec: { executeRaw: <T>(sql: string,
   const [row] = await exec.executeRaw<{ author: string | null }>(
     `SELECT CASE WHEN content_author_hash = content_hash AND knowledge_revision::text = $2 THEN content_author END AS author FROM pages WHERE id = $1`, [Number(pageId), revision]);
   return row?.author ?? null;
-}
-
-/**
- * The author a local write declares: `content_author`, else its `ingested_via`. Any caller can name a channel
- * (`gbrain put --ingested-via`), so document import counts only when it declares itself (#13341).
- */
-export function localContentAuthor(p: Record<string, unknown>): string | null {
-  if (typeof p.content_author === 'string') return p.content_author;
-  return typeof p.ingested_via === 'string' && p.ingested_via !== DOCUMENT_IMPORT_AUTHOR ? p.ingested_via : null;
 }

@@ -8,6 +8,7 @@ import { runImport } from '../src/commands/import.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -78,20 +79,29 @@ for (const kind of testBackends()) {
       expect(await pageOf(engine)).toEqual(before);
     });
 
-    test('an edited note is kept when the document has changed, and the new version is reported as not imported', async () => {
+    test('an edited note is kept when the document has changed, and the document is reported as not imported', async () => {
       await edit(`${await markdownOf()}\n\n${REMARK}\n`);
       const before = await pageOf(engine);
       saveDocument(14);
       const { counts, said } = await importFolder(engine, dir);
       expect(counts).toEqual({ imported: 0, skipped: 1, errors: 1 });
-      expect(said).toContain('the new version of the document was not imported');
-      expect(said).toContain('gbrain import <file> --slug <new slug> --source default --no-embed');
-      expect(said).toContain(`gbrain delete ${SLUG} --source-id default --expected-revision ${await revisionOf(engine)}`);
+      expect(said).toContain(`The note "${SLUG}" in source "default" was edited after "prices.csv" was imported. The note was kept, and the document was not imported.`);
       expect(await pageOf(engine)).toEqual(before);
 
       await engine.softDeletePage(SLUG, { sourceId: 'default' });
       expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
       expect((await pageOf(engine)).compiled_truth).toContain('| Widget | 14 |');
+    });
+
+    test('an edited note that lost its record of the document is kept, and nothing is said about a new version', async () => {
+      await edit(`${(await markdownOf()).replace(/^original_sha256: .*\n/m, '')}\n\n${REMARK}\n`);
+      const before = await pageOf(engine);
+      expect(before.frontmatter.original_sha256).toBeUndefined();
+      const { counts, said } = await importFolder(engine, dir);
+      expect(counts).toEqual({ imported: 0, skipped: 1, errors: 1 });
+      expect(said).toContain('The note was kept, and the document was not imported.');
+      expect(said).not.toContain('version');
+      expect(await pageOf(engine)).toEqual(before);
     });
 
     test('a new title counts as an edit', async () => {
@@ -120,7 +130,7 @@ for (const kind of testBackends()) {
   });
 
   describe(`a document imported again into a managed brain (${kind})`, () => {
-    test('what was written in the note stays in the page and in its file; an untouched or deleted note follows the document', () =>
+    test('what was written in the note stays in the page and in its file; an untouched, queued or deleted note follows the document', () =>
       managedBrain(async ({ engine, ctx, root }) => {
         const dir = path.join(process.env.GBRAIN_HOME!, 'documents');
         const inBoth = async (text: string): Promise<boolean[]> =>
@@ -143,9 +153,15 @@ for (const kind of testBackends()) {
         expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
         expect(await inBoth('| Widget | 15 |')).toEqual([true, true]);
 
-        const content = `${serializePageToMarkdown(await pageOf(engine), []).trimEnd()}\n\n${REMARK}\n`;
-        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: SLUG, request_id: randomUUID(), content,
-          ingested_via: 'import-document', expected_revision: await revisionOf(engine) } });
+        const put = async (content: string) => ({ slug: SLUG, request_id: randomUUID(), content, source_kind: 'document-import',
+          source_uri: 'prices.csv', ingested_via: 'import-document', expected_revision: await revisionOf(engine) });
+        const markdown = serializePageToMarkdown(await pageOf(engine), []).trimEnd();
+        await submitPageMutation(ctx, { operation: 'put_page', params: await put(markdown.replace('| Widget | 15 |', '| Widget | queued |')) });
+        expect(await inBoth('| Widget | queued |')).toEqual([true, true]);
+        expect((await importFolder(engine, dir)).counts).toEqual({ imported: 1, skipped: 0, errors: 0 });
+        expect(await inBoth('| Widget | 15 |')).toEqual([true, true]);
+
+        await operationsByName.put_page!.handler(ctx, await put(`${markdown}\n\n${REMARK}\n`));
         expect((await importFolder(engine, dir)).counts).toEqual({ imported: 0, skipped: 1, errors: 0 });
         expect(await inBoth(REMARK)).toEqual([true, true]);
       }, {

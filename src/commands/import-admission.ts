@@ -205,12 +205,10 @@ export async function admitConvertedDocumentFile(
     const author = observedRevision === null ? null : await verifiedContentAuthor(engine, existing.id, observedRevision);
     if (author !== DOCUMENT_IMPORT_AUTHOR) {
       if (existingOriginalSha !== serialized.originalSha256) {
-        const deleteNote = `gbrain delete ${targetSlug} --source-id ${sid}${observedRevision ? ` --expected-revision ${observedRevision}` : ''}`;
-        const importBeside = `gbrain import <file> --slug <new slug> --source ${sid}${opts.noEmbed ? ' --no-embed' : ''}`;
         throw opError(
           'slug_conflict',
-          `The note "${targetSlug}" was edited after "${serialized.originalFilename}" was imported. The note was kept, and the new version of the document was not imported. To have both, run ${importBeside}. To replace the note instead, copy what you need from it, run ${deleteNote} and import again.`,
-          `Ask the user whether to import the new version into a second note with ${importBeside}, or to delete the edited note first with ${deleteNote}.`,
+          `The note "${targetSlug}" in source "${sid}" was edited after "${serialized.originalFilename}" was imported. The note was kept, and the document was not imported. To have both, import this file again with the same options and --slug <new slug>. To replace the note instead, copy what you need from it, delete it, and import the document again.`,
+          'Ask the user whether to import the document into a second note, or to delete the edited note and import the document again.',
           { reason: 'note_edited' },
         );
       }
@@ -246,7 +244,6 @@ export async function admitConvertedDocumentFile(
         source_kind: 'document-import',
         source_uri: serialized.originalFilename,
         ingested_via: DOCUMENT_IMPORT_AUTHOR,
-        content_author: DOCUMENT_IMPORT_AUTHOR,
         ...(opts.noEmbed ? { defer_embedding: true } : {}),
         ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
         request_id: randomUUID(),
