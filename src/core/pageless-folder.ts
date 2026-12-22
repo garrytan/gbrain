@@ -42,7 +42,7 @@ function insideVolumeSystemFolder(root: string, relPath: string): boolean {
 function nothingCommitted(root: string, relPath: string): boolean {
   if (sourceGitScope(root) === null) return true;
   const spellings = [...new Set([relPath, relPath.normalize('NFC'), relPath.normalize('NFD')])];
-  const staged = hardenedGitSync(root, ['ls-files', '-z', '--cached', '--', ...spellings.map(path => `:(icase,literal)${path}`)], GIT_LIMITS);
+  const staged = hardenedGitSync(root, ['ls-files', '-z', '--', ...spellings.map(path => `:(icase,literal)${path}`)], GIT_LIMITS);
   if (!staged.ok || staged.stdout.length > 0) return false;
   const head = hardenedGitSync(root, ['ls-tree', '-r', '-z', 'HEAD', '--', ...spellings], GIT_LIMITS);
   return head.ok ? head.stdout.length === 0 : unbornHead(root);
