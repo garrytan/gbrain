@@ -95,18 +95,29 @@ export interface ShareableOptions {
 const SOURCE_CITATION = /\s*\[Source:[^\]]*\]/g;
 const BRAIN_LINK = /\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g;
 
+/** `text` with each gbrain fence, and the rest of the page after one that never closes, replaced. */
+function replaceManagedBlocks(text: string, replacement: (block: string) => string): string {
+  for (let match = MANAGED_BLOCK_BEGIN.exec(text); match; match = MANAGED_BLOCK_BEGIN.exec(text)) {
+    const rest = text.slice(match.index + match[0].length);
+    const end = [...rest.matchAll(MANAGED_BLOCK_END)].find(candidate => candidate[1]!.toLowerCase() === match![1]!.toLowerCase());
+    const tail = end ? rest.slice(end.index! + end[0].length) : '';
+    text = text.slice(0, match.index) + replacement(text.slice(match.index, text.length - tail.length)) + tail;
+  }
+  return text;
+}
+
 /** Each line by its number in the page file and its text before the possible code, which is never printed. */
 function uncertainLineNames(content: string, uncertain: UncertainLine[]): string[] {
   const hide = (text: string) => text.replace(/[^\n]+/g, '');
   const page = content.replace(/\r\n?/g, '\n');
   const body = frontmatterBodyOffset(page);
-  const source = (hide(page.slice(0, body)) + page.slice(body).replace(/[ \t]*<!--[\s\S]*?(?:-->|$)/g, hide))
+  const source = (hide(page.slice(0, body)) + replaceManagedBlocks(page.slice(body), hide).replace(/[ \t]*<!--[\s\S]*?(?:-->|$)/g, hide))
     .split('\n').map(line => line.replace(SOURCE_CITATION, '').replace(BRAIN_LINK, '$1').trim());
   let from = 0;
   return uncertain.map(({ line, before }) => {
     const at = source.indexOf(line.trim(), from);
     if (at !== -1) from = at + 1;
-    const start = before.trim().slice(-60);
+    const start = before.replace(/(?:https?:\/\/|www\.)\S+/gi, '…').trim().slice(-60);
     return `${at === -1 ? 'a line' : `line ${at + 1}`}${start ? ` ("${start} …")` : ''}`;
   });
 }
@@ -146,11 +157,7 @@ export function makeShareable(content: string, opts: ShareableOptions = {}): str
   clean = before(before(clean, TIMELINE_MARKER), TIMELINE_LINE);
 
   // Remove gbrain fences (facts, takes and other machine blocks) with their Facts/Takes headings
-  for (let match = MANAGED_BLOCK_BEGIN.exec(clean); match; match = MANAGED_BLOCK_BEGIN.exec(clean)) {
-    const rest = clean.slice(match.index + match[0].length);
-    const end = [...rest.matchAll(MANAGED_BLOCK_END)].find(candidate => candidate[1]!.toLowerCase() === match![1]!.toLowerCase());
-    clean = clean.slice(0, match.index) + (end ? rest.slice(end.index! + end[0].length) : '');
-  }
+  clean = replaceManagedBlocks(clean, () => '');
 
   // Remove HTML comments
   let visible = '';
