@@ -328,6 +328,14 @@ Three OpenClaw limits to know:
   so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
   (day status `kept`), so a reset never shrinks or replaces the archive.
 
+Gemini CLI: when it compresses a long chat, or when you cancel a request, its session file stops listing the turns the
+model is no longer sent. They were still said, so the archive and `gbrain transcripts ingest` keep them, and the summary
+Gemini CLI writes is not saved as something you said. A turn you take back with `/rewind` is removed. When the file does
+not show which of the two happened, the turns stay and the run prints `chat(s) dropped turns without showing whether you
+took them back`. A day that lost turns to a compression before this was fixed is completed by the next run while it is
+one of the last three days, and by `gbrain transcripts archive backfill --from <day>` after that, as long as Gemini CLI
+still has the session file.
+
 ## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
 
 **Say to your agent:** *"Run a read-only audit on my recent Claude Code transcripts to check for unkept memory promises or unwritten corrections."*

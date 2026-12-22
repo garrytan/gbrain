@@ -1,0 +1,232 @@
+/**
+ * #13408: Gemini CLI compresses a long chat by itself. It then sends the model a summary, an acknowledgement and copies of
+ * the latest turns, and records them as new messages followed by `$patch.removeIds` with every earlier message (through
+ * 0.63: one `$set` list). A cancelled or failed request is recorded the same way, or as a `$rewindTo`. gbrain read all of
+ * that as turns the user took back and removed them from saved pages. The record shapes are those a live Gemini CLI
+ * 0.74.1 and 0.63.0 wrote (compression, Esc, /rewind); the text is synthetic. PGLite, and Postgres with DATABASE_URL.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { makeContext } from '../src/cli/main.ts';
+import { fmtSummary } from '../src/commands/transcripts.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
+import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
+import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
+import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import type { ParsedSession } from '../src/core/transcripts/types.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const base = mkdtempSync(join(tmpdir(), 'gbrain-gemini-compression-'));
+const root = join(base, '.gemini', 'tmp');
+const file = join(root, 'proj-widget', 'chats', 'session-2026-12-08T11-00-ab123456.jsonl');
+mkdirSync(dirname(file), { recursive: true });
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+const SID = 'ab123456-1111-4222-8333-444455556666';
+const header = { sessionId: SID, projectHash: 'proj-widget', startTime: '2026-12-08T11:00:00.000Z', lastUpdated: '2026-12-08T11:00:00.000Z', kind: 'main' };
+type Message = { id: string; timestamp: string; type: string; content: unknown };
+const at = (minute: number) => `2026-12-08T11:${String(minute).padStart(2, '0')}:00.000Z`;
+const say = (id: string, minute: number, type: 'user' | 'gemini', text: string): Message => ({ id, timestamp: at(minute), type, content: [{ text }] });
+const tick = (minute: number) => ({ $set: { lastUpdated: at(minute) } });
+/** Gemini CLI writes the time after every message it records as it is said. */
+const live = (messages: Message[]) => messages.flatMap(m => [m, tick(Number(m.timestamp.slice(14, 16)))]);
+
+const early = [
+  say('m1', 1, 'user', 'Summarize the roadmap.'), say('m2', 2, 'gemini', 'Milestone 1 ships next week.'),
+  say('m3', 3, 'user', 'Who owns it?'), say('m4', 4, 'gemini', 'Alice owns it.'),
+  say('m5', 5, 'user', 'Move it to March.'), say('m6', 6, 'gemini', 'Moved to March.'),
+];
+const summary = (id: string, minute: number) => say(id, minute, 'user', '<scratchpad>\nReviewed.\n</scratchpad>\n<state_snapshot>\nThe roadmap was discussed.\n</state_snapshot>');
+const ack = (id: string, minute: number) => say(id, minute, 'gemini', 'Got it. Thanks for the additional context!');
+const compressed = [summary('s1', 20), ack('a1', 20), say('c5', 20, 'user', 'Move it to March.'), say('c6', 20, 'gemini', 'Moved to March.')];
+const swap = (gone: string[], history: Message[], minute: number) => [...history, { $patch: { removeIds: gone, orderIds: ['env', ...history.map(m => m.id)] } }, tick(minute)];
+const compression = swap(early.map(m => m.id), compressed, 20);
+const next = [say('n1', 21, 'user', 'Tell Bob.'), say('n2', 22, 'gemini', 'Bob knows.')];
+
+const write = (records: unknown[], tail = '') => writeFileSync(file, [header, ...records].map(r => JSON.stringify(r)).join('\n') + '\n' + tail);
+async function parse(records: unknown[], tail?: string): Promise<ParsedSession> {
+  write(records, tail);
+  const step = await geminiCliAdapter.parse(file).next();
+  if (step.done) throw new Error('no session');
+  return step.value;
+}
+const turns = async (records: unknown[], tail?: string) => (await parse(records, tail)).messages.map(m => [m.timestamp, m.role, m.text]);
+const said = (messages: Message[]) => messages.map(m => [m.timestamp, m.type === 'user' ? 'user' : 'assistant', (m.content as Array<{ text: string }>)[0]!.text]);
+const unclear = async (records: unknown[], tail?: string) => ((await parse(records, tail)).meta.raw as { unclear_removals?: number }).unclear_removals ?? 0;
+
+describe('a Gemini CLI chat that compressed itself', () => {
+  test('keeps every turn at its own time; the summary, its answer and the copies are not turns', async () => {
+    const log = [...live(early), ...compression, ...live(next)];
+    expect(await turns(log)).toEqual(said([...early, ...next]));
+    expect(await unclear(log)).toBe(0);
+  });
+
+  test('through 0.63, which wrote the new history as one list, again on every resume', async () => {
+    const log = [...live(early), { $set: { messages: compressed, lastUpdated: at(20) } }, ...live(next), { $set: { messages: [...compressed, ...next] } }];
+    expect(await turns(log)).toEqual(said([...early, ...next]));
+  });
+
+  test('when each message of the new history is recorded like a turn', async () => {
+    const log = [...live(early), ...live(compressed), { $patch: { removeIds: early.map(m => m.id) } }, tick(20), ...live(next)];
+    expect(await turns(log)).toEqual(said([...early, ...next]));
+  });
+
+  test('a second compression, and a rewind to a turn that by then is a copy of a copy', async () => {
+    const second = swap(['s1', 'a1', 'c5', 'c6', 'n1', 'n2'], [summary('s2', 40), ack('a2', 40), say('d1', 40, 'user', 'Tell Bob.'), say('d2', 40, 'gemini', 'Bob knows.')], 40);
+    const log = [...live(early), ...compression, ...live(next), ...second];
+    expect(await turns(log)).toEqual(said([...early, ...next]));
+    const later = say('n3', 41, 'user', 'Tell Carol instead.');
+    expect(await turns([...log, { $rewindTo: 'd1' }, ...live([later])])).toEqual(said([...early, later]));
+    expect(await turns([...live(early), ...compression, ...live(next), { $rewindTo: 's1' }, ...live([later])])).toEqual(said([...early.slice(0, 4), later]));
+  });
+
+  test('a copy the log writes again when its tool call ends is still a copy', async () => {
+    const again = { ...compressed[3]!, toolCalls: [{ id: 't1', name: 'read_file', status: 'success' }] };
+    expect(await turns([...live(early), ...compression, again, ...live(next)])).toEqual(said([...early, ...next]));
+  });
+
+  test('a turn that repeats an earlier one is never taken for its copy', async () => {
+    const again = [say('n1', 21, 'user', 'Who owns it?'), say('n2', 22, 'gemini', 'Alice owns it.')];
+    const notice = { id: 'i1', timestamp: at(23), type: 'info', content: 'Settings saved.' };
+    expect(await turns([...live(early), ...compression, notice, ...live(again), { $patch: { removeIds: ['i1'] } }])).toEqual(said([...early, ...again]));
+    // The older turns leave the model's history while later ones stay in it under their own ids.
+    const kept = [...early, say('m7', 7, 'user', 'Who owns it?'), say('m8', 8, 'gemini', 'Alice owns it.')];
+    const partial = [...live(kept), summary('s1', 20), { $patch: { removeIds: ['m1', 'm2', 'm3', 'm4'], orderIds: ['s1', 'm5', 'm6', 'm7', 'm8'] } }];
+    expect(await turns(partial)).toEqual(said(kept));
+  });
+
+  test('a history sync never blanks or shortens what a turn says', async () => {
+    const log = [...live(early), { $patch: { updates: [{ id: 'm4', content: [{ functionCall: { name: 'read_file' } }] }] } }];
+    expect(await turns(log)).toEqual(said(early));
+    expect(await turns([...log, { $patch: { updates: [{ id: 'm2', content: [{ text: 'Milestone 1 …' }] }] } }])).toEqual(said(early));
+  });
+
+  test('with the turns before it gone from the file, the summary is kept as written by the assistant', async () => {
+    expect(await turns([...compressed, tick(20), ...live(next)])).toEqual([[at(20), 'assistant', expect.stringContaining('The roadmap was discussed.')], ...said([...compressed.slice(1), ...next])]);
+  });
+});
+
+describe('a turn that leaves the log', () => {
+  const asked = say('m7', 7, 'user', 'Draft the announcement.');
+
+  test('a cancelled request keeps its message', async () => {
+    const info = { id: 'i1', timestamp: at(7), type: 'info', content: 'Request cancelled.' };
+    const log = [...live([...early, asked]), info, tick(7), { $patch: { updates: [{ id: 'm6', content: [{ text: 'Moved to March.' }] }], removeIds: ['m7', 'i1'] } }, tick(7)];
+    expect(await turns([...log, ...live(next)])).toEqual(said([...early, asked, ...next]));
+  });
+
+  test('a rewind that may be a cancelled request, or whose next line is torn, keeps the turns and says so', async () => {
+    const log = [...live([...early, asked]), { $rewindTo: 'm7' }];
+    expect(await turns([...log, tick(8), ...live(next)])).toEqual(said([...early, asked, ...next]));
+    expect(await unclear([...log, tick(8)])).toBe(1);
+    expect(await turns(log, '{"$set":{"lastUp')).toEqual(said([...early, asked]));
+    expect(await unclear([...live(early), { $rewindTo: 'gone' }, ...live(next)])).toBe(1);
+  });
+
+  test('the user\'s own rewind still removes what they took back', async () => {
+    const back = said(early.slice(0, 4));
+    const rewound = [...live(early), { $rewindTo: 'm5' }];
+    for (const after of [[], live(next), [{ $patch: { removeIds: ['env'] } }, tick(9), ...live(next)], [{ $set: { messages: early.slice(0, 4), lastUpdated: at(9) } }, ...live(next)]]) {
+      expect(await turns([...rewound, ...after])).toEqual([...back, ...(after.length ? said(next) : [])]);
+      expect(await unclear([...rewound, ...after])).toBe(0);
+    }
+  });
+});
+
+for (const backend of testBackends()) for (const managed of [false, true]) describe(`[${backend}] ${managed ? 'a writer-claimed' : 'an unclaimed'} brain`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let home: string;
+
+  beforeAll(async () => {
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else {
+      const lite = new PGLiteEngine();
+      await lite.connect({});
+      await lite.initSchema();
+      engine = lite;
+      close = () => lite.disconnect();
+    }
+  }, 180_000);
+  afterAll(async () => { await disposePersistenceConsumer(engine); await close(); }, 120_000);
+  beforeEach(async () => {
+    await stopPersistenceConsumer(engine);
+    await disposePersistenceConsumer(engine);
+    if (engine instanceof PGLiteEngine) await resetPgliteState(engine);
+    else {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      await truncateCascade(engine, ['sources', 'op_checkpoints']);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('default', 'default', '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.%'");
+    }
+    home = mkdtempSync(join(tmpdir(), 'gbrain-gemini-home-'));
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+    await engine.executeRaw(`UPDATE persistence_brain SET enabled = ${managed} WHERE singleton = 1`);
+    if (managed) await withEnv({ GBRAIN_HOME: home }, () => registerLocalWriter(engine, 'cli'));
+    return () => rmSync(home, { recursive: true, force: true });
+  });
+
+  const local = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, run);
+  const fileReaders = () => fileArchiveReaders([{ format: 'gemini-cli', root, extension: '.jsonl', extensions: ['.jsonl', '.json'] }]).filter(r => r.harness === 'gemini-cli');
+  const archive = (hour: number, readers: ArchiveReader[] = fileReaders()) => local(() => runTranscriptArchive(engine, {
+    mode: 'run', readers, now: new Date(`2026-12-08T${hour}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+  const archived = async () => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/gemini-cli/')).map(p => p.body).join('\n');
+  const ingest = () => local(async () => runTranscriptsIngest(engine, { paths: [file], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt', ...(managed ? { context: await makeContext(engine, { source: 'default', dry_run: false }) } : {}) }));
+  const imported = async () => (await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE type = 'conversation' AND source_id = 'default' AND deleted_at IS NULL")).map(r => r.body).join('\n');
+  const expectTurns = (page: string, messages: Message[]) => expect(page.match(/^\*\*(User|Assistant)\*\*.*$/gm)?.map(l => l.replace(/^\*\*(User|Assistant)\*\*[^:]*:\d\d [AP]M\): /, '$1 '))).toEqual(said(messages).map(([, role, text]) => (role === 'user' ? 'User ' : 'Assistant ') + text));
+
+  test('an archived day and an imported page keep what was said before the compression', async () => {
+    write(live(early));
+    expect((await archive(13)).write_mode).toBe(managed ? 'coordinator' : 'database');
+    await ingest();
+    write([...live(early), ...compression, ...live(next)]);
+    expect(await archive(14)).toMatchObject({ written: 1, errors: [] });
+    expect((await ingest()).pages.imported).toBe(1);
+    for (const page of [await archived(), await imported()]) expectTurns(page, [...early, ...next]);
+    expect((await archive(15)).unchanged).toBe(1);
+  }, 120_000);
+
+  test('a day that already lost turns to a compression gets them back on the next run', async () => {
+    write([...live(early), ...compression, ...live(next)]);
+    // What the archive saved before #13408: the messages the model was still sent.
+    const old = [...compressed, ...next].map(m => [m.type === 'user' ? 'user' : 'assistant', m.timestamp, (m.content as Array<{ text: string }>)[0]!.text] as Turn);
+    await archive(13, [staticReader('gemini-cli', [conversation('gemini-cli', SID, old)])]);
+    expect(await archived()).not.toContain('Alice owns it.');
+    expect(await archive(14)).toMatchObject({ written: 1, errors: [] });
+    expectTurns(await archived(), [...early, ...next]);
+  }, 120_000);
+
+  test('a cancelled request stays on the saved page and the run says so; the user\'s rewind removes the turns', async () => {
+    const asked = say('m7', 7, 'user', 'Draft the announcement.');
+    write(live([...early, asked]));
+    await archive(13);
+    write([...live([...early, asked]), { $rewindTo: 'm7' }, tick(8), ...live(next)]);
+    const note = '1 chat(s) dropped turns without showing whether you took them back; gbrain kept those turns';
+    expect((await archive(14)).info).toContain(note);
+    expect(fmtSummary(await ingest())).toContain(note);
+    for (const page of [await archived(), await imported()]) expectTurns(page, [...early, asked, ...next]);
+    write([...live([...early, asked]), { $rewindTo: 'm7' }, tick(8), ...live(next), { $rewindTo: 'm5' }]);
+    expect((await archive(15)).written).toBe(1);
+    await ingest();
+    for (const page of [await archived(), await imported()]) expectTurns(page, early.slice(0, 4));
+  }, 120_000);
+
+  test('a file rewritten with only the shortened history does not shorten the archived day', async () => {
+    write(live(early));
+    await archive(13);
+    write([...compressed, tick(20), ...live(next), ...swap(['s1', 'a1', 'c5', 'c6', 'n1', 'n2'], [summary('s2', 40), ack('a2', 40)], 40)]);
+    await archive(14);
+    for (const m of said(early)) expect(await archived()).toContain(m[2]!);
+  }, 120_000);
+});

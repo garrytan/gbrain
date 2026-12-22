@@ -184,6 +184,10 @@ export interface TranscriptAdapter {
   parse(path: string, opts?: ParseSessionsOpts): AsyncGenerator<ParsedSession, FileDiagnostics>;
 }
 
+/** Said when a log dropped turns and does not show whether the user did (`raw.unclear_removals`, Gemini CLI). */
+export const unclearRemovalsNote = (chats: number) =>
+  `${chats} chat(s) dropped turns without showing whether you took them back; gbrain kept those turns`;
+
 // ── Byte caps (format-specific; see adapter headers) ────────────────────────
 
 /** Hard cap for any single session-log file. */

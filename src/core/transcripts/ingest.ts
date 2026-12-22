@@ -191,6 +191,8 @@ export interface TranscriptsIngestResult {
   imperatives: number;
   partsDeleted: number;
   driftFiles: number;
+  /** Sessions whose log dropped turns without showing whether the user did; the turns are imported (#13408). */
+  unclearRemovals?: number;
   /** #6741: Codex sub-agent rollouts with no user turns by design; understood, so they keep the scan clean. */
   subagentRollouts: number;
   /** #12830: Codex guardian_review approval rollouts skipped by default (cleanScan stays true). */
@@ -315,6 +317,7 @@ export async function runTranscriptsIngest(
         const session = step.value;
         result.sessionsSeen++;
         opts.onSession?.(session.meta.sessionId);
+        if ((session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) result.unclearRemovals = (result.unclearRemovals ?? 0) + 1;
         const lastTs = lastMessageTs(session.messages);
         if (lastTs && lastTs > result.maxSessionTs) result.maxSessionTs = lastTs;
 
