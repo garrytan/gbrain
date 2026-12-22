@@ -233,6 +233,14 @@ async function recordFactsAbsorbCatchCoverage(
   }
 }
 
+async function assertLegacySourceWriter(engine: BrainEngine, sourceId: string, refuse: (err: unknown) => Promise<never>): Promise<void> {
+  if (await readManagedMode(engine)) return;
+  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
+  if (!source?.local_path) return;
+  const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
+  await assertLegacyFilesystemWriter(engine, source.local_path).catch(refuse);
+}
+
 export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
   const handle: MinionHandler = async (job) => {
     const slug = typeof job.data.slug === 'string' ? job.data.slug : '';
@@ -414,13 +422,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     };
 
     try {
-      const legacyLocalPath = await readManagedMode(engine)
-        ? null
-        : (await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]))[0]?.local_path ?? null;
-      if (legacyLocalPath) {
-        const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
-        await assertLegacyFilesystemWriter(engine, legacyLocalPath).catch(refuse);
-      }
+      await assertLegacySourceWriter(engine, sourceId, refuse);
       const result = await runFactsBackstop(
         {
           slug: page.slug,

@@ -186,19 +186,20 @@ describe('#13122: a job queued in this process is drained soon', () => {
   const start = (over: Partial<Parameters<typeof startFactsDrainScheduler>[1]> = {}, kind = 'pglite') => {
     const runs: unknown[] = [];
     const lock = new AsyncLocalStorage<string>();
-    const s = startFactsDrainScheduler({ kind } as BrainEngine, {
+    const engine = { kind } as BrainEngine;
+    const s = startFactsDrainScheduler(engine, {
       owner: 'serve', nudgeMs: 5, ...intervalStub(), lastActivityAt: () => Number.MAX_SAFE_INTEGER,
       run: async () => { runs.push(lock.getStore() ?? null); return fakeResult('serve'); }, ...over,
     });
-    return { s, runs, lock };
+    return { s, runs, lock, signal: () => signalFactsJobQueued(engine), engine };
   };
 
   test('a burst of signals starts one run, outside the async context of the sync that queued the jobs', async () => {
-    const { s, runs, lock } = start();
-    lock.run('worktree-lock', () => { signalFactsJobQueued(); signalFactsJobQueued(); });
+    const { s, runs, lock, signal } = start();
+    lock.run('worktree-lock', () => { signal(); signal(); });
     await wait(60);
     expect(runs).toEqual([null]);
-    signalFactsJobQueued();
+    signal();
     await wait(60);
     expect(runs).toEqual([null, null]);
     await s.stop();
@@ -206,8 +207,8 @@ describe('#13122: a job queued in this process is drained soon', () => {
 
   test('a vetoed nudge waits for the veto to clear', async () => {
     let syncRunning = true;
-    const { s, runs } = start({ canRun: () => !syncRunning });
-    signalFactsJobQueued();
+    const { s, runs, signal } = start({ canRun: () => !syncRunning });
+    signal();
     await wait(40);
     expect(runs).toEqual([]);
     syncRunning = false;
@@ -218,16 +219,27 @@ describe('#13122: a job queued in this process is drained soon', () => {
 
   test('stop cancels a pending nudge; Postgres and GBRAIN_SWEEP=0 never run one', async () => {
     const stopped = start();
-    signalFactsJobQueued();
+    stopped.signal();
     await stopped.s.stop();
-    signalFactsJobQueued();
+    stopped.signal();
     const pg = start({}, 'postgres');
     const off = start({ env: { GBRAIN_SWEEP: '0' } });
-    signalFactsJobQueued();
+    pg.signal();
+    off.signal();
     await wait(60);
     expect([stopped.runs, pg.runs, off.runs]).toEqual([[], [], []]);
     await pg.s.stop();
     await off.s.stop();
+  });
+
+  test('a signal wakes only its own brain, and one from a transaction engine reaches the root engine', async () => {
+    const a = start();
+    const b = start();
+    signalFactsJobQueued(Object.create(a.engine) as BrainEngine);
+    await wait(60);
+    expect([a.runs, b.runs]).toEqual([[null], []]);
+    await a.s.stop();
+    await b.s.stop();
   });
 });
 

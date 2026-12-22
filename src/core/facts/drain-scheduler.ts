@@ -102,7 +102,7 @@ export function startFactsDrainScheduler(engine: BrainEngine, opts: FactsDrainSc
     }, opts.nudgeMs ?? FACTS_DRAIN_NUDGE_MS));
     nudgeTimer.unref?.();
   };
-  const stopListening = enabled ? onFactsJobQueued(() => armNudge(NUDGE_MAX_REARMS)) : null;
+  const stopListening = enabled ? onFactsJobQueued(engine, () => armNudge(NUDGE_MAX_REARMS)) : null;
 
   const set = opts.setInterval ?? ((fn: () => unknown, ms: number) => setInterval(fn, ms));
   const clear = opts.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));

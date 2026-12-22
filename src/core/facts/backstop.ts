@@ -552,7 +552,7 @@ export async function runFactsBackstop(
             backoff_delay: 60_000,
           },
         );
-        if (!shortLived) (await import('./drain-signal.ts')).signalFactsJobQueued();
+        if (!shortLived) (await import('./drain-signal.ts')).signalFactsJobQueued(ctx.engine);
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
