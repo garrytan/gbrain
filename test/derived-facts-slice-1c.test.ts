@@ -2367,20 +2367,14 @@ for (const backend of testBackends()) {
       const snapR1 = (await engine.readPageSnapshot(pVis.slug, { sourceId: pVis.sourceId }))!;
       await engine.transaction(async (tx) => {
         await queuePublicationEffects(tx, {
-          id: w1.id, sequence: 1, request_id: w1.id, operation: 'put_page', source_id: pVis.sourceId,
-          source_incarnation: w1.sourceIncarnation, slug: pVis.slug, page_id: pVis.id,
+          id: w1.id, operation: 'put_page', source_id: pVis.sourceId,
+          source_incarnation: w1.sourceIncarnation, slug: pVis.slug, worktree_id: null,
           principal_kind: 'local_cli', principal_id: w1.principalId,
           intent: {}, authority: {
             version: 1, sourceId: pVis.sourceId, sourceIncarnation: w1.sourceIncarnation,
             principal: { kind: 'local_cli', id: w1.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
           },
-          state: 'committed', outcome: { revision: pVis.revision },
-          error_code: null, error_message: null, error_detail: null, topology_generation: null,
-          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
-          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
-          compacted: false, publication_started: true, created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
-        }, snapR1, { facts_backstop: { queued: true } }, { lockedPage: { revision: snapR1.revision, deletedAt: null } });
+        }, snapR1, { facts_backstop: { queued: true } }, { observedRevision: snapR1.revision, embeddingCurrent: true, apply: async () => ({}) });
       });
       const covVis1 = await readDerivedCoverageRowSql(engine, pVis.id, 'facts_backstop');
       expect(covVis1?.authority_request_id).toBe(w1.id);
@@ -2403,20 +2397,14 @@ for (const backend of testBackends()) {
       const snapR2 = (await engine.readPageSnapshot(pVis.slug, { sourceId: pVis.sourceId }))!;
       await engine.transaction(async (tx) => {
         await queuePublicationEffects(tx, {
-          id: w2.id, sequence: 2, request_id: w2.id, operation: 'put_page', source_id: pVis.sourceId,
-          source_incarnation: w2.sourceIncarnation, slug: pVis.slug, page_id: pVis.id,
+          id: w2.id, operation: 'put_page', source_id: pVis.sourceId,
+          source_incarnation: w2.sourceIncarnation, slug: pVis.slug, worktree_id: null,
           principal_kind: 'local_cli', principal_id: w2.principalId,
           intent: {}, authority: {
             version: 1, sourceId: pVis.sourceId, sourceIncarnation: w2.sourceIncarnation,
             principal: { kind: 'local_cli', id: w2.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
           },
-          state: 'committed', outcome: { revision: r2Vis },
-          error_code: null, error_message: null, error_detail: null, topology_generation: null,
-          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
-          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
-          compacted: false, publication_started: true, created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
-        }, snapR2, { facts_backstop: { queued: true } }, { beforeSnapshot: snapR1, lockedPage: { revision: snapR2.revision, deletedAt: null } });
+        }, snapR2, { facts_backstop: { queued: true } }, { observedRevision: snapR2.revision, embeddingCurrent: true, apply: async () => ({}) }, { beforeSnapshot: snapR1 });
       });
       const covVis2 = await readDerivedCoverageRowSql(engine, pVis.id, 'facts_backstop');
       expect(covVis2?.authority_request_id).toBe(w2.id);
@@ -2436,9 +2424,9 @@ for (const backend of testBackends()) {
         [w1.id, r2Vis, pVis.id],
       );
       const staleWorldRow: WriteRequest = {
-        id: randomUUID(), sequence: 3, request_id: randomUUID(), operation: 'extract_facts',
+        id: randomUUID(), sequence: '3', request_id: randomUUID(), operation: 'extract_facts',
         source_id: pVis.sourceId, source_incarnation: w1.sourceIncarnation, slug: alice.slug, page_id: alice.id,
-        principal_kind: 'local_cli', principal_id: w1.principalId,
+        digest: 'd-vis-leak', principal_kind: 'local_cli', principal_id: w1.principalId,
         intent: {
           kind: 'managed_facts_entity', batchKey: 'batch-vis-leak', originalRequestId: w1.id,
           origin: { slug: pVis.slug, pageId: pVis.id, revision: pVis.revision },
@@ -2465,20 +2453,14 @@ for (const backend of testBackends()) {
       const snapRd1 = (await engine.readPageSnapshot(pRead.slug, { sourceId: pRead.sourceId }))!;
       await engine.transaction(async (tx) => {
         await queuePublicationEffects(tx, {
-          id: r1Read.id, sequence: 10, request_id: r1Read.id, operation: 'put_page', source_id: pRead.sourceId,
-          source_incarnation: r1Read.sourceIncarnation, slug: pRead.slug, page_id: pRead.id,
+          id: r1Read.id, operation: 'put_page', source_id: pRead.sourceId,
+          source_incarnation: r1Read.sourceIncarnation, slug: pRead.slug, worktree_id: null,
           principal_kind: 'local_cli', principal_id: r1Read.principalId,
           intent: {}, authority: {
             version: 1, sourceId: pRead.sourceId, sourceIncarnation: r1Read.sourceIncarnation,
             principal: { kind: 'local_cli', id: r1Read.principalId }, remote: false, scopes: ['write'], operations: null, slugPrefixes: null,
           },
-          state: 'committed', outcome: { revision: pRead.revision },
-          error_code: null, error_message: null, error_detail: null, topology_generation: null,
-          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
-          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
-          compacted: false, publication_started: true, created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
-        }, snapRd1, { facts_backstop: { queued: true } }, { lockedPage: { revision: snapRd1.revision, deletedAt: null } });
+        }, snapRd1, { facts_backstop: { queued: true } }, { observedRevision: snapRd1.revision, embeddingCurrent: true, apply: async () => ({}) });
       });
       const covRd1 = await readDerivedCoverageRowSql(engine, pRead.id, 'facts_backstop');
       const r2ReadRev = randomUUID();
@@ -2490,20 +2472,14 @@ for (const backend of testBackends()) {
       const snapRd2 = (await engine.readPageSnapshot(pRead.slug, { sourceId: pRead.sourceId }))!;
       await engine.transaction(async (tx) => {
         await queuePublicationEffects(tx, {
-          id: r2Read.id, sequence: 11, request_id: r2Read.id, operation: 'put_page', source_id: pRead.sourceId,
-          source_incarnation: r2Read.sourceIncarnation, slug: pRead.slug, page_id: pRead.id,
+          id: r2Read.id, operation: 'put_page', source_id: pRead.sourceId,
+          source_incarnation: r2Read.sourceIncarnation, slug: pRead.slug, worktree_id: null,
           principal_kind: 'local_cli', principal_id: r2Read.principalId,
           intent: {}, authority: {
             version: 1, sourceId: pRead.sourceId, sourceIncarnation: r2Read.sourceIncarnation,
             principal: { kind: 'local_cli', id: r2Read.principalId }, remote: true, scopes: ['write'], operations: null, slugPrefixes: null,
           },
-          state: 'committed', outcome: { revision: r2ReadRev },
-          error_code: null, error_message: null, error_detail: null, topology_generation: null,
-          execution_token: null, claim_expires_at: null, recovery: null, recovery_bytes: 0,
-          worktree_id: null, intent_bytes: 0, terminal_reservation: 4096, blocked_reason: null,
-          compacted: false, publication_started: true, created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(), completed_at: new Date().toISOString(),
-        }, snapRd2, { facts_backstop: { queued: true } }, { beforeSnapshot: snapRd1, lockedPage: { revision: snapRd2.revision, deletedAt: null } });
+        }, snapRd2, { facts_backstop: { queued: true } }, { observedRevision: snapRd2.revision, embeddingCurrent: true, apply: async () => ({}) }, { beforeSnapshot: snapRd1 });
       });
       const covRd2 = await readDerivedCoverageRowSql(engine, pRead.id, 'facts_backstop');
       expect(covRd2?.authority_request_id).toBe(r2Read.id);
