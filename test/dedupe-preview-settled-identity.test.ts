@@ -109,4 +109,44 @@ describe('#11863: dedupe scan excludes groups whose members already share one id
     expect(carol?.class).toBe('conflict');
     expect(erin?.kind).toBe('in_source');
   });
+
+  test('omits apple-contacts settled groups while keeping google-contacts auto-linked groups rejectable in preview', async () => {
+    await engine.putPage('people/frank-example', {
+      type: 'person',
+      title: 'Frank Example',
+      frontmatter: { email: 'frank@acme-example.invalid' },
+      compiled_truth: 'Frank in source A.',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+    await engine.putPage('people/frank-example', {
+      type: 'person',
+      title: 'Frank Example',
+      frontmatter: { email: 'frank@acme-example.invalid' },
+      compiled_truth: 'Frank in source B.',
+      timeline: '',
+    }, { sourceId: 'src-b' });
+    await engine.putPage('people/grace-example', {
+      type: 'person',
+      title: 'Grace Example',
+      frontmatter: { email: 'grace@acme-example.invalid' },
+      compiled_truth: 'Grace in source A.',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+    await engine.putPage('people/grace-example', {
+      type: 'person',
+      title: 'Grace Example',
+      frontmatter: { email: 'grace@acme-example.invalid' },
+      compiled_truth: 'Grace in source B.',
+      timeline: '',
+    }, { sourceId: 'src-b' });
+
+    await linkEntityIdentity(engine, { entityId: 'person-frank', slug: 'people/frank-example', sourceId: 'src-a', establishedBy: 'apple-contacts' });
+    await linkEntityIdentity(engine, { entityId: 'person-frank', slug: 'people/frank-example', sourceId: 'src-b', establishedBy: 'apple-contacts' });
+    await linkEntityIdentity(engine, { entityId: 'person-grace', slug: 'people/grace-example', sourceId: 'src-a', establishedBy: 'google-contacts' });
+    await linkEntityIdentity(engine, { entityId: 'person-grace', slug: 'people/grace-example', sourceId: 'src-b', establishedBy: 'google-contacts' });
+
+    const scanned = await scan(engine);
+    expect(scanned.result.groups.find(g => g.members.some(m => m.slug === 'people/frank-example'))).toBeUndefined();
+    expect(scanned.result.groups.find(g => g.members.some(m => m.slug === 'people/grace-example'))).toBeDefined();
+  });
 });

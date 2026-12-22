@@ -172,7 +172,7 @@ async function readDecisions(engine: BrainEngine): Promise<IdentityDecisionsRead
 export async function scan(engine: BrainEngine, opts: { kind?: DuplicateKind; sourceId?: string } = {}): Promise<Scan> {
   const read = await readDecisions(engine);
   const { result, kindOf, pages } = await findTypedDuplicateGroups(engine, { ...opts, decided: decidedSets(read) });
-  const inIdentity = await identitiesOf(engine, result.groups);
+  const inIdentity = await settledIdentitiesOf(engine, result.groups);
   const settled = (g: DuplicateGroup) => {
     if (g.kind !== 'cross_source' || sharesSource(g) || g.class === 'conflict' || g.members.length === 0) return false;
     const ids = g.members.map(m => inIdentity.get(memberText(m)));
@@ -275,6 +275,15 @@ export function previewHash(groups: DuplicateGroup[]): string {
 /** The identity group each member sits in; a group the company sweep made is left out, since a confirm takes it over. */
 async function identitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
   const ids = await identityIdsForPages(engine, groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))));
+  return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
+}
+
+async function settledIdentitiesOf(engine: BrainEngine, groups: DuplicateGroup[]): Promise<Map<string, string>> {
+  const ids = await identityIdsForPages(
+    engine,
+    groups.flatMap(g => g.members.map(m => ({ sourceId: m.source_id, slug: m.slug }))),
+    { excludeEstablishedBy: [GOOGLE_CONTACTS_LINK_ORIGIN] },
+  );
   return new Map([...ids].filter(([, id]) => !id.startsWith('dedupe-auto/')));
 }
 
