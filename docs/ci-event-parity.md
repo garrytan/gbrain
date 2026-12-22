@@ -300,6 +300,11 @@ landing time:
   notice table from them, and the census tests resolve each `gbrain` command
   they name.
 
+The dependency check runs once more right before the merge, in blocking mode
+(`scripts/ci-dependency-audit.sh`). A new advisory needs no code change to
+appear, and `dependency-audit` only warns on a pull request that changes no
+dependency manifest ([rule](#dependency-audit-rule)).
+
 Nothing is dispatched and nothing is skipped, so there is no green run for
 tests that did not execute and [master-push reuse](#master-push-reuse) has
 nothing to mistake for a full run. The landing's push to master runs the full
