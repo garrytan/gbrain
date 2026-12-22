@@ -44,6 +44,7 @@ import { loadConfig } from '../core/config.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import type { OperationContext } from '../core/ops/contract.ts';
 import { privateLabelsLedger } from './repair-private-labels.ts';
+import { IMPORT_ORIGINALS_LANE, importOriginalsLines, REPAIR_IMPORT_ORIGINALS_HELP, REPAIR_IMPORT_ORIGINALS_SUMMARY, runRepairImportOriginals } from './repair-import-originals.ts';
 import { openFactsLedger, openFactsUndoLedger, readFactIdsFile } from './repair-open-facts.ts';
 import { createdBeforeRequired, memberModeRefused } from '../core/repair/open-facts.ts';
 import { DEFAULT_PRUNE_BATCH_SIZE, MAX_BELIEF_JOURNALED_BATCH_SIZE, MAX_PRUNE_BATCH_SIZE } from '../core/repair/prune-noisy-mentions.ts';
@@ -133,6 +134,7 @@ ${REPAIR_CONTACTS_HELP}
 ${REPAIR_CONTENT_HELP}
 ${REPAIR_BACKFILL_ATTENDED_HELP}
 ${REPAIR_CHUNK_FTS_HELP}
+${REPAIR_IMPORT_ORIGINALS_HELP}
 
 Repair residual damage that \`gbrain doctor\` reports. Dry run unless --apply.
 
@@ -143,6 +145,7 @@ ${REPAIR_REGISTRY.map(spec => `  ${spec.kind.length < 13 ? spec.kind.padEnd(12) 
 Lanes:
 ${REPAIR_CONTENT_SUMMARY}
 ${REPAIR_BACKFILL_ATTENDED_SUMMARY}
+${REPAIR_IMPORT_ORIGINALS_SUMMARY}
 
 Options:
   --apply        Write the repair (no prompt). Without it, only preview.
@@ -181,6 +184,7 @@ Options:
                  set and prints the --readers command for each; a page with any unmatched address is listed, never
                  guessed. Labels nothing.
   --out <dir>    visibility --propose: where the slugs files go (default <config dir>/visibility-proposals; never inside a git work tree).
+                 import-originals: the new folder the earlier texts are written to; it must not exist yet.
   --cwd <prefix>, --session <id>, --principal <label>
                  agent-session-facts: sessions whose recorded cwd is under an absolute prefix, or this session id, are agent-launched
                  (both repeatable); --principal names the agent in the note when no speaker sidecar does. The hash covers them.
@@ -274,7 +278,7 @@ const KIND_FLAGS: Record<string, readonly string[]> = {
   '--after': ['uncommitted-deletions', 'open-facts', BACKFILL_ATTENDED_LANE], '--created-before': ['open-facts'], '--ids-file': ['open-facts'], '--undo': ['open-facts'],
   '--kind': ['generations'], '--mode': ['generations'], '--run': ['generations'], '--key': ['generations'], '--generation': ['generations'], '--day': ['fact-claim-dates'], '--rules': ['secret-spans'],
   '--cwd': ['agent-session-facts'], '--session': ['agent-session-facts'], '--principal': ['agent-session-facts'],
-  '--readers': ['visibility'], '--slugs-file': ['visibility'], '--allow-without-owner': ['visibility'], '--propose': ['visibility'], '--out': ['visibility'],
+  '--readers': ['visibility'], '--slugs-file': ['visibility'], '--allow-without-owner': ['visibility'], '--propose': ['visibility'], '--out': ['visibility', IMPORT_ORIGINALS_LANE],
   '--batch-size': ['prune-noisy-mentions', BACKFILL_ATTENDED_LANE, CHUNK_FTS_LANE],
 };
 const VALUE_EXAMPLES: Record<string, string> = { '--source': 'default', '--limit': '50', '--expect': 'PLAN_HASH', '--only': 'notes/a.md', '--skip': 'notes/a.md',
@@ -497,6 +501,14 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   if (parsed.readers === undefined && (parsed.slugsFile !== undefined || parsed.allowWithoutOwner)) {
     throw invalid(`${parsed.slugsFile !== undefined ? '--slugs-file' : '--allow-without-owner'} applies only with --readers.`,
       'Set readers on named pages: gbrain repair visibility --slugs-file <file> --readers <ids> (or --slug <slug>).', ['gbrain', 'repair', 'visibility', '--json']);
+  }
+  if (parsed.kind === IMPORT_ORIGINALS_LANE) {
+    const list = ['gbrain', 'repair', IMPORT_ORIGINALS_LANE, ...(parsed.source ? ['--source', parsed.source] : []), '--json'];
+    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--source', '--out', '--json'].includes(flag));
+    if (extra) throw invalid(`${extra} does not apply to gbrain repair import-originals: it never changes a note, so it takes only --source, --out and --json.`,
+      'Leave out --out to list the earlier texts, or name a new folder with --out to write them there.', list);
+    if (!parsed.source) throw invalid('gbrain repair import-originals needs --source.', 'Name one source with --source (gbrain sources list --json lists them).', ['gbrain', 'sources', 'list', '--json']);
+    return parsed;
   }
   if (parsed.out !== undefined && !parsed.propose) throw invalid('--out applies only with --propose.', 'Preview proposed readers: gbrain repair visibility --propose --out <dir>.', ['gbrain', 'repair', 'visibility', '--propose', '--json']);
   if (parsed.propose) {
@@ -735,8 +747,13 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     await runRepairChunkFtsCommand(engine, { apply, json, batchSize });
     return;
   }
+  if (kind === IMPORT_ORIGINALS_LANE) {
+    const found = await runRepairImportOriginals(engine, { source: source!, ...(out !== undefined ? { out } : {}) });
+    console.log(json ? JSON.stringify(found, null, 2) : importOriginalsLines(found).join('\n'));
+    return;
+  }
   if (kind && !REPAIR_KINDS.includes(kind as RepairKind)) {
-    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}, ${CHUNK_FTS_LANE}.`);
+    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}, ${CHUNK_FTS_LANE}, ${IMPORT_ORIGINALS_LANE}.`);
   }
   if (kind && all) throw invalid('Pass either a kind or --all, not both.', `Drop --all to repair only ${kind}, or drop ${kind} to run every automatic kind.`,
     ['gbrain', 'repair', kind, ...(source ? ['--source', source] : []), '--json']);
