@@ -1,0 +1,135 @@
+[
+ {
+  "file": "v0.60.773.0-brain-format7.gz",
+  "release": "v0.60.773.0",
+  "kind": "brain",
+  "sha256": "e18bd9cc4f5049dcedb10b37e046daf21b5f8428a9515765d31003140e872748",
+  "FORMAT": {
+   "format_version": 7,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 337,
+   "brain_id": "5b15589b-f1fa-48e1-8a8a-6bdd3fd4b4f3",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.794.0-brain-format7.gz",
+  "release": "v0.60.794.0",
+  "kind": "brain",
+  "sha256": "c5f670a0f10d1021a3058191e0640ae8fbf739bb6e56174420990f04de4657f0",
+  "FORMAT": {
+   "format_version": 7,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 347,
+   "brain_id": "3f4cd235-569d-443f-bff3-10a5354f4e7d",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.796.0-brain-format20.gz",
+  "release": "v0.60.796.0",
+  "kind": "brain",
+  "sha256": "d54fa5de8d2ee5b42aa00b6ab519f7ad46f232094955cf2ce2b6114897ffd7cd",
+  "FORMAT": {
+   "format_version": 20,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 347,
+   "brain_id": "d0990883-7ce3-483d-b656-3c8ff04cffbf",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.881.0-brain-format25.gz",
+  "release": "v0.60.881.0",
+  "kind": "brain",
+  "sha256": "d2f9fdbbd1ed3527471512305b66539ab5bb77b0b0c55dd5d2ab2920e6b21cb3",
+  "FORMAT": {
+   "format_version": 25,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 358,
+   "brain_id": "dec27bc7-17dc-4deb-850e-9a730fe00ed1",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.773.0-shadow-format7.gz",
+  "release": "v0.60.773.0",
+  "kind": "shadow",
+  "sha256": "8b95f7c8c12fad5f77a9f7ea4bc71e51a6830e1bad9a7534f4e2efd7d5e0f9fb",
+  "FORMAT": {
+   "format_version": 7,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 337,
+   "brain_id": "3c973e3d-3b55-4fe2-a7af-f8a7a71f05c5",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.810.0-shadow-format19.gz",
+  "release": "v0.60.810.0",
+  "kind": "shadow",
+  "sha256": "4d9b6049a60e124f13dab184d32cd57b28e3f803612106ab865a6b8886a81632",
+  "FORMAT": {
+   "format_version": 19,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 349,
+   "brain_id": "f29aa424-0234-4b1a-898e-30c484b88e44",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.830.0-shadow-format26.gz",
+  "release": "v0.60.830.0",
+  "kind": "shadow",
+  "sha256": "b5d583601f1144e5093ed334f8c43ced3c15ed0e197e2451789718f942e206fa",
+  "FORMAT": {
+   "format_version": 26,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 349,
+   "brain_id": "d91df581-ffef-43b0-acb8-7f615d4bc340",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.881.0-shadow-format28.gz",
+  "release": "v0.60.881.0",
+  "kind": "shadow",
+  "sha256": "59c2ab7ffa3f6785f9586cb8411bf33ab70c628a2e4d1e104cffca1c75fa5e8e",
+  "FORMAT": {
+   "format_version": 28,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 358,
+   "brain_id": "e7ab4669-5039-491a-a8bb-32a452b517ad",
+   "created_by": "gbrain"
+  }
+ },
+ {
+  "file": "v0.60.881.0-backup.gz",
+  "release": "v0.60.881.0",
+  "kind": "backup",
+  "sha256": "941936b9ebc8669a82469f3cdc28b82416070561c0158b61eed4c62dcff00feb",
+  "FORMAT": null
+ },
+ {
+  "file": "v0.60.881.0-restored-format25.gz",
+  "release": "v0.60.881.0",
+  "kind": "restored",
+  "sha256": "9605586dac49f5dd5288c228e1ce65927ea4d45cc3ab7ed0e4c78776218e67ed",
+  "FORMAT": {
+   "format_version": 25,
+   "engine_abi": 1,
+   "catalog_version": 0,
+   "schema_version": 358,
+   "brain_id": "6f431ffd-1de2-4d6a-aa96-617d5e5538d5",
+   "created_by": "gbrain"
+  }
+ }
+]
