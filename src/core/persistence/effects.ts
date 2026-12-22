@@ -13,7 +13,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { materializePageSnapshot } from '../page-state/materialize.ts';
 import { embeddingInputContext, embeddingWriteTarget, installPageEmbeddings, readProjectionSnapshot } from '../page-state/projections.ts';
@@ -35,7 +35,8 @@ import { clearWaiting } from './worktree-lease.ts';
 import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts';
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
-import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
+import { preserveStreamedFileFrontmatter, segmentedFileFrontmatterUnverified } from './frontmatter-splice.ts';
+import { isStreamedContent, readFileHeadPrefix, type StreamedFileContent } from './large-file.ts';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
@@ -264,7 +265,25 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
     const approved = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file : undefined;
     if (approved && file.expectedBeforeHash !== approved.file_sha256) { await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'preview_changed'); return; }
     if (segmented) await assertSegmentedMirrorGate(engine, effect, snapshot.page.slug, opts.hostId);
-    content = segmented ? await unreadPageFile(engine, snapshot, keep) : file.content as string;
+    if (segmented) {
+      const rawStream = await unreadPageFile(engine, snapshot, keep);
+      if (!approved) {
+        const headPrefix = readFileHeadPrefix(file.path);
+        const preserved = headPrefix
+          ? await preserveStreamedFileFrontmatter(engine, headPrefix, rawStream, snapshot.page.slug, undefined, snapshot.page)
+          : null;
+        if (preserved?.kind === 'unspliceable' || preserved?.kind === 'over_push_scan_cap') {
+          throw opError('source_changed', 'The withdrawal mirror cannot safely preserve raw frontmatter on this segmented file.',
+            'Resolve the file frontmatter or line endings directly so the withdrawal mirror can rewrite it without altering unrelated YAML.',
+            { detail: 'file_database_drift' });
+        }
+        content = preserved?.kind === 'preserved' ? preserved.content : rawStream;
+      } else {
+        content = rawStream;
+      }
+    } else {
+      content = file.content as string;
+    }
     if (approved && fileContentHash(content) !== approved.expected_sha256) { await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'preview_changed'); return; }
   } catch (error) {
     // A segmented page whose fence a withdrawal cannot read whole (page_body_segmented) retries and parks like any failed
@@ -497,7 +516,8 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     if (target === null) return;
     const commits = new Map<string, string>();
     const headPin = isGitHeadPin(effect.data.head_pin) ? effect.data.head_pin : undefined;
-    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin, effect.data.unverified_raw_frontmatter === true);
+    const unverified = effect.data.unverified_raw_frontmatter === true || effect.data.version === 3;
+    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin, unverified);
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, outcome);
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
@@ -607,7 +627,13 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   const expected = approvedSlug ? effect.data.approved_file!.expected_sha256
     : rendered ?? (preparedContent === null ? undefined : fileContentHash(preparedContent));
   // #8896 / #13043: keep expected for head_pin retry recovery while keeping raw preserved frontmatter unexempt from pre-push secret scanning.
-  const unverified = !approvedSlug && file.unverifiedRawFrontmatter === true;
+  const unverified = !approvedSlug && (file.unverifiedRawFrontmatter === true
+    || (isSegmentedPage(snapshot.page) && await segmentedFileFrontmatterUnverified(
+      root,
+      path,
+      serializePageToMarkdown({ ...withoutBody(snapshot.page), compiled_truth: '', timeline: '' }, snapshot.tags).slice(0, -1),
+      opts.signal,
+    )));
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {
     const dbPins = await readFreshGitHeadPins(engine, effect.id);
@@ -1071,7 +1097,7 @@ async function commitPartitionedGitTargets(
   lockOpts: { writerLock: NonNullable<Awaited<ReturnType<typeof acquireWorktree>>>; onReclaim: () => void },
 ): Promise<Map<string, Record<string, unknown> | OperationError>> {
   const outcomes = new Map<string, Record<string, unknown> | OperationError>();
-  const unverifiedTargets = new Set(targets.filter(t => t.effect.data.unverified_raw_frontmatter === true).map(t => t.path));
+  const unverifiedTargets = new Set(targets.filter(t => t.effect.data.unverified_raw_frontmatter === true || t.effect.data.version === 3).map(t => t.path));
   const batches: { items: ReadonlyArray<{ path: string; effect: PersistenceEffect }>; unverified?: ReadonlySet<string> }[] = [];
   const verifiedItems = targets.filter(t => !unverifiedTargets.has(t.path));
   if (verifiedItems.length) batches.push({ items: verifiedItems });

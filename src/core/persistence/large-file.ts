@@ -11,7 +11,7 @@ import { closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, 
 import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
+import { FRONTMATTER_HEAD_MAX_BYTES, SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
 import { atomicStagingPath, validateAtomicStagingPath } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -55,6 +55,30 @@ export function hashFile(path: string): string | null {
   if (!existsSync(path)) return null;
   const fd = openSync(path, 'r');
   try { return hashDescriptor(fd).hash; } finally { closeSync(fd); }
+}
+
+/** Read at most the bounded frontmatter head prefix of a regular file (never following symlinks). */
+export function readFileHeadPrefix(filePath: string, maxBytes = FRONTMATTER_HEAD_MAX_BYTES): Buffer | null {
+  try {
+    const st = lstatSync(filePath);
+    if (!st.isFile() || st.size <= 0) return null;
+    const want = Math.min(st.size, maxBytes);
+    const fd = openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(want);
+      let offset = 0;
+      while (offset < want) {
+        const n = readSync(fd, buf, offset, want - offset, offset);
+        if (n <= 0) break;
+        offset += n;
+      }
+      return offset === want ? buf : buf.subarray(0, offset);
+    } finally {
+      closeSync(fd);
+    }
+  } catch { // silent-read-ok: absent, non-regular, or unreadable prior file has no raw frontmatter to preserve
+    return null;
+  }
 }
 
 /**

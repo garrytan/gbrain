@@ -28,6 +28,7 @@ import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
 import { classifyDrift } from '../src/core/persistence/reconcile-additive.ts';
 import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { claimCoalescedGitEffects, singleFileGitEffect } from '../src/core/persistence/effect-journal.ts';
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { screenSyncImport } from '../src/core/persistence/sync-prepare.ts';
@@ -492,7 +493,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     mkdirSync(join(root, 'notes'), { recursive: true });
     // Create a valid CRLF page whose body is ~1.1M short lines (~23 MiB CRLF, under PAGE_MAX_BYTES),
     // then prepare a write whose LF render is just under 25 MiB while CRLF expansion exceeds PUSH_SCAN_MAX_FILE_BYTES.
-    const headCrlf = '---\r\n# keep: large-page comment\r\ntitle: Large CRLF\r\ntype: note\r\n---\r\n\r\n';
+    const headCrlf = '---\r\n# keep: large-page comment\r\ntitle: Large CRLF\r\ntype: note\r\nzip: 02134\r\n---\r\n\r\n';
     const smallBody = 'Line.\r\n'.repeat(10);
     const filePath = join(root, 'notes/large-crlf.md');
     writeFileSync(filePath, headCrlf + smallBody);
@@ -501,25 +502,27 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
 
     const snap = (await engine.readPageSnapshot('notes/large-crlf', { sourceId: 'default' }))!;
     const binding = (await getWorktreeBinding(engine, 'default'))!;
-    // Construct an incoming LF rendered file with ~1.4M short lines: ~25.2 MB LF? Keep LF <= 25 MiB (26,214,400) while CRLF > 25 MiB.
-    // 1,350,000 lines * 19 bytes ("123456789012345678\n") = 25,650,000 bytes LF (<= 26,214,400); CRLF adds 1,350,000 bytes -> 27,000,000 bytes (> 26,214,400).
+    // 1,350,000 lines * 19 bytes = 25,650,000 bytes LF (<= 26,214,400); CRLF adds 1,350,000 bytes -> 27,000,000 bytes (> 26,214,400).
     const bigLfBody = '123456789012345678\n'.repeat(1_350_000);
-    const incomingLf = `---\ntype: note\ntitle: Large CRLF\n---\n\n${bigLfBody}`;
+    const incomingLf = `---\ntype: note\ntitle: Large CRLF\nzip: 2134\n---\n\n${bigLfBody}`;
     expect(Buffer.byteLength(incomingLf, 'utf8')).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
     expect(Buffer.byteLength(incomingLf.replace(/\n/g, '\r\n'), 'utf8')).toBeGreaterThan(PUSH_SCAN_MAX_FILE_BYTES);
 
-    const target = await prepareFileTarget(
-      engine,
-      { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/large-crlf' },
-      snap,
-      incomingLf,
-    );
-    expect(target).toBeDefined();
-    expect(typeof target!.content).toBe('string');
-    expect(Buffer.byteLength(target!.content as string, 'utf8')).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
-    // Fell back cleanly to canonical LF content rather than exceeding the 25 MiB cap.
-    expect(target!.content).toBe(incomingLf);
-    expect(target!.unverifiedRawFrontmatter).toBeUndefined();
+    // Must refuse without emitting >25 MiB AND without silently wiping raw comments / zip: 02134 via canonical LF fallback.
+    let err: { code?: string; detail?: string } | undefined;
+    try {
+      await prepareFileTarget(
+        engine,
+        { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/large-crlf' },
+        snap,
+        incomingLf,
+      );
+    } catch (e) {
+      err = e as { code?: string; detail?: string };
+    }
+    expect(err?.code).toBe('request_too_large');
+    expect(err?.detail).toBe('frontmatter_over_push_scan_cap');
+    expect(readFileSync(filePath, 'utf8')).toBe(headCrlf + smallBody);
   }, brainOpts()), 180_000);
 
   test('frontmatterDriftWrite splices body-only writes over drifted CRLF frontmatter preserving comments, raw values, and EOL', () => managedBrain(async ({ engine, ctx, root }) => {
@@ -663,10 +666,11 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       const versionsAfter = await engine.engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM page_versions WHERE page_id=$1`, [crlfBeforeSync.id]);
       expect(versionsAfter[0]!.n).toBe(versionsBefore[0]!.n);
 
-      // CRLF preservation exceeding PUSH_SCAN_MAX_FILE_BYTES while LF fits falls back to canonical LF instead of skipping.
+      // CRLF preservation exceeding PUSH_SCAN_MAX_FILE_BYTES while LF fits refuses instead of silently stripping raw YAML/CRLF.
       const bigCrlfSlug = 'people/classic-big-crlf';
       const bigCrlfPath = join(tmp, `${bigCrlfSlug}.md`);
-      writeFileSync(bigCrlfPath, '---\r\n# keep-big-comment\r\ntitle: Big Crlf\r\ntype: person\r\n---\r\n\r\nSeed.\r\n');
+      const bigSeed = '---\r\n# keep-big-comment\r\ntitle: Big Crlf\r\ntype: person\r\nzip: 02134\r\n---\r\n\r\nSeed.\r\n';
+      writeFileSync(bigCrlfPath, bigSeed);
       const lineLf = 'abcdefghij123456789\n';
       const bigLineCount = Math.floor((PUSH_SCAN_MAX_FILE_BYTES - 500_000) / lineLf.length);
       const bigBody = lineLf.repeat(bigLineCount).trimEnd();
@@ -678,10 +682,8 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
         frontmatter: {},
       }, { sourceId: 'default' });
       const bigRes = await writePageThrough(engine.engine, bigCrlfSlug, { sourceId: 'default' });
-      expect(bigRes.written).toBe(true);
-      const bigWritten = readFileSync(bigCrlfPath, 'utf8');
-      expect(Buffer.byteLength(bigWritten, 'utf8')).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
-      expect(bigWritten).not.toContain('\r\n');
+      expect(bigRes).toEqual({ written: false, skipped: 'over_push_scan_cap' });
+      expect(readFileSync(bigCrlfPath, 'utf8')).toBe(bigSeed);
     } finally {
       await engine.close();
       rmSync(tmp, { recursive: true, force: true });
@@ -1084,10 +1086,23 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     );
     const allowed = await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Allowed after upgrade', provenance: 'test', visibility: 'world' });
     expect(allowed).toMatchObject({ state: 'committed', status: 'inserted' });
-    const queued = await engine.executeRaw<{ unverified: string | null }>(
-      `SELECT data->>'unverified_raw_frontmatter' AS unverified FROM persistence_effects WHERE source_id='default' AND kind='git' AND data->>'relative_path'='people/alice-example.md' ORDER BY id DESC LIMIT 1`,
+    const queued = await engine.executeRaw<{ id: string; unverified: string | null; version: string | null; data: Record<string, unknown> }>(
+      `SELECT id::text AS id, data->>'unverified_raw_frontmatter' AS unverified, data->>'version' AS version, data FROM persistence_effects WHERE source_id='default' AND kind='git' AND data->>'relative_path'='people/alice-example.md' ORDER BY id DESC LIMIT 1`,
     );
     expect(queued[0]?.unverified).toBe('true');
+    // Lifetime-safe mixed-version guard: queued unverified single-file Git effect carries version=3 so any older worker starting later
+    // excludes it from coalesced batches (NOT data ? 'version') and fails closed in targetedWithdrawalEffect (version !== 2) before touching Git.
+    expect(queued[0]?.version).toBe('3');
+    expect(singleFileGitEffect({ kind: 'git', data: queued[0]!.data } as never)).toBe(false);
+    expect(await claimCoalescedGitEffects(engine, localHostId(), binding.worktree_id, 10)).toEqual([]);
+    // New worker still claims and commits it unverified (no verified:true in commit ledger).
+    await settleManagedGitEffects(engine);
+    resetLedgerCacheForTests();
+    const aliceCommit = git(root, 'log', '-n', '1', '--format=%H', '--', 'people/alice-example.md').trim();
+    const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+    const aliceLedger = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === aliceCommit);
+    expect(aliceLedger).toBeDefined();
+    expect(aliceLedger?.verified).toBeUndefined();
   }, {
     ...brainOpts(),
     setup: ({ root }) => {
@@ -1365,4 +1380,162 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       durableGitRepo(root, ['notes/labeled.md']);
     },
   }), 180_000);
+
+  test('quoted-prefix non-strict titles and non-strict merge-key YAML preserve raw frontmatter on body writes and refuse tag edits', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    // 1. Quoted-prefix title: add_timeline_entry preserves comments & raw scalars; add_tag refuses without overwriting disk.
+    const quotedPath = join(root, 'notes/quoted-prefix.md');
+    expect(await call(ctx, 'add_timeline_entry', { slug: 'notes/quoted-prefix', date: '2026-12-22', summary: 'Timeline update' })).toMatchObject({ state: 'committed' });
+    const afterQuoted = readFileSync(quotedPath, 'utf8');
+    expect(afterQuoted).toContain('# keep quoted comment');
+    expect(afterQuoted).toContain('title: "Attention" is all you need');
+    expect(afterQuoted).toContain('zip: 02134');
+    expect(afterQuoted).toContain('version: 1.10');
+    expect(afterQuoted).toContain('id_big: 1234567890123456789');
+    expect(afterQuoted).toContain('Timeline update');
+    const refusedQuoted = await call(ctx, 'add_tag', { slug: 'notes/quoted-prefix', tag: 'blocked' }).catch(e => e as { code?: string });
+    expect(refusedQuoted.code).toBe('source_changed');
+    expect(readFileSync(quotedPath, 'utf8')).toBe(afterQuoted);
+
+    // 2. Non-strict YAML + merge keys: remember preserves comments & raw scalars; add_tag refuses without overwriting disk.
+    const mergePath = join(root, 'notes/nonstrict-merge.md');
+    expect(await call(ctx, 'remember', { entity: 'notes/nonstrict-merge', fact: 'Non-strict merge fact', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    const afterMerge = readFileSync(mergePath, 'utf8');
+    expect(afterMerge).toContain('# keep me');
+    expect(afterMerge).toContain('summary: example: unquoted');
+    expect(afterMerge).toContain('<<: *defaults');
+    expect(afterMerge).toContain('zip: 02134');
+    expect(afterMerge).toContain('Non-strict merge fact');
+    const refusedMerge = await call(ctx, 'add_tag', { slug: 'notes/nonstrict-merge', tag: 'blocked' }).catch(e => e as { code?: string });
+    expect(refusedMerge.code).toBe('source_changed');
+    expect(readFileSync(mergePath, 'utf8')).toBe(afterMerge);
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/quoted-prefix.md'), [
+        '---',
+        '# keep quoted comment',
+        'title: "Attention" is all you need',
+        'type: note',
+        'zip: 02134',
+        'version: 1.10',
+        'id_big: 1234567890123456789',
+        '---',
+        '',
+        'Paper notes.',
+        '',
+      ].join('\n'));
+      writeFileSync(join(root, 'notes/nonstrict-merge.md'), [
+        '---',
+        '# keep me',
+        'title: Merge Non Strict',
+        'type: note',
+        'summary: example: unquoted',
+        'defaults: &defaults',
+        '  env: prod',
+        '<<: *defaults',
+        'zip: 02134',
+        '---',
+        '',
+        'Initial note.',
+        '',
+      ].join('\n'));
+      durableGitRepo(root, ['notes/quoted-prefix.md', 'notes/nonstrict-merge.md']);
+    },
+  }), 180_000);
+
+  test('segmented >1 MiB purge_fact withdrawal mirror preserves raw YAML/CRLF and keeps uncommitted raw frontmatter scanned (#8896)', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const segPath = join(root, 'notes/segmented-purge.md');
+    expect(await call(ctx, 'remember', { entity: 'notes/segmented-purge', fact: 'Sensitive segmented door code 9912', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    await settleManagedGitEffects(engine);
+    const withUncommitted = readFileSync(segPath, 'utf8').replace('# keep: segmented purge comment', '# keep: segmented purge comment\r\n# uncommitted comment before purge');
+    writeFileSync(segPath, withUncommitted);
+
+    const [factRow] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE source_id = 'default' AND fact = 'Sensitive segmented door code 9912' AND expired_at IS NULL ORDER BY id LIMIT 1`,
+    );
+    expect(factRow).toBeDefined();
+    const dry = await call(ctx, 'purge_fact', { id: Number(factRow!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+    const purged = await call(ctx, 'purge_fact', { id: Number(factRow!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
+    expect(purged).toMatchObject({ state: 'committed' });
+    await settleManagedGitEffects(engine);
+
+    const afterPurge = readFileSync(segPath, 'utf8');
+    expect(afterPurge).not.toContain('Sensitive segmented door code 9912');
+    expect(afterPurge).toContain('# keep: segmented purge comment\r\n');
+    expect(afterPurge).toContain('# uncommitted comment before purge\r\n');
+    expect(afterPurge).toContain('zip: 02134\r\n');
+    expect(afterPurge).toContain('version: 1.10\r\n');
+    expect(afterPurge).toContain('id_big: 1234567890123456789\r\n');
+    expect(afterPurge).not.toMatch(/(?<!\r)\n/);
+
+    resetLedgerCacheForTests();
+    const purgeCommit = git(root, 'log', '-n', '1', '--format=%H', '--', 'notes/segmented-purge.md').trim();
+    const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+    const entry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === purgeCommit);
+    expect(entry).toBeDefined();
+    expect(entry?.verified).toBeUndefined();
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const head = [
+        '---',
+        '# keep: segmented purge comment',
+        'title: Segmented Purge',
+        'type: note',
+        'zip: 02134',
+        'version: 1.10',
+        'id_big: 1234567890123456789',
+        '---',
+        '',
+      ].join('\r\n');
+      const body = ('Segmented purge body line with enough payload to cross 1 MiB.\r\n').repeat(19_000);
+      writeFileSync(join(root, 'notes/segmented-purge.md'), head + body);
+      durableGitRepo(root, ['notes/segmented-purge.md']);
+    },
+  }), 180_000);
+
+  test('classic unmanaged writePageThrough preserves raw YAML and CRLF on segmented >1 MiB pages', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-13043-wt-seg-'));
+    const engine = backend === 'postgres' ? (await pgTemplate!.clone()) : { engine: classicPglite!, close: async () => {} };
+    try {
+      _resetWriteThroughCacheForTest();
+      await engine.engine.setConfig('sync.repo_path', tmp);
+      mkdirSync(join(tmp, 'notes'), { recursive: true });
+      const slug = 'notes/classic-seg-crlf';
+      const filePath = join(tmp, `${slug}.md`);
+      const head = [
+        '---',
+        '# keep classic segmented comment',
+        'title: Classic Segmented',
+        'type: note',
+        'zip: 02134',
+        'version: 1.10',
+        '---',
+        '',
+      ].join('\r\n');
+      const body = ('Classic segmented line crossing the one megabyte threshold cleanly.\r\n').repeat(18_000);
+      writeFileSync(filePath, head + body);
+      await importFromContent(engine.engine, slug, head + body, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+      const beforePage = await engine.engine.getPage(slug, { sourceId: 'default' });
+      expect(beforePage?.body_storage).toBe('segmented');
+      const updatedBody = ('Classic segmented updated line crossing one megabyte cleanly.\n').repeat(18_000);
+      await importFromContent(engine.engine, slug, `---\ntitle: Classic Segmented\ntype: note\nzip: 2134\nversion: 1.1\n---\n\n${updatedBody}`, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+      const res = await writePageThrough(engine.engine, slug, { sourceId: 'default' });
+      expect(res.written).toBe(true);
+      const after = readFileSync(filePath, 'utf8');
+      expect(after).toContain('# keep classic segmented comment\r\n');
+      expect(after).toContain('zip: 02134\r\n');
+      expect(after).toContain('version: 1.10\r\n');
+      expect(after).toContain('Classic segmented updated line crossing one megabyte cleanly.\r\n');
+      expect(after).not.toMatch(/(?<!\r)\n/);
+    } finally {
+      await engine.close();
+      _resetWriteThroughCacheForTest();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

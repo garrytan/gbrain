@@ -20,7 +20,7 @@ import { digest } from './digest.ts';
 import { opError } from '../ops/contract.ts';
 import { waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import type { GitHeadPin } from './effect-model.ts';
-import { isStreamedContent, StreamedFileContent } from './large-file.ts';
+import { isStreamedContent, readFileHeadPrefix, StreamedFileContent } from './large-file.ts';
 import { addsOnlyPageWrite } from './pending-import.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
@@ -480,8 +480,13 @@ function buildFrontmatterDiff(
     if (Object.hasOwn(targetYaml, 'tags')) set.tags = targetYaml.tags;
     else if (beforeKeys.has('tags')) remove.push('tags');
   }
+  const beforeSlug = beforeYaml && Object.hasOwn(beforeYaml, 'slug')
+    ? beforeYaml.slug
+    : Object.hasOwn(parsedBefore.frontmatter, 'slug')
+      ? parsedBefore.frontmatter.slug
+      : undefined;
   if (Object.hasOwn(targetYaml, 'slug')) {
-    if (!beforeYaml || !Object.hasOwn(beforeYaml, 'slug') || digest(beforeYaml.slug) !== digest(targetYaml.slug)) {
+    if (beforeSlug === undefined || digest(beforeSlug) !== digest(targetYaml.slug)) {
       set.slug = targetYaml.slug;
     }
   } else if (beforeKeys.has('slug') && parsedBefore.slug !== parsedTarget.slug) {
@@ -573,16 +578,27 @@ export function preserveMatchedFileFrontmatterResult(
   const targetYaml = contentEnv.language === 'json' ? null : parseYamlMap(contentEnv.block);
   if (contentEnv.language !== 'json' && !targetYaml) return { kind: 'unspliceable' };
   const strictBefore = beforeEnv.language !== 'json' && beforeYaml !== null;
+  const parsedBefore = parseMarkdown(before, filePath, strictBefore || beforeEnv.language === 'json' ? parseOpts : { ...parseOpts, validate: true });
+  if (
+    !strictBefore
+    && beforeEnv.language !== 'json'
+    && (classifyImportHold(parsedBefore) || (parsedBefore.recovery && parsedBefore.recovery.status !== 'recovered'))
+  ) {
+    return { kind: 'invalid_before' };
+  }
+  const recoveredYaml = !strictBefore && beforeEnv.language !== 'json' && parsedBefore.recovery?.status === 'recovered'
+    ? parseYamlMap(parsedBefore.recovery.block)
+    : null;
   const parsedKeys = beforeEnv.language === 'json'
     ? new Set<string>()
     : beforeYaml !== null
       ? new Set(Object.keys(beforeYaml))
       : topLevelYamlKeys(beforeEnv.block);
-  if (!strictBefore && beforeEnv.language !== 'json' && parsedKeys === null) return { kind: 'invalid_before' };
-  const beforeKeys = parsedKeys ?? new Set<string>();
-
-  const parsedBefore = parseMarkdown(before, filePath, strictBefore || beforeEnv.language === 'json' ? parseOpts : { ...parseOpts, validate: true });
-  if (!strictBefore && beforeEnv.language !== 'json' && classifyImportHold(parsedBefore)) return { kind: 'invalid_before' };
+  const beforeKeys = parsedKeys ?? new Set<string>([
+    ...Object.keys(recoveredYaml ?? {}),
+    ...Object.keys(parsedBefore.frontmatter),
+    ...(parsedBefore.tags.length > 0 ? ['tags'] : []),
+  ]);
   const alignedBefore = { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter } };
   const beforeType = stored
     ? importedFileType(alignedBefore, stored, inferred)
@@ -593,7 +609,7 @@ export function preserveMatchedFileFrontmatterResult(
   const parsedTarget = parseMarkdown(content, filePath, parseOpts);
 
   const edit = buildFrontmatterDiff(
-    beforeYaml,
+    beforeYaml ?? recoveredYaml,
     beforeKeys,
     targetYaml ?? {},
     diffBefore,
@@ -650,6 +666,21 @@ export function preserveMatchedFileFrontmatter(
  * segmented page write (`add_tag`, `remove_tag`, `append_page`) without
  * loading the segmented body into memory.
  */
+/** Check whether a segmented file on disk has raw frontmatter bytes not already committed in Git HEAD (#8896). */
+export async function segmentedFileFrontmatterUnverified(
+  root: string,
+  filePath: string,
+  canonicalHead: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const headBytes = readFileHeadPrefix(filePath);
+  if (!headBytes) return false;
+  const env = parseFrontmatterEnvelope(headBytes.toString('utf8'));
+  if (!env) return false;
+  if (env.head === canonicalHead) return false;
+  return !await addsOnlyPageWrite(root, filePath, env.head, canonicalHead, signal);
+}
+
 export async function preserveStreamedFileFrontmatter(
   engine: BrainEngine,
   before: { length: number; subarray(start?: number, end?: number): Uint8Array },
@@ -661,6 +692,7 @@ export async function preserveStreamedFileFrontmatter(
   | { kind: 'unchanged' }
   | { kind: 'preserved'; content: StreamedFileContent; unverifiedRawFrontmatter: boolean; preservedHead: string; renderedHead: string }
   | { kind: 'unspliceable' }
+  | { kind: 'over_push_scan_cap' }
 > {
   const prefix = Buffer.from(before.subarray(0, Math.min(before.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
   const beforeEnv = parseFrontmatterEnvelope(prefix);
@@ -685,6 +717,7 @@ export async function preserveStreamedFileFrontmatter(
     stored,
   );
   if (spliced.kind === 'unspliceable') return { kind: 'unspliceable' };
+  if (spliced.kind === 'over_push_scan_cap') return { kind: 'over_push_scan_cap' };
   if (spliced.kind !== 'preserved') return { kind: 'unchanged' };
   const splicedEnv = parseFrontmatterEnvelope(spliced.content);
   if (!splicedEnv) return { kind: 'unchanged' };
@@ -725,7 +758,7 @@ export async function preserveStreamedFileFrontmatter(
       yield out;
     }
   });
-  if (wrapped.bytes > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'unchanged' };
+  if (wrapped.bytes > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
   return {
     kind: 'preserved',
     content: wrapped,
@@ -736,8 +769,38 @@ export async function preserveStreamedFileFrontmatter(
 }
 
 const FRONTMATTER_SPLICE_REFUSED_SUGGESTION = 'Edit the frontmatter in the canonical file directly and sync, or keep this write body-only so the raw frontmatter stays untouched.';
+const FRONTMATTER_OVER_CAP_SUGGESTION = `Trim the page or convert its line endings directly so the preserved file stays at or under ${PUSH_SCAN_MAX_FILE_BYTES} bytes, then retry.`;
 
-/** Finalize a matched canonical file target: splice raw YAML/EOL on strings and streams, or refuse on unspliceable valid YAML. */
+/** Finalize a matched canonical file target: splice raw YAML/EOL on strings and streams, or refuse on unspliceable/over-cap valid YAML. */
+function preservePrefixFileFrontmatterResult(
+  before: { length: number; subarray(start?: number, end?: number): Uint8Array },
+  content: string,
+  filePath: string,
+  parseOpts?: ParseOpts,
+  stored?: Pick<Page, 'type' | 'frontmatter'> | null,
+): PreserveFrontmatterResult {
+  const prefix = Buffer.from(before.subarray(0, Math.min(before.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
+  const beforeEnv = parseFrontmatterEnvelope(prefix);
+  if (!beforeEnv) return { kind: 'no_frontmatter' };
+  const contentEnv = parseFrontmatterEnvelope(content);
+  if (!contentEnv) return { kind: 'no_frontmatter' };
+  const h1Match = /^#[ \t]+[^\r\n]*/.exec(beforeEnv.body.trimStart());
+  const sampleBody = `\n${h1Match ? h1Match[0] : 'body'}\n`;
+  const spliced = preserveMatchedFileFrontmatterResult(
+    `${beforeEnv.head}${applyEol(sampleBody, beforeEnv.eol)}`,
+    `${contentEnv.head}${sampleBody}`,
+    filePath,
+    parseOpts,
+    stored,
+  );
+  if (spliced.kind !== 'preserved') return spliced;
+  const splicedEnv = parseFrontmatterEnvelope(spliced.content);
+  if (!splicedEnv) return { kind: 'no_frontmatter' };
+  const finalContent = splicedEnv.head + applyEol(contentEnv.body, beforeEnv.eol);
+  if (Buffer.byteLength(finalContent, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
+  return { kind: 'preserved', content: finalContent };
+}
+
 export async function finalizeMatchedFileTarget(
   engine: BrainEngine,
   args: {
@@ -758,10 +821,15 @@ export async function finalizeMatchedFileTarget(
 ): Promise<{ path: string; root: string; content: string | Uint8Array | StreamedFileContent | null; expectedBeforeHash: string; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean }> {
   const { slug, root, path, snapshot, before, beforeUtf8, beforeHash, content, matches, expectedHeadPin, activePack, exactContent, clock } = args;
   const pin = expectedHeadPin ? { expectedHeadPin } : {};
-  if (matches && !exactContent && beforeUtf8 !== null && typeof content === 'string') {
-    const res = preserveMatchedFileFrontmatterResult(beforeUtf8, content, slug, { activePack }, snapshot.page);
+  if (matches && !exactContent && typeof content === 'string') {
+    const res = beforeUtf8 !== null
+      ? preserveMatchedFileFrontmatterResult(beforeUtf8, content, slug, { activePack }, snapshot.page)
+      : preservePrefixFileFrontmatterResult(before, content, slug, { activePack }, snapshot.page);
     if (res.kind === 'unspliceable') {
       throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
+    }
+    if (res.kind === 'over_push_scan_cap') {
+      throw opError('request_too_large', 'Preserving raw frontmatter and line endings would exceed the pre-push secret-scan cap.', FRONTMATTER_OVER_CAP_SUGGESTION, { detail: 'frontmatter_over_push_scan_cap' });
     }
     const finalContent = res.kind === 'preserved' ? res.content : content;
     return { path, root, content: finalContent, expectedBeforeHash: beforeHash, ...pin, ...(finalContent !== content ? { unverifiedRawFrontmatter: true } : {}) };
@@ -770,6 +838,9 @@ export async function finalizeMatchedFileTarget(
     const streamed = await preserveStreamedFileFrontmatter(engine, before, content, slug, { activePack }, snapshot.page);
     if (streamed.kind === 'unspliceable') {
       throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
+    }
+    if (streamed.kind === 'over_push_scan_cap') {
+      throw opError('request_too_large', 'Preserving raw frontmatter and line endings would exceed the pre-push secret-scan cap.', FRONTMATTER_OVER_CAP_SUGGESTION, { detail: 'frontmatter_over_push_scan_cap' });
     }
     if (streamed.kind === 'preserved') {
       const unverified = streamed.unverifiedRawFrontmatter

@@ -744,6 +744,10 @@ async function prepareSyncCanonicalOverlay(
     throw syncPublicationRefusal('source_changed', 'Canonical sanitization cannot safely update frontmatter without rewriting raw YAML syntax or comments.', row, p,
       `The canonical writeback for ${row.slug} cannot preserve raw YAML syntax or comments; fix the file directly and commit it.`);
   }
+  if (preservedRes?.kind === 'over_push_scan_cap') {
+    throw syncPublicationRefusal('request_too_large', 'Canonical sanitization cannot preserve raw frontmatter and line endings within the pre-push secret-scan cap.', row, p,
+      `The canonical writeback for ${row.slug} exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap when preserving raw YAML and line endings; trim the file or normalize its line endings directly and commit it.`);
+  }
   const canonicalFile = preservedRes?.kind === 'preserved' ? preservedRes.content : renderedOverlay;
   if (!canonicalWritebackNeeded(row, p, p.content ?? '', canonicalFile)) {
     return { writeback: false, canonicalFile: null, unverifiedRaw: false };

@@ -558,4 +558,81 @@ describe('preserveMatchedFileFrontmatter', () => {
     expect(outBig).not.toBeNull();
     expect(parseMarkdown(outBig!, 'notes/ids').frontmatter.id_big).toBe('1234567890123456790');
   });
+
+  test('preserves import-clean non-strict quoted-prefix titles and merge-key YAML on body-only writes and refuses frontmatter edits as unspliceable (never invalid_before)', () => {
+    for (const titleLine of [
+      'title: "Attention" is all you need',
+      'title: "He said "hi" to me"',
+      'title: "unclosed',
+    ]) {
+      const before = ['---', '# keep comment', titleLine, 'zip: 02134', 'version: 1.10', 'id_big: 1234567890123456789', '---', '', 'Old.', ''].join('\n');
+      const parsed = parseMarkdown(before, 'notes/quoted', { validate: true });
+      const bodyOnly = render('notes/quoted', {
+        title: parsed.title,
+        type: parsed.type,
+        compiled_truth: 'Updated body.',
+        frontmatter: parsed.frontmatter,
+      }, parsed.tags);
+      const bodyRes = preserveMatchedFileFrontmatterResult(before, bodyOnly, 'notes/quoted');
+      expect(bodyRes.kind).toBe('preserved');
+      if (bodyRes.kind === 'preserved') {
+        expect(bodyRes.content).toContain('# keep comment\n');
+        expect(bodyRes.content).toContain(titleLine + '\n');
+        expect(bodyRes.content).toContain('zip: 02134\n');
+        expect(bodyRes.content).toContain('version: 1.10\n');
+        expect(bodyRes.content).toContain('id_big: 1234567890123456789\n');
+        expect(bodyRes.content).toContain('Updated body.\n');
+      }
+      const tagEdit = render('notes/quoted', {
+        title: parsed.title,
+        type: parsed.type,
+        compiled_truth: 'Old.',
+        frontmatter: parsed.frontmatter,
+      }, ['added']);
+      expect(preserveMatchedFileFrontmatterResult(before, tagEdit, 'notes/quoted')).toEqual({ kind: 'unspliceable' });
+    }
+
+    // Non-strict YAML combined with merge keys: body-only preserves verbatim; status edit returns unspliceable.
+    const mergeNonStrict = [
+      '---',
+      '# keep me',
+      'summary: example: unquoted',
+      'defaults: &defaults',
+      '  env: prod',
+      '<<: *defaults',
+      'zip: 02134',
+      '---',
+      '',
+      'Old.',
+      '',
+    ].join('\n');
+    const mp = parseMarkdown(mergeNonStrict, 'notes/merge-ns', { validate: true });
+    const mergeBody = render('notes/merge-ns', {
+      title: mp.title,
+      type: mp.type,
+      compiled_truth: 'Updated.',
+      frontmatter: mp.frontmatter,
+    }, mp.tags);
+    const mergeBodyRes = preserveMatchedFileFrontmatterResult(mergeNonStrict, mergeBody, 'notes/merge-ns');
+    expect(mergeBodyRes.kind).toBe('preserved');
+    if (mergeBodyRes.kind === 'preserved') {
+      expect(mergeBodyRes.content).toContain('# keep me\n');
+      expect(mergeBodyRes.content).toContain('<<: *defaults\n');
+      expect(mergeBodyRes.content).toContain('zip: 02134\n');
+    }
+    const mergeStatus = render('notes/merge-ns', {
+      title: mp.title,
+      type: mp.type,
+      compiled_truth: 'Old.',
+      frontmatter: { ...mp.frontmatter, status: 'active' },
+    }, mp.tags);
+    expect(preserveMatchedFileFrontmatterResult(mergeNonStrict, mergeStatus, 'notes/merge-ns')).toEqual({ kind: 'unspliceable' });
+
+    // Truly unrecoverable / held broken YAML still returns invalid_before.
+    const broken = '---\n: broken: [yaml\n---\n\nOld.\n';
+    const cleanTarget = render('notes/broken', { type: 'note', title: 'Broken', compiled_truth: 'Recovered.', frontmatter: {} });
+    expect(preserveMatchedFileFrontmatterResult(broken, cleanTarget, 'notes/broken')).toEqual({ kind: 'invalid_before' });
+    const unclosedArr = '---\nfoo: [unclosed\n---\n\nOld.\n';
+    expect(preserveMatchedFileFrontmatterResult(unclosedArr, cleanTarget, 'notes/broken')).toEqual({ kind: 'invalid_before' });
+  });
 });

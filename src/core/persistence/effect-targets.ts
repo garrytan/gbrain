@@ -8,7 +8,7 @@ import { declarePersistenceProtocol } from './protocol.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 
 export function targetedWithdrawalEffect(effect: PersistenceEffect): boolean {
-  if (effect.data.version === undefined) return false;
+  if (effect.data.version === undefined || (effect.data.version === 3 && effect.kind === 'git' && typeof effect.data.relative_path === 'string' && effect.data.targets === undefined && !effect.data.source_scan)) return false;
   const targets = effect.data.targets;
   if (effect.data.version !== 2 || !Array.isArray(targets) || targets.length > WITHDRAWAL_LIMITS.targets || Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes ||
     targets.some((target, index) => !target || typeof target.slug !== 'string' || !target.slug || !Number.isSafeInteger(target.page_id) || target.page_id <= 0 ||

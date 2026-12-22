@@ -28,8 +28,8 @@ import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
 import { flushDirectory } from './fs-durable.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
-import { hashFile, type StreamedFileContent } from './persistence/large-file.ts';
-import { preserveMatchedFileFrontmatterResult } from './persistence/frontmatter-splice.ts';
+import { hashFile, readFileHeadPrefix, type StreamedFileContent } from './persistence/large-file.ts';
+import { preserveMatchedFileFrontmatterResult, preserveStreamedFileFrontmatter } from './persistence/frontmatter-splice.ts';
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
@@ -554,11 +554,32 @@ export async function writePageThrough(
       opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
       return { written: false, skipped: 'frontmatter_unspliceable' };
     }
+    if (preservedRes?.kind === 'over_push_scan_cap') {
+      opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+      return { written: false, skipped: 'over_push_scan_cap' };
+    }
     const md = preservedRes?.kind === 'preserved' ? preservedRes.content : rendered;
+
+    let finalStreamed = streamed;
+    if (finalStreamed !== null && !overByBody) {
+      const headPrefix = readFileHeadPrefix(filePath);
+      const streamedRes = headPrefix
+        ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug)
+        : null;
+      if (streamedRes?.kind === 'unspliceable') {
+        opts.logger?.warn(`[write-through] ${slug}: cannot safely splice segmented frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
+        return { written: false, skipped: 'frontmatter_unspliceable' };
+      }
+      if (streamedRes?.kind === 'over_push_scan_cap') {
+        opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+        return { written: false, skipped: 'over_push_scan_cap' };
+      }
+      if (streamedRes?.kind === 'preserved') finalStreamed = streamedRes.content;
+    }
 
     // The pre-push secret scan refuses to push any file it cannot scan, so a
     // file over its cap would block every later push of the brain repo.
-    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : streamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
+    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : finalStreamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
       opts.logger?.warn(`[write-through] ${slug}: the rendered file is over the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
       return { written: false, skipped: 'over_push_scan_cap' };
     }
@@ -581,7 +602,7 @@ export async function writePageThrough(
     const verify = () => { assertSourceFilesystemActive(); if (fileChanged()) throw changedWhileStaging; };
     try {
       if (md !== null) atomicWriteFileSync(filePath, md, { verify });
-      else await writeStreamedFile(engine, filePath, streamed!, verify);
+      else await writeStreamedFile(engine, filePath, finalStreamed!, verify);
     } catch (error) {
       if (error === changedWhileStaging) return { written: false, skipped: 'file_changed' };
       throw error;

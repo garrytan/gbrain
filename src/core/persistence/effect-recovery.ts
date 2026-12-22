@@ -21,8 +21,9 @@ import { persistenceFileHash, publishPersistenceFile } from './coordinator.ts';
 import type { EffectRecovery, PersistenceEffect } from './effect-model.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, discardStreamingStage, publishStreamedStage, recoveryStagingFile, upgradeRecoveryStaging } from './staging.ts';
-import { existsAt, stageStreamedContent, streamingStagePath, type StreamedFileContent } from './large-file.ts';
+import { existsAt, readFileHeadPrefix, stageStreamedContent, streamingStagePath, type StreamedFileContent } from './large-file.ts';
 import { unreadPageFile } from './page-prepare.ts';
+import { preserveStreamedFileFrontmatter } from './frontmatter-splice.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { advanceEffectCursor } from './effect-journal.ts';
 import { faultPoint } from './fault-points.ts';
@@ -188,7 +189,12 @@ async function stageStreamedMirror(engine: BrainEngine, effect: PersistenceEffec
     if (!file) {
       const snapshot = await engine.readPageSnapshot(record.slug, { sourceId: effect.source_id, includeDeleted: true });
       if (!snapshot || snapshot.page.id !== record.pageId || snapshot.revision !== record.revision) return;
-      file = await unreadPageFile(engine, snapshot, between);
+      const raw = await unreadPageFile(engine, snapshot, between);
+      const headPrefix = readFileHeadPrefix(record.path);
+      const preserved = headPrefix
+        ? await preserveStreamedFileFrontmatter(engine, headPrefix, raw, snapshot.page.slug, undefined, snapshot.page)
+        : null;
+      file = preserved?.kind === 'preserved' && preserved.content.hash === stage.hash ? preserved.content : raw;
     }
     await stageStreamedContent(engine, record.path, file, stage, record.mode);
   }); } catch (error) {
