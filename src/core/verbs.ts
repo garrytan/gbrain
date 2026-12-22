@@ -233,7 +233,8 @@ const remember: Operation = {
       );
     }
     if (ctx.dryRun) {
-      parseTtlParam(p.ttl); // Dry runs still validate without admitting intent.
+      const { assertTtlAfterValidFrom } = await import('./facts/ttl-parse.ts');
+      assertTtlAfterValidFrom(parseTtlParam(p.ttl), p.valid_from, verbError); // Dry runs still validate without admitting intent.
       return {
         dry_run: true,
         action: 'remember',
