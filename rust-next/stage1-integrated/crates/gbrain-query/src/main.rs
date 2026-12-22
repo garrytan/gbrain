@@ -28,6 +28,8 @@ gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
+/// The exit code when another engine has the brain: worth another try.
+const BRAIN_IN_USE: i32 = 75;
 const PROTOCOL: u32 = 1;
 
 /// Who asks. Without one, or with an empty one, it is nobody.
@@ -100,8 +102,13 @@ struct Vector {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
-        eprintln!("{}", failure(&e));
-        std::process::exit(1);
+        let said = failure(&e);
+        eprintln!("{said}");
+        std::process::exit(if said["error"]["code"] == "brain_in_use" {
+            BRAIN_IN_USE
+        } else {
+            1
+        });
     }
 }
 

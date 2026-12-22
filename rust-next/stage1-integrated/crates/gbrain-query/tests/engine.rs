@@ -238,7 +238,7 @@ fn a_load_stops_at_a_missing_embedding_and_a_brain_has_one_engine() {
         .arg(dir.0.join("brain"))
         .output()
         .unwrap();
-    assert!(!second.status.success());
+    assert_eq!(second.status.code(), Some(75));
     assert!(String::from_utf8_lossy(&second.stderr).contains("brain_in_use"));
     // The second one left the first one's socket alone.
     let again = UnixStream::connect(dir.0.join("brain/engine.sock")).unwrap();
