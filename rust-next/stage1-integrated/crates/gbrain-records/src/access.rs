@@ -472,7 +472,6 @@ impl<P: Pages> Pages for AtVersion<'_, P> {
     }
 }
 const ANY: &[Called] = &[Called::Now, Called::Deleted, Called::Before, Called::Alias];
-const ITS_OWN: &[Called] = &[Called::Now, Called::Deleted, Called::Before];
 const CURRENT: &[Called] = &[Called::Now, Called::Deleted];
 
 /// Members, rules, sources and settings as one snapshot sees them.
@@ -813,7 +812,7 @@ impl Access {
         };
         let declared = |id: u64, p: &Labels| -> Result<bool> {
             for n in p.declared.iter().flatten() {
-                if is_private(pages.named(id, Some(*n), ITS_OWN)?) {
+                if is_private(pages.named(id, Some(*n), ANY)?) {
                     return Ok(true);
                 }
             }
@@ -824,12 +823,12 @@ impl Access {
         }
         Ok(match p.made {
             Made::ByHand => false,
-            Made::Atom => is_private(pages.named(id, p.taken_from, ITS_OWN)?),
+            Made::Atom => is_private(pages.named(id, p.taken_from, ANY)?),
             Made::FromInputs => {
                 for (n, i) in self.inputs(id, pages)? {
                     if i.visibility == Visibility::Private
                         || i.visibility == Visibility::Unset && i.made == Made::Atom
-                        || is_private(pages.named(n, i.taken_from, ITS_OWN)?)
+                        || is_private(pages.named(n, i.taken_from, ANY)?)
                     {
                         return Ok(true);
                     }
@@ -840,15 +839,16 @@ impl Access {
             Made::Event => {
                 let mut found = false;
                 for (m, how) in p.meeting.map_or(Ok(Vec::new()), |n| pages.called(&n))? {
-                    let Some(l) = pages.labels(m)?.filter(|l| {
-                        CURRENT.contains(&how) && l.kept_for().is_none_or(|p| p.contains(&id))
-                    }) else {
+                    let Some(l) = pages
+                        .labels(m)?
+                        .filter(|l| l.kept_for().is_none_or(|p| p.contains(&id)))
+                    else {
                         continue;
                     };
                     if !l.is_writer(r, id) && l.private(honor) || declared(m, &l)? {
                         return Ok(true);
                     }
-                    found |= l.record.is_none();
+                    found |= CURRENT.contains(&how) && l.record.is_none();
                 }
                 !found
             }

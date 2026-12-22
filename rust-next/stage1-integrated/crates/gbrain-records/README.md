@@ -25,7 +25,7 @@ The record store for the native engine. Opt-in and not used by anything yet: Pos
 - **Nobody reads it,** the owner included, and no answer, search, link, count or error shows it. The purge itself answers `"access_record_left": true`, and not which pages need it.
 - **It stays as long as a page names the purged one in any way,** in a field or by a link.
 - **It goes with the last page that needs it.** After that nothing says the page was there, so other text saved under an old name is a new page.
-- **It keeps the folder rules as they were at the purge.** If you tighten a folder's rule after a page in it was purged, the pages made from that page don't become stricter. Restrict those pages yourself, with a `readable_by` or a rule over them.
+- **It keeps the folder rules as they were at the purge.** If you tighten a folder's rule after a page in it was purged, the pages made from that page don't become stricter. Restrict those pages yourself, with a `readable_by` or a rule over them. **Until this is fixed, don't keep a brain here that anybody besides its owner reads.**
 - **Backups of the rows carry it.** Without it a restored brain would open those pages.
 
 **A save says who asks for it,** with `Change::By`. If that member couldn't read a purged page, naming it as an origin does nothing: they can't tell that it was there. Where a page made from it was before, or the owner is saving, the new page is closed to everybody but its writer. That writer gets in only while the page holds nobody else's words. A rename, a deletion and restore, or a tag set by the brain itself changes none of this.

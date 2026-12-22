@@ -1488,6 +1488,356 @@ fn a_snapshot_from_before_the_purge_opens_nothing_either() {
     assert_eq!(old.read_page(&bob, c).unwrap(), None);
 }
 
+/// The name an event has for its meeting goes from a private page to an open one. The event stays closed while the private one is there, or was purged.
+#[test]
+fn an_event_stays_closed_when_another_page_takes_the_name_of_its_private_meeting() {
+    let (bob, event) = (Caller::member("bob"), || {
+        page(
+            "ev",
+            "event",
+            json!({ "captured_via": "life-chronicle:meeting", "event": { "depth": "m" } }),
+            &[],
+        )
+    });
+    let open_meeting = |e: &Engine| {
+        number(
+            e,
+            &page("m", "meeting", json!({ "visibility": "world" }), &[]),
+        )
+    };
+    for how in ["renamed", "deleted", "second name", "open"] {
+        for purged in [false, true] {
+            for event_first in [true, false] {
+                let e = brain(&dir(&format!("event-{how}-{purged}-{event_first}")));
+                e.commit(&chain::settings(0), None).unwrap();
+                let labels =
+                    json!({ "visibility": if how == "open" { "world" } else { "private" } });
+                let m = number(
+                    &e,
+                    &page(
+                        if how == "second name" { "other" } else { "m" },
+                        "note",
+                        labels,
+                        &[],
+                    ),
+                );
+                if how == "second name" {
+                    e.commit(
+                        &Change::AddAlias {
+                            source: "s".into(),
+                            slug: "other".into(),
+                            alias: "m".into(),
+                        },
+                        None,
+                    )
+                    .unwrap();
+                }
+                let before = event_first.then(|| number(&e, &event()));
+                match how {
+                    "renamed" | "open" => {
+                        e.commit(
+                            &Change::Rename {
+                                source: "s".into(),
+                                from: "m".into(),
+                                to: "moved".into(),
+                            },
+                            None,
+                        )
+                        .unwrap();
+                    }
+                    "deleted" => {
+                        e.commit(
+                            &Change::DeletePage {
+                                source: "s".into(),
+                                slug: "m".into(),
+                                at: "t".into(),
+                            },
+                            None,
+                        )
+                        .unwrap();
+                    }
+                    _ => {}
+                }
+                if purged {
+                    purge(&e, m);
+                }
+                open_meeting(&e);
+                let ev = before.unwrap_or_else(|| number(&e, &event()));
+                // Nobody knows of a page that was purged before anything was made from it.
+                let open = how == "open" || purged && !event_first;
+                assert_eq!(
+                    sees(&e, &bob, ev),
+                    open,
+                    "{how}, purged: {purged}, event first: {event_first}"
+                );
+            }
+        }
+    }
+}
+
+/// What happens to one page opens no other to anybody whom the labels of a page it was made from keep out. That is every page that ever had the name it gives.
+#[test]
+fn no_change_to_one_page_opens_another_to_somebody_who_does_not_read_what_it_was_made_from() {
+    #[derive(Clone)]
+    struct P {
+        id: u64,
+        slug: String,
+        before: Vec<String>,
+        made_from: Vec<String>,
+        linked: Vec<u64>,
+        live: bool,
+        there: bool,
+        label: usize,
+        read: Vec<bool>,
+    }
+    let e = brain(&dir("one-change"));
+    for id in ["alice", "carol"] {
+        e.commit(
+            &Change::PutMember(Member {
+                id: id.into(),
+                groups: vec!["g".into()],
+                labelled_only: id == "carol",
+                ..Member::default()
+            }),
+            None,
+        )
+        .unwrap();
+    }
+    let callers = chain::callers();
+    let labels = [
+        json!({}),
+        json!({ "readable_by": ["alice"] }),
+        json!({ "visibility": "private" }),
+        json!({ "visibility": "world" }),
+        json!({ "visibility": "world" }),
+    ];
+    // Who reads a page that has only this label and was made from nothing, under each setting. Carol also misses what isn't labelled for her, and that
+    // keeps nothing from her. So a label keeps her out where it keeps bob out.
+    let bob = callers.iter().position(|(name, _)| *name == "bob").unwrap();
+    let alone: Vec<u64> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| number(&e, &page(&format!("alone/{i}"), "note", l.clone(), &[])))
+        .collect();
+    let by_label: Vec<Vec<Vec<bool>>> = (0..4)
+        .map(|s| {
+            e.commit(&chain::settings(s), None).unwrap();
+            alone
+                .iter()
+                .map(|p| callers.iter().map(|(_, who)| sees(&e, who, *p)).collect())
+                .collect()
+        })
+        .collect();
+    let (mut opened, mut compared, mut allowed) = (Vec::new(), 0, 0);
+    for seed in 0..std::env::var("TWINS").map_or(1500, |n| n.parse::<u64>().unwrap()) {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut pick = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 20) as usize % n
+        };
+        e.commit(&chain::settings(seed as usize % 4), None).unwrap();
+        let (mut pages, mut log): (Vec<P>, Vec<String>) = (Vec::new(), Vec::new());
+        let slug = |n: usize| format!("{}/{seed}/{n}", if n == 0 { "kept" } else { "in" });
+        for step in 0..14 {
+            let what = if step < 3 { 0 } else { pick(12) };
+            let live: Vec<usize> = (0..pages.len()).filter(|i| pages[*i].live).collect();
+            let changed = match (what, live.is_empty()) {
+                (0..=5, _) => {
+                    let at = slug(pick(5));
+                    // Saving a page again may open what was made from it, and that is the point of it.
+                    if pages.iter().any(|p| p.live && p.slug == at) {
+                        continue;
+                    }
+                    let label = pick(5);
+                    let mut front = labels[label].clone();
+                    let kind = ["note", "atom", "concept", "event", "event"][pick(5)];
+                    let from = slug(pick(5));
+                    let (mut links, mut made_from, mut linked) = (vec![], vec![], vec![]);
+                    if from != at {
+                        match kind {
+                            "atom" => front["source_slug"] = from.clone().into(),
+                            "event" => {
+                                front["captured_via"] = "life-chronicle:meeting".into();
+                                front["event"] = json!({ "depth": from.clone() });
+                            }
+                            // A link leads to the pages that had the name when it was saved.
+                            "concept" => {
+                                front["synthesized_by"] = "cycle".into();
+                                links.push(from.as_str());
+                                linked = pages
+                                    .iter()
+                                    .filter(|o| o.slug == from || o.before.contains(&from))
+                                    .map(|o| o.id)
+                                    .collect();
+                            }
+                            _ => front["derived_from"] = from.clone().into(),
+                        }
+                        if kind != "concept" {
+                            made_from.push(from.clone());
+                        }
+                    }
+                    log.push(format!("saves {at} as {kind} {front} from {links:?}"));
+                    let Ok(answer) = e.commit(&page(&at, kind, front.clone(), &links), None) else {
+                        log.push("  refused".into());
+                        continue;
+                    };
+                    let id = answer["page"].as_u64().unwrap();
+                    pages.retain(|p| p.id != id);
+                    pages.push(P {
+                        id,
+                        slug: at,
+                        before: vec![],
+                        made_from,
+                        linked,
+                        live: true,
+                        there: true,
+                        label,
+                        read: vec![false; callers.len()],
+                    });
+                    pages.len() - 1
+                }
+                (6 | 7, false) => {
+                    let (i, to) = (live[pick(live.len())], slug(1 + pick(6)));
+                    let from = pages[i].slug.clone();
+                    let alias = what == 7 && pick(2) == 0;
+                    let c = if alias {
+                        Change::AddAlias {
+                            source: "s".into(),
+                            slug: from.clone(),
+                            alias: to.clone(),
+                        }
+                    } else {
+                        Change::Rename {
+                            source: "s".into(),
+                            from: from.clone(),
+                            to: to.clone(),
+                        }
+                    };
+                    if e.commit(&c, None).is_err() {
+                        continue;
+                    }
+                    log.push(format!(
+                        "{} {from} {to}",
+                        if alias { "also calls" } else { "renames" }
+                    ));
+                    if alias {
+                        pages[i].before.push(to);
+                    } else {
+                        pages[i].before.push(from);
+                        pages[i].slug = to;
+                    }
+                    i
+                }
+                (8 | 9, false) => {
+                    let i = live[pick(live.len())];
+                    log.push(format!("deletes {}", pages[i].slug));
+                    e.commit(
+                        &Change::DeletePage {
+                            source: "s".into(),
+                            slug: pages[i].slug.clone(),
+                            at: "t".into(),
+                        },
+                        None,
+                    )
+                    .unwrap();
+                    pages[i].live = false;
+                    i
+                }
+                (10, _) => {
+                    let Some(i) = pages.iter().position(|p| p.there) else {
+                        continue;
+                    };
+                    log.push(format!("purges {}", pages[i].slug));
+                    purge(&e, pages[i].id);
+                    (pages[i].live, pages[i].there) = (false, false);
+                    i
+                }
+                _ => {
+                    let Some(i) = (0..pages.len()).find(|i| {
+                        !pages[*i].live
+                            && pages[*i].there
+                            && !pages.iter().any(|p| p.live && p.slug == pages[*i].slug)
+                    }) else {
+                        continue;
+                    };
+                    log.push(format!("restores {}", pages[i].slug));
+                    e.commit(&Change::RestorePage { page: pages[i].id }, None)
+                        .unwrap();
+                    pages[i].live = true;
+                    i
+                }
+            };
+            let recorded = |id: u64| {
+                e.store
+                    .snapshot()
+                    .unwrap()
+                    .unchecked()
+                    .get::<Left>(0, id)
+                    .unwrap()
+                    .is_some()
+            };
+            let was: Vec<Vec<bool>> = pages.iter().map(|p| p.read.clone()).collect();
+            for (c, (_, who)) in callers.iter().enumerate() {
+                let set = e.store.newest().readable(who).unwrap();
+                for p in pages.iter_mut().filter(|p| p.live) {
+                    p.read[c] = set.contains(p.id as u32);
+                }
+            }
+            for (i, p) in pages
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| *i != changed && p.live)
+            {
+                for (c, (name, _)) in callers
+                    .iter()
+                    .enumerate()
+                    .filter(|(c, _)| p.read[*c] && !was[i][*c])
+                {
+                    compared += 1;
+                    // A page that is gone is read by who read it last, and nothing is known of a purged one that no page needed.
+                    let shut = pages
+                        .iter()
+                        .filter(|o| {
+                            o.id != p.id
+                                && (o.there || recorded(o.id))
+                                && (1..3).contains(&o.label)
+                                && !by_label[seed as usize % 4][o.label]
+                                    [if *name == "carol" { bob } else { c }]
+                                && !o.read[c]
+                                && (p.linked.contains(&o.id)
+                                    || p.made_from
+                                        .iter()
+                                        .any(|n| o.slug == *n || o.before.contains(n)))
+                        })
+                        .map(|o| o.slug.clone())
+                        .collect::<Vec<_>>();
+                    if shut.is_empty() {
+                        allowed += 1;
+                    } else {
+                        opened.push(format!(
+                            "{} opened to {name} in brain {seed}, who doesn't read {shut:?}\n  {}",
+                            p.slug,
+                            log.join("\n  ")
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{compared} times a page opened after a change to another, {allowed} of them to somebody whom nothing it was made from keeps out"
+    );
+    assert!(
+        opened.is_empty(),
+        "{} opened: {}",
+        opened.len(),
+        opened.iter().min_by_key(|w| w.len()).unwrap()
+    );
+    assert!(allowed > 100);
+}
+
 /// Two brains go through the same random changes, but what one purges the other only deletes, so there everything a page was made from still counts. Nobody
 /// may read a page, or an older version of one, in the first that they don't read in the second. Then the first is started again, purged at random, and
 /// restored from before that, and nobody reads more than they did.
