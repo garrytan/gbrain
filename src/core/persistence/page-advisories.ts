@@ -18,7 +18,7 @@ import {
 import type { WriteRequest } from './model.ts';
 import type { TimelineRowsRemoved } from './canonical-projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { prepareFactsBackstop, prepareSegmentedTimelineBackstop } from './effect-facts.ts';
+import { prepareFactsBackstop } from './effect-facts.ts';
 import { remoteSimilarPagesFloor } from './page-visibility.ts';
 import { parseLineGrammar } from '../line-grammar.ts';
 import { lineGrammarReport } from '../line-grammar-report.ts';
@@ -1462,7 +1462,7 @@ export function pageNoopAdvisories(row: WriteRequest): Record<string, unknown> {
   return { ...remoteLinkHint(row), ...(['put_page', 'capture', 'edit_page', 'append_page'].includes(row.operation) ? { facts_backstop: { skipped: 'not_imported' } } : {}) };
 }
 /** Optional lint reads are outside publication locks; its bounded result is retained in the receipt. */
-export async function preparePageAdvisories(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null, targetSegmented = false) {
+export async function preparePageAdvisories(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null) {
   const visible = row.authority.remote ? { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth),
     timeline: sanitizeRemoteBody(page.timeline ?? '') } : page;
   // Remote writes never persist caller-dependent DB link-existence verdicts into persistence_requests.outcome:
@@ -1487,7 +1487,8 @@ export async function preparePageAdvisories(engine: BrainEngine, row: WriteReque
   });
   const sanitized = lint && 'top_findings' in lint ? { ...lint,
     top_findings: lint.top_findings.map(finding => ({ ...finding, message: LINT_MESSAGES[finding.validator] ?? `${finding.validator} validation finding.` })) } : lint;
-  const facts = ['put_page', 'capture', 'edit_page', 'append_page'].includes(row.operation) ? await prepareFactsBackstop(engine, row, page, before, targetSegmented).catch(() => ({ skipped: 'backstop_error' })) : await prepareSegmentedTimelineBackstop(engine, row, page, before, targetSegmented);
+  const facts = ['put_page', 'capture', 'edit_page', 'append_page'].includes(row.operation)
+    ? await prepareFactsBackstop(engine, row, page, before).catch(() => ({ skipped: 'backstop_error' })) : undefined;
   const grammar = await lineGrammarAdvisory(engine, row, visible).catch((e: unknown): Record<string, unknown> => ({ state: 'diagnostics_failed',
     message: `Line-grammar diagnostics failed (${e instanceof Error ? e.message : String(e)}); the page was saved, but nothing is known about its typed lines.`,
     fix: readFix('Checks the brain configuration and schema pack, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) }));
@@ -1495,5 +1496,3 @@ export async function preparePageAdvisories(engine: BrainEngine, row: WriteReque
   return { ...remoteLinkHint(row), ...(sanitized ? { writer_lint: sanitized } : {}), ...(facts ? { facts_backstop: facts } : {}),
     ...(grammar ? { line_grammar: grammar } : {}), ...(similar ? { similar_pages: similar } : {}) };
 }
-
-export async function prepareTimelineOrRemoteHint(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null, targetSegmented = false) { const facts = await prepareSegmentedTimelineBackstop(engine, row, page, before, targetSegmented); return facts ? { ...remoteLinkHint(row), facts_backstop: facts } : remoteLinkHint(row); }

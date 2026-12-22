@@ -19,7 +19,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { assertLegacyEngineMigration, assertUnmanagedCanonicalWriter } from '../src/core/persistence/maintenance.ts';
+import { assertLegacyEngineMigration, assertMigrationSeesEveryRow, assertUnmanagedCanonicalWriter } from '../src/core/persistence/maintenance.ts';
 import { runMigrateEngine } from '../src/commands/migrate-engine.ts';
 import { toAgentError, type RenderContext } from '../src/core/agent-output.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
@@ -116,6 +116,27 @@ describe('page history refusal', () => {
 
   test('the target side is not refused for versions (an empty target is checked by the journal tables)', async () => {
     await assertLegacyEngineMigration(bare, { side: 'target', from: 'pglite', to: 'postgres' });
+  });
+});
+
+describe('row-level security refusal', () => {
+  test('a role row security applies to is refused on either side, naming the tables that decide the copy first', async () => {
+    const secured = ['access_members', 'aaa', 'bbb', 'config', 'files', 'pages', 'sources', 'zzz'];
+    const filtered = { executeRaw: async () => secured.map(t => ({ t })) } as unknown as PGLiteEngine;
+    for (const [side, noun, setting] of [['source', 'source brain', 'database_url'], ['target', 'target database', '--url']] as const) {
+      const e = await refusal(() => assertMigrationSeesEveryRow(filtered, { side, from: 'postgres', to: 'pglite' }));
+      expect(e).toMatchObject({ code: 'writer_coordinator_required', reason: 'row_security' });
+      expect(e.message).toContain(`pages, files, sources, config, access_members, aaa and 2 other tables in the ${noun}. Nothing was copied.`);
+      const env = envelope(e, cli);
+      expect(env.fix).toMatchObject({ next: 'report', verify: { argv: expect.arrayContaining(VERIFY) } });
+      expect(env.fix?.argv).toBeUndefined();
+      expect(env.fix?.user_message).toContain('BYPASSRLS');
+      expect(env.fix?.user_message).toContain(setting);
+    }
+  });
+
+  test('a PGLite brain, whose role is never filtered, is not refused', async () => {
+    await assertMigrationSeesEveryRow(engine, { side: 'source', from: 'pglite', to: 'postgres' });
   });
 });
 
