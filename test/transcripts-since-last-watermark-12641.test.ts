@@ -80,6 +80,18 @@ for (const backend of testBackends()) describe(`[${backend}] transcripts ingest 
     expect(await watermark()).toEqual(['since:' + new Date(t0 - 60_000).toISOString()]);
   }, 120_000);
 
+  test('discarding that watermark keeps the saved turns of a session its tool has shortened since', async () => {
+    const t0 = Date.now();
+    const early = record(A, 1, 'user', 'which plan', t0 - 120_000) + record(A, 2, 'assistant', 'plan a', t0 - 119_000);
+    const late = record(A, 3, 'user', 'who owns it', t0 - 110_000) + record(A, 4, 'assistant', 'alice', t0 - 109_000);
+    writeFileSync(file(A), early + late);
+    await run();
+    await engine.executeRaw("UPDATE op_checkpoints SET completed_keys = $1::text::jsonb WHERE op = 'transcripts-ingest'", [JSON.stringify(['since:' + new Date(t0 + YEAR).toISOString()])]);
+    writeFileSync(file(A), late);
+    expect(await run()).toMatchObject({ sessionsFiltered: 0, keptTurns: 2 });
+    for (const text of ['which plan', 'plan a', 'who owns it', 'alice']) expect(await bodies()).toContain(text);
+  }, 120_000);
+
   test('sessions that all ended before the run keep their newest turn as the watermark, so the next run filters them', async () => {
     const t0 = Date.now();
     writeFileSync(file(A), record(A, 1, 'user', 'an old session', t0 - 3_600_000));

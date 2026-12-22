@@ -1093,13 +1093,13 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     const view = new Map(ledger);
     const days = new Set(touched);
     for (const w of batch) if (w.ledger) { view.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger); days.add(w.outcome.day); }
-    indexWrites = buildDayIndexWrites(days, view, tz.timezone, owners);
+    indexWrites = buildDayIndexWrites(days, view, tz.timezone, owners, opts.mode);
     batch.push(...indexWrites);
     await flushBatch();
   } else {
     await flushBatch();
     if (touched.size) {
-      indexWrites = buildDayIndexWrites(touched, ledger, tz.timezone, owners);
+      indexWrites = buildDayIndexWrites(touched, ledger, tz.timezone, owners, opts.mode);
       await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, indexWrites);
     }
   }
@@ -1112,15 +1112,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   return result;
 }
 
-function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerEntry>, timezone: string, owners?: string[]): DayWrite[] {
+function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerEntry>, timezone: string, owners: string[] | undefined, mode: ArchiveRunOpts['mode']): DayWrite[] {
   return [...days].sort().map(day => {
     const dayEntries: DayIndexEntry[] = [];
     for (const e of view.values()) {
       if (e.day !== day || !e.slug || e.held) continue;
       dayEntries.push({ slug: e.slug, harness: e.harness, messages: e.messages ?? 0 });
     }
-    const page = renderDayIndex(day, timezone, dayEntries, owners);
-    return { outcome: { harness: 'index', conversation_key_hash: '', day, status: 'planned', slug: page.slug }, parts: [page], harness: 'index', hold: null, staleSlugs: [] };
+    const page = renderDayIndex(day, timezone, dayEntries, owners, mode === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : undefined);
+    return { outcome: { harness: 'index', conversation_key_hash: '', day, status: 'planned', slug: page.slug }, parts: [page], harness: 'index', hold: mode === 'backfill' ? 'backfill' : null, staleSlugs: [] };
   });
 }
 

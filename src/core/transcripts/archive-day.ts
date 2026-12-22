@@ -281,7 +281,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
 
 /** conversations/days/<day>: the day's conversation pages with message counts, so a dated question has one place to land. */
-export function renderDayIndex(day: string, timezone: string, entries: readonly DayIndexEntry[], readableBy?: string[]): RenderedPart {
+export function renderDayIndex(day: string, timezone: string, entries: readonly DayIndexEntry[], readableBy?: string[], embeddingHold?: string): RenderedPart {
   const sorted = [...entries].sort((a, b) => a.harness.localeCompare(b.harness) || a.slug.localeCompare(b.slug));
   const frontmatter: Record<string, unknown> = {
     type: 'conversation',
@@ -289,7 +289,7 @@ export function renderDayIndex(day: string, timezone: string, entries: readonly 
     date: day,
     id: 'archive-day-index-d' + day.replace(/-/g, ''),
     ...(readableBy ? { readable_by: readableBy } : {}),
-    transcript_archive_index: { day, timezone, conversations: sorted.length },
+    transcript_archive_index: { day, timezone, conversations: sorted.length, ...(embeddingHold ? { embedding_hold: embeddingHold } : {}) },
   };
   const lines = sorted.map(e => '- [[' + e.slug + ']] (' + e.harness + ', ' + e.messages + ' message' + (e.messages === 1 ? '' : 's') + ')');
   const body = ['# Conversations on ' + day, '', ...lines].join('\n');
