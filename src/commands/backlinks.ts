@@ -20,6 +20,7 @@ import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
 import { entriesThatMayHoldPages, isAccessRefusal, skipUnreadablePageless } from '../core/pageless-folder.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { buildConfigMarkdownWalkFilter } from './extract-tree.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
 
 export interface BacklinkGap {
@@ -257,7 +258,7 @@ export function findBacklinkGaps(brainDir: string): BacklinkGap[] {
  * The same scan, yielding to the event loop every BACKLINKS_YIELD_EVERY files
  * so timers (the progress heartbeat, the worker RSS watchdog) run mid-scan.
  */
-export async function findBacklinkGapsAsync(brainDir: string, engine?: BrainEngine | null): Promise<BacklinkGap[]> {
+export async function findBacklinkGapsAsync(brainDir: string, engine?: BrainEngine | null, sourceId?: string): Promise<BacklinkGap[]> {
   const scan = new BacklinkGapScan(brainDir);
   const drain = async (pass: Generator<void>) => {
     const yieldNow = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -269,7 +270,8 @@ export async function findBacklinkGapsAsync(brainDir: string, engine?: BrainEngi
   };
   await drain(scan.pass1());
   if (engine && scan.unreadable.length > 0) {
-    const [blocking] = await entriesThatMayHoldPages(engine, scan.unreadable, { root: brainDir });
+    const { shouldIgnoreUnreadable } = await buildConfigMarkdownWalkFilter(engine);
+    const [blocking] = await entriesThatMayHoldPages(engine, scan.unreadable.filter(entry => !shouldIgnoreUnreadable?.(entry)), { root: brainDir, sourceId });
     if (blocking) throw blocking.error;
   } else {
     refuseUnreadable(brainDir, scan);
@@ -449,6 +451,8 @@ export interface BacklinksOpts {
   dryRun?: boolean;
   /** With a brain, an unreadable folder that pages were imported from stops the scan too. */
   engine?: BrainEngine | null;
+  /** The source `dir` belongs to, when known: only its pages count for that. */
+  sourceId?: string;
 }
 
 export interface BacklinksResult {
@@ -532,7 +536,7 @@ export async function runBacklinksCore(opts: BacklinksOpts): Promise<BacklinksRe
   const stopHb = startHeartbeat(progress, 'walking pages for missing back-links…');
   let gaps: BacklinkGap[];
   try {
-    gaps = await findBacklinkGapsAsync(opts.dir, opts.engine);
+    gaps = await findBacklinkGapsAsync(opts.dir, opts.engine, opts.sourceId);
   } finally {
     stopHb();
     progress.finish();

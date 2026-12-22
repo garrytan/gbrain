@@ -254,7 +254,7 @@ export async function extractTakesFromFs(
   const dryRun = opts.dryRun ?? false;
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
 
-  const files = await walkEngineMarkdownFiles(engine, opts.repoPath);
+  const files = await walkEngineMarkdownFiles(engine, opts.repoPath, opts.sourceId);
   const buffer: TakeBatchInput[] = [];
 
   for (const { path, relPath } of files) {

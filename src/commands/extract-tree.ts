@@ -391,8 +391,9 @@ async function refuseUnreadable(dir: string, unreadable: UncheckablePath[], filt
 export async function walkEngineMarkdownFiles(
   engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
   dir: string,
+  sourceId?: string,
 ): Promise<{ path: string; relPath: string }[]> {
-  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine, [], { engine, root: dir })]);
+  const [metafilePages, filter] = await Promise.all([readMetafilePagesMode(engine), buildConfigMarkdownWalkFilter(engine, [], { engine, root: dir, sourceId })]);
   const unreadable: UncheckablePath[] = [];
   const files: { path: string; relPath: string }[] = [];
   for (const _ of markdownWalk(dir, dir, file => files.push(file), metafilePages, undefined, entry => unreadable.push(entry), filter)) { /* one directory done */ }

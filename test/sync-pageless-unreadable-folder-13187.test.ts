@@ -15,15 +15,17 @@ import { dirname, join } from 'node:path';
 import { findBacklinkGaps } from '../src/commands/backlinks.ts';
 import { runExtractCore } from '../src/commands/extract.ts';
 import { performSync } from '../src/commands/sync.ts';
-import { runPhaseBacklinks } from '../src/core/cycle.ts';
+import { runCycle, runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { makeBacklinksHandler } from '../src/core/minions/handlers/backlinks.ts';
 import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, isVolumeSystemFolder, pagelessReason } from '../src/core/pageless-folder.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
 import { assertNoPhysicalRootOverlap } from '../src/core/persistence/physical-root-record.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { pathToSlug } from '../src/core/sync.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -160,6 +162,63 @@ for (const backend of testBackends()) {
       await extractTakesFromFs(engine, { repoPath: b.repo, sourceId: b.sourceId } as never);
     }, 120_000);
 
+    for (const [name, note, folder, ignore] of [
+      ['at the root', 'postgres.md', 'postgres', 'postgres/\n'],
+      ['with a name that changes in its slug', 'people/Orders DB.md', 'people/Orders DB', 'people/Orders DB/\n'],
+    ] as const) {
+      testChmod(`a committed page beside an ignored folder of the same name stops nothing: ${name}`, async () => {
+        const b = await brain(ignore);
+        writeFileSync(join(b.repo, note), page('Database Example', 'A synthetic note.'));
+        b.commit(note);
+        await b.sync();
+        b.lock(folder);
+        const second = b.addBob();
+        expect((await b.sync()).outcome).toEqual(['synced', null, second]);
+        expect(await b.links('people/bob-example')).toEqual(['people/alice-example']);
+        expect(await runPhaseBacklinks(b.repo, false, engine, b.sourceId)).toMatchObject({ status: 'ok' });
+        expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'ok' });
+        await engine.putPage(`${pathToSlug(folder)}/runbook-example`, { type: 'note', title: 'Runbook Example', compiled_truth: 'A synthetic note.', timeline: '', frontmatter: {} }, { sourceId: b.sourceId });
+        appendFileSync(b.alice, 'Another line.\n');
+        b.commit('people/alice-example.md');
+        await expectStops(b, second);
+        for (const sourceId of [b.sourceId, undefined]) expect(await runPhaseBacklinks(b.repo, false, engine, sourceId)).toMatchObject({ status: 'fail' });
+      }, 120_000);
+    }
+
+    testChmod("another source's pages under the same folder name stop nothing", async () => {
+      const other = await brain(), b = await brain('data/\n');
+      mkdirSync(join(other.repo, 'data'));
+      writeFileSync(join(other.repo, 'data', 'metrics-example.md'), page('Metrics Example', 'A synthetic note.'));
+      other.commit('data');
+      await other.sync();
+      await b.sync();
+      b.lock('data');
+      const readers = [
+        () => makeBacklinksHandler(engine)({ data: { dir: b.repo } } as never),
+        () => runExtractCore(engine, { dir: b.repo, mode: 'all', sourceId: b.sourceId, quiet: true } as never),
+        () => extractTakesFromFs(engine, { repoPath: b.repo, sourceId: b.sourceId } as never),
+      ];
+      const cycle = async () => (await withEnv({ GBRAIN_HOME: work }, () => runCycle(engine, { brainDir: b.repo, sourceId: b.sourceId, phases: ['backlinks'], stamp: 'none' } as never))).phases.map(phase => phase.status);
+      for (const read of readers) await read();
+      expect(await cycle()).toEqual(['ok']);
+      // A source with no folder on this machine could have imported it here, so only a reader that knows its own source goes on.
+      await engine.executeRaw('UPDATE sources SET local_path = NULL WHERE id = $1', [other.sourceId]);
+      expect(await cycle()).toEqual(['ok']);
+      await expect(readers[0]!()).rejects.toThrow('EACCES');
+    }, 120_000);
+
+    testChmod('a folder kept out with sync.exclude does not stop the backlinks scan', async () => {
+      const b = await brain();
+      await b.sync();
+      b.lock('db-data');
+      expect(await runPhaseBacklinks(b.repo, false, engine, b.sourceId)).toMatchObject({ status: 'fail' });
+      await engine.setConfig('sync.exclude', 'db-data/**');
+      try {
+        expect(await runPhaseBacklinks(b.repo, false, engine, b.sourceId)).toMatchObject({ status: 'ok' });
+        await makeBacklinksHandler(engine)({ data: { dir: b.repo } } as never);
+      } finally { await engine.setConfig('sync.exclude', ''); }
+    }, 120_000);
+
     /** The sync stops and the recorded commit stays at `anchor`. */
     async function expectStops(b: Awaited<ReturnType<typeof brain>>, anchor: string | null, extra: Record<string, unknown> = {}) {
       expect((await b.sync(extra)).outcome).toEqual(['partial', 'unreadable_paths', anchor]);
@@ -199,8 +258,7 @@ for (const backend of testBackends()) {
         git(b.repo, 'add', '-f', 'meetings', 'lost+found');
         git(b.repo, 'commit', '-qm', 'kickoff');
         if (staged) git(b.repo, 'rm', '-rq', '--cached', 'meetings', 'lost+found');
-        b.lock('meetings');
-        b.lock('lost+found');
+        for (const folder of ['meetings', 'MEETINGS', 'lost+found']) b.lock(folder);
         expect(['meetings', 'MEETINGS', 'lost+found'].map(folder => pagelessReason(b.repo, folder))).toEqual([null, null, null]);
         await expectStops(b, null);
         expect(() => findBacklinkGaps(b.repo)).toThrow('EACCES');
@@ -300,15 +358,19 @@ for (const backend of testBackends()) {
 
     testChmod('control: a committed page counts whatever the case or accent form of its folder name, and no other page does', async () => {
       const KELVIN = '\u212Ait'; // lower-cases to "kit"
-      const b = await brain('équipe/\nkit/\n数据库/\n');
-      for (const folder of ['ÉQUIPE', KELVIN]) {
+      const b = await brain(`équipe/\n${'équipe/'.normalize('NFD')}\nkit/\nstraße/\n数据库/\n`);
+      for (const folder of ['ÉQUIPE', KELVIN, 'STRAẞE']) {
         mkdirSync(join(b.repo, folder));
         writeFileSync(join(b.repo, folder, 'kickoff-example.md'), page('Kickoff Example', 'A synthetic note.'));
       }
-      git(b.repo, 'add', '-f', '--', 'ÉQUIPE', KELVIN);
+      git(b.repo, 'add', '-f', '--', 'ÉQUIPE', KELVIN, 'STRAẞE');
       git(b.repo, 'commit', '-qm', 'kickoff');
-      git(b.repo, 'rm', '-rq', '--cached', '--', 'ÉQUIPE', KELVIN);
-      for (const folder of ['équipe', 'équipe'.normalize('NFD'), 'kit']) expect(pagelessReason(b.repo, folder)).toBeNull();
+      git(b.repo, 'rm', '-rq', '--cached', '--', 'ÉQUIPE', KELVIN, 'STRAẞE');
+      for (const folder of ['équipe', 'équipe'.normalize('NFD'), 'kit', 'straße']) {
+        b.lock(folder);
+        expect(git(b.repo, 'check-ignore', folder)).not.toBe('');
+        expect([folder, pagelessReason(b.repo, folder)]).toEqual([folder, null]);
+      }
       b.lock('数据库');
       expect(pagelessReason(b.repo, '数据库')).toBe('ignored by Git');
       const kickoff = git(b.repo, 'rev-parse', 'HEAD');

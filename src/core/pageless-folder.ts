@@ -58,8 +58,8 @@ export function isVolumeSystemFolder(root: string, relPath: string): boolean {
   return (byName || ['lost+found', ...MACOS_VOLUME_FOLDERS, ...WINDOWS_VOLUME_FOLDERS].includes(name) && volumeProbe.owned(directory)) && volumeProbe.root(parent);
 }
 
-/** One spelling for a name in any letter case and accent form, wider than Git's own case folding, which knows only ASCII. */
-const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+/** One spelling for a name in any letter case and accent form, wider than Git's own case folding, which knows only ASCII. Three steps, because `ẞ` and `ß` meet only in `ss`. */
+const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 
 /** Every folded path in the index or HEAD below `root`, or null when Git cannot say; none when `root` is in no Git repository. */
 function committedPaths(root: string): string[] | null {
@@ -124,6 +124,15 @@ function scopeOf(root: string, sourceRoot: string | null): string | null {
   } catch { return null; }
 }
 
+/** Whether a source's folder on this machine neither holds `root` nor lies in it, so none of its pages came from below `root`. */
+function apartFrom(root: string, sourceRoot: string | null): boolean {
+  if (!sourceRoot) return false;
+  try {
+    const here = realpathSync(root), there = realpathSync(sourceRoot);
+    return relativeEscapesRoot(relative(here, there)) && relativeEscapesRoot(relative(there, here));
+  } catch { return false; }
+}
+
 /** `folder` seen from a source at `scope`: '' when it holds the whole source, null when it lies outside. */
 function belowScope(folder: string, scope: string): string | null {
   if (scope === '') return folder;
@@ -131,7 +140,7 @@ function belowScope(folder: string, scope: string): string | null {
   return folder.startsWith(`${scope}/`) ? folder.slice(scope.length + 1) : null;
 }
 
-/** Which of `folders` (relative to `root`) a live page came from, by its recorded path or its slug. */
+/** Which of `folders` (relative to `root`) a live page came from, by its recorded path or its slug. Only one below the folder counts: `postgres.md` lies beside `postgres/`. */
 async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: string, folders: string[], opts: { sourceId?: string; scope?: string }): Promise<Set<string>> {
   const rows = await engine.executeRaw<{ slug: string; source_path: string | null; local_path: string | null }>(
     `SELECT p.slug, p.source_path, s.local_path FROM pages p LEFT JOIN sources s ON s.id = p.source_id
@@ -152,12 +161,12 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
   };
   const names = new Map<string | null, ReturnType<typeof namesFor>>();
   const found = new Set<string>();
-  const within = (value: string, parents: string[]) => parents.some(parent => value === parent || value.startsWith(`${parent}/`));
+  const below = (value: string, parents: string[]) => parents.some(parent => value.startsWith(`${parent}/`));
   for (const row of rows) {
-    if (!names.has(row.local_path)) names.set(row.local_path, namesFor(row.local_path));
+    if (!names.has(row.local_path)) names.set(row.local_path, opts.sourceId === undefined && apartFrom(root, row.local_path) ? [] : namesFor(row.local_path));
     const path = row.source_path ? folded(row.source_path.trim()) : null;
     for (const { folder, wholeSource, paths, slugs } of names.get(row.local_path)!) {
-      if (wholeSource || within(row.slug, slugs) || path !== null && within(path, paths)) found.add(folder);
+      if (wholeSource || below(row.slug, slugs) || path !== null && below(path, paths)) found.add(folder);
     }
   }
   return found;
@@ -165,7 +174,7 @@ async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: s
 
 /**
  * The unreadable `entries` (paths relative to `root`) that may hold a page, so the run must stop for them. The others are
- * named once on stderr and dropped. Without `sourceId`, a page of any source counts. `scope` is the source's folder below
+ * named once on stderr and dropped. Without `sourceId`, a page of any source counts, unless that source's folder lies elsewhere on this machine. `scope` is the source's folder below
  * `root`, for a caller whose `root` is the repository.
  */
 export async function entriesThatMayHoldPages<T extends UncheckablePath>(engine: Partial<Pick<BrainEngine, 'executeRaw'>> | null | undefined, entries: readonly T[],
