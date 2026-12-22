@@ -15,7 +15,7 @@ import { wholeBodySnapshot } from './segmented-apply.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
-import { findReplacedClaim, originPageKeys, readClaimPurges, type SettledClaim } from '../facts/settled-claims.ts';
+import { assertGroupNotPurged, findReplacedClaim, originPageKeys, type SettledClaim } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
@@ -113,8 +113,7 @@ async function checkManagedOriginalDuplicate(
 
 /**
  * Why this claim is left out of the group, with the subject it matched; null when it is saved. A purge tombstone throws
- * and refuses the group. #13259: under its frozen flag, so does one the automatic purge left at any visibility (the
- * journal then keeps no copy of the claim), and a claim the user replaced is left out (settled-claims.ts).
+ * and refuses the group. #13259: under its frozen flag, a claim the user replaced is left out (settled-claims.ts).
  */
 async function managedSettledClaim(engine: BrainEngine, sourceId: string, fact: SingleFactIntent & { valid_from?: Date | null }, originalSubject: string | null,
   p: ManagedFactIntent): Promise<SettledClaim & { subject: SingleFactIntent } | null> {
@@ -124,12 +123,7 @@ async function managedSettledClaim(engine: BrainEngine, sourceId: string, fact: 
   }
   for (const subject of subjects) {
     if (p.withdrawn !== 'skip') await assertFactNotWithdrawn(engine, sourceId, subject);
-    else if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) {
-      if (p.replaced === 'skip' && (await readClaimPurges(engine, sourceId, subject.fact, subject.entity_slug)).retention) {
-        for (const visibility of ['private', 'world']) await assertFactNotPurged(engine, sourceId, { ...subject, visibility });
-      }
-      return { reason: 'fact_withdrawn', subject };
-    }
+    else if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return { reason: 'fact_withdrawn', subject };
   }
   if (p.replaced !== 'skip' || !p.origin) return null;
   const replaced = await findReplacedClaim(engine, sourceId, fact, originalSubject, originPageKeys(sourceId, { id: p.origin.pageId, slug: p.origin.slug }));
@@ -389,7 +383,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       const canReadPrivateValidate = hasOriginalSubjects ? await canReadManagedOriginalPrivate(tx, row.authority) : false;
       const stale = () => factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
         `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
-      // Every claim is asked first, so a purge refuses the group, and its text goes, before any other change is looked at.
+      // Every claim the request stores is asked first, left out or not: a purge refuses the group, and its text goes with it.
+      if (p.replaced === 'skip') await assertGroupNotPurged(tx, row.source_id, facts);
       const corrected = settled.filter(claim => claim.reason === 'claim_replaced');
       const now = await managedSettledClaims(tx, row.source_id, [...corrected, ...entries], p);
       if (corrected.some((claim, i) => now[i]?.reason !== claim.reason)) throw stale();

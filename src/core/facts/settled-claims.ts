@@ -9,7 +9,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { shellQuote } from '../shell-quote.ts';
-import { isBoundFactWithdrawn } from './withdrawal.ts';
+import { assertFactNotPurged, isBoundFactWithdrawn } from './withdrawal.ts';
 
 export type SettledClaimReason = 'fact_withdrawn' | 'purged_content' | 'claim_replaced';
 /** A claim automatic extraction left out by name; `claim` is absent when a replay no longer holds the text. */
@@ -28,6 +28,14 @@ export async function readClaimPurges(engine: BrainEngine, sourceId: string, cla
   const rows = await engine.executeRaw<{ visibility: string; retention: boolean }>(`SELECT visibility, (request_id IS NULL AND reason='retention purge') AS retention
     FROM fact_purges WHERE source_id=$1 AND fact_hash=gbrain_fact_fingerprint($2) AND (subject='*' OR subject=$3::text)`, [sourceId, claim, entitySlug]);
   return { owner: rows.filter(row => !row.retention).map(row => row.visibility), retention: rows.some(row => row.retention) };
+}
+
+/** Refuses a stored group with `purged_content` when any of its claims was purged at any visibility, so the journal drops the group's text. */
+export async function assertGroupNotPurged(engine: BrainEngine, sourceId: string, group: ReadonlyArray<{ fact: { fact: string; entity_slug: string | null }; originalSubject: string | null }>): Promise<void> {
+  for (const { fact: { fact, entity_slug }, originalSubject } of group) for (const subject of new Set([entity_slug, originalSubject || entity_slug])) {
+    const { owner, retention } = await readClaimPurges(engine, sourceId, fact, subject);
+    if (retention || owner.length) for (const visibility of ['private', 'world']) await assertFactNotPurged(engine, sourceId, { visibility, fact, entity_slug: subject });
+  }
 }
 
 /** Whether the automatic purge of deleted pages left any tombstone in the source. */

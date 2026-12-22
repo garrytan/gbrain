@@ -303,6 +303,25 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await holding(b, JUNE)).toEqual([]);
   });
 
+  if (shape === 'managed') brain('a claim a person purged at the other visibility is left out without its text being stored', async b => {
+    await b.tombstone(OLD, randomUUID(), 'purge', 'world');
+    const read = await b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]);
+    expect(read).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
+    expect(read.skipped_claims).toEqual([purged()]);
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(await holding(b, JUNE)).toEqual([]);
+  });
+
+  if (shape === 'managed') for (const by of ['the automatic purge', 'a person']) brain(`a forgotten claim purged by ${by} while its note is being saved leaves no text`, async b => {
+    await b.remember(OLD);
+    await b.forget(OLD);
+    const purge = () => b.tombstone(OLD, by === 'a person' ? randomUUID() : null, by === 'a person' ? 'purge' : 'retention purge', 'world');
+    const read = await b.whileSaving(purge, () => b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]));
+    expect(read.skipped_claims).toEqual([purged()]);
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(await holding(b, JUNE)).toEqual([]);
+  });
+
   if (shape === 'managed') for (const said of [[OLD, TRIP], [OLD]]) brain(`a process that stops after that refusal loses nothing: the next run reads the note again (${said.length} claims)`, async b => {
     const { readPageSnapshot } = b.engine;
     let stopped = false;
