@@ -200,8 +200,6 @@ export interface FactsBackstopCtx {
   policyHash?: string | null;
   /** When true, fail closed on extraction watermark/coverage DB write errors instead of swallowing. */
   strictCoverage?: boolean;
-  /** Deterministic per-window identity for managed segmented multi-window extraction. */
-  segmentedWindowKey?: string;
 }
 
 /** Discriminated return shape based on FactsBackstopCtx.mode. */
@@ -499,7 +497,7 @@ export async function runFactsBackstop(
             compiledTruth: liveCompiledTruth,
             segmented: seg,
             bodyGeneration: seg ? (pageRow.bodyGeneration ?? null) : null,
-            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source, page: pageRow.page }),
+            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source }),
             authorityRequestId: null,
             writePolicy: {
               origin_kind: ctx.source,
@@ -600,8 +598,7 @@ export async function runFactsBackstop(
     if (!queueModel) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_unavailable' };
     }
-    const effectiveQueuePolicyHash = pendingRes.policyHash ?? queuePolicyHash;
-    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: effectiveQueuePolicyHash };
+    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: queuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
     const enqueued = queue.enqueue(async (signal) => {
@@ -612,8 +609,8 @@ export async function runFactsBackstop(
           sourceId: ctx.sourceId ?? 'default',
           queuedExtractableHash,
           queuedBodySha256,
-          queuedBodySha256Candidates,
-          policyHash: effectiveQueuePolicyHash,
+        queuedBodySha256Candidates,
+          policyHash: queuePolicyHash,
           signal,
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)
@@ -796,7 +793,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
-    extract: (text, meta) => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
+    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, ctx, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,

@@ -365,28 +365,17 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       }
     }
     if (!nearDeadline && check && (sourceIds === null || sourceIds.length > 0)) {
-      const { readFactsCoverageHealth, isDerivedCoverageRlsHiddenSql, isMissingDerivedCoverageSchemaError } = await import('../../../core/facts/durable-coverage.ts');
+      const { readFactsCoverageHealth, isMissingDerivedCoverageSchemaError } = await import('../../../core/facts/durable-coverage.ts');
       let coverageIssues: Awaited<ReturnType<typeof readFactsCoverageHealth>> = [];
-      let coverageRlsWarned = false;
       try {
         coverageIssues = await readFactsCoverageHealth(engine, sourceIds);
       } catch (covErr) {
         const covCode = (covErr as { code?: string } | null)?.code;
         if (covCode === '42501') {
-          coverageRlsWarned = true;
           check.status = 'warn';
           check.message = `${check.message} RLS denies SELECT on page_extraction_state; durable facts coverage was skipped.`;
         } else if (!isMissingDerivedCoverageSchemaError(covErr)) {
           throw covErr;
-        }
-      }
-      if (!coverageRlsWarned && coverageIssues.length === 0) {
-        const rlsCheck = await isDerivedCoverageRlsHiddenSql(engine)
-          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? { hidden: false, tables: [] } : Promise.reject(err)));
-        if (rlsCheck.hidden) {
-          check.status = 'warn';
-          check.message = `${check.message} RLS hides SELECT rows on ${rlsCheck.tables.join(', ')}; durable facts coverage may be incomplete.`;
-          check.details = { ...(check.details ?? {}), durable_facts_coverage_rls_hidden: rlsCheck.tables };
         }
       }
       const actionableCoverageIssues = isKeylessExtraction
