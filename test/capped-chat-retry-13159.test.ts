@@ -166,6 +166,16 @@ describe('a chat call under a spend cap', () => {
     expect(unanswered - Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(20 * 50);
   });
 
+  test('a retry reserves the prompt as it is when the wait ends', async () => {
+    const messages: gateway.ChatOpts['messages'] = [{ role: 'user', content: 'hello' }];
+    serve(PAID, 'ready', () => {
+      if (requests === 1) setTimeout(() => messages.push({ role: 'user', content: 'x'.repeat(5000) }), 5);
+      return { status: 503, headers: { 'retry-after-ms': '50' } };
+    });
+    await expect(ask(capped(reservationCostUsd(PAID, 'chat', 3000, 1)!), { messages, maxTokens: 1 })).rejects.toThrow(/synthetic refusal/);
+    expect(requests).toBe(1);
+  });
+
   test('a failed retry stays booked at what it reserved', async () => {
     serve(PAID, 'ready', refuse(9, 503));
     const first = reservationCostUsd(PAID, 'chat', 250, 1)!, retry = reservationCostUsd(PAID, 'chat', 1000, 1)!;

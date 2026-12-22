@@ -43,6 +43,7 @@ export async function withChatReservation<T>(tracker: BudgetTracker | null, esti
   const retries = tracker?.cap !== undefined && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
   const deadline = Date.now() + opts.timeoutMs;
   const signal = retries > 0 ? AbortSignal.any([AbortSignal.timeout(opts.timeoutMs), ...(caller ? [caller] : [])]) : caller;
+  const atCeiling = () => ({ ...estimate, estimatedInputTokens: opts.inputTokenCeiling() });
   let held = estimate;
   for (let retry = 0; ; retry++) {
     const reservation = tracker?.reserve(held);
@@ -50,10 +51,9 @@ export async function withChatReservation<T>(tracker: BudgetTracker | null, esti
       return await attempt(signal, reservation, held.estimatedInputTokens);
     } catch (err) {
       const waitMs = retry < retries && !caller?.aborted ? chatRetryWaitMs(err, retry) : null;
-      if (waitMs === null || Date.now() + waitMs >= deadline) throw err;
-      if (retry === 0) held = { ...estimate, estimatedInputTokens: opts.inputTokenCeiling() };
-      if (!tracker!.hasRoomFor(held)) throw err;
+      if (waitMs === null || Date.now() + waitMs >= deadline || !tracker!.hasRoomFor(atCeiling())) throw err;
       await abortableSleep(waitMs, caller).catch(() => caller!.throwIfAborted());
+      held = atCeiling();
       if (Date.now() >= deadline || !tracker!.hasRoomFor(held)) throw err;
     } finally {
       tracker?.release(reservation);
