@@ -221,7 +221,7 @@ export type ProposeTakesExtractor = (input: {
    */
   authorizeRetry?: (retryMaxTokens: number, observedInputTokens?: number) => 'allow' | 'deferred' | 'exceeds_cap';
   /** Reports provider token usage after each completed call for upward budget reconciliation. */
-  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; isRetry: boolean }) => void;
+  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; unknownUsage?: boolean; isRetry: boolean }) => void;
   /** #5425: include EXTRACT_TAKES_ATTRIBUTION_RULES (opt-in). */
   attributionRules?: boolean;
   /**
@@ -563,7 +563,7 @@ function parseCapNumber(raw: string | null | undefined): number | null {
 
 /** Build per-page onUsage + authorizeRetry hooks bound to one page reservation. */
 function makePageBudgetHooks(args: {
-  slug: string; modelId: string; estimatedInputTokens: number; baseBudget: BudgetCheckResult;
+  slug: string; modelId: string; estimatedInputTokens: number; baseMaxTokens: number; baseBudget: BudgetCheckResult;
   checkBudget: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number; label: string }) => BudgetCheckResult;
   reconcileActual: (reserved: BudgetCheckResult, actual: { modelId: string; inputTokens: number; outputTokens: number }) => number;
   estimateCostUsd: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => number;
@@ -572,11 +572,17 @@ function makePageBudgetHooks(args: {
   let baseOverageUsd = 0;
   let servedBaseModel: string | undefined;
   let retryReservation: BudgetCheckResult | null = null;
+  let retryInputTokens = args.estimatedInputTokens;
+  let retryMaxTokens = 0;
   return {
     onUsage: (u) => {
       const target = u.isRetry ? retryReservation : args.baseBudget;
       if (!target) return;
-      const added = args.reconcileActual(target, { modelId: u.modelId ?? args.modelId, inputTokens: u.inputTokens, outputTokens: u.outputTokens });
+      const estIn = u.isRetry ? retryInputTokens : args.estimatedInputTokens;
+      const estOut = u.isRetry ? retryMaxTokens : args.baseMaxTokens;
+      const inTok = u.unknownUsage ? Math.max(estIn, Number.isFinite(u.inputTokens) && u.inputTokens >= 0 ? u.inputTokens : 0) : u.inputTokens;
+      const outTok = u.unknownUsage ? Math.max(estOut, Number.isFinite(u.outputTokens) && u.outputTokens >= 0 ? u.outputTokens : 0) : u.outputTokens;
+      const added = args.reconcileActual(target, { modelId: u.modelId ?? args.modelId, inputTokens: inTok, outputTokens: outTok });
       if (!u.isRetry) {
         baseOverageUsd += added;
         if (u.modelId) servedBaseModel = u.modelId;
@@ -594,7 +600,12 @@ function makePageBudgetHooks(args: {
         modelId: retryModelId, estimatedInputTokens: inTok,
         maxOutputTokens: retryMax, label: `propose_takes:${args.slug}:retry`,
       });
-      if (retryCheck.allowed) { retryReservation = retryCheck; return 'allow'; }
+      if (retryCheck.allowed) {
+        retryReservation = retryCheck;
+        retryInputTokens = inTok;
+        retryMaxTokens = retryMax;
+        return 'allow';
+      }
       args.onBudgetExhausted();
       return args.baseBudget.estimatedCostUsd + baseOverageUsd + retryCheck.estimatedCostUsd > retryCheck.budgetUsd ? 'exceeds_cap' : 'deferred';
     },
@@ -653,14 +664,21 @@ export async function defaultExtractor(
     });
   };
   const reportUsage = (res: Awaited<ReturnType<typeof gatewayChat>>, isRetry: boolean): number | undefined => {
+    const served = typeof res.model === 'string' && res.model.trim() !== '' ? res.model.trim() : undefined;
     const usage = res.usage;
-    if (!usage || usage.unknown_usage) return undefined;
-    const inTok = Number(usage.input_tokens);
-    const outTok = Number(usage.output_tokens);
-    if (!Number.isFinite(inTok) || inTok < 0 || !Number.isFinite(outTok) || outTok < 0) return undefined;
-    const served = typeof res.model === 'string' && res.model.trim() !== '' ? res.model : undefined;
-    input.onUsage?.({ modelId: served, inputTokens: inTok, outputTokens: outTok, isRetry });
-    return inTok > 0 ? inTok : undefined;
+    const validIn = typeof usage?.input_tokens === 'number' && Number.isFinite(usage.input_tokens) && usage.input_tokens >= 0
+      ? usage.input_tokens : undefined;
+    const validOut = typeof usage?.output_tokens === 'number' && Number.isFinite(usage.output_tokens) && usage.output_tokens >= 0
+      ? usage.output_tokens : undefined;
+    const unknownUsage = !usage || usage.unknown_usage === true || validIn === undefined || validOut === undefined;
+    input.onUsage?.({
+      modelId: served,
+      inputTokens: validIn ?? 0,
+      outputTokens: validOut ?? 0,
+      ...(unknownUsage ? { unknownUsage: true } : {}),
+      isRetry,
+    });
+    return validIn !== undefined && validIn > 0 ? validIn : undefined;
   };
 
   let result = await call(baseMaxTokens);
@@ -1138,7 +1156,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
       }
 
       const budgetHooks = makePageBudgetHooks({
-        slug: page.slug, modelId, estimatedInputTokens, baseBudget: budget,
+        slug: page.slug, modelId, estimatedInputTokens, baseMaxTokens: extractorMaxTokens, baseBudget: budget,
         checkBudget: (est) => this.checkBudget(est),
         reconcileActual: (res, actual) => this.reconcileBudgetActual(res, actual),
         estimateCostUsd: (est) => (typeof this.meter?.estimateCostUsd === 'function' ? this.meter.estimateCostUsd(est) : 0),

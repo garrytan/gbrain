@@ -43,6 +43,9 @@ type StubReply = {
   stopReason?: ChatResult['stopReason'];
   inputTokens?: number;
   outputTokens?: number;
+  unknownUsage?: boolean;
+  omitInput?: boolean;
+  omitOutput?: boolean;
 };
 
 const homes: string[] = [];
@@ -95,7 +98,13 @@ function attachMeteredStub(
       stopReason: reply.stopReason ?? 'end',
       model: servedModel,
       providerId: 'anthropic',
-      usage: { input_tokens: inputTokens, output_tokens: outputTokens, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      usage: {
+        input_tokens: reply.omitInput ? 0 : inputTokens,
+        output_tokens: reply.omitOutput ? 0 : outputTokens,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        ...(reply.unknownUsage || reply.omitInput || reply.omitOutput ? { unknown_usage: true } : {}),
+      },
     } as ChatResult;
   });
   return {
@@ -558,6 +567,66 @@ for (const { backend, databaseUrl } of arms) {
         const run4 = await runProposeTakesDream(engine, home);
         expect(run4.status).toBe('ok');
         expect(stub.calls.length - callsBeforeRun4).toBe(0);
+      }), 120_000);
+
+    test('partial usage on pricier fallback preserves served model and blocks over-cap retry', () =>
+      withBrain(async (engine, home) => {
+        // Primary is cheap Haiku 4.5 ($1/$5); fallback answers on Sonnet 5.5 ($2/$10) with
+        // unknown_usage:true (omitting input_tokens while reporting output_tokens). On a $0.05 cap,
+        // the base 2048-token call costs >$0.02 and a 4096-token Sonnet retry (~$0.04+) must be denied.
+        resetGateway();
+        configureGateway({
+          chat_model: 'anthropic:claude-haiku-4-5',
+          env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.05');
+        await seedPage(engine, 'notes/partial-retry', fillerText(4_000), 1);
+
+        const stub = attachMeteredStub(() => ({
+          text: '[{"claim_text":"cut off',
+          model: 'anthropic:claude-sonnet-5-5',
+          stopReason: 'length',
+          omitInput: true,
+          unknownUsage: true,
+        }));
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(phase.details.budget_exhausted).toBe(true);
+        expect(stub.countFor('notes/partial-retry')).toBe(1);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.05);
+      }), 120_000);
+
+    test('partial usage on 100x pricier fallback enforces default $5 cap across pages', () =>
+      withBrain(async (engine, home) => {
+        // Primary is cheap Haiku 5.5 ($0.10/$0.50); every page falls back to Fable 5.1 ($10/$50, 100x)
+        // with partial usage (alternating omitted input_tokens and omitted output_tokens).
+        // 50 x 20k-char pages cost ~$0.158/page on Fable (~$7.92 total). Without partial-usage
+        // reconciliation, the meter only sees ~$0.079 on Haiku and runs all 50 pages; with the fix,
+        // it reconciles every page at Fable 5.1 and stops right at the $5.00 cap.
+        resetGateway();
+        configureGateway({
+          chat_model: 'anthropic:claude-haiku-5-5',
+          env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+        });
+        await engine.setConfig('cycle.propose_takes.budget_usd', '5');
+        for (let i = 0; i < 50; i++) {
+          await seedPage(engine, `notes/fable-partial-${String(i).padStart(2, '0')}`, fillerText(20_000), i);
+        }
+
+        const stub = attachMeteredStub((_slug, _opts, idx) => ({
+          text: VALID_TAKE_JSON,
+          model: 'anthropic:claude-fable-5-1',
+          outputTokens: 2048,
+          omitInput: idx % 2 === 0,
+          omitOutput: idx % 2 === 1,
+          unknownUsage: true,
+        }));
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(phase.details.budget_exhausted).toBe(true);
+        expect(stub.calls.length).toBeLessThan(50);
+        // Bounded to at most one admitted page past the $5 cap (~$5.16), never 100x.
+        expect(stub.totalUsd()).toBeLessThanOrEqual(5.25);
       }), 120_000);
   });
 }
