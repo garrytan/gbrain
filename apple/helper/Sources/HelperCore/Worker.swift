@@ -74,14 +74,25 @@ public enum Worker {
         (allow file-read-data file-map-executable (literal \(quoted(executable))))
         (allow file* (subpath \(home)))
         (deny file-link file-clone file-map-executable (subpath \(home)))
+        (deny file-write* (literal \(home)))
         """
+    }
+
+    /// The path the sandbox may open to the worker, or nil unless this user's own folder is really there. A link in its place could open any other folder.
+    static func plainFolder(_ path: String) -> String? {
+        let folder = URL(fileURLWithPath: path)
+        let real = folder.deletingLastPathComponent().resolvingSymlinksInPath().path + "/" + folder.lastPathComponent
+        var info = stat()
+        guard lstat(real, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else { return nil }
+        return real
     }
 
     static func enterSandbox(executable: String) -> Bool {
         typealias SandboxInit = @convention(c) (UnsafePointer<CChar>, UInt64, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_init") else { return false }
         let real = URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
-        let profile = sandboxProfile(executable: real, home: URL(fileURLWithPath: home).resolvingSymlinksInPath().path)
+        guard let folder = plainFolder(home) else { return false }
+        let profile = sandboxProfile(executable: real, home: folder)
         return unsafeBitCast(symbol, to: SandboxInit.self)(profile, 0, nil) == 0
     }
 
@@ -127,16 +138,23 @@ public enum Worker {
         }
         func clones() -> Bool { copies { clonefile($0, $1, 0) } }
         func links() -> Bool { copies { link($0, $1) } }
+        /// Removing the folder can't succeed while a file is in it, so this only shows whether the attempt is refused outright.
+        func removesItsFolder() -> Bool {
+            let target = home + "/check-\(getpid())"
+            guard opens(target, O_WRONLY | O_CREAT) else { return false }
+            defer { unlink(target) }
+            return rmdir(home) == 0 || errno != EPERM
+        }
         func readsAttributes() -> Bool { getxattr(readable, checkAttribute, nil, 0, 0, 0) >= 0 }
         func seesPrograms() -> Bool {
             var name = [CChar](repeating: 0, count: 256)
             return proc_name(getppid(), &name, UInt32(name.count)) > 0
         }
         let keychain = "com.apple.SecurityServer"
-        guard opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), readsAttributes(), seesPrograms() else { return ["the check could not run"] }
+        guard opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), removesItsFolder(), readsAttributes(), seesPrograms() else { return ["the check could not run"] }
         guard enterSandbox(executable: executable) else { return ["the sandbox did not start"] }
         let attempts = [("reads files", opens(readable, O_RDONLY)), ("writes files", opens(readable + ".written", O_WRONLY | O_CREAT)), ("clones files", clones()),
-                        ("links files", links()), ("reads file attributes", readsAttributes()), ("sees other programs", seesPrograms()), ("connects", connects()),
+                        ("links files", links()), ("removes its own folder", removesItsFolder()), ("reads file attributes", readsAttributes()), ("sees other programs", seesPrograms()), ("connects", connects()),
                         ("starts programs", starts()), ("reaches the keychain", reaches(keychain)), ("reaches Contacts", reaches("com.apple.contactsd.persistence")),
                         ("opens apps", reaches("com.apple.coreservices.launchservicesd"))]
         return attempts.filter(\.1).map(\.0)

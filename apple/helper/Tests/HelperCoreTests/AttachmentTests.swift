@@ -296,8 +296,19 @@ let group = "chat900001"
         let profile = Worker.sandboxProfile(executable: "/Users/someone/bin/helper", home: "/Users/someone/Library/Caches/io.example.attachments")
         #expect(profile.contains("(deny file*)\n"))
         #expect(profile.contains("(allow file* (subpath \"/Users/someone/Library/Caches/io.example.attachments\"))"))
+        #expect(profile.hasSuffix("(deny file-write* (literal \"/Users/someone/Library/Caches/io.example.attachments\"))"))
         #expect(!profile.contains("Messages"))
         #expect(Worker.home.hasSuffix("/Library/Caches/io.gbrain.apple-helper.attachments"))
+    }
+
+    @Test func theWorkersFolderMustBeAPlainFolder() throws {
+        let fixture = Fixture()
+        let real = fixture.directory.appendingPathComponent("real"), link = fixture.directory.appendingPathComponent("link"), file = fixture.directory.appendingPathComponent("file")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try Data("x".utf8).write(to: file)
+        #expect(Worker.plainFolder(real.path)?.hasSuffix("/real") == true)
+        for path in [link.path, file.path, real.path + "/missing"] { #expect(Worker.plainFolder(path) == nil) }
     }
 
     @Test(arguments: [CGFloat(0), CGFloat(1)]) func readsTextOnASeeThroughBackground(gray: CGFloat) throws {
