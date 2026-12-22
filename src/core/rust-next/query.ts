@@ -22,7 +22,7 @@ interface Row {
   citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
   title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
 }
-interface Answer { mode: Arms | 'none'; asked: Arms; complete: boolean; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object }
+interface Answer { mode: Arms | 'none'; asked: Arms; finished: boolean; complete?: boolean; list?: object; degraded: Array<{ stage: string; reason: string }>; results: Row[]; steps?: object }
 
 const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
@@ -178,7 +178,7 @@ export async function runRustNextQuery(config: GBrainConfig, caller: Caller, par
   const total = Math.round(performance.now() - started);
   const timings: SearchTimingsMeta = { total_ms: total, stages_ms: took_ms, other_ms: Math.max(0, total - Object.values(took_ms).reduce((a, b) => a + b, 0)) };
   return { rows, callerKnown: reply.caller_known === true, timings, meta: {
-    engine: from, asked: answer.asked, mode: answer.mode, complete: answer.complete, degraded, vector_enabled: status('vector') === 'ok',
+    engine: from, asked: answer.asked, mode: answer.mode, finished: answer.finished, ...(answer.list ? { complete: answer.complete, list: answer.list } : {}), degraded, vector_enabled: status('vector') === 'ok',
     ...(answer.steps ? { steps: answer.steps } : {}),
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),

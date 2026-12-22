@@ -472,6 +472,47 @@ impl Keywords {
         Ok(())
     }
 
+    /// The pages in `within` that have every one of these words, each anywhere on the page.
+    pub fn with_all(&self, words: &str, within: &Pages) -> io::Result<Pages> {
+        let words = words::count(words).1;
+        let (parts, current, buffers) = {
+            let parts = self.parts.read().unwrap();
+            let held: Vec<_> = parts.buffers.iter().map(|b| b.read().unwrap()).collect();
+            (parts.clone(), self.current(), held.iter().map(|b| b.holding(&words)).collect::<Vec<_>>())
+        };
+        let mut lists: Vec<Vec<(&Table, Arc<Postings>)>> = Vec::with_capacity(words.len());
+        for (word, (hash, _)) in words.iter().enumerate() {
+            let mut list: Vec<_> = buffers.iter().map(|(table, lists)| (table, lists[word].clone())).collect();
+            for segment in &parts.segments {
+                match self.cache.get(segment, *hash) {
+                    Err(e) if e.kind() == ErrorKind::InvalidData => self.note(&e),
+                    read => list.push((&segment.table, read?)),
+                }
+            }
+            lists.push(list);
+        }
+        // The rarest word first, so the others have few pages left to look for.
+        lists.sort_by_cached_key(|list| list.iter().map(|(_, l)| u64::from(l.count)).sum::<u64>());
+        let mut left = within.clone();
+        for list in lists {
+            let mut on = Pages::new();
+            for (table, postings) in list {
+                postings.each(|chunk, _| {
+                    let place = table.chunks[chunk as usize].page as usize;
+                    let page = table.page[place];
+                    if left.contains(page) && current.get(page).0 == table.text_lsn[place] {
+                        on.insert(page);
+                    }
+                });
+            }
+            left = on;
+            if left.is_empty() {
+                break;
+            }
+        }
+        Ok(left)
+    }
+
     /// The `count` best chunks for `query`, best first, among the pages in `within`.
     pub fn search(&self, query: &str, within: Option<&Pages>, count: usize) -> io::Result<Vec<Hit>> {
         let words = words::count(query).1;

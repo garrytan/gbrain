@@ -126,3 +126,12 @@ pub fn alike(a: &str, b: &str) -> bool {
     let both = a.intersection(&b).count();
     both as f64 > 0.85 * (a.len() + b.len() - both) as f64
 }
+
+/// A caller may sort by score, so none is lower than the one after it.
+pub fn never_rising(entries: &mut [Entry]) {
+    let mut least = 0.0_f64;
+    for e in entries.iter_mut().rev() {
+        least = least.max(e.score);
+        e.score = least;
+    }
+}

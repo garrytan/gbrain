@@ -85,7 +85,7 @@ fn a_page_found_by_words_and_by_meaning_comes_first() {
         ]
     );
     assert_eq!(
-        (both.mode, both.complete, both.degraded.len()),
+        (both.mode, both.finished, both.degraded.len()),
         (Mode::Hybrid, true, 0)
     );
     let most = 1.0 / 61.0 + 1.0 / 60.0;
@@ -356,7 +356,7 @@ fn an_edit_during_a_question_never_leaves_the_old_text() {
         );
     });
     assert_eq!(a.results[0].text, "The robot arm round was called off.");
-    assert!(a.complete);
+    assert!(a.finished);
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn a_question_that_never_gets_a_quiet_moment_says_that_it_is_incomplete() {
         .query(&Caller::member("bob"), &ask("robot arm", Mode::Hybrid))
         .unwrap();
     assert!(
-        !a.complete
+        !a.finished
             && a.degraded
                 .iter()
                 .any(|d| d.reason == "changed_during_query")
@@ -516,7 +516,7 @@ fn without_a_usable_vector_side_the_answer_says_so() {
     for (ask, stage, reason) in cases {
         let a = b.search().query(&Caller::member("bob"), &ask).unwrap();
         assert_eq!(
-            (a.mode, a.asked, a.complete),
+            (a.mode, a.asked, a.finished),
             (Mode::Keyword, Mode::Hybrid, false),
             "{reason}"
         );
@@ -539,7 +539,7 @@ fn without_a_usable_vector_side_the_answer_says_so() {
             )
             .unwrap();
         assert_eq!(
-            (a.mode, a.results.len(), a.complete),
+            (a.mode, a.results.len(), a.finished),
             (Mode::None, 0, false),
             "{reason}"
         );
@@ -552,18 +552,18 @@ fn missing_embeddings_are_told_to_those_who_can_read_the_pages() {
     b.put(New::page("a", "Arm", &["robot arm"]));
     let a = b.ask("bob", "robot arm", Mode::Hybrid);
     assert_eq!(
-        (a.mode, a.complete, a.degraded[0].reason.as_str()),
+        (a.mode, a.finished, a.degraded[0].reason.as_str()),
         (Mode::Keyword, false, "no_embeddings")
     );
     b.put(best("b"));
     let a = b.ask("bob", "robot arm", Mode::Hybrid);
     assert_eq!(
-        (a.mode, a.complete, a.degraded[0].reason.as_str()),
+        (a.mode, a.finished, a.degraded[0].reason.as_str()),
         (Mode::Hybrid, false, "embeddings_missing")
     );
     b.set("a", "readable_by", json!(["alice"]));
-    assert!(b.ask("bob", "robot arm", Mode::Hybrid).complete);
-    assert!(!b.ask("alice", "robot arm", Mode::Hybrid).complete);
+    assert!(b.ask("bob", "robot arm", Mode::Hybrid).finished);
+    assert!(!b.ask("alice", "robot arm", Mode::Hybrid).finished);
 }
 
 #[test]
@@ -573,7 +573,7 @@ fn an_index_that_is_behind_or_unchecked_is_not_complete() {
     let new = New::page("projects/arm", "Gripper notes", &["A new text."]);
     b.save(&new);
     let a = b.ask("bob", "robot arm", Mode::Hybrid);
-    assert!(!a.complete && a.degraded.iter().any(|d| d.reason == "index_behind"));
+    assert!(!a.finished && a.degraded.iter().any(|d| d.reason == "index_behind"));
     assert!(!slugs(&a).contains(&"projects/arm"));
 
     let dir = std::env::temp_dir().join(format!("gbrain-query-unchecked-{}", std::process::id()));
@@ -581,7 +581,7 @@ fn an_index_that_is_behind_or_unchecked_is_not_complete() {
     let a = Search::new(&b.engine.store, &unchecked)
         .query(&Caller::member("bob"), &ask("robot arm", Mode::Keyword))
         .unwrap();
-    assert!(!a.complete && a.degraded[0].reason == "index_not_checked");
+    assert!(!a.finished && a.degraded[0].reason == "index_not_checked");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

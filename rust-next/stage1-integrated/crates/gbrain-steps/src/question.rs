@@ -155,7 +155,7 @@ pub(crate) const MEET: &[&str] =
 /// Words between two people and where or when they met, that add nothing.
 const FILLER: &[&str] = &["up", "with", "while", "back", "again", "personally", "originally", "first", "also", "actually", "ever", "once"];
 
-fn kind_of(noun: &str) -> Option<(&'static str, bool)> {
+pub(crate) fn kind_of(noun: &str) -> Option<(&'static str, bool)> {
     Some(match noun {
         "person" | "man" | "woman" | "guy" | "individual" | "engineer" | "ceo" | "cto" | "researcher" | "scientist" | "entrepreneur" => {
             ("person", false)
@@ -169,6 +169,16 @@ fn kind_of(noun: &str) -> Option<(&'static str, bool)> {
         "meetings" | "calls" | "events" | "conversations" => ("meeting", true),
         _ => return None,
     })
+}
+
+/// The page types a word in a question covers.
+pub(crate) fn kinds(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "person" => &["person"],
+        "company" => &["company", "organization", "fund"],
+        "meeting" => &["meeting", "event", "transcript", "conversation", "call"],
+        _ => &[],
+    }
 }
 
 const DETERMINERS: &[&str] = &["the", "a", "an", "that", "this", "those", "these", "any", "some", "all", "other", "same", "one", "every", "each"];

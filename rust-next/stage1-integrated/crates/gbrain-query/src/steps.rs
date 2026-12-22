@@ -1,6 +1,6 @@
 //! Puts `gbrain-steps` on the real store and indexes. `Seen` is what the steps see, and it reads only through the `Gate`.
 
-use crate::fuse::Entry;
+use crate::fuse::{Entry, never_rising};
 use crate::gate::Gate;
 use crate::lookup::{self, Lookup};
 use crate::{Ask, Mode, TITLE, holds_private_block, never_searched};
@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::io;
 
 pub const STAGES: [&str; 4] = ["links", "names", "time", "beliefs"];
+
+pub const NONE: Stages = Stages { links: false, names: false, time: false, beliefs: false };
 
 /// A name that isn't a stage is refused, so nobody believes to have turned something on or off.
 pub fn stages(named: Option<&[String]>) -> Result<Stages> {
@@ -49,7 +51,7 @@ impl<'a> Seen<'a> {
             me: None,
             us: vec![],
             found,
-            count: self.ask.offset + self.ask.limit,
+            count: self.ask.limit,
             stages,
         };
         Ok(Some(gbrain_steps::run(self, &asked, &Limits::default())?))
@@ -63,7 +65,7 @@ impl<'a> Seen<'a> {
                 found.push(e.page);
             }
         }
-        let order = outcome.order(&found, self.ask.offset + self.ask.limit, |p| self.day(p));
+        let order = outcome.order(&found, self.ask.limit, |p| self.day(p));
         if order == found && order.iter().all(|p| outcome.passages(*p).is_empty()) {
             return Ok(ranked);
         }
@@ -87,12 +89,7 @@ impl<'a> Seen<'a> {
             pages.insert(page, Some(row));
         }
         out.append(&mut second);
-        // A caller may sort by score, so none is lower than the one after it.
-        let mut least = 0.0_f64;
-        for e in out.iter_mut().rev() {
-            least = least.max(e.score);
-            e.score = least;
-        }
+        never_rising(&mut out);
         Ok(out)
     }
 
@@ -179,6 +176,10 @@ impl View for Seen<'_> {
     fn find(&self, words: &str, within: &Pages, max: usize) -> io::Result<Part<Hit>> {
         let found = self.indexes.search_text(words, Some(&(within & self.gate.within())), max + 1)?;
         self.checked(found.hits, found.complete, max)
+    }
+
+    fn with_words(&self, words: &str) -> io::Result<Pages> {
+        self.indexes.text().with_all(words, self.gate.within())
     }
 
     fn like(&self, page: u32, within: &Pages, max: usize) -> io::Result<Part<Hit>> {

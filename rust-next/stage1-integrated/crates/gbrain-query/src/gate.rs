@@ -52,6 +52,11 @@ impl<'a> Gate<'a> {
         &self.within
     }
 
+    /// The owner on the brain's own machine, who may see private blocks.
+    pub fn local(&self) -> bool {
+        self.caller.local
+    }
+
     /// Live pages of these types, whoever may read them. Combine with `within` before use.
     pub(crate) fn of_kinds(&self, kinds: &[&str]) -> Pages {
         let newest = self.store.newest();

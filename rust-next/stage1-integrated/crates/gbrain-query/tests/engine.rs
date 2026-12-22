@@ -155,7 +155,7 @@ fn a_loaded_brain_answers_each_caller_and_keeps_its_embeddings_over_a_restart() 
         let all = ask(&socket, &query(json!({ "local": true })));
         assert_eq!(slugs(&all), ["open", "hers"]);
         assert_eq!(
-            (&all["answer"]["mode"], &all["answer"]["complete"]),
+            (&all["answer"]["mode"], &all["answer"]["finished"]),
             (&json!("hybrid"), &json!(true))
         );
         assert_eq!(

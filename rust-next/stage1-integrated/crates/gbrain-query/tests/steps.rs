@@ -126,7 +126,7 @@ fn the_answer_comes_first_and_then_what_supports_it() {
     let t = Test::new();
     t.lisbon();
     let a = t.ask("alice", Mode::Hybrid, None);
-    assert_eq!((names(&a), a.complete), (vec!["Alice Example"], true), "{:?}", a.steps);
+    assert_eq!((names(&a), a.finished), (vec!["Alice Example"], true), "{:?}", a.steps);
     let mut first = slugs(&a)[..5].to_vec();
     assert_eq!(first[0], "people/alice-example");
     first.sort_unstable();
@@ -168,7 +168,7 @@ fn hidden_pages_change_nothing_in_any_stage() {
     }
     // The same pages matter to someone who may read them.
     let (alice, bob) = (among.ask("alice", Mode::Hybrid, None), among.ask("bob", Mode::Hybrid, None));
-    assert_eq!((names(&alice), alice.complete, bob.complete), (vec!["Alice Example"], true, false));
+    assert_eq!((names(&alice), alice.finished, bob.finished), (vec!["Alice Example"], true, false));
     assert_ne!(slugs(&alice), slugs(&bob));
 }
 

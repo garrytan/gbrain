@@ -4,7 +4,7 @@ use crate::beliefs::{self, current, has_words};
 use crate::day::Span;
 use crate::links::{self, Fits};
 use crate::names::{self, Meant, name_key};
-use crate::question::{self, MET, Other, Status, Tie, Want};
+use crate::question::{self, MET, Other, Status, Tie, Want, kinds};
 use crate::said::{self, Said, Who};
 use crate::{Answer, Asked, Cite, Fact, Limits, Link, Outcome, Page, Pages, Step, Verdict, View, Way, when};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -145,16 +145,6 @@ fn cite_fact(fact: &Fact, about: &Page) -> Cite {
     Cite { number: fact.number, text_lsn: fact.text_lsn, ..cite(about, None, &fact.text) }
 }
 
-/// The page types a word in a question covers.
-fn kinds(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "person" => &["person"],
-        "company" => &["company", "organization", "fund"],
-        "meeting" => &["meeting", "event", "transcript", "conversation", "call"],
-        _ => &[],
-    }
-}
-
 /// A thing without a page could be of any kind.
 fn may_be(thing: &Thing, kind: &str) -> bool {
     thing.page.as_ref().is_none_or(|p| kinds(kind).contains(&p.kind.as_str()))
@@ -244,7 +234,7 @@ impl Solver<'_> {
             ran: self.ran.iter().copied().collect(),
             time: None,
             linked: vec![],
-            complete: !self.cut,
+            finished: !self.cut,
         }
     }
 
@@ -597,8 +587,14 @@ impl Solver<'_> {
         let since = happened.and_then(|h| h.from).or(day(note, &self.asked.zone));
         // The passages that have both the name and one of these words come first, so a few are enough.
         const READ: usize = 20;
-        let names = thing.page.iter().flat_map(|p| &p.aliases).fold(thing.name.clone(), |all, a| all + " " + a);
-        let found = self.view.find(&format!("{names} {}", said::DENIALS), &self.view.pages(None)?, READ)?;
+        let slug = thing.page.iter().filter_map(|p| p.slug.rsplit('/').next());
+        let names: Vec<&str> =
+            [thing.name.as_str()].into_iter().chain(slug).chain(thing.page.iter().flat_map(|p| p.aliases.iter().map(String::as_str))).collect();
+        let mut within = Pages::new();
+        for name in &names {
+            within |= self.view.with_words(name)?;
+        }
+        let found = self.view.find(&format!("{} {}", names.join(" "), said::DENIALS), &within, READ)?;
         for s in self.read(found.items.iter().map(|h| (h.page, h.number)).collect())? {
             let same_time = match (s.said.when, happened) {
                 (Some(a), Some(b)) => a.touches(&b),
@@ -954,11 +950,8 @@ impl Solver<'_> {
         if self.asked.stages.links {
             self.follow(&content, &mut outcome)?;
         }
-        if words.iter().take(4).any(|w| matches!(w.text.as_str(), "list" | "every" | "all" | "each")) {
-            self.count(&content, &mut outcome)?;
-        }
         outcome.ran = self.ran.iter().copied().collect();
-        outcome.complete = !self.cut;
+        outcome.finished = !self.cut;
         Ok(outcome)
     }
 
@@ -1017,27 +1010,6 @@ impl Solver<'_> {
                     outcome.linked.push((*number, to.number));
                 }
             }
-        }
-        Ok(())
-    }
-
-    /// For a question that wants everything: whether more passages fit than the caller asked for.
-    fn count(&mut self, words: &[String], outcome: &mut Outcome) -> io::Result<()> {
-        if words.is_empty() {
-            return Ok(());
-        }
-        let hits = self.view.find(&words.join(" "), &self.view.pages(None)?, self.limits.passages)?;
-        let mut fit = Pages::new();
-        for hit in &hits.items {
-            let text = self.view.passages(hit.page)?.into_iter().find(|(n, _)| *n == hit.number);
-            if text.is_some_and(|(_, t)| has_words(&t, words)) {
-                fit.insert(hit.page);
-            }
-        }
-        if fit.len() > self.asked.count as u64 {
-            self.cut = true;
-            let why = format!("{} notes have all of \"{}\", and {} results were asked for", fit.len(), words.join(" "), self.asked.count);
-            outcome.trace.push(self.step("links", why, vec![], &[]));
         }
         Ok(())
     }

@@ -17,7 +17,7 @@ import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from './refusal.ts';
 import { armsOf, runRustNextQuery, type Caller } from './query.ts';
 
-const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. When _meta.retrieval.complete is false, results may be missing: say so instead of saying there is nothing.';
+const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. When _meta.retrieval.finished or _meta.retrieval.complete is false, results may be missing: say so instead of saying there is nothing, or that these are all.';
 const TOOL = {
   name: 'query', description: 'Search the brain for a question or topic. Returns passages with their citations, best first.', annotations: { readOnlyHint: true },
   inputSchema: { type: 'object' as const, additionalProperties: false, required: ['query'], properties: {
