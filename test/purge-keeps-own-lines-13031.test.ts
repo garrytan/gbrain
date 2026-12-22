@@ -15,16 +15,19 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE, parseFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
+import * as overlay from '../src/core/facts/withdrawal-overlay.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from '../src/core/facts/purge-overlay.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
 import * as unimported from '../src/core/persistence/unimported-file.ts';
 import { readSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { TAKES_FENCE_BEGIN as TB, TAKES_FENCE_END as TE, parseTakesFence } from '../src/core/takes-fence.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -276,10 +279,30 @@ test('a frontmatter key added by hand stays in the file through a forget and a p
   expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.frontmatter).not.toHaveProperty('custom_note');
   const before = readFileSync(path, 'utf8');
   expect(before).toContain('custom_note: OWN-KEY');
-  const done = await purge(engine, ctx);
-  await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+  await purge(engine, ctx);
+  await settled(engine);
+  expect(readFileSync(path, 'utf8')).toBe(before.replace(`${FACT_ROW}\n`, ''));
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('a file is not replaced when an older version lost a note from the page but not from the file', () => managedBrain(async ({ engine, ctx, root }) => {
+  const path = join(root, `${slug}.md`);
+  await put(ctx, factOnly(page('First text.')));
+  await settled(engine);
+  const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
+  await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
+  await settled(engine);
+  const before = readFileSync(path, 'utf8');
+  const { live } = await stored(engine), at = await revision(engine);
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.materializing_revision',$1,true)", [at]);
+    await withCoordinatedWrite(tx, ['default'], () => tx.executeRaw('UPDATE pages SET compiled_truth=$1 WHERE slug=$2', [overlay.renderFactsFences(live), slug]), TEST_WRITE_ATTRIBUTION);
+  });
+  expect(await revision(engine)).toBe(at);
+  expect((await stored(engine)).live).not.toContain('FACTS-NOTE');
+  await expect(operationsByName.add_timeline_entry!.handler(ctx, { slug, date: '2026-02-01', summary: 'Met Bob', source: 'manual', request_id: randomUUID() }))
+    .rejects.toMatchObject({ code: 'source_changed' });
   expect(readFileSync(path, 'utf8')).toBe(before);
-  expect(done.residuals.find((r: { store: string }) => r.store === 'canonical_markdown')).toMatchObject({ remaining: 1 }); // the file is left alone, and the receipt says so
+  expect(before).toContain('FACTS-NOTE-BETWEEN');
 }, { databaseUrl: PG, setup: initGit }), 180_000);
 
 test('a file counts as the last write of gbrain only while nothing but purges changed the page since', () => managedBrain(async ({ engine, ctx, root }) => {

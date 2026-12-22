@@ -633,7 +633,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
         // #13031: versions that struck a forgotten row by re-rendering its facts table left files that differ from the page by what that lost.
-        || (snapshot.withdrawals.length > 0 && await fileIsLastWrite(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id })
+        // Such a file is itself a plain rendering, so it holds nothing that comparing rendered tables would overlook.
+        || (snapshot.withdrawals.length > 0 && renderFactsFences(beforeUtf8) === beforeUtf8
+          && await fileIsLastWrite(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id })
           && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true)));
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
