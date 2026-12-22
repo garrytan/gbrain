@@ -282,6 +282,36 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
+    test('a retry that only re-admits paid-for facts waits while the refresh has moved the file and not yet imported it', async () => {
+      await withManagedFactsJob('readmit-unimported', async ({ root, sourceId, job }) => {
+        const file = join(root, 'people/alice-example.md');
+        writeFileSync(file, '# The target commit of the refresh, not imported yet\n');
+        expect((await drive(job.id, ended)).status).toBe('dead');
+        expect(chatCalls).toBe(1);
+        expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
+        const before = await readJob(job.id);
+        const refresh = await refreshStarts(sourceId);
+        const held = await drive(job.id, heldFor(before.attempts_started + 7));
+        expect([held.status, held.attempts_made, chatCalls]).toEqual(['delayed', before.attempts_made, 1]);
+        expect(held.error_text).toStartWith('deferred (worktree_refreshing):');
+        writeFileSync(file, serializePageToMarkdown((await engine.getPage('people/alice-example', { sourceId }))!, []));
+        await refreshEnds(refresh);
+        const done = await drive(job.id, ended);
+        expect([done.status, chatCalls, await factCount(sourceId)]).toEqual(['completed', 1, 1]);
+      });
+    }, 60_000);
+
+    test('without a refresh, a retry whose file still differs from the page is refused for that, not deferred', async () => {
+      await withManagedFactsJob('readmit-differs', async ({ root, job }) => {
+        writeFileSync(join(root, 'people/alice-example.md'), '# Uncoordinated local edit\n');
+        expect((await drive(job.id, ended)).status).toBe('dead');
+        expect(await new MinionQueue(engine).retryJob(job.id)).not.toBeNull();
+        const again = await drive(job.id, ended);
+        expect([again.status, chatCalls]).toEqual(['dead', 1]);
+        expect(again.error_text).not.toContain('worktree_refreshing');
+      });
+    }, 60_000);
+
     for (const state of ['syncing', 'recovery_required']) test(`a retry that only re-admits facts already paid for waits for a refresh in ${state} too`, async () => {
       await withManagedFactsJob(`readmit-${state.replace('_', '-')}`, async ({ root, sourceId, job }) => {
         const file = join(root, 'people/alice-example.md');

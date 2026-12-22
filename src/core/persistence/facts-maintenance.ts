@@ -957,7 +957,9 @@ function sameSignature(a: FactEmbeddingSignature | null | undefined, b: FactEmbe
 /**
  * #6048: admit the refused requests' retained facts as `followUp` with
  * `withdrawn: 'skip'`, or return null (nothing admitted) while any refused page
- * still fails the canonical file check. Each refused request must still be
+ * still fails the canonical file check. While a refresh holds the checkout, a
+ * file may already be at a commit the database has not imported, so a failed
+ * check is that refresh's refusal instead. Each refused request must still be
  * authorized under its stored authority and its page under the current writer
  * grant; facts target the page's current revision and are never wider than the
  * current default visibility. No extraction runs again.
@@ -975,8 +977,10 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
     try {
       await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
     } catch (refusal) {
-      if (refusal instanceof OperationError) return null;
-      throw refusal;
+      if (!(refusal instanceof OperationError)) throw refusal;
+      const refreshing = await factsWriteRefreshRefusal(engine, sourceId);
+      if (refreshing) throw refreshing;
+      return null;
     }
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
     entities.push({ slug: row.slug, pageId: page.page.id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', expected_revision: page.revision,

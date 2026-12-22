@@ -793,7 +793,13 @@ function applyPersistentWriterContention(check: Check, contention: WriterContent
 
 /** GST-6991: queued facts-absorb jobs on Postgres that no worker, on any host, has taken for over an hour. PGLite's are queue_health's. */
 async function applyNoFactsWorker(check: Check, engine: ReturnType<typeof connectedEngine>): Promise<void> {
-  const untaken = await untakenWaitingJobs(engine, 'facts-absorb');
+  const { isFactsExtractionEnabled } = await import('../../../core/facts/extract.ts');
+  if (!await isFactsExtractionEnabled(engine)) return;
+  const untaken = await untakenWaitingJobs(engine, 'facts-absorb').catch((err: unknown) => {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'minion_jobs') || isMissingSchemaObject(err, 'column', 'submission_authority')) return null;
+    throw err;
+  });
   if (!untaken) return;
   const { fix, ...facts_no_worker } = untaken;
   check.status = 'warn';

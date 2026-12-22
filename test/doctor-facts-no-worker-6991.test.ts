@@ -6,7 +6,7 @@
  * 2. Fails if such a job waits silently, or if a worker on another host (visible only in the queue) is reported missing.
  * 3. PGLite has no worker: its waiting jobs stay queue_health's, whose fix is the foreground drain.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
@@ -92,6 +92,28 @@ for (const backend of testBackends()) {
       await waiting('notes/a', 3);
       await defer(await waiting('notes/b', 3), 0);
       expect((await doctor()).details ?? {}).not.toHaveProperty('facts_no_worker');
+    });
+
+    test('extraction switched off is not answered with a worker, which would only skip the jobs', async () => {
+      await waiting('notes/a', 3);
+      await engine.setConfig('facts.extraction_enabled', 'false');
+      try {
+        const check = await doctor();
+        expect(check.details ?? {}).not.toHaveProperty('facts_no_worker');
+        expect(check.fix?.argv ?? []).not.toContain('supervisor');
+      } finally { await engine.setConfig('facts.extraction_enabled', 'true'); }
+    });
+
+    for (const [what, error] of [
+      ['minion_jobs', Object.assign(new Error('relation "minion_jobs" does not exist'), { code: '42P01' })],
+      ['submission_authority', Object.assign(new Error('column "submission_authority" does not exist'), { code: '42703' })],
+    ] as const) test(`a brain whose schema predates ${what} keeps its check`, async () => {
+      const real = engine.executeRaw;
+      const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
+        if (sql.includes('WITH stuck AS')) throw error;
+        return (real as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
+      }) as never);
+      try { expect((await doctor()).status).toBe('ok'); } finally { spy.mockRestore(); }
     });
 
     test('a caller limited to some sources is not shown the whole queue', async () => {
