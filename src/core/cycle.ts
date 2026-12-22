@@ -1310,13 +1310,14 @@ async function runPhaseSync(
   pull: boolean,
   willRunExtractPhase: boolean,
   signal?: AbortSignal,
+  explicitSourceId?: string,
 ): Promise<SyncPhaseResult> {
   try {
     const { performSync } = await import('../commands/sync.ts');
     // Resolve the per-source id so sync reads source-scoped last_commit
     // instead of the global config key. The global key can drift out of
     // git history (force push, GC) causing a full reimport of all files.
-    const sourceId = await resolveSourceForDir(engine, brainDir);
+    const sourceId = (await resolveSourceForDir(engine, brainDir)) ?? explicitSourceId;
     // GST-3337: config.syncEnabled=false keeps every unattended sync (dream, the autopilot cycle) off the source; only an explicit gbrain sync --source runs it.
     if (sourceId && isSyncDisabledConfig((await engine.getSource(sourceId))?.config)) return { phase: 'sync', status: 'skipped', duration_ms: 0, details: { reason: 'sync_disabled', source_id: sourceId },
       summary: `automatic sync is off for source ${sourceId} (config.syncEnabled=false); only an explicit gbrain sync --source ${sourceId} syncs it` };
@@ -1337,9 +1338,10 @@ async function runPhaseSync(
       ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
-    // #3068/#12104: pull_failed and unreadable_paths partials do not self-heal on retry;
+    // #3068/#12104/#13100: pull_failed, behind_other_host and unreadable_paths partials do not self-heal on retry;
     // surface them as 'warn' (timeout-class partials keep 'ok' and converge on retry).
     const pullFailedPartial = result.status === 'partial' && result.reason === 'pull_failed';
+    const behindOtherHostPartial = result.status === 'partial' && result.reason === 'behind_other_host';
     const unreadablePartial = result.status === 'partial' && result.reason === 'unreadable_paths';
     const pullBlock = pullFailedPartial && sourceId ? await urlClonePullBlock(engine, sourceId) : null;
     // Untracked-gap fix: uncommitted working-tree drift (files invisible to
@@ -1356,12 +1358,13 @@ async function runPhaseSync(
     const upstreamNote = warning ? `; upstream not refreshed (${warning.code}): ${warning.fix} (${warning.docs})` : '';
     return {
       phase: 'sync',
-      status: result.status === 'blocked_by_failures' || pullFailedPartial || unreadablePartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
+      status: result.status === 'blocked_by_failures' || pullFailedPartial || behindOtherHostPartial || unreadablePartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
       duration_ms: 0,
       summary: dryRun
         ? `${syncedCount} page(s) would sync, ${result.deleted} would delete`
         : pullBlock ? urlClonePullBlockSummary(pullBlock) : pullFailedPartial
           ? `git pull failed, nothing imported — source may be behind its remote (sync anchor unchanged)`
+          : behindOtherHostPartial ? `another host synced this source ahead of this checkout — pull that host's commits and re-run sync (sync anchor unchanged)`
           : unreadablePartial ? (result.extract_error ? `unreadable path(s) prevented link/timeline extraction — saved links preserved (sync anchor unchanged)` : `unreadable path(s) could not be checked — kept live pages (sync anchor unchanged)`)
             : `+${result.added} added, ~${result.modified} modified, -${result.deleted} deleted${uncommittedNote}${upstreamNote}`,
       details: {
@@ -2308,7 +2311,7 @@ async function runCycleUnscoped(
         // sync checkpoints its progress, holds its own per-source lock (the
         // successor's sync phase skips with lock-busy), and its stall
         // watchdog bounds the dangling import. The cycle signal stops the import between files (GBRA-438).
-        const { result, duration_ms } = await racedTimePhase(() => runPhaseSync(engine, brainDir, dryRun, pull, phases.includes('extract'), cycleSignal), 'sync');
+        const { result, duration_ms } = await racedTimePhase(() => runPhaseSync(engine, brainDir, dryRun, pull, phases.includes('extract'), cycleSignal, cycleSourceId), 'sync');
         result.duration_ms = duration_ms;
         // Capture changed slugs for incremental extract.
         syncPagesAffected = (result as SyncPhaseResult).pagesAffected;
