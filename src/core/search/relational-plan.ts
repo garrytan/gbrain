@@ -307,6 +307,12 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
   }
   const passiveAt = new Set(rels.filter(r => r.entry.form === 'passive').map(r => r.from));
   const outAt = new Set(rels.filter(r => r.entry.form === 'out').map(r => r.from));
+  const outRelationAfter = new Array<boolean>(toks.length).fill(false);
+  let seenOutRelation = false;
+  for (let i = toks.length - 1; i >= 0; i--) {
+    outRelationAfter[i] = seenOutRelation;
+    if (outAt.has(i)) seenOutRelation = true;
+  }
   const TYPE_COMPLEMENT_WINDOW = 6;
 
   // Classify every non-relation token; leftovers form the anchor.
@@ -345,12 +351,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && tenseTok.has(passiveStart)) passiveStart++;
       while (passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveStart < toks.length && DETERMINERS.has(toks[passiveStart].lower)) passiveStart++;
       const followedByTensedPassive = passiveStart > i + 1 && passiveStart <= i + TYPE_COMPLEMENT_WINDOW && passiveAt.has(passiveStart);
-      let outStart = i + 1;
-      if (PREPS.has(toks[outStart]?.lower ?? '')) {
-        outStart++;
-        while (outStart <= i + TYPE_COMPLEMENT_WINDOW && outStart < toks.length && DETERMINERS.has(toks[outStart].lower)) outStart++;
-      }
-      const followedByOutRelation = outStart > i + 1 && outStart <= i + TYPE_COMPLEMENT_WINDOW && outAt.has(outStart);
+      const followedByOutRelation = PREPS.has(toks[i + 1]?.lower ?? '') && outRelationAfter[i] === true;
       const zeroRelativeType = startsCandidateRun && followedByActiveRelation && toks[i].text === l;
       if (!leading && !followedByRelative && !followedByRelation && !followedByTensedPassive && !followedByOutRelation && !zeroRelativeType) {
         leftover.push(i);

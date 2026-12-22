@@ -216,6 +216,17 @@ describe('type nouns and entity names', () => {
     } });
   });
 
+  test('a possessive outgoing relation licenses the preceding type noun', () => {
+    const r = parseRelationalPlan("Who advises the companies in Alice Example's portfolio?");
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['advises'], toward: 'subject' },
+      ],
+    } });
+  });
+
   test('folded co-relation verbs still license an omitted-relative type noun', () => {
     const r = parseRelationalPlan('Who are the co-investors in the companies Erin Example has invested in?');
     expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Erin Example', excludeAnchor: true } });
