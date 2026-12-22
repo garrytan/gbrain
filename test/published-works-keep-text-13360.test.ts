@@ -114,7 +114,7 @@ for (const backend of testBackends()) {
       expect(await text()).toBe(edited);
       expect((await sync()).keptEdited).toBeUndefined();
       article = 'Rewritten.';
-      expect((await add()).status).toBe('kept_edited');
+      expect(await add()).toMatchObject({ status: 'kept_edited' });
       expect((await worksRefresh(engine, source, slug, { http })).status).toBe('kept_edited');
       expect(await text()).toBe(edited);
     });
