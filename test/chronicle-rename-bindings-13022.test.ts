@@ -1,18 +1,10 @@
 /**
- * #13022 clean-room regression: renaming a depth page (managed or classic) must
- * re-key its Life Chronicle and derived-generation bindings
- * (`derived_generations.owner_key`, `derived_generation_attempts`,
- * `derived_generation_activations`, `chronicle_page_state.slug` / `page_id`)
- * while leaving `life/events/*` `pages` rows untouched (matching #7462 / #8920
- * atom-lineage semantics so search projection, belief-ledger certification,
- * sorted `lockPageKeys` lock order, and `repair generations --mode restore`
- * remain intact) and resolving renamed `event.depth` in chronicle, doctor, and
- * visibility readers.
+ * #13022 clean-room regression: a renamed page keeps its Life Chronicle events and timeline rows.
  *
- * Also covers sibling `page:<slug>` generations (`fact_fence`, `take_fence`,
- * `extracted_facts`), reused-slug partial-unique-index and stale-hold cleanup,
- * fallback-carry preference rules across all kinds, dual-extracted ledger merge,
- * pre-v248 schema compatibility, and #8920-parity remote privacy isolation.
+ * The rename moves the page's `chronicle_page_state.slug` and its `depth:<slug>` event generations, leaves the
+ * ledger's dates and the `life/events/*` pages as they are, and readers resolve a renamed `event.depth` through
+ * `slug_aliases` and `slug_rename_history`. Covers managed and classic brains, fallback renames, reused, deleted
+ * and purged slugs, held results, brains whose schema predates the tables, and remote privacy after a rename.
  *
  * Runs on PGLite by default and on PostgreSQL 16 when `DATABASE_URL` is set.
  */
