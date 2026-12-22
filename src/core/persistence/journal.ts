@@ -19,7 +19,7 @@ import { matchWriteHealthFacts, writeHealth, type WriteHealthFacts, type WriteHe
 import { OWNER_READ_BUDGET_MS, startOwnerRead } from './owner-activity.ts';
 import { assertBackgroundOwner } from './owner-verification.ts';
 import { writerStamp } from './writer-versions.ts';
-import { intentCarriesContent, intentCarriesPurgedContent, PURGE_PRESENCE_COLUMNS } from './purged-intent.ts';
+import { intentCarriesContent, intentCarriesPurgedContent, keepUnpurgedFacts, PURGE_PRESENCE_COLUMNS } from './purged-intent.ts';
 import { hostname } from 'node:os';
 import { claimOwner, claimOwnerKind, claimPhaseStamp, startClaimPhase } from './claim-phase.ts';
 import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, RESIDENT_CONSUMER_KINDS } from './consumer-heartbeat.ts';
@@ -1199,7 +1199,12 @@ async function finishTerminal(tx: SqlEngine & Pick<BrainEngine, 'compactTerminal
   // #5575: a terminal write whose stored intent carries purged content (refused by the purge guards, refused for another
   // reason first, or committed as a no-op after the overlay dropped the purged rows) keeps no copy of it; replay answers
   // from the stored outcome, and the intent bytes were released above.
-  if (error && PURGED_REFUSAL.test(`${error.code}: ${error.message}`) || probePurges && await intentCarriesPurgedContent(tx as BrainEngine, current, { facts: purgeFacts === true, pages: purgePages === true })) {
+  const refusedByPurge = !!error && PURGED_REFUSAL.test(`${error.code}: ${error.message}`);
+  if (!refusedByPurge && purgeFacts === true && done.state !== 'committed') {
+    const trimmed = await keepUnpurgedFacts(tx as BrainEngine, current);
+    if (trimmed) return trimmed;
+  }
+  if (refusedByPurge || probePurges && await intentCarriesPurgedContent(tx as BrainEngine, current, { facts: purgeFacts === true, pages: purgePages === true })) {
     // #6696: the redaction compacts the receipt, so its reservation shrinks to what is left (no intent) once no effect is unfinished.
     const left = retainedReceiptBytes({ ...done, intent: null }, { stage: 'terminal' });
     // The compaction is the typed compactTerminalIntent member (engine-sql/persistence-journal.ts).

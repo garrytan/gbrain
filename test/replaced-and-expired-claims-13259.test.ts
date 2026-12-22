@@ -383,22 +383,29 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await holding(b, JUNE, bikes)).toEqual([]);
   });
 
-  if (shape === 'managed') brain('a purge and an edit of the entity file that land just before the group is stored leave no purged text', async b => {
+  if (shape === 'managed') for (const at of ['before the group is stored', 'while it is prepared']) brain(`a purge and an edit of the entity file that land ${at} leave no purged text and lose nothing`, async b => {
     const { readPageSnapshot } = b.engine;
     const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
-    let landed = false;
+    const before = readFileSync(file, 'utf8');
+    let reads = 0;
     b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
-      if (!landed && slug === ALICE && opts?.includeDeleted) {
-        landed = true;
+      if (slug === ALICE && opts?.includeDeleted && ++reads === (at === 'while it is prepared' ? 2 : 1)) {
         await b.tombstone(OLD, null, 'retention purge', 'world');
         appendFileSync(file, '\nA line by hand.\n');
       }
       return readPageSnapshot.call(this, slug, opts);
     } as typeof readPageSnapshot;
     await b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP]).catch(() => {});
-    expect(landed).toBe(true);
+    expect(await b.recalled()).toEqual([]);
     expect(await holding(b, JUNE)).toEqual([]);
-    expect(await holding(b, JUNE, TRIP)).toHaveLength(1);
+    expect((await holding(b, JUNE, TRIP))[0]).toMatchObject({ error_code: 'source_changed' });
+    writeFileSync(file, before);
+    // The next sweep saves the rest from what was stored.
+    const page = (await b.engine.getPage(JUNE, { sourceId: 'default' }))!;
+    expect(await runFactsBackstop({ slug: JUNE, type: page.type, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter },
+      { engine: b.engine, sourceId: 'default', sessionId: `note:${JUNE}`, source: 'sync:import', mode: 'inline', remote: false, visibility: 'private', reAdmitFileRefusals: true })).toMatchObject({ inserted: 1 });
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(await holding(b, JUNE)).toEqual([]);
   });
 
   if (shape === 'managed') brain('a purged claim is not stored when its group is refused for another reason', async b => {

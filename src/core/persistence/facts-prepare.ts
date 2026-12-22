@@ -249,9 +249,6 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     fact: { ...thawFact(frozen), embedding_model: frozen.embedding ? p.embedding?.model ?? null : null },
     originalSubject: original_entity_slug ?? null,
   }));
-  // #13259: asked before the page and its file are, and again under the lock, so a refusal for either keeps no purged claim.
-  const refusePurged = async (e: BrainEngine) => { if (p.replaced === 'skip') await assertGroupNotPurged(e, row.source_id, facts); };
-  await refusePurged(engine);
   const stored = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   if (stored?.page.deleted_at || (stored?.page.id ?? null) !== row.page_id || (stored?.revision ?? null) !== (p.expected_revision ?? null)
     && (stored?.revision ?? null) !== await predecessorPartRevision(engine, row, p)) {
@@ -386,7 +383,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       const stale = () => factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
         `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       // Every claim the request stores is asked first, left out or not: a purge refuses the group, and its text goes with it.
-      await refusePurged(tx);
+      if (p.replaced === 'skip') await assertGroupNotPurged(tx, row.source_id, facts);
       const corrected = settled.filter(claim => claim.reason === 'claim_replaced');
       const now = await managedSettledClaims(tx, row.source_id, [...corrected, ...entries], p);
       if (corrected.some((claim, i) => now[i]?.reason !== claim.reason)) throw stale();
