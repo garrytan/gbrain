@@ -18,7 +18,9 @@
  * Privacy (D4, T7): after copying but before declaring success, the
  * harvested files are scanned against a regex allowlist of "private
  * patterns" (defaults + user-maintained `~/.gbrain/harvest-private-patterns.txt`).
- * Any match → rollback (delete harvested files) and exit non-zero.
+ * Any match → rollback and exit non-zero. The harvested set is what the copy
+ * reports as `wrote_new`: a file gbrain already had is never linted, reported
+ * or removed (#12694). A run that throws after writing rolls back the same way.
  * `--no-lint` bypasses the linter (used by the editorial workflow
  * skill after a manual scrub).
  */
@@ -26,18 +28,17 @@
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
 import {
   existsSync,
-  mkdirSync,
   readFileSync,
-  readdirSync,
+  realpathSync,
+  rmdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'fs';
 import { homedir } from 'os';
-import { dirname, join, relative, sep } from 'path';
+import { dirname, join, sep } from 'path';
 import { resolvedPrefixContained } from '../path-confine.ts';
 
-import { copyArtifacts, walkSourceDir } from './copy.ts';
+import { copyArtifacts, CopyError, walkSourceDir, type CopyResult } from './copy.ts';
 import { loadSkillSources } from './bundle.ts';
 import { runPrivacyLint, PrivacyLintError } from './harvest-lint.ts';
 
@@ -64,7 +65,7 @@ export interface HarvestResult {
   status: HarvestStatus;
   slug: string;
   hostSkillDir: string;
-  /** Files written under gbrain/. */
+  /** Files this run wrote under gbrain/ (would write, on a dry run); existing files are skipped, not listed. */
   filesCopied: string[];
   /** Paired source files (from frontmatter) included. */
   pairedSources: string[];
@@ -147,33 +148,46 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
   const skillItems = items.filter(i => inSkillDir(i.source));
   const pairedItems = items.filter(i => !inSkillDir(i.source));
 
-  let filesCopied: string[] = [];
+  const written = new Set<string>();
+  const newDirs = missingParentDirs(items.map(i => i.target));
+  const record = (files: CopyResult['files']) => {
+    for (const f of files) if (f.outcome === 'wrote_new') written.add(f.target);
+  };
   try {
     // Validate both batches before writing either, so a refused paired
     // source cannot leave a half-copied skill dir behind. The real copies
     // below re-run the same gates.
-    copyArtifacts(skillItems, {
-      rejectSymlinks: true,
-      confineRealpath: hostSkillDir,
-      dryRun: true,
-    });
-    copyArtifacts(pairedItems, {
-      rejectSymlinks: true,
-      confineRealpath: opts.hostRepoRoot,
-      dryRun: true,
-    });
-    if (!dryRun) {
-      copyArtifacts(skillItems, {
-        rejectSymlinks: true,
-        confineRealpath: hostSkillDir,
-      });
-      copyArtifacts(pairedItems, {
-        rejectSymlinks: true,
-        confineRealpath: opts.hostRepoRoot,
-      });
+    const batches = [
+      { items: skillItems, opts: { rejectSymlinks: true, confineRealpath: hostSkillDir } },
+      { items: pairedItems, opts: { rejectSymlinks: true, confineRealpath: opts.hostRepoRoot } },
+    ];
+    const plan = batches.map(b => copyArtifacts(b.items, { ...b.opts, dryRun: true }));
+    if (dryRun) for (const p of plan) record(p.files);
+    else for (const b of batches) record(copyArtifacts(b.items, b.opts).files);
+
+    // Privacy lint AFTER copy (lint scans the harvested files).
+    if (!opts.noLint && !dryRun) {
+      runPrivacyLint([...written], opts.privatePatternsPath ?? DEFAULT_PRIVATE_PATTERNS_PATH);
     }
-    filesCopied = items.map(i => i.target);
   } catch (err) {
+    if (err instanceof CopyError && err.code === 'write_failed') {
+      // The failing target did not exist before; a full disk can leave part of it.
+      record(err.partial ?? []);
+      if (err.offendingPath) written.add(err.offendingPath);
+    }
+    if (!dryRun) rollbackHarvest([...written], newDirs);
+    if (err instanceof PrivacyLintError) {
+      return {
+        status: 'lint_failed',
+        slug: opts.slug,
+        hostSkillDir,
+        filesCopied: [],
+        pairedSources,
+        lintHits: err.hits,
+        manifestUpdated: false,
+        dryRun: false,
+      };
+    }
     const e = err as Error & { code?: string };
     if (e.code === 'symlink_rejected') {
       throw new HarvestError(e.message, 'symlink_rejected');
@@ -182,34 +196,6 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
       throw new HarvestError(e.message, 'path_traversal');
     }
     throw err;
-  }
-
-  // Privacy lint AFTER copy (lint scans the harvested files). On match,
-  // rollback (delete) and report.
-  const lintHits: string[] = [];
-  if (!opts.noLint && !dryRun) {
-    try {
-      runPrivacyLint(
-        filesCopied,
-        opts.privatePatternsPath ?? DEFAULT_PRIVATE_PATTERNS_PATH,
-      );
-    } catch (err) {
-      if (err instanceof PrivacyLintError) {
-        // Rollback: remove every file we just wrote.
-        rollbackHarvest(gbrainSkillDir, pairedItems.map(i => i.target));
-        return {
-          status: 'lint_failed',
-          slug: opts.slug,
-          hostSkillDir,
-          filesCopied: [],
-          pairedSources,
-          lintHits: err.hits,
-          manifestUpdated: false,
-          dryRun: false,
-        };
-      }
-      throw err;
-    }
   }
 
   // Update openclaw.plugin.json — add slug to "skills" array if missing.
@@ -222,9 +208,9 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
     status: 'harvested',
     slug: opts.slug,
     hostSkillDir,
-    filesCopied,
+    filesCopied: [...written],
     pairedSources,
-    lintHits,
+    lintHits: [],
     manifestUpdated,
     dryRun,
   };
@@ -243,17 +229,31 @@ function readHostSkillSources(hostRoot: string, slug: string): string[] {
   return result.sources;
 }
 
-/** Delete everything we just wrote. */
-function rollbackHarvest(gbrainSkillDir: string, pairedTargets: string[]): void {
-  for (const target of [gbrainSkillDir, ...pairedTargets]) assertLegacySkillFilesystemWrite(target);
-  try {
-    if (existsSync(gbrainSkillDir)) {
-      rmSync(gbrainSkillDir, { recursive: true, force: true });
-    }
-  } catch {}
-  for (const p of pairedTargets) {
+/** Parent folders of `targets` that do not exist yet, deepest first. */
+function missingParentDirs(targets: string[]): string[] {
+  const missing = new Set<string>();
+  for (const target of targets) {
+    for (let dir = dirname(target); !missing.has(dir) && !existsSync(dir); dir = dirname(dir)) missing.add(dir);
+  }
+  return [...missing].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Delete the files this run wrote, then the folders it created. Folders go
+ * through rmdir, which refuses a non-empty one, so nothing else can be lost.
+ */
+function rollbackHarvest(written: string[], newDirs: string[]): void {
+  for (const target of written) assertLegacySkillFilesystemWrite(target);
+  for (const target of written) {
     try {
-      if (existsSync(p)) rmSync(p, { force: true });
+      // A target can be a dangling link gbrain already had: the write created
+      // the file it points at, so that file goes and the link stays.
+      rmSync(realpathSync(target), { force: true });
+    } catch {}
+  }
+  for (const dir of newDirs) {
+    try {
+      rmdirSync(dir);
     } catch {}
   }
 }
