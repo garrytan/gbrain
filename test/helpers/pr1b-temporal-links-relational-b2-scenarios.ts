@@ -15,7 +15,7 @@ import {
   buildRelationshipState, edgeMatchesTemporal, parseDuring, parseStrictUtcMicros, relationSemantics, setPackRelationSemantics, statusAt, strictUtcCutoffDay,
   type AssertionEvidence, type EdgeStatusFilter, type TransitionEvidence, type TransitionProducer,
 } from '../../src/core/link-validity.ts';
-import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { refreshRelationships } from '../../src/core/link-relationships.ts';
 import { buildRelationalArm, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../../src/core/search/relational-recall.ts';
 import { runGather } from '../../src/core/think/gather.ts';

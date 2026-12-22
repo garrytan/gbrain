@@ -303,7 +303,7 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
     // on a stamped copy (the shadow child answers comparisons, never a caller record), the access guards ignore
     // the stamp entirely (neon E), and the member-access hop ignores it by its own gate (cli-entities, D11).
     const { comparisonOnlyStore, markComparisonOnlyEngine } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
-    const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
     const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`;
     const sub2 = mkdtempSync(join(dir, 'rig2-'));
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
@@ -405,7 +405,7 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
     });
     withAddon('a stamped copy of an UNRESTRICTED primary serves restricted:false fact and ontology records, matching the primary', async () => {
       const { comparisonOnlyStore, markComparisonOnlyEngine } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
-      const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+      const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
       const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`;
       const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
       const { storePath } = await seedInto(plain, addon, sub3, 'pglite');
@@ -542,7 +542,7 @@ describe('a remote MCP read on a brain with members: a non-owner caller sees no 
     const access = await withEngineScope(primary, () => remoteCallerAccess(primary, undefined, undefined, 'stdio', null, 'bob-example', true));
     expect(access.identity).toContain('member:bob-example');
     expect(access.owner).toBe(false);
-    const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
     const refusal = (fn: () => Promise<unknown>) => fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e)}`);
     for (const slug of [ALICE_ONLY, SECRET, ATOM, OPEN]) {
       expect({ slug, got: await refusal(() => withCallerAccess(access, () => rust.getPage(slug, { excludePrivate: true }))) })
@@ -835,7 +835,7 @@ describe('owner-only marks the store does not judge: a private read under the li
           if (property === 'ownerOnlyMarkState') return { closed: global === 'unguarded', rowSecurity: global === 'row_security', held: true };
           throw new Error(`unexpected native read ${String(property)}`);
         } });
-        const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+        const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
         const error = await withEngineScope(brains.get(global)!.primary, () => members[member]!(brain as never, ...args)).then(() => null, (e: unknown) => e);
         expect(error).toMatchObject({ code: 'engine_capability_missing' });
         expect(namedRefusalOf(error)).toBe('owner_only_closed');
@@ -886,7 +886,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
   };
   const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
   const refusalOf = async (fn: () => Promise<unknown>) => {
-    const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
     return fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
   };
   const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
@@ -986,7 +986,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
         : prop === 'ownerOnlyMarkState' ? { closed: true, rowSecurity: true, held: true }
         : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
     } });
-    const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
     const under = async (fn: () => Promise<unknown>): Promise<string> => {
       try { const value = await fn(); return `served:${JSON.stringify(value)}`; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
@@ -1087,7 +1087,7 @@ describe('the owner socket a stamped shadow child serves', () => {
       // the stamp for it, so its callerless excludePrivate read refuses folder_rules_unseeded; a store reopened on
       // the same path after the socket closes is a fresh handle, unstamped the same way.
       const { comparisonOnlyStore, markComparisonOnlyEngine } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
-      const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+      const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
       const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`;
       const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
       const { storePath } = await seedInto(primary, addon, mkdtempSync(join(d, 'seed-')), 'pglite');
@@ -1192,7 +1192,7 @@ describe('the owner socket a stamped shadow child serves', () => {
 describe('a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon)', () => {
   const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
   const refusalOf = async (fn: () => Promise<unknown>) => {
-    const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
     return fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
   };
   // The recording fake answers every store method with an empty value, `storedSeedId` with undefined: the shape a
@@ -1248,7 +1248,7 @@ describe('a seeded copy reads no folder rules: the folder members and reader-onl
   // the null guard in refuseUnmodelledLineage (private-provenance.ts), green after it.
   test('refuseUnmodelledLineage on a null brain under the lineage policy refuses by name, never a TypeError', async () => {
     const { refuseUnmodelledLineage } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
-    const { namedRefusalOf } = await import('../src/core/engine-capability-errors.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
     const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? 'unnamed')}`;
     let served = false;
     try {

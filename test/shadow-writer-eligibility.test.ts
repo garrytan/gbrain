@@ -25,7 +25,7 @@ import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { OBSERVATION_REFRESH_MS, WriterObserver, readWriterEvidence } from '../src/shadow/writer-observations.ts';
 import { WRITER_EVIDENCE_TABLES, WRITER_HOOK_TRIGGER } from '../src/shadow/writer-hooks.ts';
-import { IGNORED_MEMBERS, IGNORED_WRITE_MEMBERS } from '../src/core/engine-write-map.ts';
+import { IGNORED_MEMBERS, IGNORED_WRITE_MEMBERS } from '../src/shadow/write-map.ts';
 import { planAsWrittenSource } from '../src/shadow/writer-coverage.ts';
 import { buildEligibilityStatus, eligibilityWindowStart, isPreviewTarget, ELIGIBILITY_WINDOW_MS } from '../src/shadow/eligibility.ts';
 import { writerIdentity } from '../src/shadow/attach.ts';

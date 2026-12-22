@@ -29,7 +29,7 @@ import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
 import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
-import { capabilityMissing } from '../../engine-capability-errors.ts';
+import { capabilityMissing } from '../errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
 import { storeCall } from './common.ts';

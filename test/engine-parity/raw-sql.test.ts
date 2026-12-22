@@ -24,7 +24,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { entityLookupFault, FAULT_MESSAGE } from '../helpers/entity-lookup-fault.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/core/engine-write-map.ts';
+import { IGNORED_WRITE_MEMBERS, memberKind } from '../../src/shadow/write-map.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
 
 const { parityTest, arms } = parityArms(testBackends());

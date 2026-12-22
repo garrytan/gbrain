@@ -2,7 +2,7 @@
  * The producer half of shadow follow (plan PR 1): turns the wrapper's view of primary writes into invalidation
  * batches (invalidations.ts), published once the write is durable.
  *
- * A write member is planned from its arguments (engine-write-map.ts), and the primary call runs in the same tick as the wrapper
+ * A write member is planned from its arguments (write-map.ts), and the primary call runs in the same tick as the wrapper
  * call: the follower never delays a primary call, so a later call can never reach the database ahead of it. Outside a
  * transaction, page refs become page ids by a read AFTER the call resolves, before its items are published (a page the
  * call removed or renamed is then not found, and that target is relation-level). The call's outcome reaches its caller
@@ -21,8 +21,8 @@
  */
 import type { Invalidation, InvalidationSink, SeatFill } from './invalidations.ts';
 import { mergeItems, publishItems } from './invalidations.ts';
-import { sqlWrites } from '../core/sql-writes.ts';
-import { memberKind, PageRef, WRITE_MAP, type Target, type WriteSpec } from '../core/engine-write-map.ts';
+import { sqlWrites } from './sql-writes.ts';
+import { memberKind, PageRef, WRITE_MAP, type Target, type WriteSpec } from './write-map.ts';
 import { JOURNAL_MEMBER_STATEMENTS } from './write-capture.ts';
 
 /**

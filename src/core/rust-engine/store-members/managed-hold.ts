@@ -8,7 +8,7 @@
  * these members existed. A test engine with the hold lifted (test/engine-parity/rust-managed.ts) reports the capability
  * and the calls are served.
  */
-import { capabilityMissing } from '../../engine-capability-errors.ts';
+import { capabilityMissing } from '../errors.ts';
 
 /** Whether `engine` serves managed mode (the hold is lifted on it). */
 export function managedServed(engine: unknown): boolean {

@@ -25,12 +25,12 @@ import { CAPTURE_BUDGET_BYTES, CaptureTooLargeError, encodeArgs, encodeValue } f
 import { followRaw, followReservedTransaction, followScope, followWrite, type FollowContext, type FollowOptions, type Frame } from './follow.ts';
 import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
-import { sqlWrites } from '../core/sql-writes.ts';
+import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
 import { transactionWritesSampledForTests, type TxScope, type WriteSampler } from './write-capture.ts';
 import { holdFacade, holdIdle, rootHoldOf, whenIdle } from './statement-hold.ts';
 import { types } from 'node:util';
-import { IGNORED_WRITE_MEMBERS, memberKind } from '../core/engine-write-map.ts';
+import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
 
 export interface ShadowSink {
   readonly counters: MirrorCounters;

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { namedRefusalOf } from '../../src/core/engine-capability-errors.ts';
+import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { RETRACTION } from '../../src/core/search/retraction-cues.ts';

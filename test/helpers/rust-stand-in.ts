@@ -6,7 +6,7 @@
  */
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { Capability } from '../../src/core/engine-capabilities.ts';
-import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
 import { servedCapabilities } from '../../src/core/rust-engine/store-capabilities.ts';
 import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';

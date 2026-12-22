@@ -39,7 +39,7 @@ import { currentVerifiedLocalWriter } from '../../persistence/identity.ts';
 import { isWindowsIpcPipe, prepareLocalIpcPath } from '../../context/ipc-path.ts';
 import { peerCredSupport, peerUid, type PeerCredSupport } from '../../cli-socket/peer-cred.ts';
 import type { Capability } from '../../engine-capabilities.ts';
-import { capabilityMissing } from '../../engine-capability-errors.ts';
+import { capabilityMissing } from '../errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
 import { snapshotArrayArgs } from '../call-snapshot.ts';
 import { STORE_MEMBERS } from '../store-members/index.ts';

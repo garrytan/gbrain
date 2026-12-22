@@ -16,7 +16,7 @@
  *
  * Privacy is checked before equality, on every row of the Rust result, and is never sampled within a response.
  */
-import { namedRefusalOf } from '../core/engine-capability-errors.ts';
+import { namedRefusalOf } from '../core/rust-engine/errors.ts';
 import { canonicalJson } from './codec.ts';
 import type { ShadowReadKind } from './reads.ts';
 

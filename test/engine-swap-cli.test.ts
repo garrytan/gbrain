@@ -22,7 +22,7 @@ import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/ref
 import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
 import { sampledStatements } from '../src/shadow/write-capture.ts';
-import { WRITE_MAP } from '../src/core/engine-write-map.ts';
+import { WRITE_MAP } from '../src/shadow/write-map.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 
 let engine: PGLiteEngine;

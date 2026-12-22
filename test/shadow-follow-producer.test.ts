@@ -1,5 +1,5 @@
 /**
- * Shadow follow, serving-process side (src/shadow/follow.ts and invalidations.ts, src/core/engine-write-map.ts and sql-writes.ts): every
+ * Shadow follow, serving-process side (src/shadow/follow.ts, write-map.ts, sql-writes.ts, invalidations.ts): every
  * committed primary write becomes one invalidation batch published after the outermost commit.
  *
  * Protects: a transaction publishes once, after commit, with the rows its writes touched; a rolled-back transaction or
@@ -23,8 +23,8 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { busyPreReadIsRelationLevel, driverWriteSurvivesFailedPreRead, nestedBesideHeldOuterCallsMatchesShadowOff, pgliteTemplateWriteIsSeen, writesKeepOrderBesideNestedTransaction, nestedFollowedWritesStayInTheirSavepoint, finishedNestedIsNotBusy, heldCallKeepsItsContext, heldCallRollsBackWithItsTransaction, outerWriteSurvivesNestedRollback, sampledSiblingDoesNotWaitForItself, unawaitedFollowedWriteCommits, syncThrowRollsBackHeldWrite, failedPreReadKeepsSiblingWrites, failedPreReadKeepsTransaction, followHarness, PAGE, restoreFollowProbes } from './helpers/follow-producer.ts';
 import { mergeItems, type Invalidation } from '../src/shadow/invalidations.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from '../src/shadow/reads.ts';
-import { sqlWrites } from '../src/core/sql-writes.ts';
-import { IGNORED_MEMBERS, READ_ONLY_MEMBERS, UNMAPPED_WRITE_MEMBERS, memberKind, RAW_MEMBERS, SCHEMA_MEMBERS, WRITE_MAP } from '../src/core/engine-write-map.ts';
+import { sqlWrites } from '../src/shadow/sql-writes.ts';
+import { IGNORED_MEMBERS, READ_ONLY_MEMBERS, UNMAPPED_WRITE_MEMBERS, memberKind, RAW_MEMBERS, SCHEMA_MEMBERS, WRITE_MAP } from '../src/shadow/write-map.ts';
 
 let engine: PGLiteEngine;
 

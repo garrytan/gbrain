@@ -13,7 +13,7 @@ import { openRustEngine, RustEngine, rustMemberCapability } from '../src/core/ru
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
-import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { isSqlEngineKind, sqlEngineKind } from '../src/core/sql-engine-kind.ts';
 import { stageBatchBytes, STAGE_BATCH_BYTES } from '../src/core/page-body/limits.ts';
 import { CODES } from '../src/core/error-registry.ts';
