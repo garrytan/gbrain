@@ -298,6 +298,50 @@ describe('local uncommitted working-tree edit refusals (#13207)', () => {
     expect(heldItems(state).map(h => h.key)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
   });
 
+  test('5+ pre-submission file_database_drift refusals (managed + unmanaged) do not trip the outage breaker while canonical_file_missing and mixed outages still do', () => {
+    const managedDrift = () =>
+      Object.assign(new OperationError('source_changed', 'The canonical file contains an uncoordinated local edit.'), { detail: 'file_database_drift' });
+    const unmanagedDrift = () =>
+      new OperationError('file_database_drift', 'The checkout file has an edit not retained in the database.');
+    const missingFile = () =>
+      Object.assign(new OperationError('source_changed', 'The canonical file was removed outside coordinated publication.'), { detail: 'canonical_file_missing' });
+
+    for (const makeErr of [managedDrift, unmanagedDrift]) {
+      let state = emptyItemHolds();
+      let held: string[] = [];
+      const t0 = Date.parse('2026-09-01T00:00:00Z');
+      for (let i = 0; i < 3; i++) {
+        const run = new ItemHoldsRun(state, { now: () => t0 + i * HOUR });
+        for (let n = 1; n <= 5; n++) run.fail(`item-${n}`, makeErr());
+        const done = run.finish();
+        expect(done.outage).toBe(false);
+        state = done.state;
+        held = done.newlyHeld;
+      }
+      expect(held).toHaveLength(5);
+    }
+
+    const t0 = Date.parse('2026-09-01T00:00:00Z');
+    // Control: 5 missing files still trip the outage breaker
+    const missingRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) missingRun.fail(`miss-${n}`, missingFile());
+    expect(missingRun.finish().outage).toBe(true);
+
+    // Control: 5 file_database_drift never mask 5 real HTTP 502 failures
+    const mixed = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) mixed.fail(`drift-${n}`, managedDrift());
+    for (let n = 1; n <= 5; n++) mixed.fail(`err-${n}`, new Error('API HTTP 502'));
+    expect(mixed.finish().outage).toBe(true);
+
+    // Control: post-submission file_database_drift (with writeRequest) stays non-exempt
+    const postSub = Object.assign(new OperationError('file_database_drift', 'post-submission storage drift'), {
+      writeRequest: { request_id: 'req-1', state: 'conflict' } as never,
+    });
+    const postRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) postRun.fail(`post-${n}`, postSub);
+    expect(postRun.finish().outage).toBe(true);
+  });
+
   test('local edits never mask a real outage, and untagged or post-submission revision_conflict still trips the breaker', () => {
     const c = clock();
     // Mixed: 5 local edits + 5 HTTP 502s -> real outage still trips breaker!

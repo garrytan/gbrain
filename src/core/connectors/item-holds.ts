@@ -162,12 +162,26 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return { code: Number.isFinite(status) ? 'http_5xx' : 'network', scope: 'item', class: 'transient', message };
   }
   if (error instanceof OperationError) {
-    if (isOwnerFileRefusal(error)) return { code: error.detail!, scope: 'item', class: 'content', message };
+    if (isOwnerFileRefusal(error)) {
+      return {
+        code: error.detail!,
+        scope: 'item',
+        class: 'content',
+        ...(error.detail === 'file_database_drift' ? { outageExempt: true } : {}),
+        message,
+      };
+    }
     if (isLocalUncommittedEdit(error)) return { code: 'revision_conflict', scope: 'item', class: 'transient', outageExempt: true, message };
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
-    return { code, scope: 'item', class: CONTENT_CODES.has(code) ? 'content' : 'transient', message };
+    return {
+      code,
+      scope: 'item',
+      class: CONTENT_CODES.has(code) ? 'content' : 'transient',
+      ...(code === 'file_database_drift' && !error.writeRequest ? { outageExempt: true } : {}),
+      message,
+    };
   }
   const pgCode = (error as { code?: unknown } | null)?.code;
   if (typeof pgCode === 'string' && pgCode.startsWith('connector_') && CONTENT_CODES.has(pgCode)) return { code: pgCode, scope: 'item', class: 'content', message };

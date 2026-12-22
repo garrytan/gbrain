@@ -311,9 +311,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       track(day, await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day))));
     }
     const deleteFloor = Math.max(from, slackAlignToDay(runStart - cfg.lookbackDays * 86_400_000, cfg.timezone));
+    const oldestDay = [...byDay.keys()].sort()[0];
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
-      if (byDay.has(day) || start < deleteFloor || start >= to) continue;
+      if (byDay.has(day) || start < from || start >= to) continue;
+      if (start < deleteFloor && !(oldestDay && oldestDay < day)) continue;
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key)) continue;
       attemptedDays.add(day);

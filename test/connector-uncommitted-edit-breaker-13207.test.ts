@@ -508,6 +508,59 @@ function registerSuite(backend: TestBackend) {
       }
     });
 
+    test('Slack day emptied during a >lookbackDays pause is STILL deleted when older messages remain in Slack, while retention-aged prefix days stay (#13208 / #13252)', async () => {
+      const setupFridayChannel = async (id: string) => {
+        const fake: FakeSlack = {
+          teamId: 'T1',
+          calls: [],
+          users: { U1: { name: 'Alice Example' } },
+          channels: [{
+            id: 'C01GENERAL', name: 'general', isPrivate: false,
+            messages: ['10', '11', '12'].map((d) => ({
+              ts: slackTs(Date.parse(`2026-06-${d}T10:00:00Z`)),
+              user: 'U1',
+              text: `June ${d} channel message.`,
+            })),
+          }],
+        };
+        const ch = fake.channels[0]!;
+        const { dir, config } = await createSource(id, {
+          kind: 'slack', s_channels: ['C01GENERAL'], s_timezone: 'UTC', s_record: 'git', s_history_days: 30, s_lookback_days: 3,
+        });
+        const cfg = parseSlackSourceConfig(config, '');
+        const sync = (iso: string, full = false) =>
+          withEnv({ GBRAIN_HOME: home }, () =>
+            runSlackSync(engine, id, cfg, { ...options, full }, {
+              now: () => Date.parse(iso),
+              api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, now: () => Date.parse(iso) }),
+            }),
+          );
+        expect((await sync('2026-06-12T18:00:00Z')).added).toBe(3);
+        const liveDays = async () =>
+          (await engine.executeRaw<{ day: string }>(
+            "SELECT right(slug, 2) AS day FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug",
+            [id],
+          )).map((r) => r.day);
+        return { ch, dir, sync, liveDays };
+      };
+
+      // Weekend pause (Fri Jun 12 -> Mon Jun 15, lookbackDays=3 -> deleteFloor=Jun 12):
+      // Thu Jun 11's only message is deleted while Wed Jun 10 still exists in Slack -> MUST delete Jun 11 on both normal and --full sync!
+      for (const full of [false, true]) {
+        const s = await setupFridayChannel(`s-deleted-pause-${full ? 'full' : 'inc'}`);
+        s.ch.messages = s.ch.messages.filter((m) => !m.text.includes('June 11'));
+        await s.sync('2026-06-15T18:00:00Z', full);
+        expect(await s.liveDays()).toEqual(['10', '12']);
+        expect(existsSync(join(s.dir, slackPagePath('C01GENERAL', '2026-06-11')))).toBe(false);
+      }
+
+      // Control: Wed Jun 10 and Thu Jun 11 both aged out (oldest remaining message is Fri Jun 12) -> MUST keep all 3!
+      const ret = await setupFridayChannel('s-retention-prefix');
+      ret.ch.messages = ret.ch.messages.filter((m) => m.text.includes('June 12'));
+      await ret.sync('2026-06-15T18:00:00Z');
+      expect(await ret.liveDays()).toEqual(['10', '11', '12']);
+    });
+
     test('meetings: 5 of 12 provider-refused meetings across window retries are held instead of wedging the window (#13267, managed + unmanaged)', async () => {
       for (const managed of [false, true]) {
         const runScenario = async (tag: string, refusedCount: number, recoversAtRun = Infinity) => {

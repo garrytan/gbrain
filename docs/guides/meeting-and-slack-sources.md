@@ -219,8 +219,10 @@ lines.
 
 A day whose messages changed (an edit, a deletion, a new thread reply inside
 the lookback) is rebuilt whole, and the facts extracted from the old page are
-retired. A day inside the lookback window that is emptied upstream is deleted
-and its facts are retired; an older day's page is kept, even by `--full`.
+retired. A day inside the lookback window (or an older day when earlier messages still
+exist in the channel) that is emptied upstream is deleted and its facts are
+retired; days at the oldest edge of a pause longer than the lookback window are
+kept so Slack retention does not wipe archived pages, even on `--full`.
 Renaming a channel changes the title of pages rebuilt after the rename, never
 their path.
 

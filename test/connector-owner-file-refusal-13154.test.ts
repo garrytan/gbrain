@@ -800,4 +800,68 @@ describe('managed connector per-page owner-file refusal holds and advances (#131
       }
     }
   }), 180_000);
+
+  test('managed Git-recorded meetings: 5 of 6 locally edited files (file_database_drift) hold cleanly after 3 runs so newer meetings arrive while edits stay intact', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const OWNER = 'owner@example.invalid';
+      const DRIFT_NOTE = 'OWNER_MANAGED_MEETING_NOTES_KEPT';
+      const meetings = Array.from({ length: 6 }, (_, i) => ({ id: `mtg-drift-${i + 1}`, at: DAY_NOON - DAY + i * 1_800_000 }));
+      const fetchImpl = async (_url: string, init?: RequestInit) => {
+        const { query, variables } = JSON.parse(String(init?.body ?? '{}')) as { query: string; variables: Record<string, unknown> };
+        if (query.includes('GbrainUser')) return json({ data: { user: { user_id: 'u-drift', email: OWNER, name: 'Owner Example' } } });
+        if (query.includes('GbrainTranscripts')) {
+          return json({ data: { transcripts: Number(variables.skip ?? 0) > 0 ? [] : meetings.map(m => ({ id: m.id, title: `Review ${m.id}`, date: m.at })) } });
+        }
+        const m = meetings.find(x => x.id === variables.id);
+        return json({
+          data: {
+            transcript: m ? {
+              id: m.id, title: `Review ${m.id}`, date: m.at, duration: 30, organizer_email: OWNER, participants: [OWNER],
+              meeting_attendees: [], summary: { overview: `Summary for ${m.id}.`, action_items: [], keywords: [] },
+            } : null,
+          },
+        });
+      };
+      const cfgFn = (dir: string) => ({ kind: 'meetings', m_provider: 'fireflies', m_record: 'git', m_dir: dir, federated: false });
+      const { id, dir, cfg } = await initGitBoundSource(engine, cfgFn);
+      const parsed = parseMeetingsSourceConfig(cfg, '');
+      const syncAt = (offsetHours: number) => {
+        const now = () => DAY_NOON + offsetHours * 3_600_000;
+        return runMeetingsSync(engine, id, parsed, options, {
+          now,
+          provider: firefliesProvider({ token: 'synthetic', userAgent: 'gbrain-test', fetchImpl: fetchImpl as never, sleep: async () => {}, now }),
+        });
+      };
+
+      await syncAt(0);
+      await settleConnectorWrites(engine, id);
+      const rows = await engine.executeRaw<{ source_path: string }>(
+        'SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY source_path',
+        [id],
+      );
+      expect(rows).toHaveLength(6);
+      const editedPaths = rows.slice(0, 5).map(r => join(dir, r.source_path));
+      for (const filePath of editedPaths) {
+        writeFileSync(filePath, `${readFileSync(filePath, 'utf8')}\n## Owner Notes\n\n${DRIFT_NOTE}\n`, 'utf8');
+      }
+
+      // Add a new meeting starting after Run 1's window ends.
+      meetings.push({ id: 'mtg-drift-new', at: DAY_NOON + 1.5 * 3_600_000 });
+      for (let hour = 1; hour <= 5; hour++) {
+        await syncAt(hour);
+        await settleConnectorWrites(engine, id);
+      }
+
+      const held = (await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? [];
+      expect(held.map(h => h.code)).toEqual(Array(5).fill('file_database_drift'));
+      const arrived = await engine.executeRaw(
+        "SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'meeting_id'='mtg-drift-new'",
+        [id],
+      );
+      expect(arrived).toHaveLength(1);
+      for (const filePath of editedPaths) {
+        expect(readFileSync(filePath, 'utf8')).toContain(DRIFT_NOTE);
+      }
+    }
+  }), 180_000);
 });
