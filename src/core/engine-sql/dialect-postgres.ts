@@ -26,6 +26,7 @@ import type { CheckoutGauge } from '../pool-gauge.ts';
 import { renderFragment, type SqlFragment } from './fragment.ts';
 import { readWriteTransactions } from '../postgres-engine/read-write-transactions.ts';
 import { combineRequestSignal, needsJitOff, runJitOffStatement } from '../postgres-engine/jit-off-statement.ts';
+import { carriesPageRule } from '../postgres-engine/page-rule-jit.ts';
 import { requestSignal, throwIfRequestAborted } from '../request-signal.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
 import {
@@ -73,36 +74,38 @@ function envelope<R>(result: unknown): ExecResult<R> {
 }
 
 export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlExecutor {
+  const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
   const query = async <R = Row>(sql: string, params?: readonly unknown[], opts?: QueryOpts): Promise<ExecResult<R>> =>
     envelope<R>(await deps.runUnsafe<R>(conn, sql, bind(conn, params), { signal: opts?.signal, prepare: true, simple: false }));
+  const executeRaw = async <R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> => {
+    throwIfAborted(opts);
+    if (!nested && !opts?.jitOff && carriesPageRule(sql)) opts = { ...opts, jitOff: true };
+    if (opts?.jitOff) throwIfRequestAborted();
+    deps.gauge.acquire('raw');
+    try {
+      if (opts?.jitOff) {
+        const signal = nested ? opts.signal : combineRequestSignal(opts.signal);
+        const callOpts = signal === opts.signal ? opts : { ...opts, signal, pipeline: !opts.signal };
+        return await holdSearchConnection(async () => {
+          if (await needsJitOff(conn, nested, signal)) return await runJitOffStatement<R>(conn, nested, sql, params, callOpts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.(), deps.settleMs?.());
+          if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+          return await deps.runUnsafe<R>(conn, sql, params, opts);
+        }, signal);
+      }
+      return await deps.runUnsafe<R>(conn, sql, params, opts);
+    } finally {
+      deps.gauge.release('raw');
+    }
+  };
   return {
     dialect: 'postgres',
     capabilities: POSTGRES_CAPABILITIES,
     query,
-    run<R = Row>(fragment: SqlFragment, opts?: QueryOpts) {
+    async run<R = Row>(fragment: SqlFragment, opts?: QueryOpts) {
       const { text, params } = renderFragment(fragment);
-      return query<R>(text, params, opts);
+      return !nested && carriesPageRule(text) ? envelope<R>(await executeRaw<R>(text, bind(conn, params), { signal: opts?.signal, jitOff: true })) : query<R>(text, params, opts);
     },
-    async executeRaw<R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> {
-      throwIfAborted(opts);
-      if (opts?.jitOff) throwIfRequestAborted();
-      deps.gauge.acquire('raw');
-      try {
-        if (opts?.jitOff) {
-          const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
-          const signal = nested ? opts.signal : combineRequestSignal(opts.signal);
-          const callOpts = signal === opts.signal ? opts : { ...opts, signal, pipeline: !opts.signal };
-          return await holdSearchConnection(async () => {
-            if (await needsJitOff(conn, nested, signal)) return await runJitOffStatement<R>(conn, nested, sql, params, callOpts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.(), deps.settleMs?.());
-            if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-            return await deps.runUnsafe<R>(conn, sql, params, opts);
-          }, signal);
-        }
-        return await deps.runUnsafe<R>(conn, sql, params, opts);
-      } finally {
-        deps.gauge.release('raw');
-      }
-    },
+    executeRaw,
     async unsafe<R = Row>(sql: string, params: readonly unknown[]) {
       const bound = bind(conn, params) as never[];
       return envelope<R>(await (requestSignal() ? conn.unsafe(sql, bound, { cancelFence: true }) : conn.unsafe(sql, bound)));
