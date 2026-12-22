@@ -29,6 +29,7 @@ beforeAll(() => {
     'fi',
     'cat > "' + table + '"', '',
   ].join('\n'), { mode: 0o755 });
+  writeFileSync(join(root, 'bin', 'getent'), '#!/bin/sh\necho "alice-example:x:$2:$2::' + root + ':/bin/sh"\n', { mode: 0o755 });
 });
 beforeEach(() => rmSync(join(root, '.gbrain'), { recursive: true, force: true }));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -113,28 +114,47 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     } finally { database.stop(true); }
   }, 60_000);
 
-  for (const [name, homes] of Object.entries({ 'two repositories': [root, root], 'two brains of one user': [root, join(root, 'second-brain')] })) test(name + ' hardened at the same moment both keep their line', async () => {
-    writeFileSync(table, mine);
-    const mod = join(import.meta.dir, '..', 'src', 'core', 'brain-repo-durability.ts');
-    const installIn = (id: string, n: number) => Bun.spawn([process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + '); console.log(m.installDurabilityCron(' + JSON.stringify(id) + ', ' + JSON.stringify(repo) + ", 'main', 1800, false, 'linux').status)"],
-      { env: { ...process.env, CRON_SLEEP: '2', GBRAIN_HOME: homes[n] }, stdout: 'pipe', stderr: 'inherit' });
-    await withEnv(env(), async () => {
-      const both = ['notes', 'blog'].map(installIn);
-      for (const p of both) expect((await new Response(p.stdout).text()).trim()).toBe('fixed');
-    });
-    const lines = readFileSync(table, 'utf8').trim().split('\n');
-    expect(lines).toContain(mine.trim());
-    expect(lines.filter((l) => /# com\.gbrain\.brain-pull\.(notes|blog)$/.test(l))).toHaveLength(2);
-  }, 60_000);
+  const readOnly = join(root, 'read-only-home');
+  const one = { HOME: root, GBRAIN_HOME: root }, second = join(root, 'second-brain');
+  for (const [name, other] of Object.entries({
+    'two repositories': one,
+    'two brains': { HOME: root, GBRAIN_HOME: second },
+    'two brains with different HOME values': { HOME: second, GBRAIN_HOME: second },
+    'two brains, one without HOME': { HOME: undefined, GBRAIN_HOME: second },
+    'two brains under a HOME that cannot be written': { HOME: readOnly, GBRAIN_HOME: second },
+  })) {
+    test(name + ' hardened at the same moment both keep their line', async () => {
+      mkdirSync(readOnly, { recursive: true, mode: 0o500 });
+      writeFileSync(table, mine);
+      const mod = join(import.meta.dir, '..', 'src', 'core', 'brain-repo-durability.ts');
+      const first = other.HOME === readOnly ? { ...one, HOME: readOnly } : one;
+      const installIn = (id: string, homes: Record<string, string | undefined>) => Bun.spawn([process.execPath, '-e', 'const m = await import(' + JSON.stringify(mod) + '); console.log(m.installDurabilityCron(' + JSON.stringify(id) + ', ' + JSON.stringify(repo) + ", 'main', 1800, false, 'linux').status)"],
+        { env: { ...process.env, CRON_SLEEP: '2', ...homes }, stdout: 'pipe', stderr: 'inherit' });
+      await withEnv(env(), async () => {
+        for (const p of [installIn('notes', first), installIn('blog', other)]) expect((await new Response(p.stdout).text()).trim()).toBe('fixed');
+      });
+      const lines = readFileSync(table, 'utf8').trim().split('\n');
+      expect(lines).toContain(mine.trim());
+      expect(lines.filter((l) => /# com\.gbrain\.brain-pull\.(notes|blog)$/.test(l))).toHaveLength(2);
+    }, 60_000);
+  }
 
-  test('installs its line when HOME is read-only and only GBRAIN_HOME can be written', async () => {
-    const readOnly = join(root, 'read-only-home');
-    mkdirSync(readOnly, { mode: 0o500 });
-    writeFileSync(table, mine);
-    const result = await withEnv(env({ HOME: readOnly }), async () => install());
-    expect(result).toEqual({ status: 'fixed', detail: 'crontab every 30m' });
-    expect(readFileSync(table, 'utf8')).toBe(mine + "*/30 * * * * '" + wrapper + "' # com.gbrain.brain-pull.notes\n");
-  });
+  for (const [name, account, why] of [
+    ['cannot be written', readOnly, "its lock file can't be opened, " + join(readOnly, '.gbrain', 'crontab.lock')],
+    ['is unknown', '', 'names no home folder to lock it in'],
+  ] as const) {
+    test('writes nothing when the home folder in the account record ' + name, async () => {
+      mkdirSync(readOnly, { recursive: true, mode: 0o500 });
+      mkdirSync(join(root, 'other-account'), { recursive: true });
+      writeFileSync(join(root, 'other-account', 'getent'), '#!/bin/sh\necho "alice-example:x:$2:$2::' + account + ':/bin/sh"\n', { mode: 0o755 });
+      writeFileSync(table, mine);
+      const result = await withEnv(env({ PATH: join(root, 'other-account') + ':' + join(root, 'bin') + ':' + process.env.PATH }), async () => install());
+      expect(result.status).toBe('needs_attention');
+      expect(result.detail).toContain('the crontab was left unchanged: ');
+      expect(result.detail).toContain(why);
+      expect(readFileSync(table, 'utf8')).toBe(mine);
+    });
+  }
 
   test('finds its own line again: harden twice, or after an older gbrain, leaves one line, and removal takes it out', async () => {
     for (const older of ['', '*/30 * * * * ' + wrapper + ' # com.gbrain.brain-pull.notes\n', "*/15 * * * * '" + wrapper + "' # com.gbrain.brain-pull.notes\n"]) {

@@ -875,6 +875,10 @@ brain that has a source with the same id. It recognizes a line by GBrain's
 comment or by the full path of the pull script; a line without either, such as
 one that uses `$HOME` and has no comment, gets a second schedule beside it. If you
 changed only the interval, for example `*/30` to `*/10`, hardening sets it back.
+Commands that harden at the same time take turns: they lock
+`.gbrain/crontab.lock` in the home folder of your system account, whatever
+`HOME` and `GBRAIN_HOME` say. If that folder can't be written, nothing is
+scheduled and hardening says so.
 
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine
 with an already-hardened source to refresh its local hook and

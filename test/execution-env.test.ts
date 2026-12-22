@@ -4,8 +4,12 @@
  * the real filesystem, so results are identical on any CI host.
  */
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
+  accountHome,
   detectExecutionEnvironment,
   isCredentialInjectingProxy,
   binaryOnPath,
@@ -98,5 +102,20 @@ describe('binaryOnPath', () => {
   test('a binary every host has resolves; a nonsense name does not', () => {
     expect(binaryOnPath('sh')).toBe(true);
     expect(binaryOnPath('definitely-not-a-real-binary-xyz')).toBe(false);
+  });
+});
+
+describe('accountHome', () => {
+  test('reads the home folder from the record that Linux and macOS print, not from HOME', () => {
+    const bin = mkdtempSync(join(tmpdir(), 'gbrain-account-home-'));
+    try {
+      writeFileSync(join(bin, 'getent'), '#!/bin/sh\n[ "$1" = passwd ] && echo "alice-example:x:$2:$2:Alice Example:/home/alice-example:/bin/bash"\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'id'), '#!/bin/sh\n[ "$1" = -P ] && echo "alice-example:********:501:20::0:0:Alice Example:/Users/alice-example:/bin/zsh"\n', { mode: 0o755 });
+      const env = { PATH: bin + ':/usr/bin:/bin', HOME: '/somewhere/else' };
+      expect(accountHome(env, 'linux')).toBe('/home/alice-example');
+      expect(accountHome(env, 'darwin')).toBe('/Users/alice-example');
+      writeFileSync(join(bin, 'getent'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+      expect(() => accountHome(env, 'linux')).toThrow('the crontab was left unchanged');
+    } finally { rmSync(bin, { recursive: true, force: true }); }
   });
 });

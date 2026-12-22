@@ -16,9 +16,7 @@
  * `bootstrap/push-status.json`, and lock state — never group/other readable).
  */
 
-import { accessSync, chmodSync, constants, existsSync, mkdirSync } from 'fs';
-import { homedir } from 'os';
-import { join } from 'path';
+import { chmodSync, existsSync, mkdirSync } from 'fs';
 import { configDir } from './config.ts';
 import { assertValidGbrainHomeForWrite } from './gbrain-home-guard.ts';
 
@@ -51,16 +49,4 @@ export function ensureGbrainHome(): string {
     /* best-effort — e.g. home owned by another uid in shared CI */
   }
   return home;
-}
-
-/** The user's own `~/.gbrain`, whatever GBRAIN_HOME says, for what every brain of a user shares; this brain's home when that one can't be written. */
-export function ensureUserGbrainHome(env: NodeJS.ProcessEnv): string {
-  const home = join(env.HOME || homedir(), '.gbrain');
-  try {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    accessSync(home, constants.W_OK);
-    return home;
-  } catch { // silent-read-ok: a read-only HOME beside a writable GBRAIN_HOME is a supported setup
-    return ensureGbrainHome();
-  }
 }

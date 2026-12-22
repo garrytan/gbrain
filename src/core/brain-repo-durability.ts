@@ -40,8 +40,8 @@ import {
 } from './git-remote.ts';
 import { findResolverFile, RESOLVER_FILENAMES } from './resolver-filenames.ts';
 import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
-import { ensureGbrainHome, ensureUserGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
-import { binaryOnPath } from './execution-env.ts';
+import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
+import { accountHome, binaryOnPath } from './execution-env.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
 import { OperationError, opError } from './ops/contract.ts';
@@ -1044,13 +1044,13 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
   throw new Error(`crontab -l failed (${why}), so the crontab was left unchanged`);
 }
 
-/**
- * Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
- * just read (#13202), and one lock per user, whatever the brain, keeps two gbrain processes from dropping each other's line.
- * The environment is passed explicitly: Bun otherwise finds `crontab` on the PATH the process started with.
- */
+/** Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
+ * just read (#13202), and one lock per OS user, whatever HOME and the brain, keeps two gbrain processes from dropping each
+ * other's line. `env` is passed on explicitly: Bun otherwise finds `crontab` on the PATH the process started with. */
 export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string): void {
-  const lock = acquireNativeLockSync(join(ensureUserGbrainHome(env), 'crontab.lock'), { timeoutMs: 30_000 });
+  const path = join(accountHome(env), '.gbrain', 'crontab.lock');
+  let lock: ReturnType<typeof acquireNativeLockSync>;
+  try { lock = acquireNativeLockSync(path, { timeoutMs: 30_000 }); } catch { throw new Error(`the crontab was left unchanged: its lock file can't be opened, ${path}`); }
   if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
   try {
     const table = readCrontab(env);
