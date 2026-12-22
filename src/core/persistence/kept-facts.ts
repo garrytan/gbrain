@@ -18,7 +18,8 @@ export function withoutKeptFactIds(outcome: Record<string, unknown>): Record<str
 /** `facts_kept` of a committed save's reply: each kept fact this caller may read, read now, with the command that removes it. */
 export async function withKeptFacts<T extends Record<string, unknown>>(ctx: OperationContext, row: { source_id: string; outcome?: Record<string, unknown> | null }, response: T): Promise<T> {
   const ids = row.outcome?.[KEPT_FACTS_FIELD];
-  if (!Array.isArray(ids) || !ids.length) return response;
+  if (!Array.isArray(ids)) return response;
+  if (!ids.length || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return { ...response, facts_kept: { message: KEPT } };
   const local = ctx.remote === false;
   const readable = local || callerIsOwner() ? 'TRUE' : factVisibilitySql('facts', ['world']);
   const eligible = local ? 'TRUE' : projectionEligibleSql('facts', 'facts', await resolveReadEligibility(ctx));

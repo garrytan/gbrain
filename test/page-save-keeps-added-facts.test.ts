@@ -4,6 +4,7 @@
  * had it in front of it. PGLite; Postgres when DATABASE_URL is set.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,6 +16,8 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { fenceUnfencedFacts, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
 import { factTextGone } from '../src/core/facts/filed-facts.ts';
 
@@ -78,6 +81,7 @@ test('factTextGone: a changed number, a removed sentence, and text that stays', 
   expect(factTextGone('Sleep lasted 7.2 hours', before, 'Steps today were 9,400. Sleep lasted 7.2 hours.\nThe trend is rising.')).toBe(false);
   expect(factTextGone('The trend is rising', before, 'Steps today were 8,120. Sleep lasted 7.2 hours.')).toBe(true);
   expect(factTextGone('Unrelated claim', before, 'Something else.')).toBe(false);
+  expect(factTextGone('Steps were 5000 today', before, 'Steps today were 9,400.')).toBe(false);
 });
 
 for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}] page saves and filed facts`, () => {
@@ -218,6 +222,103 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       await remember(b, 'Steps were 1000 today');
       await b.save(PAGE('Steps today were 2000.'));
       expect(await b.active()).toEqual(['Steps were 1000 today']);
+    });
+  }, 180_000);
+
+  test('added facts survive every way a save can miss them', async () => {
+    await brain(databaseUrl, async b => {
+      const save = async (slug: string, body: string, remote = false, extra: Record<string, unknown> = {}, op = 'put_page') => {
+        const prior = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId });
+        return b.op(op, { slug, content: body.startsWith('---') ? body : PAGE(body), request_id: randomUUID(), ...(prior ? { expected_revision: prior.revision } : {}), ...extra }, remote);
+      };
+      const add = async (slug: string, provenance = 'test', visibility = 'world', fact = OWNER) => Number((await b.op('remember', { fact, entity: slug, provenance, content_origin: 'user_said', visibility, request_id: randomUUID() })).id);
+      const live = async (id: number) => (await b.engine.executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id=$1', [id]))[0]!.active;
+      const text = async (slug: string) => { const { page } = (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId }))!; return `${page.compiled_truth}\n${page.timeline}`; };
+      const keeps = async (slug: string, id: number) => { expect([slug, await live(id), (await text(slug)).includes(OWNER)]).toEqual([slug, true, true]); };
+
+      // A row the parser only reads after the import normalized it is no empty table.
+      for (const [slug, row, remote, op] of [['notes/percent', ROW(1, 'Report row').replace('1.0', '90%'), false, 'put_page'], ['notes/public', ROW(1, 'Report row', 'public'), true, 'put_page'], ['notes/captured', ROW(1, 'Report row').replace('1.0', '90%'), false, 'capture']] as const) {
+        await save(slug, 'Text.');
+        const id = await add(slug);
+        await save(slug, PAGE('Text.', row), remote, {}, op);
+        await keeps(slug, id);
+      }
+      // A table that cannot be rewritten without loss is refused, not published without the fact.
+      await save('notes/prose', 'Text.');
+      const prose = await add('notes/prose');
+      await expect(save('notes/prose', PAGE('Text.', `${ROW(1, 'Report row')}\nA line of prose.`))).rejects.toThrow();
+      await keeps('notes/prose', prose);
+      // The same number and source with other words, and the same words from another source, are not the fact.
+      await save('notes/number', 'Text.');
+      const number = await add('notes/number', 'report-example');
+      await save('notes/number', PAGE('Text.', ROW(1, 'Report row')));
+      await keeps('notes/number', number);
+      await save('notes/words', 'Text.');
+      const said = await add('notes/words');
+      await save('notes/words', PAGE('Text.', ROW(2, OWNER)));
+      await save('notes/words', PAGE('Text.', ROW(2, 'Report row')));
+      await keeps('notes/words', said);
+      // A remote save without a table gets one from the hidden rows; the visible fact belongs in it too.
+      await save('notes/hidden', PAGE('Text.', ROW(1, '~~Old private row~~', 'private')));
+      const beside = await add('notes/hidden');
+      await save('notes/hidden', 'Only prose.', true);
+      await keeps('notes/hidden', beside);
+      // An enforced member's put runs as a local one: its reply and receipt name nothing.
+      await save('notes/member', 'Text.');
+      const secret = await add('notes/member', 'test', 'private');
+      const reply = await save('notes/member', PAGE('Text.', ROW(1, 'Report row')), false, { keep_hidden_rows: true });
+      await keeps('notes/member', secret);
+      for (const seen of [reply, await b.op('get_write_request', { request_id: reply.request_id })]) {
+        expect(seen.facts_kept).toEqual({ message: expect.any(String) });
+        expect(JSON.stringify(seen)).not.toContain(OWNER);
+      }
+      // A conversation extractor's label typed by a person does not make the fact an extractor's.
+      await save('notes/label', 'Text.');
+      const labelled = await add('notes/label', 'cli:extract-conversation-facts');
+      await save('notes/label', PAGE('Text.', ROW(1, 'Report row')));
+      await keeps('notes/label', labelled);
+      // A large page keeps no inline history of its table; a shorter version saved over it still keeps the fact.
+      await save('notes/large', `${'A long line of example text. '.repeat(45_000)}`);
+      const large = await add('notes/large');
+      await save('notes/large', 'Short text.', false, { allow_empty: true });
+      await save('notes/large', PAGE('Short text.', ROW(1, 'Report row')));
+      await keeps('notes/large', large);
+      // A row typed into the file under the program's own label is still the person's.
+      const file = join(dirname(b.file), 'typed.md');
+      writeFileSync(file, PAGE('Text.', ROW(1, OWNER)));
+      await runImport(b.engine, [dirname(dirname(b.file)), '--source', b.sourceId, '--no-embed']);
+      await save('notes/typed', PAGE('Text.', ROW(2, 'Report row')));
+      expect(await text('notes/typed')).toContain(OWNER);
+    });
+  }, 300_000);
+
+  test('an automatic fact a person corrected in a synced file outlives its text', async () => {
+    await brain(databaseUrl, async b => {
+      const root = dirname(dirname(b.file)), git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=dev@example.com', ...args], { stdio: 'pipe' });
+      await b.save(PAGE('Steps today were 1000.'));
+      await b.extract(['Steps were 1000 today']);
+      git('init', '-q'); git('add', '.'); git('commit', '-qm', 'start');
+      await performManagedSync(b.engine, { sourceId: b.sourceId, noPull: true, noEmbed: true });
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace(/(1000 today \| )fact/, '$1preference'));
+      git('commit', '-qam', 'correct the kind');
+      await performManagedSync(b.engine, { sourceId: b.sourceId, noPull: true, noEmbed: true });
+      expect(await b.engine.executeRaw('SELECT kind FROM facts WHERE expired_at IS NULL')).toEqual([{ kind: 'preference' }]);
+      await b.save(PAGE('Steps today were 2000.'));
+      expect(await b.active()).toEqual(['Steps were 1000 today']);
+    });
+  }, 180_000);
+
+  test('a fact without an entity that a file edit left out survives the nightly facts pass', async () => {
+    await brain(databaseUrl, async b => {
+      const slug = 'memory/unattributed';
+      const id = Number((await b.op('remember', { fact: OWNER, infer_entity: false, provenance: 'test', content_origin: 'user_said', visibility: 'world', request_id: randomUUID() })).id);
+      const prior = await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId });
+      await b.op('put_page', { slug, content: PAGE('Text.'), request_id: randomUUID(), expected_revision: prior!.revision });
+      const file = join(dirname(dirname(b.file)), `${slug}.md`);
+      writeFileSync(file, `${readFileSync(file, 'utf8').trimEnd()}\n\n${FACTS_FENCE(ROW(1, 'Written by hand'))}`);
+      await runImport(b.engine, [dirname(dirname(b.file)), '--source', b.sourceId, '--no-embed']);
+      await runExtractFacts(b.engine, { slugs: [slug], sourceId: b.sourceId });
+      expect(await b.engine.executeRaw('SELECT expired_at FROM facts WHERE id=$1', [id])).toEqual([{ expired_at: null }]);
     });
   }, 180_000);
 });

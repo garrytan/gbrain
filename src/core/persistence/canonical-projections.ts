@@ -842,8 +842,12 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       const factsHeld = factGeneration.state === 'held';
       // #8819: a row the fence never held stays active; a fence row claiming its number takes it, and the row moves past the page's rows.
       const kept = factsHeld ? [] : factGeneration.kept;
-      // Without a row number the unfenced-facts pass writes the fact back into the table (facts/unfenced-facts.ts).
-      if (!factsHeld && factGeneration.unseen.length) await step('fact_unseen', () => tx.executeRaw('UPDATE facts SET row_num=NULL WHERE source_id=$1 AND id=ANY($2::bigint[])', [sourceId, factGeneration.unseen]));
+      // Without a row number the unfenced-facts pass writes the fact back into its entity's page (facts/unfenced-facts.ts).
+      // One filed here for another entity, or for none, gets a number no fence held, so no reconcile retires it.
+      if (!factsHeld && factGeneration.unseen.length) await step('fact_unseen', () => tx.executeRaw(`UPDATE facts f SET row_num=n.row_num
+        FROM (SELECT id, CASE WHEN entity_slug IS DISTINCT FROM $3 THEN GREATEST((SELECT COALESCE(max(row_num),0) FROM facts WHERE source_id=$1 AND source_markdown_slug=$3), $4::int)
+          + (row_number() OVER (ORDER BY id))::int END AS row_num FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[])) n
+        WHERE f.source_id=$1 AND f.id=n.id`, [sourceId, factGeneration.unseen, slug, Math.max(0, ...factRows.map(f => f.row_num))]));
       if (kept.length) await step('fact_kept', () => moveKeptRows(tx, sourceId, slug, kept, factRows.map(f => f.row_num)));
       const takesHeld = (await step('take_generation', () => projectTakeFenceGeneration(tx, { sourceId, slug, pageId: id, read: fenceReads.takes,
         takes: projectedTakes, gone: takeRowsGone.filter(n => !heldRowNums.has(n)), writer: 'projection' }))).state === 'held';

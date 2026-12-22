@@ -6,28 +6,47 @@ import { PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
 
 export type Body = { compiled_truth?: string | null; timeline?: string | null; body_storage?: 'inline' | 'segmented' | null };
 export interface FiledFact { id: number; row_num: number; fact: string; visibility: string; source: string; /** Extracted by gbrain and touched by nobody since. */ automatic: boolean;
-  /** Extracted from this page's own text. */ own_text: boolean; /** Written by something other than a whole-page save: remember, a file edit, a row edit. */ added: boolean }
+  /** Extracted from this page's own text. */ own_text: boolean; /** Not known to come from a whole-page save: remember, a file edit, a row edit. */ added: boolean }
 
-/** The page's live, numbered facts and where each came from. */
+/**
+ * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
+ * outlives the receipt's intent, so a row nothing can place counts as added. An edit through a synced file leaves only
+ * the sync as the row's last writer, so that makes a fact added too. Before an automatic one is dropped, ask
+ * `rememberedIds`.
+ */
 export async function filedFacts(engine: BrainEngine, sourceId: string, slug: string): Promise<FiledFact[]> {
-  return (await engine.executeRaw<FiledFact>(`SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
+  return (await engine.executeRaw<FiledFact>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
       f.source = ANY($3::text[]) AND COALESCE(f.source_session, '') ~ '^(put_page|sync|connector):'
         AND NOT COALESCE(f.write_origin ? 'owner_decision', false)
-        AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation NOT IN ('extract_facts', 'submit_job'))
-        AND NOT EXISTS (SELECT 1 FROM persistence_requests m WHERE m.source_id = f.source_id AND m.slug = $2 AND m.operation = 'remember'
-          AND m.state = 'committed' AND m.outcome->>'id' = f.id::text) AS automatic,
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation <> 'extract_facts'
+          AND NOT (w.operation = 'submit_job' AND COALESCE(w.intent->>'kind', 'managed_sync') NOT LIKE 'managed\\_sync%')) AS automatic,
       COALESCE(f.source_session, '') = ANY($4::text[]) AS own_text,
-      EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
-        OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_'))) AS added
-    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
-      AND COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY f.row_num`,
+      COALESCE(f.write_origin->>'channel', '') !~ ':(put_page|put_pages|capture)$' AND NOT EXISTS (SELECT 1 FROM persistence_requests a
+        WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL
+          AND NOT starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_')) AS added,
+      COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$' AS extractor
+    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL) filed
+    WHERE NOT extractor ORDER BY row_num`,
   [sourceId, slug, [...PAGE_EXTRACTION_SOURCE_LIST], [`put_page:${slug}`, `sync:${slug}`]]))
     .map(row => ({ ...row, id: Number(row.id), row_num: Number(row.row_num) }));
 }
 
-/** Those of `ids` that someone added: every fact but an automatic one. */
+/**
+ * The facts among `ids` that a `remember` answered with: it states an existing fact again without changing its row, so
+ * only its receipt shows that someone stands behind an automatic fact. Receipts have no index by page; ask only for
+ * facts about to be dropped.
+ */
+export async function rememberedIds(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
+  if (!ids.length) return new Set();
+  return new Set((await engine.executeRaw<{ id: string }>(`SELECT DISTINCT outcome->>'id' AS id FROM persistence_requests
+    WHERE source_id = $1 AND operation = 'remember' AND state = 'committed' AND outcome->>'id' = ANY($2::text[])`, [sourceId, ids.map(String)])).map(row => Number(row.id)));
+}
+
+/** Those of `ids` that someone added: every fact but an automatic one nobody stated. */
 export async function addedFactIds(engine: BrainEngine, sourceId: string, slug: string, ids: readonly number[]): Promise<number[]> {
-  return (await filedFacts(engine, sourceId, slug)).filter(row => !row.automatic && ids.includes(row.id)).map(row => row.id);
+  const filed = (await filedFacts(engine, sourceId, slug)).filter(row => ids.includes(row.id));
+  const remembered = await rememberedIds(engine, sourceId, filed.filter(row => row.automatic).map(row => row.id));
+  return filed.filter(row => !row.automatic || remembered.has(row.id)).map(row => row.id);
 }
 
 const WORD = /\d+(?:[.,:/-]\d+)*|\p{L}[\p{L}\p{M}]*/gu;
@@ -36,22 +55,26 @@ const words = (text: string) => new Set((text.normalize('NFKC').toLowerCase().ma
   .map(word => /^\d/.test(word) ? word.replace(/,(?=\d{3}(?:\D|$))/g, '') : word).filter(word => /^\d/.test(word) || word.length > 2 && !COMMON.has(word)));
 const sentences = (text: string) => text.split(/\n+|(?<=[.!?])\s+/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
 
+const NUMBER = /^\d/, DATE = /^(?:19|20)\d\d(?:-\d\d){0,2}$/;
+
 /**
- * True when `after` no longer has the text of `before` that states `fact`: a number of the fact that `before` had is
- * nowhere in `after`, or none of the sentences that share most words with the fact is left. A fact that shares no word
- * with `before` cannot be placed, so it is not judged gone.
+ * True when `before` states `fact` and `after` no longer does: a number of the fact is nowhere in `after`, or none of the
+ * sentences closest to it is left. A fact `before` does not state (a number of it is missing there, or no sentence has
+ * half its words) came from an older text; it is left alone, because this write did not remove that text.
  */
 export function factTextGone(fact: string, before: string, after: string): boolean {
-  const claim = [...words(fact)], had = words(before), has = words(after);
-  if (claim.some(word => /^\d/.test(word) && had.has(word) && !has.has(word))) return true;
-  let best = 0, support: string[] = [];
+  const claim = [...words(fact)].filter(word => !DATE.test(word)), had = words(before), has = words(after);
+  const numbers = claim.filter(word => NUMBER.test(word));
+  if (numbers.some(word => !had.has(word))) return false;
+  if (numbers.some(word => !has.has(word))) return true;
+  let best = 0, closest: string[] = [];
   for (const sentence of sentences(before)) {
     const own = words(sentence), score = claim.filter(word => own.has(word)).length;
-    if (score > best) { best = score; support = [sentence]; } else if (score && score === best) support.push(sentence);
+    if (score > best) { best = score; closest = [sentence]; } else if (score && score === best) closest.push(sentence);
   }
-  if (!best) return false;
+  if (!best || (!numbers.length && best * 2 < claim.length)) return false;
   const left = new Set(sentences(after));
-  return !support.some(sentence => left.has(sentence));
+  return !closest.some(sentence => left.has(sentence));
 }
 
 const prose = (page: Body) => stripManagedFencesForExtraction(page.compiled_truth ?? '');
@@ -61,6 +84,7 @@ export async function goneAutomaticFacts(engine: BrainEngine, input: { sourceId:
   if (!input.before || bodyUnread(input.before) || bodyUnread(input.after)) return [];
   const before = prose(input.before), after = prose(input.after);
   if (before === after) return [];
-  return (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && factTextGone(row.fact, before, after))
-    .map(({ id, row_num }) => ({ id, row_num }));
+  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && factTextGone(row.fact, before, after));
+  const remembered = await rememberedIds(engine, input.sourceId, gone.map(row => row.id));
+  return gone.filter(row => !remembered.has(row.id)).map(({ id, row_num }) => ({ id, row_num }));
 }
