@@ -325,8 +325,24 @@ Three OpenClaw limits to know:
   keeps it to the owner.
 - `sessions.reset` keeps the same session id and the Gateway then returns only the messages after the reset. The
   archive merges the `.jsonl.reset.<stamp>` file of the same session with the Gateway's history, each message once,
-  so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
-  (day status `kept`), so a reset never shrinks or replaces the archive.
+  so the earlier messages stay. When neither holds a message the day page already has, the
+  [rule below](#when-a-tool-shortens-its-chat-file) applies.
+
+## When a tool shortens its chat file
+
+A saved turn stays on its page when the chat file no longer holds it. Tools shorten their own chat files. Grok replaces the
+file when it compacts a long chat, and gbrain reads only the start and the end of a very large Codex session. A shorter
+file does not say that you removed anything, so for every tool the archive and `gbrain transcripts ingest` add the new
+turns to the ones already on the page. A day with nothing new keeps its page as it is (day status `kept`), and an import
+prints `kept: N saved turn(s) that the chat files no longer hold`.
+
+- A turn is removed only when the chat file shows that you took it back (`/rewind` in Gemini CLI), or
+  when you delete the page.
+- When you edit a message or ask for a new answer inside a chat, the page can show both versions, the older one first.
+- A turn that an older gbrain version saved in another form, for example with a tool call written differently, can
+  appear twice.
+- Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
+  from a shortened file.
 
 Gemini CLI: when it compresses a long chat, or when you cancel a request, its session file stops listing the turns the
 model is no longer sent. They were still said, so the archive and `gbrain transcripts ingest` keep them, and the summary

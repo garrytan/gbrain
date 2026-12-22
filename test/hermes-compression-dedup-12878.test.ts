@@ -589,7 +589,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(pageAfterGrow.body).toContain(a2);
     expect(pageAfterGrow.body.split(a1).length - 1).toBe(1);
 
-    // 6. Genuine deletion of an original turn STILL triggers the monotonic lost-history guard ('kept')
+    // 6. An original turn missing from the store stays on the page, and the new turn is added
     const dbLoss = new Database(dbPath);
     dbLoss.prepare('DELETE FROM messages WHERE message_uid = ?').run('uid-m-u1');
     dbLoss.prepare(
@@ -602,8 +602,11 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       readers: [reader],
       now: new Date('2026-12-10T13:00:00.000Z'),
     });
-    expect(afterLoss.written).toBe(0);
-    expect(afterLoss.days[0]?.status).toBe('kept');
+    expect(afterLoss.written).toBe(1);
+    expect(afterLoss.days[0]?.status).toBe('written');
+    const pageAfterLoss = (await archivedPages(engine)).find(p => p.slug.startsWith('conversations/hermes/2026-12-10/'))!;
+    for (const text of [u1, a1, u2, a2, u3]) expect(pageAfterLoss.body).toContain(text);
+    expect(pageAfterLoss.body).not.toContain('Billing queue audited.');
   }, 60_000);
 
   test('(e2) monotonic backfill reconciles already-archived rotated continuation pages and preserves subsequent same-day turns', async () => {

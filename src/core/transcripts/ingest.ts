@@ -71,6 +71,7 @@ import {
   type RenderSessionResult,
   type TranscriptLayout,
 } from './render.ts';
+import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
@@ -137,6 +138,8 @@ export interface IngestSessionOutcome {
   statuses: Array<'imported' | 'skipped' | 'error' | 'planned' | 'pending'>;
   redactions: number;
   imperatives: number;
+  /** Turns the saved page has and the chat file no longer does; the page keeps them (saved-turns.ts). */
+  keptTurns?: number;
   error?: string;
   /** The typed code of `error` (classifyItemFailure). */
   code?: string;
@@ -189,6 +192,8 @@ export interface TranscriptsIngestResult {
   sessionsSkippedNoTimestamp: number;
   redactions: number;
   imperatives: number;
+  /** Turns kept on saved pages whose chat file no longer holds them (#13414). */
+  keptTurns?: number;
   partsDeleted: number;
   driftFiles: number;
   /** Sessions whose log dropped turns without showing whether the user did; the turns are imported (#13408). */
@@ -359,16 +364,20 @@ export async function runTranscriptsIngest(
         }
 
         try {
-          const redacted = redactSession(session, {
-            userPatternsPath: opts.userPatternsPath,
-            patterns: redactionPatterns,
-          });
+          const redact = (s: ParsedSession) => redactSession(s, { userPatternsPath: opts.userPatternsPath, patterns: redactionPatterns });
+          let redacted = redact(session);
           outcome.redactions = redacted.redactionCount;
-          outcome.imperatives = redacted.imperativesFlagged;
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
+          const saved = stored.existingSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.existingSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1)) : null;
+          const kept = saved && keepSavedTurns(saved, session, redacted, redact);
+          if (kept) {
+            redacted = kept.redacted;
+            if (kept.kept) outcome.keptTurns = kept.kept;
+          }
+          outcome.imperatives = redacted.imperativesFlagged;
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
           const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
             ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
@@ -396,6 +405,7 @@ export async function runTranscriptsIngest(
             result.sessionsImported++;
             result.redactions += outcome.redactions;
             result.imperatives += outcome.imperatives;
+            if (outcome.keptTurns) result.keptTurns = (result.keptTurns ?? 0) + outcome.keptTurns;
           }
         } catch (err) {
           // Run-scoped failures and a tripped breaker leave through here unchanged.

@@ -92,6 +92,9 @@ gbrain transcripts ingest --all --include-guardian         # also import Codex g
 gbrain transcripts status                    # found vs imported, per harness
 ```
 
+Importing a chat again adds what is new and keeps the turns already on its page, also when the tool has shortened the
+chat file since ([which turns stay](conversation-archive.md#when-a-tool-shortens-its-chat-file)).
+
 Codex `guardian_review` approval rollouts are skipped by default across discovery, `transcripts ingest`, `transcripts status`, `transcripts recover codex`, and `transcripts archive` without tripping format-drift checks or stalling `--since last` watermarks (non-guardian Codex subagents stay included); pass `--include-guardian` or run `gbrain config set transcripts.codex.include_guardian true` to opt in. Imported transcript pages also do not populate `wanted_links` (run `gbrain extract --stale` on existing brains to prune older transcript-origin wanted rows without modifying transcript pages).
 
 If you converted another platform's history to a supported format, set its

@@ -263,7 +263,7 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
   test('a re-ingest that shrinks a split session deletes its stale parts with their rows', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const dir = mkdtempSync(join(home, 'sessions-')), id = `shrink-${engine.kind}`;
-      const ingest = (path: string) => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt' });
+      const ingest = (path: string, userPatternsPath = '/nonexistent-patterns.txt') => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default', userPatternsPath });
       await engine.setConfig('pages.max_bytes', '100000');
       let parts: number;
       try { parts = (await ingest(session(dir, id, 150))).pages.imported; } finally { await engine.unsetConfig('pages.max_bytes'); }
@@ -272,7 +272,10 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
       await traces(engine, 'default', stale);
       const query = `stale part ${randomUUID()}`;
       await engine.logEvalCandidate(candidate(query, [stale, OTHER], ['default']));
-      expect((await ingest(session(dir, id, 2))).partsDeleted).toBe(parts - 1);
+      // A new private pattern over the filler shrinks the page; a shorter chat file no longer does (#13414).
+      const patterns = join(dir, 'filler-patterns.txt');
+      writeFileSync(patterns, '(?:lorem widget fact ?)+\n');
+      expect((await ingest(session(dir, id, 150), patterns)).partsDeleted).toBe(parts - 1);
       expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = 'default' AND slug = $1`, [stale])).toHaveLength(0);
       expect({ engine: engine.kind, residue: await residue(engine, 'default', stale) }).toEqual({ engine: engine.kind, residue: NONE });
       expect(await capturedSlugs(engine, query)).toEqual([[OTHER]]);

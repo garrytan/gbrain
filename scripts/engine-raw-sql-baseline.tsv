@@ -1219,11 +1219,13 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-day.ts	execute_raw	1	moved from archive.ts
+src/core/transcripts/archive.ts	execute_raw	14
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/ingest.ts	execute_raw	3
 src/core/transcripts/recover.ts	execute_raw	1
+src/core/transcripts/saved-turns.ts	execute_raw	1	#13414: the part pages of one saved session; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/secret-audit.ts	execute_raw	1
 src/core/trust/acknowledgments.ts	execute_raw	6	#11935 non-promoting revision-bound owner acknowledgments on write_gate_receipts (v356, including FOR UPDATE binding recheck); no new BrainEngine method added, converts with trust domain
 src/core/trust/allow-rules.ts	execute_raw	6

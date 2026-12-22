@@ -23,6 +23,7 @@ import { relativeEscapesRoot } from '../path-confine.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import {
   TRANSCRIPT_JSONL_HARD_CAP,
+  setFilteredMessages,
   utcTimestamp,
   type FileDiagnostics,
   type ParsedSession,
@@ -822,7 +823,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const removed = skippedLines || malformedTurns ? [] : log.recorded
       .flatMap((msg) => toTurn(msg) ?? [])
       // A summary read before the log said what it replaces was kept as the assistant's.
-      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn])).map(archiveMessageId).filter((id) => !kept.has(id));
+      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn])).filter((turn) => !kept.has(archiveMessageId(turn)));
 
     const ancestry = resolveChatAncestry(path);
     const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;
@@ -833,7 +834,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     let sessions = 0;
     if (turns.length > 0) {
       sessions = 1;
-      yield {
+      const session: ParsedSession = {
         meta: {
           harness: 'gemini-cli',
           sessionId,
@@ -849,8 +850,10 @@ export const geminiCliAdapter: TranscriptAdapter = {
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages: turns,
-        ...(removed.length ? { filteredMessageIds: [...new Set(removed)] } : {}),
+        ...(removed.length ? { filteredMessageIds: [...new Set(removed.map(archiveMessageId))] } : {}),
       };
+      setFilteredMessages(session, removed);
+      yield session;
     }
 
     const expectedEmpty = sessions === 0 && skippedLines === 0 && malformedTurns === 0;

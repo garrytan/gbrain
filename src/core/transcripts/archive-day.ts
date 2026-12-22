@@ -17,9 +17,13 @@
 
 import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
-import type { TranscriptFormat, TranscriptMessage } from './types.ts';
+import type { BrainEngine } from '../engine.ts';
+import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
+import type { ArchiveLedgerEntry } from './archive.ts';
+import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { keepSavedTurns, readSavedTurns } from './saved-turns.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -207,6 +211,31 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     return { ...part, slug, frontmatterId, frontmatter, content: renderPartContent(frontmatter, part.body) };
   });
   return { baseSlug, parts, messages: slice.messages.length };
+}
+
+/** The states of the coordinator writes a day still waits for. */
+export const pendingStates = async (engine: BrainEngine, pending: { requests: string[] }) =>
+  (await engine.executeRaw<{ state: WriteRequestState }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [pending.requests])).map(r => r.state);
+
+/**
+ * The day to write when the chat no longer holds every message archived for it: its page's turns with the chat's new ones
+ * (saved-turns.ts). `added` 0: the chat has nothing the page lacks. `page` null: none of the day's pages is live.
+ * 'waiting': a write of the day is not published yet, so its page is not the newest.
+ */
+export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry, input: ArchiveDayInput, session: ParsedSession,
+  redact: (session: ParsedSession) => RedactedSession): Promise<'waiting' | { before: ArchiveLedgerEntry; page: { input: ArchiveDayInput; added: number; kept: number } | null }> {
+  if (before.pending && !before.hash) {
+    const states = await pendingStates(engine, before.pending);
+    if (states.some(s => !isTerminalWriteState(s))) return 'waiting';
+    const { pending: { hash, complete, requests }, ...rest } = before;
+    if (states.length === requests.length && states.every(s => s === 'committed')) before = { ...rest, hash, complete };
+  }
+  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1)) : null;
+  if (!saved) return { before, page: null };
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, input.slice.indexes);
+  if (!merged) return { before, page: { input, added: input.slice.messages.length, kept: 0 } };
+  const { messages } = merged.redacted.session;
+  return { before, page: { input: { ...input, redacted: merged.redacted, slice: { day: input.day, messages, indexes: messages.map((_, i) => i) } }, added: merged.added, kept: merged.kept } };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }

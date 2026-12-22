@@ -184,6 +184,13 @@ export interface TranscriptAdapter {
   parse(path: string, opts?: ParseSessionsOpts): AsyncGenerator<ParsedSession, FileDiagnostics>;
 }
 
+const filtered = new WeakMap<ParsedSession, readonly TranscriptMessage[]>();
+/** The messages behind `filteredMessageIds`, which a page saved earlier may still show (saved-turns.ts drops them there). */
+export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered.get(session) ?? [];
+export function setFilteredMessages(session: ParsedSession, messages: readonly TranscriptMessage[]): void {
+  if (messages.length) filtered.set(session, messages);
+}
+
 /** Said when a log dropped turns and does not show whether the user did (`raw.unclear_removals`, Gemini CLI). */
 export const unclearRemovalsNote = (chats: number) =>
   `${chats} chat(s) dropped turns without showing whether you took them back; gbrain kept those turns`;

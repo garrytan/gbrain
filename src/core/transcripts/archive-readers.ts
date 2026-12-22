@@ -17,7 +17,7 @@ import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from '
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
-import { mergeMessageVoiceMetadata, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
+import { filteredMessages, mergeMessageVoiceMetadata, setFilteredMessages, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
@@ -125,6 +125,7 @@ export async function loadSession(
   const turns: ScanOnlyTurns = new Map();
   const messages: TranscriptMessage[] = [];
   const filteredIds = new Set<string>();
+  const removed: TranscriptMessage[] = [];
   for (const path of paths) {
     for await (const session of parseFile(path, harness, {
       strict: harness === 'hermes',
@@ -163,6 +164,7 @@ export async function loadSession(
         for (const text of texts) addScanOnlyTurn(turns, retained, text);
       }
       for (const id of session.filteredMessageIds ?? []) filteredIds.add(id);
+      removed.push(...filteredMessages(session));
     }
   }
   if (!meta || messages.length === 0) return null;
@@ -171,6 +173,7 @@ export async function loadSession(
   messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
   const session = { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
   setScanOnlyTurns(session, turns);
+  setFilteredMessages(session, removed.filter(m => !seen.has(archiveMessageId(m))));
   return { harness, conversationKey: sessionId, session, via: 'file' };
 }
 
