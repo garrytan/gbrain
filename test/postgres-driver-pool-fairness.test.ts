@@ -65,7 +65,7 @@ async function scriptedServer(opts: { delayMs?: number } = {}) {
         buf = buf.subarray(size);
         if (type === 'startup') {
           open = true;
-          socket.write(Buffer.concat([message('R', Buffer.alloc(4)), message('Z', Buffer.from('I'))]));
+          later(() => socket.write(Buffer.concat([message('R', Buffer.alloc(4)), message('Z', Buffer.from('I'))])));
         } else if (type === 'Q' || type === 'P') {
           // The driver sends its own COMMIT and ROLLBACK through the extended protocol: Parse (name, text) up to Sync.
           const text = body.toString('utf8');
@@ -99,14 +99,16 @@ async function scriptedServer(opts: { delayMs?: number } = {}) {
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 
-async function pool(driver: typeof esm, max: number, extra: Record<string, unknown> = {}, server: { delayMs?: number } = {}) {
+async function pool(driver: typeof esm, max: number, extra: Record<string, unknown> = {}, server: { delayMs?: number; cold?: boolean } = {}) {
   const srv = await scriptedServer(server);
   const sql = driver(`postgres://u@127.0.0.1:${srv.port}/db?sslmode=disable`, { max, fetch_types: false, backoff: 0, onnotice: () => {}, ...extra } as never);
   cleanup.push(() => srv.close(), () => sql.end({ timeout: 0 }));
   // A new connection takes nothing behind its first statement, so every connection answers one before the case starts.
-  await Promise.all(Array.from({ length: max }, (_, i) => sql.unsafe(`select warm${i}`)));
-  expect(new Set(srv.started.map(s => s.conn)).size).toBe(max);
-  srv.started.length = srv.received.length = 0;
+  if (!server.cold) {
+    await Promise.all(Array.from({ length: max }, (_, i) => sql.unsafe(`select warm${i}`)));
+    expect(new Set(srv.started.map(s => s.conn)).size).toBe(max);
+    srv.started.length = srv.received.length = 0;
+  }
   // `run` sends one statement and remembers how it settled.
   const outcomes = new Map<string, string>();
   const run = (text: string, on: { unsafe: typeof sql.unsafe } = sql) => {
@@ -291,24 +293,88 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
     expect(await second).toBe('second');
   });
 
-  test('a waiting statement goes before a waiting claim on the last connection that is not held', async () => {
-    const { srv, sql, run, outcomes } = await pool(driver, 2);
+  test('while a connection is held, a statement goes behind a stalled one instead of waiting behind a claim', async () => {
+    const { srv, sql, run } = await pool(driver, 2);
     const held = await sql.reserve();
     run('hold:slow');
     await settled();
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
     await Bun.sleep(STALL_MS + 100);
-    // The claim would keep the connection for as long as the holder makes it wait, and the holder waits on the statement.
+    // The claim could keep the connection for as long as the holder makes it wait, while the holder waits on the statement.
     const claim = sql.begin(async (tx) => { await tx.unsafe('hold:claim'); });
     const pooled = run('select for_holder');
     await settled();
+    expect(srv.behind('slow')).toEqual(['select for_holder']);
     srv.answer('slow');
     await pooled.done;
-    expect(outcomes.get('select for_holder')).toBe('ok');
-    held.release();
     await until(() => srv.order().includes('hold:claim'), 'the claim to start');
     srv.answer('claim');
     await claim;
+    held.release();
+  });
+
+  test('a claim is not overtaken by a statement that arrived after it', async () => {
+    const { srv, sql, run } = await pool(driver, 2);
+    const held = await sql.reserve();
+    // A statement with a parameter is described first, so its connection takes nothing behind it and both of these wait.
+    const described = sql.unsafe('hold:described $1', ['x']).catch(() => 'ended');
+    await settled();
+    // The holder waits on the claim. The statement after it would wait on a lock the holder has.
+    const claim = sql.reserve();
+    const locked = run('hold:locked');
+    await settled();
+    expect(srv.order()).toEqual(['hold:described $1']);
+    srv.drop('described');
+    expect(await described).toBe('ended');
+    (await claim).release();
+    held.release();
+    await until(() => srv.order().includes('hold:locked'), 'the statement to start');
+    srv.answer('locked');
+    await locked.done;
+  });
+
+  test('while a connection is held, a draining one takes a statement that no other can', async () => {
+    const { srv, sql, run } = await pool(driver, 3);
+    const held = await sql.reserve();
+    run('hold:a'); run('hold:b');
+    await settled();
+    const claim = sql.begin(async () => 'committed');
+    // The first of these drains one connection for the claim and goes to the other. The statement with a parameter
+    // follows it there and is described first, so that connection takes nothing more either.
+    run('hold:c');
+    await settled();
+    const [draining, taking] = srv.behind('a').length === 0 ? ['a', 'b'] : ['b', 'a'];
+    const described = sql.unsafe('hold:described $1', ['x']).catch(() => 'ended');
+    await settled();
+    expect(srv.behind(taking)).toEqual(['hold:c', 'hold:described $1']);
+    const pooled = run('select for_holder');
+    await settled();
+    expect(srv.behind(draining)).toEqual(['select for_holder']);
+    srv.answer(draining);
+    await pooled.done;
+    expect(await claim).toBe('committed');
+    held.release();
+    await sql.end({ timeout: 0 });
+    expect(await described).toBe('ended');
+  });
+
+  test('a statement that waited behind a claim gets a connection as soon as the claim has its own', async () => {
+    const { srv, sql, run } = await pool(driver, 2);
+    run('hold:a'); run('hold:b');
+    await settled();
+    // gstack-timing-ok: the stall threshold is wall-clock time by contract
+    await Bun.sleep(STALL_MS + 100);
+    const claim = sql.begin(async (tx) => { await tx.unsafe('hold:claim'); return 'committed'; });
+    const pooled = run('select for_holder');
+    await settled();
+    expect(srv.received).toEqual(['hold:a', 'hold:b']);
+    srv.answer('a');
+    await until(() => srv.order().includes('hold:claim'), 'the claim to start');
+    expect(srv.behind('b')).toEqual(['select for_holder']);
+    srv.answer('b');
+    await pooled.done;
+    srv.answer('claim');
+    expect(await claim).toBe('committed');
   });
 
   test('a claim cancelled while a connection is kept back for it leaves the pool as it was', async () => {
@@ -366,17 +432,20 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
     expect(outcomes.size).toBe(3);
   });
 
-  test('a pool of one connection serves a claim too', async () => {
+  test('on a pool of one connection a claim never lands inside a transaction opened with a plain BEGIN', async () => {
     const { srv, sql, run } = await pool(driver, 1);
-    run('hold:a');
+    await run('begin').done;
+    await run('insert row').done;
+    run('hold:work');
     await settled();
-    const claim = sql.begin(async () => 'committed');
-    const after = run('select after');
+    const claim = sql.reserve().then(r => r.release());
+    const commit = run('commit');
     await settled();
-    srv.answer('a');
-    expect(await claim).toBe('committed');
-    await after.done;
-    expect(srv.order().indexOf('select after')).toBeGreaterThan(srv.order().findIndex(s => s.startsWith('begin')));
+    expect(srv.behind('work')).toEqual(['commit']);
+    srv.answer('work');
+    await commit.done;
+    await claim;
+    expect(new Set(srv.started.map(s => s.conn)).size).toBe(1);
   });
 
   test('a pool that does not pipeline serves its queue in order of arrival', async () => {
@@ -398,12 +467,30 @@ describe.each([['esm', esm], ['cjs', cjs]] as const)('a busy pool (%s)', (_name,
 
   test('a database further away than the stall time still gets pipelined statements', async () => {
     const { srv, run } = await pool(driver, 2, {}, { delayMs: STALL_MS + 100 });
-    run('select a'); run('select b');
+    run('hold:a'); run('hold:b');
     // gstack-timing-ok: the stall threshold is wall-clock time by contract
-    await Bun.sleep(STALL_MS + 50);
+    await Bun.sleep(STALL_MS + 100);
     run('select c');
     await settled();
-    expect(srv.received).toContain('select c');
+    expect([...srv.behind('a'), ...srv.behind('b')]).toEqual(['select c']);
+  });
+
+  test('a slow first statement is not taken for the distance to the database', async () => {
+    const { srv, run } = await pool(driver, 2, {}, { cold: true });
+    const first = run('hold:first');
+    await until(() => srv.order().includes('hold:first'), 'the first statement');
+    // gstack-timing-ok: the stall threshold is wall-clock time by contract
+    await Bun.sleep(STALL_MS * 2);
+    srv.answer('first');
+    await first.done;
+    run('hold:slow');
+    await settled();
+    // gstack-timing-ok: the stall threshold is wall-clock time by contract
+    await Bun.sleep(STALL_MS + 100);
+    run('hold:opens');
+    run('select 1');
+    await settled();
+    expect(srv.behind('slow')).toEqual([]);
   });
 });
 

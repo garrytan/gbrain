@@ -132,6 +132,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     , query = null
     , queryStart = 0
     , sentAlone = false
+    , startupAt = 0
     , received = 0
     , localBudget = undefined
     , sessionBudget = undefined
@@ -311,8 +312,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     ageTimer.start()
   }
 
-  // GBrain (#12134): the quickest answer this pool ever got to a statement sent on an idle connection, which is never less
-  // than the network round trip. A statement that has run no longer than that is not slow, only far away.
+  // GBrain (#12134): the quickest answer this pool ever got, to a connection's startup or to a statement sent on an idle
+  // one. That is never less than the network round trip, and a statement that has run no longer is only far away.
   function noteRoundTrip(ms) {
     options.shared.roundTrip = Math.min(options.shared.roundTrip || Infinity, ms)
   }
@@ -618,6 +619,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       lifeTimer.start()
       socket.on('data', data)
       keep_alive && socket.setKeepAlive && socket.setKeepAlive(true, 1000 * keep_alive)
+      startupAt = performance.now()
       const s = StartupMessage()
       write(s)
     } catch (err) {
@@ -916,6 +918,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     ageTimer.cancel()
 
     if (initial) {
+      noteRoundTrip(performance.now() - startupAt)
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState()

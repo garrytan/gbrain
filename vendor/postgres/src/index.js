@@ -61,6 +61,7 @@ function Postgres(a, b) {
       , open = Queue()
       , busy = Queue()
       , full = Queue()
+      , draining = Queue()
       , queues = { connecting, reserved, closed, ended, open, busy, full }
 
   const connections = [...Array(options.max)].map(() => Connection(options, queues, { onopen, onend, onclose, onstuck, ondesync }))
@@ -79,7 +80,7 @@ function Postgres(a, b) {
         max: options.max,
         open: open.length,
         busy: busy.length,
-        full: full.length,
+        full: full.length + draining.length,
         reserved: reserved.length,
         connecting: connecting.length,
         closed: closed.length,
@@ -608,35 +609,42 @@ function Postgres(a, b) {
       return connect(closed.shift(), query)
 
     queries.push(query)
-    if (claimsConnection(query))
-      return
+    claimsConnection(query) || dispatch()
+  }
 
+  function dispatch() {
     for (let c; queries.statements && (c = pipelineTarget());)
       go(c, queries.shift(true))
   }
 
-  // GBrain (#12122, #12134): the busy connection the next statement is pipelined behind, or undefined when it has to wait
-  // for one to free up. It is the one with the fewest statements waiting, and never one that has stalled.
+  // GBrain (#12122, #12134): the connection the next statement is pipelined behind, or undefined when it has to wait for
+  // one to free up. It is the busy one with the fewest statements waiting, and not one that has stalled.
   //
-  // A BEGIN or a reserve() needs a connection with nothing in flight, which a connection that keeps being given
-  // statements never is. So each one waiting has a connection leave `busy` for `full`, where it takes nothing new,
-  // answers what it has and reaches onopen, as a connection at its pipeline limit does. There is no flag to clear when
-  // the claim is cancelled or the connection drops. The last connection that takes statements stays, unless the claim
-  // has no other way to get one: whoever holds a connection may be waiting on a statement of the pool.
+  // A BEGIN or a reserve() needs a connection with nothing in flight, which one that keeps being given statements never
+  // is. So each claim waiting has a connection leave `busy` for `draining`, where it takes nothing new, answers what it
+  // has and reaches onopen. Membership of the queue is the only record of it, so a cancelled claim or a closed connection
+  // leaves nothing to clear.
+  //
+  // Whoever holds a connection may be waiting on this very statement. So while one is held, the last connection taking
+  // statements is not drained, and a statement always gets a connection if any is busy: a draining one comes back for
+  // it, and failing that it goes behind a stalled one.
   function pipelineTarget() {
-    if (!busy.length)
-      return
-
     const now = performance.now()
-        , taking = connections.filter(c => c.queue === busy && !stalled(c, now)).sort((a, b) => a.waiting - b.waiting)
-        , leaving = connections.filter(c => c.queue === full && !c.reserved && !stalled(c, now)).length
+        , held = connections.some(c => c.reserved)
+        , among = (queue, slow) => connections.filter(c => c.queue === queue && (slow || !stalled(c, now))).sort((a, b) => a.waiting - b.waiting)
+        , taking = among(busy)
 
-    let spare = taking.length > 1 || leaving || connections.some(c => c.reserved)
+    if (held && !taking.length)
+      return among(draining)[0] || among(busy, true)[0]
+
+    const leaving = among(draining).length + among(full).filter(c => !c.reserved).length
+    let spare = held || leaving || taking.length > 1
       ? taking.length - 1
       : taking.length
 
-    for (let owed = queries.claims - leaving; owed > 0 && spare > 0; owed--, spare--)
-      move(taking.shift(), full)
+    // A pool of one connection may be inside a transaction its user opened with a plain BEGIN, so it is never drained.
+    for (let owed = options.max > 1 ? queries.claims - leaving : 0; owed > 0 && spare > 0; owed--, spare--)
+      move(taking.shift(), draining)
 
     return taking[0]
   }
@@ -645,19 +653,6 @@ function Postgres(a, b) {
   // one connection has nowhere better to send a statement, so its connection never counts as stalled.
   function stalled(c, now) {
     return options.max > 1 && c.inflightSince > 0 && now - c.inflightSince > 250 + options.shared.roundTrip
-  }
-
-  // GBrain (#12122): whether c, which just became free, is the only connection left to run the pool's waiting statements
-  // while others are held. A held connection's owner may be waiting on one of them, so they go before a waiting claim.
-  // A pool that does not pipeline (a transaction-mode pooler) keeps its order of arrival.
-  function statementsFirst(c) {
-    if (!queries.statements || !queries.claims || !(options.max_pipeline > 0))
-      return false
-
-    const now = performance.now()
-        , others = connections.filter(x => x !== c)
-    return others.some(x => x.reserved)
-      && !others.some(x => !x.reserved && (x.queue === busy || x.queue === full || x.queue === open) && !stalled(x, now))
   }
 
   function go(c, query) {
@@ -751,17 +746,18 @@ function Postgres(a, b) {
       , ready = true
       , executed = false
 
-    const first = statementsFirst(c)
     while (ready && queries.length && max-- > 0) {
-      if (queries.peek(first).cancelled) {
-        queries.shift(first)
+      if (queries.peek().cancelled) {
+        queries.shift()
         continue
       }
-      if (executed && claimsConnection(queries.peek(first)))
+      if (executed && claimsConnection(queries.peek()))
         break
-      const query = queries.shift(first)
-      if (query.reserve)
-        return query.reserve(c)
+      const query = queries.shift()
+      if (query.reserve) {
+        query.reserve(c)
+        return dispatch()
+      }
 
       executed = true
       ready = c.execute(query)
@@ -773,6 +769,9 @@ function Postgres(a, b) {
     ready
       ? move(c, busy)
       : move(c, full)
+
+    // The statements that waited behind this BEGIN may be what its transaction waits on.
+    c.reserved && dispatch()
   }
 
   // GBrain (#6383): a connection the in-flight watchdog retired leaves rotation before its socket closes, so no
@@ -816,9 +815,8 @@ function Postgres(a, b) {
       return
     }
     if (queries.length) {
-      const first = statementsFirst(c)
-          , query = queries.peek(first)
-      connect(c, query.reserve ? query : queries.shift(first))
+      const query = queries.peek()
+      connect(c, query.reserve ? query : queries.shift())
     }
   }
 }
@@ -1033,14 +1031,14 @@ function claimsConnection(query) {
 }
 
 // GBrain (#12122): the pool's wait queue. It hands queries out in order of arrival and counts the statements and the
-// claims in it. `peek(true)` and `shift(true)` take the oldest statement ahead of any claim, if there is one.
+// claims in it. `shift(true)` takes the oldest statement, ahead of any claim.
 function WaitQueue() {
   const statements = Queue()
       , claims = Queue()
 
   let arrivals = 0
 
-  const next = first => !claims.length || statements.length && (first || statements.peek().arrival < claims.peek().arrival)
+  const next = () => !claims.length || statements.length && statements.peek().arrival < claims.peek().arrival
     ? statements
     : claims
 
@@ -1049,8 +1047,8 @@ function WaitQueue() {
     get statements() { return statements.length },
     get claims() { return claims.length },
     push: x => (x.arrival = arrivals++, (claimsConnection(x) ? claims : statements).push(x)),
-    peek: first => next(first).peek(),
-    shift: first => next(first).shift(),
+    peek: () => next().peek(),
+    shift: statement => (statement ? statements : next()).shift(),
     remove: x => (claimsConnection(x) ? claims : statements).remove(x)
   }
 }

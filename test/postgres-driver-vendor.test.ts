@@ -124,8 +124,8 @@ describe('vendored Postgres driver packaging', () => {
     for (const path of ['src', 'cjs/src', 'cf/src']) {
       const index = readFileSync(new URL(`../vendor/postgres/${path}/index.js`, import.meta.url), 'utf8');
       expect(index).toContain(', executed = false');
-      expect(index).toContain('if (executed && claimsConnection(queries.peek(first)))');
-      expect(index).toMatch(/if \(claimsConnection\(query\)\)\n\s+return\n\n\s+for \(let c; queries\.statements && \(c = pipelineTarget\(\)\);\)/);
+      expect(index).toContain('if (executed && claimsConnection(queries.peek()))');
+      expect(index).toMatch(/queries\.push\(query\)\n\s+claimsConnection\(query\) \|\| dispatch\(\)/);
       expect(index).toContain('return !!(query.reserve || query.options && query.options.onexecute)');
       expect(index).toContain('const signal = typeof options === \'object\' && options ? options.signal : null');
       expect(index).toContain('c.queue !== ended && move(c, ended)');
