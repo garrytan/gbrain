@@ -479,7 +479,7 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, { id: page.id, slug: page.slug, sourceId: page.source_id }, body));
+        const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, page.id, body));
         const { operations } = await import('./operations.ts');
         const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
         if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');

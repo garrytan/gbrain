@@ -4,7 +4,7 @@
  * Protects: a run stopped before any statement of the resize leaves the old column, index and vectors whole, and the
  * next run finishes with the same takes, width and index an uninterrupted run gives. A brain an older release already
  * left between the column drop and its creation, or between the creation and its index, completes on the next schema
- * run, and a pass over a finished resize rewrites nothing.
+ * run, and a pass over a finished resize rewrites nothing and waits for no other session's writes.
  * Fails when: the resize commits its statements one by one, or its retry reads the column the interrupted run dropped.
  * Seams: an engine proxy that throws before the k-th resize statement. PGLite always, Postgres when DATABASE_URL is set.
  */
@@ -13,6 +13,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { LATEST_VERSION, MIGRATIONS, runMigrations } from '../src/core/migrate.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const INDEX = 'idx_takes_embedding_hnsw';
 const INDEX_SQL = `CREATE INDEX ${INDEX} ON takes USING hnsw (embedding vector_cosine_ops) WHERE active AND embedding IS NOT NULL`;
@@ -123,6 +124,26 @@ for (const backend of testBackends()) describe(`${backend}: interrupted take-vec
       expect(await column()).toEqual({ attnum, type: 'vector(768)' });
       expect(await vectors()).toBe(2);
       expect((await index())?.def).toContain('USING hnsw');
+    }, 60_000);
+
+    if (backend === 'postgres') test(`v${version}: a finished resize passes while another session is writing takes, and a needed one names the lock and changes nothing`, async () => {
+      const width = async (dims: number) => engine.setConfig('embedding_dimensions', String(dims));
+      let release = () => {};
+      const held = new Promise<void>(resolve => { release = resolve; });
+      let locked = () => {};
+      const ready = new Promise<void>(resolve => { locked = resolve; });
+      const writer = engine.transaction(async tx => { await tx.executeRaw('LOCK TABLE takes IN ROW EXCLUSIVE MODE'); locked(); await held; });
+      await ready;
+      try {
+        await withEnv({ GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: '0.3' }, async () => {
+          const before = { rows: await rows(), column: await column(), index: await index() };
+          await width(1536);
+          await migration.handler!(engine);
+          await width(768);
+          await expect(migration.handler!(engine)).rejects.toMatchObject({ code: 'schema_lock_blocked' });
+          expect({ rows: await rows(), column: await column(), index: await index() }).toEqual(before);
+        });
+      } finally { release(); await writer; }
     }, 60_000);
 
     test(`v${version}: a width past the hnsw limit completes without the index`, async () => {

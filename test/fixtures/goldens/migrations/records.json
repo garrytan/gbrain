@@ -70,6 +70,7 @@
       "SPELLING_KEY_INDEX": "b628f88d0108db25686d3d4f2c9ac694d4e65c015b771831162e60889e876ab1",
       "SPELLING_KEY_INDEX_SQL": "33d4476063b14d9b8df54b55b659242f622ab796cc7f262549f1dff4907f5ae5",
       "TABLES": "3fc77a0fccb525f9b791098f9eae27b19adaa3f5dadbabcff2a719137cbc3ef8",
+      "TAKES_EMBEDDING_INDEX": "f71fa61ae5fa9f3430a03965babb4acccdd022575603dae817f545928d6ab421",
       "TOKEN_TTL_MAX_SECONDS": "f4a45bec6ec0bacc859dc57732ceb76cec7eb72f242b5a6c89d47190d0525ab4",
       "TOKEN_TTL_MIN_SECONDS": "441d8ce6bd21f753de90abd3013eaa9992a469ea60c590f1005533618199aa25",
       "analyzeAfterIndexBuild": "8d627df6b496e1c197a244f8519aeaf3aebcd23e3f7cf514576d453a4270e33a",
@@ -115,7 +116,7 @@
       "relationsWithoutRls": "1350afca7865e0a915bfd4c6c2614361705090fca4905f25ac3b38312065c99c",
       "repairLegacyClientGrants": "c1dc6b1d0c4933c041583aa1c4eacaefc0ff0ae2a67f56cfad7534f87a5ab309",
       "repairLegacyTimelineSourceRows": "405d4ae158482c020b029b93aff1ae4ac6854e6948cafaf82dbef473e6e5552e",
-      "resizeTakesEmbedding": "9ad22b1814431e78d40ce475b8cd54a4de210cbb557d9e0ade919e3f6f8caf51",
+      "resizeTakesEmbedding": "af510d2cee447a129502cf4896d6923a8a8c71b42ffde5866356694031cdb38c",
       "resolveSchemaLockTimeoutMs": "b7187e99386ce814858351b95e8aad81b9abe40b35c6590efd054b9743de28f9",
       "runMigrationStatement": "84ba969e61fe8e898dd50cf96e1643d237e521e04cd92b5ef43c5d6be75940c1",
       "schemaLockBlockedError": "fcb368711708ca5535507b34fb296d8cdeda8b9977138d2c1cdb1f117e3abd26",
@@ -2188,12 +2189,25 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "TAKES_EMBEDDING_INDEX",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
             "hnswMaxDimsForType",
+            "indexBuildingError",
             "isLockTimeoutError",
+            "lockTableForAnalyze",
+            "migrationNotice",
             "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
             "resizeTakesEmbedding",
             "resolveSchemaLockTimeoutMs",
-            "schemaLockBlockedError"
+            "schemaLockBlockedError",
+            "tableRows"
           ],
           "sha256": "85f3d608aaaa9cde3fb6d3cda35d1913a64170e6e3b74cd18db756242135b491"
         },
@@ -2225,12 +2239,25 @@
         "handler": {
           "form": "arrow",
           "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "TAKES_EMBEDDING_INDEX",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
             "hnswMaxDimsForType",
+            "indexBuildingError",
             "isLockTimeoutError",
+            "lockTableForAnalyze",
+            "migrationNotice",
             "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
             "resizeTakesEmbedding",
             "resolveSchemaLockTimeoutMs",
-            "schemaLockBlockedError"
+            "schemaLockBlockedError",
+            "tableRows"
           ],
           "sha256": "cb290550223d9f180575099b3e216bb2893f2d3846d940046f61c9e784fe9905"
         },

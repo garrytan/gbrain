@@ -1209,7 +1209,7 @@ src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
 src/core/takes-quality-eval/runner.ts	execute_raw	1
 src/core/takes-quality-eval/trend.ts	execute_raw	1
-src/core/takes-write.ts	execute_raw	5
+src/core/takes-write.ts	execute_raw	6	#12365: the page row lock every writer takes before it numbers a new take, held in the same transaction as the insert
 src/core/think/index.ts	execute_raw	2
 src/core/think/persist-take.ts	execute_raw	1
 src/core/timeline-dedup-repair.ts	execute_raw	11
