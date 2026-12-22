@@ -1,0 +1,151 @@
+/**
+ * #12514: an embedding provider that accepts requests and never answers made every file of an import or sync wait out
+ * the whole retry ladder (about 6.5 minutes). The run now stops calling it after two requests in a row ran out their
+ * deadline, and queues the chunks for `gbrain embed --stale` at once.
+ * #12513: a spent account answers 429 like a rate limit; it is no longer retried. A real rate limit still is, including
+ * Google's per-minute limit, which is worded as an exceeded quota.
+ *
+ * Serial: the embed transport seam and the gateway configuration are process-wide.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { run as importCommand } from '../src/cli/commands/import.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { EmbedRunBreaker } from '../src/core/embed-run-breaker.ts';
+import { _setRateLimitFloorsForTests, embedBatchWithBackoff } from '../src/core/embed-retry.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const timeout = () => new DOMException('The operation timed out.', 'TimeoutError');
+const refused429 = (message: string, error: Record<string, unknown>) => Object.assign(new Error(message), {
+  name: 'AI_APICallError', statusCode: 429, responseHeaders: { 'retry-after': '0' }, responseBody: JSON.stringify({ error: { message, ...error } }),
+});
+const OUT_OF_QUOTA = 'You exceeded your current quota, please check your plan and billing details.';
+const outOfQuota = () => refused429(OUT_OF_QUOTA, { type: 'insufficient_quota', code: 'insufficient_quota' });
+const googleQuota = (quotaId: string) => refused429(
+  `${OUT_OF_QUOTA}\n* Quota exceeded for metric: generativelanguage.googleapis.com/embed_content_free_tier_requests, limit: 100\nPlease retry in 0.01s.`,
+  { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId }] }] });
+
+let calls = 0;
+let answer: (call: number) => unknown;
+const vectors = (values: string[]) => ({ embeddings: values.map((_, i) => Array.from({ length: 1536 }, (_, d) => (d === i ? 1 : 0.01))), usage: { tokens: 1 } });
+
+beforeAll(() => {
+  configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'test-openai-key' } });
+  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+    const error = answer(++calls);
+    if (error) throw error;
+    return vectors(values);
+  }) as never);
+});
+afterEach(() => { calls = 0; _setRateLimitFloorsForTests(null); });
+afterAll(() => { __setEmbedTransportForTests(null); resetGateway(); });
+
+describe('a 429 no wait can fix', () => {
+  const attempts = async (error: () => unknown) => {
+    _setRateLimitFloorsForTests([1]);
+    answer = error;
+    await expect(embedBatchWithBackoff(['a chunk'])).rejects.toThrow();
+    return calls;
+  };
+  test('an account out of quota is asked once', async () => { expect(await attempts(outOfQuota)).toBe(1); }, 15_000);
+  test('a spent daily quota is asked once', async () => { expect(await attempts(() => googleQuota('EmbedContentRequestsPerDayPerProjectPerModel-FreeTier'))).toBe(1); }, 15_000);
+  test('a per-minute limit worded as a quota keeps the rate-limit retries', async () => {
+    expect(await attempts(() => googleQuota('EmbedContentRequestsPerMinutePerProjectPerModel-FreeTier'))).toBe(6);
+  }, 15_000);
+  test('a plain rate limit keeps its retries', async () => { expect(await attempts(() => refused429('Rate limit reached', { type: 'tokens' }))).toBe(6); }, 15_000);
+});
+
+describe('EmbedRunBreaker', () => {
+  test('one expired request is a blip; an answer, error status included, resets the count', () => {
+    const breaker = new EmbedRunBreaker();
+    expect(breaker.settled(timeout())).toBe(false);
+    expect(breaker.settled(outOfQuota())).toBe(false);
+    expect(breaker.settled(timeout())).toBe(false);
+    breaker.settled();
+    expect(breaker.settled(timeout())).toBe(false);
+    expect(() => breaker.admit()).not.toThrow();
+    expect(breaker.settled(timeout())).toBe(true);
+    expect(() => breaker.admit()).toThrow('did not answer the last 2 requests');
+  });
+
+  test('once open it lets one request through per interval, and an answer closes it', async () => {
+    const breaker = new EmbedRunBreaker(20);
+    breaker.settled(timeout());
+    breaker.settled(new Error('wrapped', { cause: timeout() }));
+    expect(() => breaker.admit()).toThrow();
+    await Bun.sleep(30);
+    expect(() => breaker.admit()).not.toThrow();
+    expect(() => breaker.admit()).toThrow();
+    breaker.settled();
+    expect(() => breaker.admit()).not.toThrow();
+    expect(() => breaker.admit()).not.toThrow();
+  });
+
+  test('outside an import or sync a timeout keeps every retry', async () => {
+    answer = call => call <= 3 ? timeout() : undefined;
+    expect(await embedBatchWithBackoff(['a chunk'])).toHaveLength(1);
+    expect(calls).toBe(4);
+  }, 30_000);
+});
+
+for (const backend of testBackends()) {
+  describe(`runs against a provider that never answers [${backend}]`, () => {
+    let home: string, notes: string, brain: { engine: BrainEngine; close(): Promise<void> };
+    beforeAll(async () => {
+      home = mkdtempSync(join(tmpdir(), 'gbrain-embed-breaker-'));
+      brain = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
+    }, 120_000);
+    afterAll(async () => { await brain?.close(); rmSync(home, { recursive: true, force: true }); });
+
+    const isolated = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, fn);
+    const write = (prefix: string) => {
+      notes = mkdtempSync(join(home, 'notes-'));
+      for (let i = 0; i < 3; i++) writeFileSync(join(notes, `${prefix}-${i}.md`), `---\ntype: note\ntitle: ${prefix} ${i}\n---\n\nA synthetic ${prefix} note, number ${i}.\n`);
+    };
+    const chunks = async (prefix: string) => (await brain.engine.executeRaw<{ pages: number; queued: number; total: number }>(
+      `SELECT count(DISTINCT p.id)::int AS pages, count(*)::int AS total, count(*) FILTER (WHERE c.embedding IS NULL)::int AS queued
+         FROM pages p JOIN content_chunks c ON c.page_id = p.id WHERE p.slug LIKE $1`, [`${prefix}-%`]))[0]!;
+
+    test('import saves every file after two requests and leaves the chunks for embed --stale', () => isolated(async () => {
+      write('silent');
+      answer = timeout;
+      await importCommand(brain.engine, [notes]);
+      expect(calls).toBe(2);
+      expect(await chunks('silent')).toEqual({ pages: 3, total: 3, queued: 3 });
+    }), 120_000);
+
+    test('one lost request costs the import nothing: the retry embeds every file', () => isolated(async () => {
+      write('blip');
+      answer = call => call === 1 ? timeout() : undefined;
+      await importCommand(brain.engine, [notes]);
+      expect(calls).toBe(4);
+      expect(await chunks('blip')).toEqual({ pages: 3, total: 3, queued: 0 });
+    }), 120_000);
+
+    test('import on a spent account asks once per file and saves every file', () => isolated(async () => {
+      _setRateLimitFloorsForTests([1]);
+      write('spent');
+      answer = outOfQuota;
+      await importCommand(brain.engine, [notes]);
+      expect(calls).toBe(3);
+      expect(await chunks('spent')).toEqual({ pages: 3, total: 3, queued: 3 });
+    }), 120_000);
+
+    test('sync shares one breaker across its files', () => isolated(async () => {
+      write('synced');
+      const git = (...args: string[]) => execFileSync('git', ['-C', notes, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+      git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'notes');
+      answer = timeout;
+      await performSync(brain.engine, { repoPath: notes, sourceId: 'default', noPull: true, noExtract: true, concurrency: 1 });
+      expect(calls).toBe(2);
+      expect(await chunks('synced')).toEqual({ pages: 3, total: 3, queued: 3 });
+    }), 120_000);
+  });
+}

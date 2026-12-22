@@ -15,7 +15,9 @@
 import { embedBatch } from './embedding.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { classifyGlobalLlmError, wrappedErrorLayers } from './ai/errors.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { embedRunBreaker } from './embed-run-breaker.ts';
 import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
@@ -437,8 +439,10 @@ export async function embedBatchWithBackoff(
   opts: EmbedBatchWithBackoffOpts = {},
 ): Promise<Float32Array[]> {
   const signal = opts.abortSignal;
+  const breaker = embedRunBreaker();
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
     if (signal?.aborted) throw new Error('embed budget aborted');
+    breaker?.admit();
     try {
       // D4a + D8: maxRetries:0 disables the SDK's stacked retries (so this
       // wrapper is the single source of truth) and abortSignal threads
@@ -449,6 +453,7 @@ export async function embedBatchWithBackoff(
       // the catch). Liveness is diagnostic; the stall TRIGGER stays keyed on
       // successful chunk progress in the caller.
       noteEmbedApiResponse();
+      breaker?.settled();
       return out;
     } catch (e: unknown) {
       noteEmbedApiResponse();
@@ -458,6 +463,7 @@ export async function embedBatchWithBackoff(
       // This check is what keeps caller-initiated aborts out of BOTH retry
       // branches below (#3374) — an abort is never reclassified as transient.
       if (signal?.aborted) throw e;
+      if (breaker?.settled(e) || isEmbedBillingRefusal(e)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       const rateLimitish = isEmbedRetriableError(e);
       // #3374 — transient NETWORK blips (socket timeout / conn reset) get a
@@ -516,6 +522,19 @@ export function isEmbedRetriableError(e: unknown): boolean {
     /rate.?limit|429/i.test(msg) ||
     /bad gateway|502|503|504|service unavailable|gateway timeout/i.test(msg)
   );
+}
+
+/**
+ * #12513: a spent account (`insufficient_quota`, a spend limit) also answers 429, and no wait fixes it. Google words
+ * its per-minute limits the same way ("You exceeded your current quota ... Please retry in 43s"), so those keep the
+ * rate-limit wait unless the quota they name is a daily one.
+ *
+ * @internal exported for unit tests.
+ */
+export function isEmbedBillingRefusal(e: unknown): boolean {
+  if (classifyGlobalLlmError(e) !== 'billing') return false;
+  const text = [...wrappedErrorLayers(e)].flatMap(layer => [layer.message, layer.responseBody]).filter(t => typeof t === 'string').join('\n');
+  return !/RESOURCE_EXHAUSTED|googleapis\.com|\bretry in \d/i.test(text) || /PerDay/i.test(text);
 }
 
 /** #3374 — plain bounded backoff knobs for transient network errors. */

@@ -42,7 +42,8 @@ import { runSyncTrigger } from './trigger.ts';
 import { maybeHandleAutopilotLeaseContention, maybeHandleLiveAutopilotBareSync, shouldSkipDrainLeaseFollowUnderAutopilot } from './autopilot-guard.ts';
 import { drainJsonFields, formatDrainSummary, syncOutcome } from '../../core/persistence/sync-drain.ts';
 import { readManagedMode } from '../../core/persistence/ownership.ts';
-import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
+import { currentExitSignal, setCliExitSignal, setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
+import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../../core/agent-output.ts';
 
 /** D2: under the `--json` guard only writeStdoutFinal reaches fd 1 (writeJsonDocument). */
@@ -571,7 +572,7 @@ async function runSyncAll(
   // run and can leak per-source locks; here it aborts every in-flight source so
   // each performSync returns `partial` + releases its lock cleanly.
   const allInterrupt = new AbortController();
-  const onAllSigint = () => { try { allInterrupt.abort(new Error('SIGINT')); } catch { /* */ } };
+  const onAllSigint = sigintStop(allInterrupt);
 
   const runOne = async (src: typeof sources[number]): Promise<SyncResult> => {
     if (policyFailures.has(src.id)) throw policyFailures.get(src.id);
@@ -919,11 +920,24 @@ export function clearTerminationFallback(): void {
   terminationFallback = undefined;
 }
 
-/** GST-2869: the exit of a run `withTerminationOwner` stopped, or null. */
+/**
+ * Ctrl-C stops the run cleanly, then the CLI ends by SIGINT so a calling script stops too (#12712). A worker's sync job
+ * leaves the worker's own exit alone.
+ */
+function sigintStop(interrupt: AbortController): () => void {
+  const inJob = currentJobSignal() !== undefined;
+  return () => {
+    if (!inJob) setCliExitSignal('SIGINT');
+    interrupt.abort(new Error('SIGINT'));
+  };
+}
+
+/** The exit of a run `withTerminationOwner` (GST-2869) or Ctrl-C stopped, or null. */
 async function terminatedExit(interrupt: AbortController): Promise<number | null> {
   const { SyncTerminated } = await import('../../core/persistence/sync-stop-class.ts');
   const reason: unknown = interrupt.signal.reason;
-  return reason instanceof SyncTerminated ? terminationExit(reason.signal) : null;
+  if (reason instanceof SyncTerminated) return terminationExit(reason.signal);
+  return interrupt.signal.aborted && currentExitSignal() === 'SIGINT' ? 130 : null;
 }
 
 async function runSingleSourceSync(
@@ -953,7 +967,7 @@ async function runSingleSourceSync(
   // in-flight import cleanly (performSync returns `partial`, bookmark unadvanced,
   // lock released by its own finally) instead of a hard cut.
   const singleSourceInterrupt = new AbortController();
-  const onSingleSourceSigint = () => { try { singleSourceInterrupt.abort(new Error('SIGINT')); } catch { /* */ } };
+  const onSingleSourceSigint = sigintStop(singleSourceInterrupt);
   const opts: SyncOpts = {
     repoPath, dryRun, full, noPull, noEmbed, noExtract, skipFailed, retryFailed, resetCheckpoint, rebindCheckout, noSchemaPack, includeGitignored, workingTree, sourceId,
     strategy: strategyArg, concurrency,

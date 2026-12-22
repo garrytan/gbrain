@@ -234,7 +234,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     // no-listener fallback and call process.exit(1) from inside the
     // library, killing the user's CLI session.
     const worker = new MinionWorker(engine, {
-      queue: queueName, pollInterval: 100, healthCheckInterval: 0,
+      queue: queueName, pollInterval: 100, healthCheckInterval: 0, onlyJobTree: job.id,
     });
 
     // Register built-in handlers

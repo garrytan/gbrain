@@ -266,7 +266,7 @@ export class MinionWorker extends EventEmitter {
   private _consecutiveChildSpawnFailures = 0;
   private static readonly CHILD_SPAWN_FAIL_EXIT_AFTER = 3;
 
-  private opts: Required<MinionWorkerOpts>;
+  private opts: Required<Omit<MinionWorkerOpts, 'onlyJobTree'>> & Pick<MinionWorkerOpts, 'onlyJobTree'>;
 
   /**
    * Event-loop-delay histogram (CDX-1/R2-9, issue #4145): the DIRECT
@@ -327,6 +327,7 @@ export class MinionWorker extends EventEmitter {
       shortJobReservedSlots: opts?.shortJobReservedSlots ?? DEFAULT_SHORT_JOB_RESERVED_SLOTS,
       watchdogSuspectWaitMs: opts?.watchdogSuspectWaitMs ?? 60_000,
       onJobSettled: opts?.onJobSettled ?? (() => {}),
+      onlyJobTree: opts?.onlyJobTree,
     };
     // Process isolation contract: 'process' without a resolved child CLI
     // invocation would silently execute handlers INLINE while the evict path
@@ -862,7 +863,7 @@ export class MinionWorker extends EventEmitter {
               this.opts.lockDuration,
               this.opts.queue,
               this.registeredNames,
-              { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)) },
+              { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)), onlyTree: this.opts.onlyJobTree },
             ).catch(error => recoverClaimAfterError(
               this.engine, this.opts.queue, lockToken, this.opts.lockDuration, error,
               () => this.reconnectAfterConnectionError('claim', error),
