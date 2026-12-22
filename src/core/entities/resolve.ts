@@ -181,7 +181,9 @@ async function referenceText(engine: BrainEngine, source_id: string, raw: string
   if (base.includes('/')) return base;
   const names = [...new Set([slugify(base), fallbackSlugify(base) ?? '', normalizeSlug(base)])].filter(name => name.includes('-'));
   const own = [base, ...names.flatMap(name => NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`))];
-  return (await selectLiveSlugs(engine, source_id, own, ctx)).length > 0 ? base : trimmed;
+  const found = await selectLiveSlugs(engine, source_id, own, ctx);
+  if (found.length === 1) return found[0].slug;
+  return found.length > 1 && slugify(base) === fallbackSlugify(base) ? base : trimmed;
 }
 
 /**
@@ -883,7 +885,7 @@ export async function entityReferenceCandidates(
   if (!token) return [];
   const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
   const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
-  const namedParams: unknown[] = [source_id, [...new Set([...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
+  const namedParams: unknown[] = [source_id, [...new Set([...(trimmed.includes('/') ? [trimmed] : []), ...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
   const namedPolicy = resolvePagePolicySql('p', ctx, namedParams);
   const named = await engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p

@@ -136,6 +136,20 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
     expect((await remember('設計.md needs a diagram', '設計.md')).entity_slug).not.toBe('people/md-example');
   });
 
+  test('a file name in two scripts names its own page, not the person who shares its Latin part', async () => {
+    await page('people/김-min', '김 Min', 'person');
+    await page('people/min-example', 'Min Example', 'person');
+    await page('people/김-lee', '김 Lee', 'person');
+    await page('people/lee', 'Lee', 'person');
+    for (const [name, slug] of [['./김-min.md', 'people/김-min'], ['김-min.md', 'people/김-min'], ['김-lee.md', 'people/김-lee']] as const) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe(slug);
+      expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBe(slug);
+      expect(await remember(`${name} moved to the archive`, name)).toMatchObject({ entity_slug: slug });
+    }
+    await page('projects/김-min', '김 Min', 'project');
+    expect((await resolveEntitySlugWithSource(engine, sourceId, '김-min.md'))?.slug).not.toBe('people/min-example');
+  });
+
   test('a page a remote caller cannot read never changes what recall by file name returns', async () => {
     await savedFact('handbook.md is printed yearly', 'handbook-md');
     await savedFact('field-guide.md is printed monthly', 'field-guide-md');
