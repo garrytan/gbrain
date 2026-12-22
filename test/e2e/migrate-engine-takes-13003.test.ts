@@ -191,7 +191,7 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
     let purge: Promise<string | undefined> | undefined;
     const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
       const rows = await original.apply(this, args);
-      if (!purge && args[0].includes('FROM sources ORDER BY id FOR SHARE')) {
+      if (!purge && args[0].endsWith('IN SHARE MODE')) {
         purge = source.engine.transaction(tx => bumpPurgeEpoch(tx, 'default')).then(() => loadConfigFileOnly()?.engine);
         await Promise.race([purge, new Promise(resolve => setTimeout(resolve, 1000))]);
       }
@@ -204,6 +204,34 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
       expect(loadConfigFileOnly()?.engine).toBe('pglite');
       // The purge finished only once the old brain was no longer the one in use.
       expect(await purge).toBe('pglite');
+    } finally {
+      spy.mockRestore();
+      _resetCliExitVerdictForTests();
+      await source.close();
+    }
+  }, 150_000);
+
+  test('a page cannot be made private on the old brain between the last check and the switch', async () => {
+    process.env.GBRAIN_HOME = join(base, 'private-at-switch');
+    const source = await isolatedPersistencePostgres(DB_URL);
+    const original = PGLiteEngine.prototype.executeRaw;
+    let edit: Promise<string | undefined> | undefined;
+    const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...args: Parameters<typeof original>) {
+      // The last statement before the takes commit, after every check has run.
+      if (!edit && args[0].includes('INSERT INTO needs_rederive') && String(args[1]?.[0]).includes('"derived_table":"takes"')) {
+        edit = source.engine.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: { visibility: 'private' } })
+          .then(() => loadConfigFileOnly()?.engine);
+        await Promise.race([edit, new Promise(resolve => setTimeout(resolve, 1000))]);
+      }
+      return original.apply(this, args);
+    } as typeof original);
+    try {
+      saveConfig({ engine: 'postgres', database_url: source.databaseUrl, ...LEGACY_EMBEDDING_CONFIG });
+      await seedTakes(source.engine);
+      await runMigrateEngine(source.engine, ['--to', 'pglite', '--path', join(base, 'private-at-switch.pglite')]);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      // The edit finished only once the old brain was no longer the one in use.
+      expect(await edit).toBe('pglite');
     } finally {
       spy.mockRestore();
       _resetCliExitVerdictForTests();

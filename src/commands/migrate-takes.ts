@@ -61,12 +61,21 @@ async function occupiedTakeTable(target: BrainEngine): Promise<string | null> {
 
 /**
  * How often anything was permanently removed from this brain. A purge deletes what the copy may already have read, so a
- * move switches over only when this is still what it was when the target was empty. With `hold`, it waits for a purge
- * that is under way, and no other can finish until the transaction ends.
+ * move switches over only when this is still what it was when the target was empty.
  */
-export async function purgeCount(source: BrainEngine, hold = false): Promise<string> {
+export async function purgeCount(source: BrainEngine): Promise<string> {
   if (!(await tableColumns(source, 'sources')).includes('purge_epoch')) return '0';
-  return (await source.executeRaw<{ purges: string }>(`SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM (SELECT purge_epoch FROM sources ORDER BY id ${hold ? 'FOR SHARE' : ''}) s`))[0]!.purges;
+  return (await source.executeRaw<{ purges: string }>('SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM sources'))[0]!.purges;
+}
+
+/** Every table that decides who may read a take: its page, that page's origins and rules, holds, owner-only marks, members and settings. */
+const ACCESS_TABLES = ['sources', 'pages', 'takes', 'facts', 'timeline_entries', 'links', 'slug_aliases', 'slug_rename_history', 'derivation_inputs',
+  'owner_only_marks', 'needs_rederive', 'access_rules', 'access_pending_coverage', 'access_members', 'config'] as const;
+
+/** Keeps everyone else from changing those tables until the transaction ends. Waits for a change that is under way, a purge included. */
+async function holdAccess(stx: BrainEngine): Promise<void> {
+  const present = await stx.executeRaw<{ name: string }>('SELECT name FROM unnest($1::text[]) AS name WHERE to_regclass(name) IS NOT NULL', [[...ACCESS_TABLES]]);
+  await stx.executeRaw(`LOCK TABLE ${present.map(t => t.name).join(', ')} IN SHARE MODE`);
 }
 
 /**
@@ -281,8 +290,9 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
  * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Take ids are
  * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
  * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, if
- * another move is filling it now, or if something was purged on the source since the move started. It then switches over,
- * and no purge can finish on the source between that last check and the switch.
+ * another move is filling it now, or if something was purged on the source since the move started. The purge check, the
+ * read checks, the owner-only marks and the holds come after the rows and under `holdAccess`, which lasts until the
+ * switch: whatever changed before them counts, and nothing can change between them and the switch.
  */
 async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, switchOver: () => void, onRow?: () => void): Promise<MigrateTakesResult> {
   const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
@@ -292,17 +302,21 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
     await source.transaction(async stx => {
       await target.transaction(async tx => {
         // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
-        await tx.executeRaw(`LOCK TABLE ${[...takeTables().map(t => t.table), 'access_members', 'config'].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
+        await tx.executeRaw(`LOCK TABLE ${[...new Set([...takeTables().map(t => t.table), ...ACCESS_TABLES])].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
         if (await targetCopyRun(tx) !== move.run) throw new RowRefused('every take', new Error('another move is filling that database now'));
         const occupied = await occupiedTakeTable(tx);
         if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
         if (hasTakes) {
-          await copyTakes(stx, tx, result, policy.sourceVersion, onRow);
+          await copyTakes(stx, tx, result, onRow);
           if ((await tableColumns(stx, 'derivation_inputs')).length > 0) await copyLineage(stx, tx);
+        }
+        await holdAccess(stx);
+        if (await purgeCount(stx) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
+        if (hasTakes) {
           await assertNoWiderAccess(stx, tx, policy);
+          await copyOwnerOnlyMarks(stx, tx, policy.sourceVersion);
           await copyMigrationNeedsRederive(stx, tx, 'takes');
         }
-        if (await purgeCount(stx, true) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
       });
       switchOver();
     });
@@ -330,7 +344,7 @@ async function assertNoWiderAccess(stx: BrainEngine, tx: BrainEngine, policy: Aw
   if (wider) throw new RowRefused(`the takes on ${wider.source_id}/${wider.slug}`, new Error('more people could read that page on the target than on this brain'));
 }
 
-async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakesResult, sourceVersion: number | undefined, onRow?: () => void): Promise<void> {
+async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakesResult, onRow?: () => void): Promise<void> {
   const pageIds = new Map((await tx.executeRaw<{ id: number; source_id: string; slug: string }>('SELECT id, source_id, slug FROM pages WHERE deleted_at IS NULL'))
     .map(p => [JSON.stringify([p.source_id, p.slug]), Number(p.id)]));
   const columns = async (table: string) => {
@@ -399,7 +413,10 @@ async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakes
     result.linked += await copy(table, cols, { where, pages, order: cols.includes('id') ? 'ORDER BY t.id' : '' });
     if (cols.includes('id')) await continueIds(table);
   }
+}
 
+/** Marks each copied take that only the owner may see on the source. */
+async function copyOwnerOnlyMarks(stx: BrainEngine, tx: BrainEngine, sourceVersion: number | undefined): Promise<void> {
   if ((sourceVersion ?? 0) < OWNER_ONLY_LINEAGE_SINCE) return; // assertTakesCanMove: a brain that old has no takes to mark
   const [brain] = await stx.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_lineage() AS held');
   if (!brain?.held) return;
