@@ -491,7 +491,8 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
   }, 300_000);
 
   test('a restatement held for the owner is dropped only while the confirmed fact it restates stays', async () => {
-    for (const confirmed of [true, false]) for (const stated of [true, false]) await brain(databaseUrl, async b => {
+    const mine = ROW(2, OWNER, 'private');
+    for (const [confirmed, sent, active] of [[true, mine, 1], [false, mine, 2], [true, '', 2], [true, mine.replace('| fact |', '| preference |'), 2], [true, mine.replace(OWNER, `~~${OWNER}~~`), 1]] as const) await brain(databaseUrl, async b => {
       await b.save(PAGE('Text.', `${ROW(1, 'Program value 1')}\n${ROW(2, OWNER, 'private')}`));
       const trust = (tier: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw('UPDATE facts SET trust_tier=$1 WHERE fact=$2', [tier, OWNER])), TEST_WRITE_ATTRIBUTION));
       await trust('user_confirmed');
@@ -499,11 +500,13 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       expect((await b.engine.executeRaw('SELECT visibility FROM facts WHERE fact=$1 AND expired_at IS NULL ORDER BY row_num', [OWNER]))).toEqual([{ visibility: 'private' }, { visibility: 'private' }]);
       expect(await b.onPage()).toContain(`| 3 | ${OWNER} | fact | 1.0 | world |`);
       if (!confirmed) await trust('operator_curated');
-      const reply = await b.save(PAGE('Text.', `${ROW(1, 'Program value 2')}${stated ? `\n${ROW(2, OWNER, 'private')}` : ''}`));
-      const dropped = confirmed && stated;
+      const reply = await b.save(PAGE('Text.', `${ROW(1, 'Program value 2')}${sent && `\n${sent}`}`));
+      const dropped = confirmed && sent === mine;
       expect((await b.onPage()).includes('| 3 |')).toBe(!dropped);
       expect(Boolean(reply.facts_kept)).toBe(!dropped);
-      expect(await b.active()).toEqual(['Program value 2', ...Array(dropped ? 1 : 2).fill(OWNER)].sort());
+      expect(await b.active()).toEqual(['Program value 2', ...Array(active).fill(OWNER)].sort());
+      await b.save(PAGE('Text.', ROW(1, 'Program value 3')));
+      expect(await b.active()).toContain(OWNER);
     });
   }, 300_000);
 

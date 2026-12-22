@@ -10,6 +10,7 @@
  *   row no whole-page save under one of its labels wrote. With `force` the writer says its read may be old, so only an empty table does.
  *   Otherwise the fact goes back into the table and the reply says so (`withKeptFacts`, persistence/kept-facts.ts).
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
@@ -57,7 +58,8 @@ function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFa
  * restores private rows, so leaving a private fact out withdraws nothing, and it can give a save without a table one
  * (import-hidden-rows.ts); `reads` says the writer may read those rows all the same. A table the facts cannot be written into is refused, never published without them.
  * A held row (the table says `world`, the fact is narrower until the owner accepts the widening) stays with that merge:
- * its stored cells win over the writer's. A writer that may read it may drop it while the table states the confirmed fact it restates.
+ * its stored cells win over the writer's. A writer that may read it may drop it while the confirmed fact it restates stays in the table with every cell as it was: a changed
+ * cell restamps that fact with the writer's own trust, and the next save could drop it.
  * `keep` receives the facts the reply reports.
  */
 export async function settlePageFacts(engine: BrainEngine, input: { sourceId: string; slug: string; page: PageText; prior: Body; hidden: boolean; reads: boolean; forced: boolean;
@@ -75,7 +77,9 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   const readable = (row: FiledFact) => input.reads || visible(row);
   const remembered = await rememberedIds(engine, sourceId, filed.filter(row => (row.automatic || !row.added) && !gone.has(row.row_num) && !(readable(row) && states(rows, row))).map(row => row.id));
   const { omitted: absent, stated } = omittedAddedFacts(filed, rows, remembered, visible, readable);
-  const omitted = absent.filter(row => !(held(row) && readable(row) && filed.some(twin => twin.id !== row.id && twin.trusted && twin.fact === row.fact && states(rows, twin))));
+  const stored = tables({ compiled_truth: prior.compiled_truth ?? '', timeline: prior.timeline ?? '' }, slug).flatMap(part => part.parsed.facts);
+  const unchanged = (row: FiledFact) => { const [mine, was] = [rows, stored].map(table => table.filter(have => have.rowNum === row.row_num)); return mine!.length === 1 && mine![0]!.active && mine![0]!.claim === row.fact && isDeepStrictEqual(mine, was); };
+  const omitted = absent.filter(row => !(held(row) && readable(row) && filed.some(twin => twin.id !== row.id && twin.trusted && twin.fact === row.fact && unchanged(twin))));
   const seen = stated && !input.forced;
   const emptied = state === 'parsed' && !rows.length && !sent.some(part => part.parsed.warnings.length || holdsOtherText(page[part.section]));
   const unseen = seen || emptied ? omitted.filter(row => !visible(row)) : omitted;
