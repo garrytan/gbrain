@@ -1521,11 +1521,13 @@ for (const backend of testBackends()) {
         expect(yamlCommentCheck.allow).toBe(false);
         writeFileSync(fPath, v1);
 
-        // 3. Opus N3: core.fileMode=false allows chmod-changed file matching HEAD bytes
+        // 3. Opus N3: core.fileMode=false allows chmod-changed file matching synced HEAD bytes
         await gitAsync(linkTarget, 'config', 'core.fileMode', 'false');
         chmodSync(fPath, 0o777);
         await importFromContent(engine, 'notes/race', v1, { noEmbed: true, sourceId: 'default', sourcePath: 'notes/race.md' });
         const raceSnap = (await engine.readPageSnapshot('notes/race', { sourceId: 'default' }))!;
+        const syncedLinkHead = (await gitAsync(linkTarget, 'rev-parse', 'HEAD')).trim();
+        await engine.executeRaw("UPDATE sources SET last_commit = $1 WHERE id = 'default'", [syncedLinkHead]);
         const fmCheck = await verifyDerivedHeadPinForRemoval(
           engine, raceSnap,
           { root: linkTarget, path: fPath, expectedBeforeHash: 'present', content: null },
