@@ -1,7 +1,6 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
-import { fenceRewriteWarnings } from './fence-shared.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { fenceBody } from './page-body/page-shape.ts';
 import { fenceOperationError, targetFenceRefusal } from './fence-repair/refusal.ts';
@@ -34,8 +33,6 @@ function mergeHiddenFactRowsIntoBody(
   rowCounter?: { max: number },
   legacyPage = false,
   extraReferenced?: ReadonlySet<number>,
-  ownerRemoteWriter = false,
-  existingDeleted = false,
   goneRows?: ReadonlySet<number>,
 ): string {
   if (!existingBody) return incomingBody;
@@ -44,9 +41,9 @@ function mergeHiddenFactRowsIntoBody(
   if (goneRows?.size) existingFacts.facts = existingFacts.facts.filter(f => !goneRows.has(f.rowNum));
   const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
   if (repeated) {
-    if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
-    if (fenceRewriteWarnings(incomingFacts).length || hasRepeatedFactsFenceMarker(incomingBody)) {
-      throw fenceOperationError({ ...location, reason: fenceRewriteWarnings(incomingFacts).length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
+    if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
+    if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
+      throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
     }
     const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
     if ('refused' in settled || (settled.moved > 0 && !isInt4RowRef(settled.max))) {
@@ -55,9 +52,8 @@ function mergeHiddenFactRowsIntoBody(
     existingFacts.facts = settled.facts;
     if (rowCounter) rowCounter.max = settled.max;
   } else if (legacyPage) {
-    if (fenceRewriteWarnings(existingFacts).length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
-    if ((incomingFacts.rewriteWarnings?.length ?? 0) > 0
-      || (incomingFacts.warnings.length > 0 && existingFacts.facts.some(f => f.visibility !== 'world' || held?.has(f.rowNum)))) {
+    if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
+    if (incomingFacts.warnings.length && existingFacts.facts.some(f => f.visibility !== 'world' || held?.has(f.rowNum))) {
       throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
     }
     for (const f of existingFacts.facts) {
@@ -65,28 +61,8 @@ function mergeHiddenFactRowsIntoBody(
         throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
       }
     }
-  } else if (existingFacts.warnings.length === 0 && incomingFacts.warnings.length === 0) {
-    const incomingLossy = (incomingFacts.rewriteWarnings?.length ?? 0) > 0;
-    const existingLossy = (existingFacts.rewriteWarnings?.length ?? 0) > 0;
-    if (!ownerRemoteWriter) {
-      if (incomingLossy) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
-      if (existingLossy && !existingDeleted) throw targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId);
-    } else if (incomingLossy) {
-      const incomingByRowNum = new Map(incomingFacts.facts.map((f) => [f.rowNum, f]));
-      const needsRestore = existingFacts.facts.some((h) => {
-        if (h.visibility === 'world' && !held?.has(h.rowNum)) return false;
-        const inc = incomingByRowNum.get(h.rowNum);
-        return !inc || inc.claim !== h.claim || h.visibility === 'world';
-      });
-      if (needsRestore) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
-      return incomingBody;
-    }
   }
-  const existingForRestore = (ownerRemoteWriter || existingDeleted) && existingFacts.warnings.length === 0
-    && (existingFacts.rewriteWarnings?.length ?? 0) > 0 && (incomingFacts.rewriteWarnings?.length ?? 0) === 0
-    ? { facts: existingFacts.facts, warnings: existingFacts.warnings }
-    : existingFacts;
-  const merge = restoreHiddenFactRows(incomingFacts, existingForRestore, held, rowCounter?.max ?? 0);
+  const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
   if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {
     throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
   }
@@ -123,9 +99,8 @@ function mergeHiddenFactRowsIntoBody(
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
-  restoreHeld?: boolean, ownerRemoteWriter = false, goneRows?: ReadonlySet<number>): Promise<{ count: number; renumbered: number }> {
+  restoreHeld?: boolean, goneRows?: ReadonlySet<number>): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
-  const existingDeleted = existing.deleted_at != null;
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
   const columns = ['compiled_truth', 'timeline'] as const;
@@ -148,7 +123,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, ownerRemoteWriter, existingDeleted, goneRows);
+      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, goneRows);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

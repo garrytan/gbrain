@@ -11,7 +11,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
-import { parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
+import { locateOutsideCode } from '../fence-scan.ts';
 import { readFenceBlocks } from '../generations/fence.ts';
 import { pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
@@ -22,6 +23,12 @@ import { fenceOperationError } from '../fence-repair/refusal.ts';
 const label = (row: ParsedFact) => row.source ?? FENCE_SOURCE_DEFAULT;
 const SECTIONS = ['compiled_truth', 'timeline'] as const;
 const tables = (page: PageText, slug: string) => SECTIONS.map(section => ({ section, parsed: parseFactsFenceFor(page[section], { slug }) }));
+
+/** Whether the facts table has lines that are not table rows; rendering it again would drop them. */
+function holdsOtherText(text: string): boolean {
+  const { beginIdx, endIdx } = locateOutsideCode(text, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  return beginIdx !== -1 && endIdx !== -1 && text.slice(beginIdx + FACTS_FENCE_BEGIN.length, endIdx).split('\n').some(line => line.trim() && !line.trimStart().startsWith('|'));
+}
 
 interface PageText { compiled_truth: string; timeline: string }
 /** What an import does around its hidden-row merge: leave the `gone` rows out of it, then put the unseen facts back into the page it made. */
@@ -58,7 +65,7 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   const remembered = await rememberedIds(engine, sourceId, filed.filter(row => row.automatic && !gone.has(row.row_num) && !claims.has(row.fact)).map(row => row.id));
   const visible = (row: FiledFact) => !hidden || row.visibility === 'world';
   const { omitted, seen } = omittedAddedFacts(filed.map(row => remembered.has(row.id) ? { ...row, automatic: false, added: true } : row), rows, visible);
-  const emptied = state === 'parsed' && !rows.length && !sent.some(part => part.parsed.warnings.length || part.parsed.rewriteWarnings?.length);
+  const emptied = state === 'parsed' && !rows.length && !sent.some(part => part.parsed.warnings.length);
   const unseen = seen || emptied ? omitted.filter(row => !visible(row)) : omitted;
   return { gone, restore: async merged => {
     if (!unseen.length || readFenceBlocks(merged, 'facts').state === 'absent') return;
@@ -69,7 +76,7 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
     if (restoring.length) {
       const parts = tables(merged, slug), target = parts.find(part => part.parsed.facts.length) ?? parts[0]!;
       const taken = Math.max(0, ...parts.flatMap(part => part.parsed.facts.map(row => row.rowNum)));
-      const restored = restoreHiddenFactRows(target.parsed, { facts: restoring, warnings: [] }, numbers, taken);
+      const restored = holdsOtherText(merged[target.section]) ? null : restoreHiddenFactRows(target.parsed, { facts: restoring, warnings: [] }, numbers, taken);
       if (restored) merged[target.section] = replaceOrInsertFactsFence(merged[target.section], renderFactsTable(restored.merged));
       if (missing.some(row => restoring.some(fact => fact.rowNum === row.row_num) && !holds(row))) {
         throw fenceOperationError({ fence: 'facts', section: target.section === 'timeline' ? 'timeline' : 'body', reason: 'unparseable', rows: [], columns: [], line: null }, slug, sourceId);
