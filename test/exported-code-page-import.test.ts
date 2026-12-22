@@ -35,6 +35,7 @@ import { CODE_FILE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { compareInlineExportFile } from '../src/core/persistence/git-gap.ts';
 import { intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
 import { findCodeDef } from '../src/commands/code-def.ts';
+import { runEmbedCore } from '../src/commands/embed.ts';
 import { runReindexCode } from '../src/commands/reindex-code.ts';
 import { parseMarkdown, serializeMarkdown } from '../src/core/markdown.ts';
 import { contentHash } from '../src/core/utils.ts';
@@ -381,6 +382,13 @@ for (const backend of testBackends()) {
         try {
           await isolated(() => importFromFile(target, join(dir, 'src-planner-py.md'), 'src-planner-py.md', { forceRechunk: true }));
           await isolated(() => importCodeFile(target, 'src/planner.py', PLANNER, { force: true }));
+          expect(embedded).toEqual([]);
+          const only = { yes: true, sourceId: 'default' };
+          await target.executeRaw("DELETE FROM pages WHERE slug <> 'src-planner-py'");
+          expect(await isolated(() => runReindexCode(target, { ...only, force: true }))).toMatchObject({ reindexed: 1 });
+          await target.executeRaw("UPDATE pages SET text_projection_revision=NULL WHERE slug='src-planner-py'");
+          expect(await isolated(() => runReindexCode(target, only))).toMatchObject({ reindexed: 1 });
+          await isolated(() => runEmbedCore(target, { stale: true }));
           expect(embedded).toEqual([]);
           await target.unsetConfig('content_sanity.bytes_block');
           await isolated(() => importFromFile(target, join(dir, 'tools-release-py.md'), 'tools-release-py.md', { forceRechunk: true }));
