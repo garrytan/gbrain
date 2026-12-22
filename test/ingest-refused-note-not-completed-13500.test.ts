@@ -132,7 +132,7 @@ for (const backend of backends) describe(`[${backend}] POST /ingest of a note gb
     const content = note('', 'x'.repeat(MAX_FILE_SIZE));
     const event = { source_id: 'source-a', source_kind: 'webhook', source_uri: 'mcp-webhook:example:1', received_at: '2026-12-22T12:00:00.000Z',
       content_type: 'text/markdown', content, content_hash: computeContentHash(content), untrusted_payload: true };
-    const job = { id: 1, name: 'ingest_capture', data: { event, slug: 'notes/too-large', sourceId: SOURCE }, attempts_made: 0, idempotency_key: 'too-large-13500',
+    const job = { id: 1, name: 'ingest_capture', data: { event, slug: 'notes/too-large', sourceId: SOURCE }, attempts_made: 0, idempotency_key: 'example',
       signal: new AbortController().signal, deadlineAtMs: null, shutdownSignal: new AbortController().signal } as unknown as MinionJobContext;
     const thrown = await makeIngestCaptureHandler(brain().engine)(job).then(() => null, (error: unknown) => error);
     expect(jobRefusal(thrown)?.code).toBe('file_too_large');

@@ -119,3 +119,6 @@ cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:gener
 # read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129
+# #13500: a synthetic job key literal in test/ingest-refused-note-not-completed-13500.test.ts (commit 84a69791) read as
+# generic-api-key; the tree now uses a plain word. This history-only fingerprint is not a secret.
+84a697910f1e4e2d8dc3cd02939f912d4cb8ff9a:test/ingest-refused-note-not-completed-13500.test.ts:generic-api-key:135
