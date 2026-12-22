@@ -11,7 +11,7 @@ fn show(name: &str, a: &Answer) {
         "\n{name}\n  ran {:?}, asked {:?}, complete {}, degraded {}",
         a.mode,
         a.asked,
-        a.complete,
+        a.finished,
         serde_json::to_string(&a.degraded).unwrap()
     );
     for (i, r) in a.results.iter().enumerate() {

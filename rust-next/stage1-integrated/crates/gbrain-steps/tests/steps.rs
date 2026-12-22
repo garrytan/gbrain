@@ -73,7 +73,7 @@ fn why(o: &Outcome) -> String {
 fn every_part_of_the_answer_is_supported_and_says_where() {
     let b = lisbon();
     let o = ask(&b, QUESTION);
-    assert_eq!((names(&o), &o.verdict, o.complete), (vec!["Alice Example"], &Verdict::Supported, true));
+    assert_eq!((names(&o), &o.verdict, o.finished), (vec!["Alice Example"], &Verdict::Supported, true));
     let cited: Vec<&str> = o.answers[0].because.iter().flat_map(|s| &s.used).map(|c| c.slug.as_str()).collect();
     for slug in ["notes/lunch", "notes/deal", "companies/volt-example", "companies/cell-example", "people/alice-example"] {
         assert!(cited.contains(&slug), "{slug} isn't in {cited:?}");
@@ -201,9 +201,17 @@ fn a_limit_that_cuts_something_off_is_reported() {
     }
     let text = "Which companies did Fund A invest in?";
     let o = ask(&b, text);
-    assert_eq!((names(&o).len(), o.complete), (5, true), "{:?}", o.verdict);
+    assert_eq!((names(&o).len(), o.finished), (5, true), "{:?}", o.verdict);
     let o = ask_with(&b, text, |_, limits| limits.links = 3);
-    assert_eq!((names(&o).len(), o.complete), (3, false));
+    assert_eq!((names(&o).len(), o.finished), (3, false));
     let o = ask_with(&b, text, |_, limits| limits.pages = 3);
-    assert_eq!((names(&o).len(), o.complete), (3, false));
+    assert_eq!((names(&o).len(), o.finished), (3, false));
+    let o = ask_with(&b, text, |_, limits| limits.time = Duration::ZERO);
+    assert!(!o.finished);
+    for n in 0..5 {
+        b.page(&format!("notes/deal-{n}"), "note", "Deal", &[&format!("We funded [C{n} Example](../companies/c{n}-example.md).")]);
+    }
+    assert_eq!((names(&ask(&b, "Which companies did we fund?")).len(), ask(&b, "Which companies did we fund?").finished), (5, true));
+    let o = ask_with(&b, "Which companies did we fund?", |_, limits| limits.passages = 3);
+    assert!(names(&o).len() < 5 && !o.finished);
 }

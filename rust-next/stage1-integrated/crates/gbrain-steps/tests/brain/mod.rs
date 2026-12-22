@@ -236,6 +236,12 @@ impl View for Seen<'_> {
         Ok(self.best(hits, max))
     }
 
+    fn with_words(&self, words: &str) -> io::Result<Pages> {
+        let wanted: Vec<String> = name_key(words).split(' ').map(String::from).collect();
+        let has = |s: &Stored| wanted.iter().all(|w| s.passages.iter().any(|t| gbrain_steps::beliefs::has_words(t, std::slice::from_ref(w))));
+        Ok(self.brain.pages.keys().filter(|p| self.stored(**p).is_some_and(has)).copied().collect())
+    }
+
     fn like(&self, page: u32, within: &Pages, max: usize) -> io::Result<Part<Hit>> {
         if self.stored(page).is_none() {
             return Ok(Part { items: vec![], more: false });

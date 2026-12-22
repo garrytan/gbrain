@@ -11,6 +11,7 @@
 pub mod beliefs;
 pub mod day;
 pub mod links;
+pub mod list;
 pub mod names;
 pub mod question;
 pub mod rerank;
@@ -125,6 +126,8 @@ pub trait View {
     fn facts(&self, about: u32, max: usize) -> io::Result<Part<Fact>>;
     /// Passages with these words, best first, within a set of pages.
     fn find(&self, words: &str, within: &Pages, max: usize) -> io::Result<Part<Hit>>;
+    /// Live pages that have every one of these words. Words too common to look up don't count.
+    fn with_words(&self, words: &str) -> io::Result<Pages>;
     /// The pages nearest to a stored page, by its stored embeddings. Empty if it has none.
     fn like(&self, page: u32, within: &Pages, max: usize) -> io::Result<Part<Hit>>;
     /// The text of a page's passages as this caller may see it, by passage number.
@@ -257,7 +260,7 @@ pub struct Outcome {
     #[serde(skip)]
     pub linked: Vec<(u32, u32)>,
     /// False if a limit was hit, so there may be more answers.
-    pub complete: bool,
+    pub finished: bool,
 }
 
 impl Outcome {

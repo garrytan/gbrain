@@ -154,7 +154,8 @@ function afterCuts(answer: Answer, found: QueryRow[], rows: QueryRow[], listed: 
   const left = new Map(rows.map(r => [r.citation, r.chunk_text]));
   const why = [...(answer.list?.why ?? [])];
   if (shortened || wanted.some(r => !left.has(r.citation))) why.push('token_budget');
-  if (!shortened && wanted.some(r => left.has(r.citation) && left.get(r.citation) !== r.chunk_text)) why.push('snippet_chars');
+  // Where the items are the pages themselves, a shortened passage hides none of them.
+  if (!shortened && !answer.list?.set && wanted.some(r => left.has(r.citation) && left.get(r.citation) !== r.chunk_text)) why.push('snippet_chars');
   const shown = answer.list?.shown === undefined ? {} : { shown: new Set(rows.filter(listed).map(r => `${r.source_id}\n${r.slug}`)).size };
   return { complete: answer.complete && why.length === 0, list: { ...answer.list, ...shown, ...(why.length > 0 ? { why } : {}) } };
 }
@@ -164,6 +165,9 @@ const LEFT_OUT: Record<string, (p: { limit: number }) => string> = {
   offset: () => 'the results before the offset are not here',
   token_budget: () => 'the token budget left some out (ask again with a higher token_budget)',
   snippet_chars: () => 'passages were cut short (ask again with snippet_chars 0)',
+  other_passages: () => 'a page shown here has another passage that fits',
+  quarantined_pages: () => 'some pages are quarantined and never shown',
+  meetings_in_other_pages: () => 'notes of another type record meetings too',
   not_finished: () => 'the search did not finish',
   undated_pages: () => 'some pages have no date, so they could belong here',
   no_checked_set: () => 'these are the best matches, and a search cannot show that there are no others',

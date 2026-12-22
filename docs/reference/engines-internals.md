@@ -2137,7 +2137,7 @@ other command refuses a `rust-next` brain with `engine_capability_missing`.
   which searches ran (`mode`, `arm_statuses`), whether they ran to their end (`finished`, `degraded`) and which engine and commit answered.
 - **Lists.** Only a question that asks for a list ("List every …", "Which companies …") gets `complete`. It is true only if a set that was checked to
   its end is all in the reply, and `list` then names the set and its size. Otherwise `list.why` says what is in the way: `limit`, `offset`,
-  `token_budget`, `snippet_chars`, `other_passages`, `undated_pages`, `not_finished`, or `no_checked_set`, because a ranked search can't show that there is nothing else. The
+  `token_budget`, `snippet_chars`, `other_passages`, `undated_pages`, `quarantined_pages`, `meetings_in_other_pages`, `not_finished`, or `no_checked_set`, because a ranked search can't show that there is nothing else. The
   `list_coverage` notice says the same in words, as a text block over MCP and on stderr in the command line. Paging with `offset` reaches every
   match, up to 1,100.
 - **Links, names and dates.** After the search, the engine takes a question apart, follows links between notes and shows the notes behind the answer

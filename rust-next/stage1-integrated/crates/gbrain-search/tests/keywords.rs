@@ -78,6 +78,12 @@ fn matches_a_full_scan_through_edits_purges_joins_and_restarts() {
                 _ => {
                     let within: Pages = (0..400).filter(|_| r.below(3) == 0).collect();
                     let few: Pages = (0..400).filter(|_| r.below(80) == 0).collect();
+                    for words in ["w1 w2 w3", "w1024", "w600 w5", "w64 w9999", "the"] {
+                        let all = words::count(words).1;
+                        let has = |c: &[(u32, String)], h: u64| c.iter().any(|(_, t)| words::count(t).1.iter().any(|w| w.0 == h));
+                        let on = |p: u32| words == "the" || model.get(&p).is_some_and(|(_, c)| all.iter().all(|(h, _)| has(c, *h)));
+                        assert_eq!(index.with_all(words, &within).unwrap(), within.iter().filter(|p| on(*p)).collect(), "seed {seed}, step {step}, {words}");
+                    }
                     for query in ["w1 w2 w3", "w1024", "w5 w600 w1030 w1030", "w64 w65 w9999", "nothing"] {
                         for w in [None, Some(&within), Some(&few)] {
                             for count in [1, 10, 1000] {

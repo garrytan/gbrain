@@ -103,11 +103,12 @@ describe('gbrain query', () => {
     expect(await ask('--token-budget', '130')).toMatchObject({ complete: true, list: set });
     expect(await ask('--token-budget', '80')).toMatchObject({ complete: false, list: { ...set, shown: 1, why: ['token_budget'] }, notice: expect.stringContaining('token budget') });
     expect(await ask('--token-budget', '20')).toMatchObject({ complete: false, list: { ...set, shown: 1, why: ['token_budget'] } });
-    expect(await ask('--snippet-chars', '30')).toMatchObject({ complete: false, list: { ...set, why: ['snippet_chars'] } });
+    expect(await ask('--snippet-chars', '30')).toMatchObject({ complete: true, list: set });
 
     more = { complete: false, list: { why: ['limit', 'no_checked_set'] }, results: [item(1, false), item(2, false)] };
     expect(await ask('--limit', '2')).toMatchObject({ complete: false, list: { why: ['limit', 'no_checked_set'] }, finished: true, notice: expect.stringContaining('the limit of 2 left out pages that fit') });
     expect((await ask('--token-budget', '80')).list).toEqual({ why: ['limit', 'no_checked_set', 'token_budget'] });
+    expect((await ask('--snippet-chars', '30')).list).toEqual({ why: ['limit', 'no_checked_set', 'snippet_chars'] });
   }, 60_000);
 
   test('an option it doesn\'t have is refused by name', async () => {

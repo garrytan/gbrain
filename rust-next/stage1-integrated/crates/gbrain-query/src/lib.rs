@@ -7,6 +7,7 @@
 pub mod brain;
 pub mod fuse;
 pub mod gate;
+pub mod list;
 pub mod lookup;
 pub mod steps;
 
@@ -14,7 +15,7 @@ use fuse::{Arm, Entry, Ranked, Vote, alike, fuse};
 use gate::Gate;
 use steps::Seen;
 use gbrain_records::access::Caller;
-use gbrain_records::rows::Page;
+use gbrain_records::rows::{Chunk, Page};
 use gbrain_records::store::{Error, Result, Store};
 use gbrain_search::{Found, Hit, Indexes, Pages};
 use gbrain_steps::day::{Day, Zone};
@@ -87,8 +88,13 @@ pub struct Answer {
     /// What ran. `hybrid` only if keyword and vector search both did.
     pub mode: Mode,
     pub asked: Mode,
-    /// False if results may be missing. `degraded` says why.
-    pub complete: bool,
+    /// False if something failed, was skipped or is behind, so results may be missing. `degraded` says what.
+    pub finished: bool,
+    /// Only for a question that asks for a list: whether every readable item it asks for is in this answer. `list` says why not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complete: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list: Option<list::Listed>,
     pub degraded: Vec<Degraded>,
     pub results: Vec<Row>,
     /// What following links, names and dates came to, with its evidence. None if no day was given or no stage may run.
@@ -116,6 +122,17 @@ pub struct Row {
     pub votes: Vec<Vote>,
     /// The page's title matched the question's words.
     pub title_matched: bool,
+    /// The page is in the set that `Answer::list` names.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listed: bool,
+}
+
+/// Something an answer rests on, to be looked at again before it leaves.
+enum Part {
+    Row(Box<Row>),
+    Steps,
+    /// Every page of a set, or one that the limit left out.
+    Pages(Vec<gate::Shown>),
 }
 
 /// Where a result comes from: a page, the exact text of it that was read, and the passage.
@@ -155,6 +172,11 @@ fn micros(since: Instant) -> u64 {
 /// them. One that isn't is withheld.
 fn holds_private_block(text: &str) -> bool {
     text.contains("gbrain:facts:begin") || text.contains("gbrain:takes:begin")
+}
+
+/// A passage as this caller may see it. None if it is withheld.
+fn shown_text(chunk: &Chunk, local: bool) -> Option<&str> {
+    (local || !holds_private_block(&chunk.text)).then_some(chunk.text.as_str())
 }
 
 /// Pages that are kept but never searched, whoever asks.
@@ -210,7 +232,7 @@ impl<'a> Search<'a> {
             }
             if tries == TRIES {
                 answer.note("projection_pending", "changed_during_query");
-                answer.complete = false;
+                answer.unfinished();
                 return Ok(answer);
             }
         }
@@ -221,7 +243,9 @@ impl<'a> Search<'a> {
         let mut answer = Answer {
             mode: Mode::None,
             asked: ask.mode,
-            complete: true,
+            finished: true,
+            complete: None,
+            list: None,
             degraded: Vec::new(),
             results: Vec::new(),
             steps: None,
@@ -255,7 +279,7 @@ impl<'a> Search<'a> {
             }
             if let Some(o) = &outcome {
                 ranked = seen.placed(ranked, o, &within, &mut pages)?;
-                if !o.complete {
+                if !o.finished {
                     answer.failed("steps_incomplete", "limit_reached");
                 }
             }
@@ -269,16 +293,58 @@ impl<'a> Search<'a> {
             let least = ranked.last().map_or(1.0, |e| e.score);
             ranked.extend(fuse(&lists).into_iter().filter(|e| !shown.contains(e.page)).map(|e| Entry { score: e.score.min(least), ..e }));
         }
-        let rows = self.rows(gate, caller, ask, ranked, &pages, &titles)?;
+        let list = gbrain_steps::list::read(&ask.text, ask.today);
+        let mut checked = None;
+        if let Some(list) = list.as_ref().filter(|l| stages.time || l.set.as_ref().is_some_and(|s| s.when.is_none())) {
+            checked = self.check(gate, list, &ask.zone, &within, &mut pages)?;
+        }
+        // With every stage off, search order stands, and the set only says what is missing.
+        if let Some(set) = checked.as_ref().filter(|_| stages != steps::NONE) {
+            let mut found: HashMap<u32, Entry> = HashMap::new();
+            let mut rest = Vec::new();
+            let numbers = set.numbers();
+            for e in ranked {
+                if numbers.contains(e.page) && !found.contains_key(&e.page) {
+                    found.insert(e.page, e);
+                } else {
+                    rest.push(e);
+                }
+            }
+            let first = |(page, text_lsn): &gate::Shown| found.remove(page).unwrap_or(Entry { page: *page, text_lsn: *text_lsn, chunk: 0, score: 0.0, votes: vec![] });
+            ranked = set.pages.iter().map(first).chain(rest).collect();
+            fuse::never_rising(&mut ranked);
+        }
+        let set = checked.as_ref().map(list::Checked::numbers).unwrap_or_default();
+        let rows = self.rows(gate, ask, &ranked, &pages, &titles, &set)?;
+        let (mut left_out, mut missing) = (None, vec![]);
+        if let Some(list) = list.as_ref().filter(|_| checked.is_none()) {
+            left_out = self.left_out(gate, list, &ranked, &rows, outcome.as_ref())?;
+            missing.extend(left_out.map(|_| "limit"));
+            missing.extend(self.other_passages(gate, list, &rows)?.then_some("other_passages"));
+        }
         self.at(Step::Read);
-        // `None` stands for the steps: they go only if everything they relied on is still there.
-        let relied = outcome.as_ref().map(Outcome::depends);
-        let all: Vec<Option<Row>> = rows.into_iter().map(Some).chain(relied.is_some().then_some(None)).collect();
-        let shows = |r: &Option<Row>| r.as_ref().map_or_else(|| relied.clone().unwrap_or_default(), |r| vec![(r.citation.page, r.citation.text_lsn)]);
-        let out = gate.deliver(all, shows)?;
+        // The steps go only if everything they relied on is still there.
+        let relied = outcome.as_ref().map(Outcome::depends).unwrap_or_default();
+        let others = [outcome.as_ref().map(|_| Part::Steps), checked.as_ref().map(|c| Part::Pages(c.pages.clone())), left_out.map(|p| Part::Pages(vec![p]))];
+        let rows = rows.into_iter().skip(ask.offset).map(|r| Part::Row(Box::new(r)));
+        let out = gate.deliver(rows.chain(others.into_iter().flatten()).collect(), |part| match part {
+            Part::Row(r) => vec![(r.citation.page, r.citation.text_lsn)],
+            Part::Steps => relied.clone(),
+            Part::Pages(pages) => pages.clone(),
+        })?;
         answer.checked_at = out.checked_at;
-        answer.steps = outcome.filter(|_| out.rows.iter().any(Option::is_none));
-        answer.results = out.rows.into_iter().flatten().collect();
+        let mut kept = None;
+        for part in out.rows {
+            match part {
+                Part::Row(r) => answer.results.push(*r),
+                Part::Steps => kept = outcome.take(),
+                Part::Pages(_) => {}
+            }
+        }
+        answer.steps = kept;
+        if list.is_some() {
+            answer.settle(checked, &missing, ask);
+        }
         Ok((answer, out.dropped > 0))
     }
 
@@ -364,11 +430,11 @@ impl<'a> Search<'a> {
     fn rows(
         &self,
         gate: &Gate,
-        caller: &Caller,
         ask: &Ask,
-        ranked: Vec<Entry>,
+        ranked: &[Entry],
         pages: &HashMap<u32, Option<Page>>,
         titles: &Pages,
+        set: &Pages,
     ) -> Result<Vec<Row>> {
         let mut out: Vec<Row> = Vec::new();
         let want = ask.offset + ask.limit;
@@ -380,20 +446,23 @@ impl<'a> Search<'a> {
                 continue;
             };
             let chunks = gate.chunks(e.page)?;
-            let Some(chunk) = chunks.get(e.chunk as usize) else {
+            let show = |n: usize| Some((n, shown_text(chunks.get(n)?, gate.local())?));
+            let mut place = show(e.chunk as usize);
+            // A page of a set belongs in the answer even if nothing on it can be shown.
+            if place.is_none() && set.contains(e.page) {
+                place = (0..chunks.len()).find_map(show).or(Some((0, "")));
+            }
+            let Some((number, text)) = place else {
                 continue;
             };
-            if !caller.local && holds_private_block(&chunk.text)
-                || out
-                    .iter()
-                    .any(|r| r.citation.page == e.page && alike(&r.text, &chunk.text))
-            {
+            if out.iter().any(|r| r.citation.page == e.page && alike(&r.text, text)) {
                 continue;
             }
             let body = gate.body(e.page)?.unwrap_or_default();
-            let place = [("truth", &body.truth), ("timeline", &body.timeline)]
+            let at = [("truth", &body.truth), ("timeline", &body.timeline)]
                 .into_iter()
-                .find_map(|(part, text)| Some((part, text.find(chunk.text.as_str())?)));
+                .filter(|_| !text.is_empty())
+                .find_map(|(part, all)| Some((part, all.find(text)?)));
             out.push(Row {
                 citation: Citation {
                     source: page.source.clone(),
@@ -402,19 +471,20 @@ impl<'a> Search<'a> {
                     revision: page.revision.clone(),
                     content_hash: page.content_hash.clone(),
                     text_lsn: e.text_lsn,
-                    chunk: e.chunk,
-                    part: place.map(|p| p.0.into()),
-                    bytes: place.map(|p| p.1..p.1 + chunk.text.len()),
+                    chunk: number as u32,
+                    part: at.map(|p| p.0.into()),
+                    bytes: at.map(|p| p.1..p.1 + text.len()),
                 },
                 title: page.title.clone(),
                 kind: page.kind.clone(),
-                text: chunk.text.clone(),
+                text: text.to_owned(),
                 score: e.score,
-                votes: e.votes,
+                votes: e.votes.clone(),
                 title_matched: titles.contains(e.page),
+                listed: false,
             });
         }
-        Ok(out.split_off(ask.offset.min(out.len())))
+        Ok(out)
     }
 }
 
@@ -430,7 +500,7 @@ impl Answer {
     }
     fn failed(&mut self, stage: &'static str, reason: &str) {
         self.note(stage, reason);
-        self.complete = false;
+        self.finished = false;
     }
     fn incomplete(&mut self, stage: &'static str, list: &List) {
         if !list.whole {
