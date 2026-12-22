@@ -15,6 +15,9 @@ import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { confirmOnTerminal, confirmRequiredError, OWNER_SESSION_ENFORCE_ROUTE, POLICY_ENFORCEMENT_KEY, withOwnerProof, type OwnerProof, type TerminalProbe } from './authority.ts';
 
+/** What a harness policy hook's own command says about enforcement (setup/policy-hook.ts): enforced or not_enforced. */
+export const POLICY_ENFORCEMENT_ENV = 'GBRAIN_POLICY_ENFORCEMENT';
+
 export const ENFORCEMENT_MODES = ['advisory', 'enforced', 'host'] as const;
 export type EnforcementMode = (typeof ENFORCEMENT_MODES)[number];
 

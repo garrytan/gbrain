@@ -16,6 +16,7 @@ import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, re
 import { boundHookInput } from '../core/context/policy-hook-ipc.ts';
 import { writeHeartbeat } from '../core/context/hook-heartbeat.ts';
 import { decideFromFile, HOOK_DEADLINE_MS, isHookHarness, renderHookOutput, timeoutAnswer, toolCallOf, type HookAnswer, type HookCode, type HookHarness, type ToolCall } from '../core/policy/hook.ts';
+import { POLICY_ENFORCEMENT_ENV } from '../core/policy/enforcement.ts';
 import { readServedFile } from '../core/policy/served.ts';
 import { spoolPost } from '../core/policy/post-spool.ts';
 import { fetchHostedPolicy, refreshHostedPolicySoon } from '../core/policy/hosted.ts';
@@ -30,6 +31,8 @@ export interface PolicyHookIo {
   /** Test seam for the thin-client fetch (gbrain hook policy-fetch). */
   spawnFn?: (argv: string[]) => void;
   deadlineMs?: number;
+  /** The hook's command says the policy is enforced (default: its GBRAIN_POLICY_ENFORCEMENT). */
+  markedEnforced?: boolean;
   disableTelemetry?: boolean;
 }
 
@@ -85,7 +88,7 @@ export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', 
     return { decision: 'none', via: kept ? 'spool' : 'file' };
   }
   // A pre hook decides from the file, which only tightens.
-  return decideFromFile(readServedFile(io.home), call);
+  return decideFromFile(readServedFile(io.home), call, io.markedEnforced ?? process.env[POLICY_ENFORCEMENT_ENV] === 'enforced');
 }
 
 /** gbrain hook policy-fetch: a thin client refreshes served.json from its brain host (hosted.ts); elsewhere a no-op. */

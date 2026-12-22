@@ -14,7 +14,7 @@
  * It records the session directory in GBRAIN_HOOK_CWD, moves into its own
  * directory and execs its arguments (the absolute gbrain binary and the hook
  * subcommand) there. That directory holds only the launcher: when anything
- * else is in it, the launcher refuses (exit 1, one stderr line) instead of
+ * else is in it, the launcher refuses (exit 1, or 126 for an enforced policy hook, one stderr line) instead of
  * starting Bun next to a file gbrain did not write. `gbrain hook` reads the
  * session directory from GBRAIN_HOOK_CWD where it used process.cwd().
  *
@@ -41,16 +41,19 @@ export const HOOK_LAUNCHER_SCRIPT = `#!/bin/sh
 # pass the session directory on in GBRAIN_HOOK_CWD.
 GBRAIN_HOOK_CWD=$PWD
 export GBRAIN_HOOK_CWD
+# An enforced policy hook blocks the call on 126 (gbrain was not started); every other hook reads 1.
+no=1
+[ "$GBRAIN_POLICY_ENFORCEMENT" = enforced ] && no=126
 case $0 in
   /*/${HOOK_LAUNCHER_NAME}) d=\${0%/*} ;;
-  *) echo "gbrain hook launcher: run it by its absolute path, not $0" >&2; exit 1 ;;
+  *) echo "gbrain hook launcher: run it by its absolute path, not $0" >&2; exit $no ;;
 esac
-cd "$d" || exit 1
+cd "$d" || exit $no
 for f in * .*; do
   case $f in .|..|${HOOK_LAUNCHER_NAME}) continue ;; esac
   if [ -e "$f" ] || [ -L "$f" ]; then
     echo "gbrain hook launcher: refused: $d holds $f, which gbrain did not write and Bun would read. Remove it, then run: gbrain doctor --only harness_wiring" >&2
-    exit 1
+    exit $no
   fi
 done
 exec "$@"

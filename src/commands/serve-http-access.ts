@@ -225,7 +225,7 @@ export function mountAdminPolicy(app: Express, requireAdmin: RequestHandler, eng
       const result = await setEnforcement(engine, mode, { proof: digest => ownerSessionProof(digest, 'admin-api') });
       if (result.status === 'changed') await audit(engine, 'policy_enforce', { mode, was: result.was });
       await (await import('../core/policy/served.ts')).tryPublishServedPolicy(engine);
-      const hooks = (await import('../core/setup/policy-hook.ts')).markPolicyHooks({ enforced: mode === 'enforced' });
+      const hooks = await (await import('../core/setup/policy-hook.ts')).reconcilePolicyHooks(engine, { confirmed: result.status === 'changed' && result.was === 'enforced' });
       return { applied: result.status === 'changed', ...result, hooks };
     }, 'Read the policy state (GET /admin/api/policy)');
   });

@@ -766,6 +766,44 @@ export function replaceCodexTomlTable(
   return 'replaced';
 }
 
+export interface CodexTrustEdit {
+  path: string[];
+  hash: string;
+  /** Hashes at `path` that the caller owns and may move to `hash`. */
+  owned: ReadonlySet<string>;
+}
+
+/**
+ * Plan the hook trust entries for one write: `remove` drops stale tables (one that cannot be located stays), `set` gives
+ * each path its hash. An owned hash is replaced where it stands, so the entry's other keys, comments and spelling (a
+ * table, an inline table or a dotted key) survive; a missing entry is appended. Throws before anything is written when an
+ * entry holds a hash the caller does not own, or when the edit would change anything else. `write` is null when nothing changes.
+ */
+export function planCodexTrust(configPath: string, edits: { remove?: string[][]; set: CodexTrustEdit[]; comment?: string }): { write: (() => void) | null } {
+  const file = readTomlText(configPath);
+  let text = file.text;
+  for (const path of edits.remove ?? []) {
+    const next = removeTableText(text, path);
+    if (next !== 'absent' && next !== 'unlocatable') text = next;
+  }
+  for (const { path, hash, owned } of edits.set) {
+    const before = parseToml(text);
+    const table = tableAt(before, path);
+    if (table === undefined) { text = appendTableText(text, configPath, path, { trusted_hash: hash }, edits.comment); continue; }
+    const was = isTable(table) ? table.trusted_hash : undefined;
+    if (was === hash) continue;
+    if (typeof was !== 'string' || !owned.has(was)) throw new Error(`${configPath} already has a different ${codexTomlHeader(path)}`);
+    const parts = text.split(was);
+    const next = parts.length === 2 ? parts.join(hash) : text;
+    const after = parseToml(next);
+    if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path)) || canonicalJson(tableAt(after, path)) !== canonicalJson({ ...(table as Record<string, unknown>), trusted_hash: hash })) {
+      throw new Error(`${codexTomlHeader(path)} in ${configPath} could not be changed on its own; the file is left as it was`);
+    }
+    text = next;
+  }
+  return { write: text === file.text ? null : () => file.write(text) };
+}
+
 /**
  * Prepend the top-level `key = <integer>` line (after an optional comment line) at the very top of the file, where it
  * can never land inside a table or a multi-line string. Refuses when the key is already set, or when the result would

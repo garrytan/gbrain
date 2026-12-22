@@ -398,7 +398,7 @@ for (const kind of testBackends()) describe('policy hooks part 2 on serve (' + k
     expect(missing).toMatchObject({ name: 'policy_hook_missing', status: 'warn' });
     expect(missing.message).toStartWith('policy_hook_missing:');
     expect((missing.fix as { argv: string[] }).argv).toEqual(['gbrain', 'policy', 'setup', '--harness', 'claude-code']);
-    syncPolicyHook({ harness: 'claude-code', enforced: true, gbrainBin: '/usr/local/bin/gbrain', paths, rerun: 'gbrain policy setup --harness claude-code' });
+    syncPolicyHook({ harness: 'claude-code', enforcement: { enforced: true, proven: true, brain: null }, gbrainBin: '/usr/local/bin/gbrain', paths, rerun: 'gbrain policy setup --harness claude-code' });
     expect((await runPolicyHookDoctor(ctx, Date.now(), paths))[0]!.status).toBe('ok');
     const week = Date.now() + POLICY_HOOK_SILENT_MS + 3600_000;
     const silent = (await runPolicyHookDoctor(ctx, week, paths))[0]!;

@@ -576,6 +576,7 @@
     "policy_confirm_required",
     "policy_denied",
     "policy_hook_missing",
+    "policy_hook_outdated",
     "policy_hook_silent",
     "policy_hook_timeout",
     "policy_malformed",
