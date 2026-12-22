@@ -19,7 +19,7 @@ import type { Page } from '../src/core/types.ts';
 import { isBackupArchiveFile, readBackupArchive, readBackupManifest } from '../src/core/backup/archive.ts';
 import { protectNewBackupPath } from '../src/core/backup/private-path.ts';
 import { isValidSourceId } from '../src/core/source-id.ts';
-import { hyphenFoldedSlug, isSyncable, pathToSlug } from '../src/core/sync.ts';
+import { hyphenFoldedSlug, isSyncable, pathToSlug, slugifyPath } from '../src/core/sync.ts';
 import { openRedbTable, type RedbTable } from './lib/redb-reader.ts';
 
 const DOCS = 'docs/guides/recover-old-rust-brain.md';
@@ -154,6 +154,9 @@ interface Context {
   /** The pages a fact was derived from. */
   factPages: Map<string, number[]>;
   ownerOnly: (table: string, id: number | string) => boolean;
+  /** `<table>/<id>` of every page, fact and take, and the facts whose origin page is gone. Filled only when `anyOwnerOnly`. */
+  rows: Set<string>;
+  lostFacts: Set<number>;
   ownerOnlySources: Set<string>;
   /** The brain holds something owner-only, so a record this script cannot tie to its page or source says so. */
   anyOwnerOnly: boolean;
@@ -210,12 +213,14 @@ function readOwnerOnly(table: RedbTable, summary: RecoverSummary, ctx: Context):
   ctx.allOwnerOnly = summary.owner_only_unknown;
   if (ctx.allOwnerOnly) return () => true;
   if (!ctx.anyOwnerOnly) return () => false;
-  each([0x50], p => sourceOf.set(`pages/${p.id}`, p.source_id));
+  each([0x50], p => { ctx.rows.add(`pages/${p.id}`); sourceOf.set(`pages/${p.id}`, p.source_id); });
   each([0x46, 0x01], f => {
-    sourceOf.set(`facts/${f.id}`, f.source_id);
-    for (const page of [f.source_markdown_slug, f.entity_slug, ...originOf(ctx, f).slugs]) { const id = ctx.pageIds.get(`${f.source_id}\0${page}`); if (id !== undefined) from(`facts/${f.id}`, `pages/${id}`); }
+    const origin = originOf(ctx, f);
+    ctx.rows.add(`facts/${f.id}`); sourceOf.set(`facts/${f.id}`, f.source_id);
+    if (origin.lost) ctx.lostFacts.add(f.id);
+    for (const page of [f.source_markdown_slug, f.entity_slug, ...origin.slugs]) { const id = ctx.pageIds.get(`${f.source_id}\0${page}`); if (id !== undefined) from(`facts/${f.id}`, `pages/${id}`); }
   });
-  each([0x41, 0x01], t => from(`takes/${t.id}`, `pages/${t.page_id}`));
+  each([0x41, 0x01], t => { ctx.rows.add(`takes/${t.id}`); from(`takes/${t.id}`, `pages/${t.page_id}`); });
   each([0x45], e => from(`timeline_entries/${e.id}`, `pages/${e.page_id}`));
   each([0x4C], l => { if (l.link_source === 'concept-provenance' && l.link_type === 'synthesized_from') from(`pages/${l.from_page_id}`, `pages/${l.to_page_id}`); });
   for (const [derived, id, input, inputId] of derivations(table)) from(`${derived}/${id}`, `${input}/${input === 'pages' ? pageOf(ctx, inputId) ?? inputId : inputId}`);
@@ -241,7 +246,7 @@ function pageOf(ctx: Context, input: string): number | undefined {
 function readContext(table: RedbTable, summary: RecoverSummary): Context {
   summary.shadow_copy = metadata(table, 'shadow_seed').length > 0;
   const ctx: Context = { slugs: new Map(), pageIds: new Map(), deletedPages: new Set(), quarantinedPages: new Set(), rederive: new Set(), withdrawals: new Map(), withdrawnFrom: new Set(), factPages: new Map(),
-    ownerOnly: () => true, ownerOnlySources: new Set(), anyOwnerOnly: false, allOwnerOnly: false, renamedTo: new Map(), bodies: new Map(), manifest: new Map() };
+    ownerOnly: () => true, rows: new Set(), lostFacts: new Set(), ownerOnlySources: new Set(), anyOwnerOnly: false, allOwnerOnly: false, renamedTo: new Map(), bodies: new Map(), manifest: new Map() };
   for (const [key, value] of table.entries(Buffer.from('I'))) {
     const target = value.toString('utf8'), nul = target.indexOf('\0');
     if (key.length === 9 && nul > 0) ctx.slugs.set(Number(key.readBigUInt64BE(1)), { source_id: target.slice(1, nul), slug: target.slice(nul + 1) });
@@ -362,8 +367,9 @@ function labelsOf(kind: string, key: Buffer, parts: string[] | null, record: Rec
   for (const slug of [...Object.entries(record).filter(([field]) => /(^|_)slug$/.test(field)).map(([, value]) => value), ...parts?.slice(1) ?? []]) { const id = ctx.pageIds.get(`${source}\0${slug}`); if (id !== undefined) rows.push(['pages', id]); }
   const fromOwnerOnly = ctx.ownerOnlySources.has(source) || [...ctx.ownerOnlySources].some(id => key.includes(`${id}\0`));
   if (fromOwnerOnly || rows.some(([name, id]) => ctx.ownerOnly(name, id))) labels.owner_only = true;
-  // With no page, fact or take to ask about, or a fact whose page is gone, nothing here shows whether the record repeats something owner-only.
-  else if ((rows.length === 0 && kind !== 'sources') || (kind === 'facts' && originOf(ctx, record).lost)) labels.owner_only = 'unknown';
+  // With no page, fact or take that is still there, or a fact whose page is gone, nothing here shows whether the record repeats something owner-only.
+  else if (rows.some(([name, id]) => name === 'facts' && ctx.lostFacts.has(id))) labels.owner_only = 'unknown';
+  else if (!['sources', 'pages', 'facts'].includes(kind) && !rows.some(([name, id]) => name !== kind && ctx.rows.has(`${name}/${id}`))) labels.owner_only = 'unknown';
   return labels;
 }
 
@@ -400,7 +406,8 @@ class Output {
    */
   page(folder: string, record: Record<string, any>, render: (overrides: Record<string, unknown>) => string): string | null {
     const source = isValidSourceId(record.source_id) ? record.source_id : '_other', path = `${record.slug}.md`, parts = path.split('/');
-    const safe = source !== '_other' && pathToSlug(path) === (hyphenFoldedSlug(record.slug) ?? record.slug) && isSyncable(path) && parts.every(p => p !== '' && p !== '.' && p !== '..' && Buffer.byteLength(p) <= 240 && !/[\0-\x1f\\:*?"<>|]/.test(p));
+    const derived = pathToSlug(path), importable = derived === record.slug || (derived === hyphenFoldedSlug(record.slug) && derived === slugifyPath(record.slug));
+    const safe = source !== '_other' && importable && isSyncable(path) && parts.every(p => p !== '' && p !== '.' && p !== '..' && Buffer.byteLength(p) <= 240 && !/[\0-\x1f\\:*?"<>|]/.test(p));
     if (safe) try { this.write(join(this.root, folder, source, ...parts), render({})); return null; } catch (e) { if (!['EEXIST', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
     const file = `${folder}/_by-id/${source}/${Number(record.id)}.md`;
     this.write(join(this.root, file), render({ slug: record.slug }));
@@ -465,8 +472,8 @@ function exportPage(table: RedbTable, ctx: Context, out: Output, summary: Recove
 const README = (s: RecoverSummary): string => `This folder holds everything that could be read from a brain of the retired first Rust engine (brain ${s.brain_id}, store format ${s.format_version}).
 It is private: it holds the full text of the brain and its settings.
 
-pages/<source>/             live pages as Markdown. Import them with: gbrain import <this folder>/pages/<source>
-                            With more than one source, register each first and add --source <source>, or pages with one name replace each other.
+pages/<source>/             live pages as Markdown. Import them with: gbrain import <this folder>/pages/<source> --source <source>
+                            Register each source other than default first.
 owner-only-pages/<source>/  ${s.owner_only_unknown ? 'every live page: this brain does not say reliably which pages are owner-only, so treat each as if it were.' : 'live pages that only the owner could read.'} Importing them drops that mark, so decide first who may read the new brain.
 deleted-pages/<source>/     pages that were deleted. Do not import them unless you want them back.
 .../_by-id/<source>/        pages gbrain import cannot take${s.pages_by_id.length ? ` (${s.pages_by_id.length} here, listed in manifest.json under pages_by_id)` : ' (none here)'}. Save each one with: gbrain put '<slug>' --source <source> < <file>

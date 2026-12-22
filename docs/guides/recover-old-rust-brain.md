@@ -51,11 +51,13 @@ Import the pages into a new brain:
 
 ```bash
 gbrain init --pglite
-gbrain import ~/old-brain-export/pages/default
+gbrain import ~/old-brain-export/pages/default --source default
 ```
 
-If `pages/` holds more than one folder, each is a source. Register it before you import it, and name it. Without `--source`
-everything goes into one source, where pages with the same name replace each other:
+Add `--no-embed` to each import if the brain has no embedding key.
+
+If `pages/` holds other folders, each one except `_by-id` is a source. Register it before you import it, and name it with
+`--source` every time. Without that, pages can go into another source, where one with the same name is skipped or replaced:
 
 ```bash
 gbrain sources add work --path ~/old-brain-export/pages/work --force
@@ -85,7 +87,7 @@ Before you do, look at two labels on each line:
   page it was read from is gone; check it yourself.
   `status_reason` says why.
 - `"owner_only": true` means people you share the brain with could not see it. `"owner_only": "unknown"` means the record
-  names no page, fact or take that is still there, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
+  names no page, fact or take that is still there, or a fact whose own page is gone, so the script could not tell. Treat it as owner-only until you have read it. The same goes for
   a fact whose `visibility` is `private`.
 
 The label comes from the marks and source settings saved in the brain, including source settings a restore kept aside.

@@ -191,12 +191,12 @@ describe('what it cannot read', () => {
   });
 
   test('a page whose slug is no safe or free file name is kept by its id, inside the export', () => {
-    const root = join(work, 'names'), summary = newSummary(NATIVE.FORMAT as never), slugs = ['a', 'a.md/b', '../../escaped', 'c:d', 'build/notes', 'notes/x--y'];
+    const root = join(work, 'names'), summary = newSummary(NATIVE.FORMAT as never), slugs = ['a', 'a.md/b', '../../escaped', 'c:d', 'build/notes', 'notes/x--y', 'notes/x--y.md'];
     mkdirSync(root);
     exportRecords(memoryTable(slugs.map((slug, i) => [`Pdefault\0${slug}`, JSON.stringify({ id: i + 1, source_id: 'default', slug, type: 'note', title: slug, frontmatter: {}, compiled_truth: `body ${i}`, timeline: '' })])), root, summary);
-    expect([summary.complete, summary.pages.live]).toEqual([true, 6]);
+    expect([summary.complete, summary.pages.live]).toEqual([true, 7]);
     const files = filesOf(join(root, 'pages')), byId = files.filter(f => f.startsWith('_by-id/'));
-    expect([files.length, byId.length]).toEqual([6, 4]);
+    expect([files.length, byId.length]).toEqual([7, 5]);
     expect(summary.pages_by_id.map(p => p.file).sort()).toEqual(byId.map(f => `pages/${f}`).sort());
     expect(byId.map(f => parseMarkdown(readFileSync(join(root, 'pages', f), 'utf8'), f).slug).sort()).toEqual(slugs.filter(s => files.includes(`default/${s}.md`) === false).sort());
     expect(existsSync(join(work, 'escaped.md'))).toBe(false);
@@ -248,11 +248,14 @@ describe('what it cannot read', () => {
       [key([0x6B, 0x02], 'default\0nick\0marked\0frontmatter'), ''], [key([0x6B, 0x02], 'default\0other\0open\0frontmatter'), ''],
       fact(1, 'by session', { entity_slug: null, source_markdown_slug: 'open', source_session: 'put_page:marked' }), fact(2, 'by context', { entity_slug: null, source_markdown_slug: 'open', source: 'mcp:put_page', context: 'marked' }),
       fact(3, 'open', { entity_slug: null, source_markdown_slug: 'open' }), fact(4, 'page gone', { entity_slug: null, source_markdown_slug: 'open', source_session: 'sync:nowhere' }),
+      ...[[1, { fact_id: 4 }], [2, { fact_id: 99 }], [3, { fact_id: 3 }], [4, { fact_id: 1 }]].map(([id, names]): [Buffer, string] => [key([0x46, 0x08], u64be(id as number)), JSON.stringify({ id, source_id: 'default', status: 'open', ...names as object })]),
+      [key([0x41, 0x01], u64be(3)), '{"id":3,"page_id":99,"active":true}'],
       [key([0x62, 0x01], 'box\0', Buffer.alloc(32, 7)), '{"body":""}'], [key([0x62, 0x01], 'default\0', Buffer.alloc(32, 8)), '{"body":""}'],
     ]);
     expect(filesOf(join(root, 'pages'))).toEqual(['default/open.md']);
     expect(filesOf(join(root, 'owner-only-pages'))).toEqual(['box/boxed.md', 'chats/chat.md', 'default/derived.md', 'default/marked.md']);
-    expect(lines('takes').map(l => l.owner_only)).toEqual([true, undefined]);
+    expect(lines('takes').map(l => l.owner_only)).toEqual([true, undefined, 'unknown']);
+    expect(lines('open_loops').map(l => l.owner_only)).toEqual(['unknown', 'unknown', undefined, true]);
     expect(lines('facts').map(l => l.owner_only)).toEqual([true, true, undefined, 'unknown']);
     expect(lines('contextual_retrieval_state').map(l => [l.page_slug, l.owner_only])).toEqual([['open', undefined], ['marked', true]]);
     expect(lines('page_aliases').map(l => [l.key_parts![1], l.owner_only])).toEqual([['nick', true], ['other', undefined]]);
