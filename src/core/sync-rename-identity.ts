@@ -31,7 +31,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { JSON_SCHEMA } from 'js-yaml';
-import { loadBoundedYaml as yamlLoad } from './data-frontmatter.ts';
+import { loadBoundedYaml as yamlLoad, scanDataFrontmatter } from './data-frontmatter.ts';
 import type { BrainEngine } from './engine.ts';
 import { spawn } from './spawn.ts';
 import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
@@ -72,12 +72,26 @@ export function frontmatterIdentity(head: Buffer | string | null): FrontmatterId
   try { title = queryable(explicitMarkdownTitle(text) || null); } catch { title = null; }
   const digest = Buffer.byteLength(head) < HEAD_BYTES ? createHash('sha256').update(head).digest('hex') : null;
   const block = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!block) return { ...NO_IDENTITY, title, digest };
+  if (!block) {
+    if (title !== null) {
+      try {
+        const { fenced } = scanDataFrontmatter(text);
+        if (fenced && fenced.block.trim() !== '') {
+          const raw = fenced.language === 'json' ? JSON.parse(fenced.block) : yamlLoad(fenced.block, { schema: JSON_SCHEMA });
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const rawTitle = (raw as Record<string, unknown>).title;
+            if (rawTitle !== undefined && rawTitle !== null && UNQUERYABLE_TEXT.test(String(rawTitle))) title = null;
+          }
+        }
+      } catch { /* leave explicitMarkdownTitle result untouched when non-standard fence fails raw parse */ }
+    }
+    return { ...NO_IDENTITY, title, digest };
+  }
   let data: unknown;
   try { data = yamlLoad(block[1]!, { schema: JSON_SCHEMA }); } catch { return { ...NO_IDENTITY, title, digest }; }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { ...NO_IDENTITY, title, digest };
   const rawTitle = (data as Record<string, unknown>).title;
-  if (typeof rawTitle === 'string' && rawTitle.includes('\0')) title = null;
+  if (rawTitle !== undefined && rawTitle !== null && UNQUERYABLE_TEXT.test(String(rawTitle))) title = null;
   const field = (key: string, numeric = false): string | null => {
     const value = (data as Record<string, unknown>)[key];
     const text = typeof value === 'string' ? value.trim() : numeric && typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
