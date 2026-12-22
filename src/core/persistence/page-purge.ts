@@ -905,6 +905,9 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
                 if (!hidden.writeTarget?.ok) continue;
                 if (preparedPurge.committedHiddenDerivedIds && !preparedPurge.committedHiddenDerivedIds.has(hidden.id)) continue;
                 try {
+                  const { streamRegularFileDigests } = await import('./drift-classify.ts');
+                  const targetCheck = await streamRegularFileDigests(hidden.writeTarget.scanRoot, hidden.writeTarget.filePath);
+                  if (!targetCheck.ok) continue;
                   const post = await engine.readPageSnapshot(hidden.slug, { sourceId: row.source_id, includeDeleted: true });
                   if (!post || !post.page.deleted_at) continue;
                   const file = await replaceableFile(engine, row.source_id, hidden.slug, hidden.writeTarget.filePath);

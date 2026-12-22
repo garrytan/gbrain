@@ -40,7 +40,7 @@ export async function verifyDerivedHeadPinForRemoval(
   activePack?: ParseOpts['activePack'],
 ): Promise<{ allow: true; headPin?: GitHeadPin } | { allow: false }> {
   const absentOnDisk = dFile.expectedBeforeHash === null;
-  if (!insideGitCheckout(dFile.root)) return absentOnDisk ? { allow: false } : { allow: true };
+  if (!insideGitCheckout(dFile.root)) return { allow: false };
   const status = await headCommitStatus(dFile.root);
   if (status.status !== 'commit') return { allow: false };
   const [headEntry, idxEntries] = await Promise.all([
@@ -60,6 +60,9 @@ export async function verifyDerivedHeadPinForRemoval(
     if (!streamed.ok) return { allow: false };
     const diskMode = streamed.localExec ? '100755' : '100644';
     if (fileModeTrusted && diskMode !== headEntry.mode) return { allow: false };
+    if (typeof dFile.expectedBeforeHash === 'string' && /^[0-9a-f]{64}$/i.test(dFile.expectedBeforeHash) && streamed.sha256 !== dFile.expectedBeforeHash.toLowerCase()) {
+      return { allow: false };
+    }
     const diskOid = headEntry.oid.length === 64 ? streamed.gitSha256 : streamed.gitSha1;
     if (diskOid !== headEntry.oid) return { allow: false };
   }

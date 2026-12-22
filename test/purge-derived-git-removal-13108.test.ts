@@ -1158,6 +1158,7 @@ for (const backend of testBackends()) {
         const claimedId = await putClassic('wiki/reflections/unm-claimed', claimedBody);
         const roBody = md('Unm Readonly', 'reflection', 'Readonly mirror body.');
         const roId = await putClassic('wiki/reflections/unm-ro', roBody);
+        durableGitRepo(root, ['.']);
         // Soft-delete the derived pages as cascade-hidden tombstones, then add a live claimant for unm-claimed.md and edit unm-edited.md on disk
         for (const slug of ['wiki/reflections/unm-clean', 'wiki/reflections/unm-edited', 'wiki/reflections/unm-claimed', 'wiki/reflections/unm-ro']) {
           await engine.softDeletePage(slug, { sourceId: 'default' });
@@ -1629,6 +1630,93 @@ for (const backend of testBackends()) {
       );
       expect(mark?.reason).toBe('input_lowered:file_removed');
       expect(mark?.same_mark).toBe(true);
+    }, { databaseUrl }), 120_000);
+
+    test('plain non-Git folder preserves derived page with YAML comment (B1) and receipt reports A kept honestly when only D is removed (B2)', () => managedBrain(async ({ engine, ctx, root }) => {
+      // B1: plain non-Git managed folder (no .git in root)
+      const srcSlug = 'notes/plain-src';
+      const derSlug = 'wiki/reflections/plain-der';
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: srcSlug, content: md('Plain Src', 'note', 'Source content.'), source_id: 'default', request_id: randomUUID() },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: derSlug, content: md('Plain Der', 'reflection', 'Derived content.'), source_id: 'default', request_id: randomUUID() },
+      });
+      const srcId = await pageIdOf(engine, srcSlug);
+      const derId = await pageIdOf(engine, derSlug);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(derId), String(srcId)],
+      );
+      const derFile = join(root, derSlug + '.md');
+      const commented = readFileSync(derFile, 'utf8').replace('---\n', '---\n# USER NOTE IN PLAIN FOLDER\n');
+      writeFileSync(derFile, commented);
+      const srcSnap = await engine.readPageSnapshot(srcSlug, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: srcSlug, source_id: 'default', purge: true, expected_revision: srcSnap!.revision, request_id: randomUUID() },
+      });
+      // YAML comment in non-Git folder MUST survive with no :file_removed mark
+      expect(existsSync(derFile)).toBe(true);
+      expect(readFileSync(derFile, 'utf8')).toBe(commented);
+      const [nr] = await engine.executeRaw<{ reason: string }>(
+        "SELECT reason FROM needs_rederive WHERE derived_table='pages' AND derived_id=$1",
+        [String(derId)],
+      );
+      expect(nr?.reason ?? '').not.toContain(':file_removed');
+
+      // B2: Git repo where A's file was re-committed in HEAD (so retention purge keeps A's file) while D IS removed
+      durableGitRepo(root, ['.']);
+      const aSlug = 'notes/b2-source';
+      const dSlug = 'wiki/reflections/b2-derived';
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: aSlug, content: md('B2 Source', 'note', 'Original A.'), source_id: 'default', request_id: randomUUID() },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: dSlug, content: md('B2 Derived', 'reflection', 'Derived D.'), source_id: 'default', request_id: randomUUID() },
+      });
+      const aId = await pageIdOf(engine, aSlug);
+      const dId = await pageIdOf(engine, dSlug);
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+        [String(dId), String(aId)],
+      );
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      const aFile = join(root, aSlug + '.md');
+      const dFile = join(root, dSlug + '.md');
+      const aBytes = readFileSync(aFile, 'utf8');
+      const aSnap1 = await engine.readPageSnapshot(aSlug, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: aSlug, source_id: 'default', expected_revision: aSnap1!.revision, request_id: randomUUID() },
+      });
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      // User re-commits A on disk so retention purge MUST keep A's file while removing D's file
+      writeFileSync(aFile, aBytes);
+      await gitAsync(root, 'add', aSlug + '.md');
+      await gitAsync(root, 'commit', '-m', 'user re-commits A');
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+        await tx.executeRaw("UPDATE pages SET deleted_at = deleted_at - interval '100 hours' WHERE id = $1", [aId]);
+      });
+      const res = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+      await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId: localHostId(), limit: 20 });
+      expect(res.slugs).toContain(aSlug);
+      const [reqRow] = await engine.executeRaw<{ outcome: Record<string, any> }>(
+        "SELECT outcome FROM persistence_requests WHERE slug=$1 AND operation='delete_page' ORDER BY sequence DESC LIMIT 1",
+        [aSlug],
+      );
+      expect(existsSync(aFile)).toBe(true);
+      expect(existsSync(dFile)).toBe(false);
+      expect(reqRow?.outcome?.write_through?.written).toBe(false);
+      expect(reqRow?.outcome?.write_through?.skipped).toBe('committed_file');
+      expect(reqRow?.outcome?.persistence?.file_written).toBe(false);
+      expect(reqRow?.outcome?.persistence?.derived_files_removed).toBe(1);
     }, { databaseUrl }), 120_000);
   });
 }

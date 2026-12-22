@@ -470,8 +470,14 @@ export function decoratePublicationOutcome(row: WriteRequest, prepared: Prepared
     outcome.write_through = { written: false, skipped: FAST_IMPORT_OPERATION };
     return;
   }
-  const targetWritten = !skill && row.operation === 'remember' ? Boolean(prepared.file) : fileCount > 0;
-  outcome.persistence = { mode: fileCount ? 'filesystem' : 'database', ...(fileCount ? { file_written: !prepared.noop } : {}), ...(skill ? { git_state: 'not_requested' } : {}) };
+  const targetWritten = !skill && (row.operation === 'remember' || row.operation === 'delete_page') ? Boolean(prepared.file) : fileCount > 0;
+  const derivedRemoved = !skill && row.operation === 'delete_page' ? Math.max(0, fileCount - (prepared.file ? 1 : 0)) : 0;
+  outcome.persistence = {
+    mode: fileCount ? 'filesystem' : 'database',
+    ...(fileCount ? { file_written: row.operation === 'delete_page' ? Boolean(prepared.file) && !prepared.noop : !prepared.noop } : {}),
+    ...(derivedRemoved > 0 ? { derived_files_removed: derivedRemoved } : {}),
+    ...(skill ? { git_state: 'not_requested' } : {}),
+  };
   outcome.write_through = targetWritten ? { written: !prepared.noop, ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) }
     : { written: false, skipped: prepared.databaseOnlyReason ?? row.authority.databaseOnlyReason ?? (row.authority.heldFor ? 'db_only' : 'no_repo_configured'),
       ...(row.authority.heldFor ? { held_for: row.authority.heldFor } : {}) };
