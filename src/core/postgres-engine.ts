@@ -185,7 +185,7 @@ import {
   COLUMN_NAME_REGEX,
   EmbeddingColumnNotRegisteredError,
 } from './search/embedding-column.ts';
-import { getFtsLanguage, applyFtsLanguagePolicy } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts';
+import { getFtsLanguage, applyFtsLanguagePolicy } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, chunkManifestReads, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import type {
@@ -951,7 +951,7 @@ export class PostgresEngine implements BrainEngine {
           if (lockedIdentity.dimensions !== dims || lockedIdentity.model !== model) sqlText = getPostgresSchema(lockedIdentity.dimensions, lockedIdentity.model);
         }
         const fingerprint = schemaReplayFingerprint(sqlText);
-        if (trySkipSchemaReplay(this, replayState, fingerprint, newest, opts)) return;
+        if (trySkipSchemaReplay(this, replayState, fingerprint, newest, opts)) return; await markFtsReindexBeforeReplay(this);
         const pinned = pool.options.max > 1;
         if (pinned) this.checkoutGauge.acquire('reserved');
         const conn: postgres.Sql = pinned ? await pool.reserve().catch((e) => { this.checkoutGauge.release('reserved'); throw e; }) : pool;

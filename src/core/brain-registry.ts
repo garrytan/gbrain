@@ -392,6 +392,12 @@ function mountToGBrainConfig(mount: MountEntry): GBrainConfig {
   };
 }
 
+/** What a new connection reads about its brain. The handle is not in the registry yet, so a failure closes the engine here. */
+async function readBrainFacts(engine: BrainEngine): Promise<void> {
+  try { await Promise.all([recordSchemaVersionIfKnown(engine), adoptBrainFtsLanguage(engine)]); }
+  catch (error) { await engine.disconnect().catch(() => undefined); throw error; }
+}
+
 /**
  * Keyed registry of BrainHandles. Lazy-initialized; engines are constructed
  * on first `getBrain(id)` call and cached.
@@ -569,7 +575,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
-    await Promise.all([recordSchemaVersionIfKnown(engine), adoptBrainFtsLanguage(engine)]);
+    await readBrainFacts(engine);
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
@@ -588,7 +594,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
-    await Promise.all([recordSchemaVersionIfKnown(engine), adoptBrainFtsLanguage(engine)]);
+    await readBrainFacts(engine);
     return {
       id: mount.id,
       engine,

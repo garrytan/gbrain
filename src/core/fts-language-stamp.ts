@@ -7,7 +7,7 @@
 import { isEmbeddedEngine } from './embedded-engine.ts';
 import type { BrainEngine } from './engine.ts';
 import { readPageSearchVectorFunctionSource } from './engine-sql/search-vector-stamp.ts';
-import { setBrainFtsLanguage } from './fts-language.ts';
+import { pinFtsLanguage, setBrainFtsLanguage } from './fts-language.ts';
 import { isSqlEngineKind } from './sql-engine-kind.ts';
 
 /**
@@ -16,8 +16,19 @@ import { isSqlEngineKind } from './sql-engine-kind.ts';
  * engines are skipped: a process can hold several, and this setting is process-wide.
  */
 export async function adoptBrainFtsLanguage(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>): Promise<void> {
-  if (!isSqlEngineKind(engine.kind) || isEmbeddedEngine(engine)) return;
-  const source = await readPageSearchVectorFunctionSource(engine);
-  const lang = source?.match(/to_tsvector\('([^']+)'/)?.[1];
+  const lang = await readFtsLanguageStamp(engine);
   if (lang) setBrainFtsLanguage(lang);
+}
+
+/** Like `adoptBrainFtsLanguage`, over GBRAIN_FTS_LANGUAGE and every brain opened later (`pinFtsLanguage`). */
+export async function pinBrainFtsLanguage(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>): Promise<void> {
+  const lang = await readFtsLanguageStamp(engine);
+  if (lang) pinFtsLanguage(lang);
+}
+
+/** The language `engine`'s keyword index is stamped with; null for a brain without a stamp and for the engines skipped above. */
+export async function readFtsLanguageStamp(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>): Promise<string | null> {
+  if (!isSqlEngineKind(engine.kind) || isEmbeddedEngine(engine)) return null;
+  const source = await readPageSearchVectorFunctionSource(engine);
+  return source?.match(/to_tsvector\('([^']+)'/)?.[1] ?? null;
 }

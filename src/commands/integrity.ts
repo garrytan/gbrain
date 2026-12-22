@@ -852,7 +852,8 @@ async function connect(): Promise<BrainEngine> {
   }
   const engine = await createEngine(toEngineConfig(config));
   await engine.connect(toEngineConfig(config));
-  await adoptBrainFtsLanguage(engine);
+  try { await adoptBrainFtsLanguage(engine); }
+  catch (error) { await engine.disconnect().catch(() => undefined); throw error; }
   return engine;
 }
 
