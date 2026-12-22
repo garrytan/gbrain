@@ -372,8 +372,8 @@
               "number",
               "number"
             ],
-            "sql": "UPDATE takes SET resolved_at = now(), resolved_quality = $1::text, resolved_outcome = $2, resolved_value = $3::real, resolved_unit = $4::text, resolved_source = $5::text, resolved_by = $6, updated_at = now() WHERE page_id = $7 AND row_num = $8",
-            "textSha256": "b183618dced823bdc0a8dc2da1d0ea5f3bf834760b6327d2a9b2103e6b035198"
+            "sql": "UPDATE takes SET resolved_at = now(), resolved_quality = $1::text, resolved_outcome = $2, resolved_value = $3::real, resolved_unit = $4::text, resolved_source = $5::text, resolved_by = $6, updated_at = now() WHERE page_id = $7 AND row_num = $8 AND resolved_at IS NULL AND resolved_quality IS NULL RETURNING id",
+            "textSha256": "3ad79c31f216e293a5ac817ec23fafc8abea34525ba123bac23e5d549adb79df"
           }
         ]
       },
