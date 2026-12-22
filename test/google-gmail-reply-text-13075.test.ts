@@ -104,6 +104,14 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     const quote = `Sounds good, thanks!\n\n${HEADER}\nCan you send the numbers?\n\n`;
     expect(trimQuotedReply(`${quote}>\n> ${HEADER}\n> First draft.`)).toBe('Sounds good, thanks!');
     expect(trimQuotedReply(`${quote}> On Mon, Dec 21, 2026 at 9:00 AM Bob Example wrote:\n> First draft.`)).toBe('Sounds good, thanks!');
+    for (const older of ['-----Original Message-----\nFrom: Bob', '---------- Forwarded message ---------\nFrom: Bob', 'From: Bob Example <bob@example.invalid>\nSent: Sunday']) {
+      expect(trimQuotedReply(`${quote}${older}\n\n> First draft.`)).toBe('Sounds good, thanks!');
+    }
+  });
+
+  test('a quote mark with nothing in it does not let an unmarked quote through', () => {
+    expect(trimQuotedReply(`Sounds good!\n\n${HEADER}\nCan you send the contract?\n>`)).toBe('Sounds good!');
+    expect(trimQuotedReply(`Sounds good!\n\n${HEADER}\n>\nApproved.`)).toBe('Sounds good!\n\nApproved.');
   });
 
   test('a blank quoted line hides neither an answer below the quote nor an older header in an unmarked one', () => {
@@ -170,6 +178,27 @@ describe('HTML-only replies (#13075)', () => {
     expect(read(`<div>${HTML_HEADER}</div><blockquote type="cite">1. Signed?</blockquote><div>Yes.</div><div>&gt; 2. Price?</div><div>USD 120.</div>`)).toBe('Yes.\nUSD 120.');
   });
 
+  const BAR = 'border-left:1px solid #ccc';
+  test.each([
+    ['other IDs', `id="q1" style="${BAR}"`, `id="q2" style="${BAR}"`],
+    ['other spacing', `style="${BAR}"`, 'style="margin:0; Border-Left: 1px  solid #CCC;"'],
+    ['a label on the first only', `class="gmail_quote" style="${BAR}"`, `style="${BAR}"`],
+  ])('a later quote with the bar of the first one: %s', (_name, first, later) => {
+    expect(read(`<div>${HTML_HEADER}</div><blockquote ${first}>1. Signed?</blockquote><div>Yes.</div><blockquote ${later}>2. Paid?</blockquote><div>Thursday.</div>`)).toBe('Yes.\nThursday.');
+  });
+
+  test.each(['<div>&nbsp;</div>', '<p>&#160;</p>', '<p>&#xA0;</p>', '<div>\u200b</div>', '<div>&zwnj;</div>', `<div style="${'x'.repeat(900)}"><br></div>`])('a spacer between the header and a quote with a bar: %#', (spacer) => {
+    expect(read(`<div>${HTML_HEADER}</div>${spacer}<blockquote style="${BAR}">Can you sign?</blockquote><div>Yes, signed today.</div>`)).toContain('Yes, signed today.');
+    expect(read(`<div>${HTML_HEADER}</div>${spacer}<blockquote style="${BAR}">Can you sign?</blockquote><div>Yes, signed today.</div>`)).not.toContain('Can you sign?');
+  });
+
+  test('a quote block with nothing in it does not let an unmarked quote through', () => {
+    for (const empty of ['', '<br>', '&gt; &nbsp;']) {
+      expect(read(`<div>Sounds good!</div><div>${HTML_HEADER}</div><div>Can you send the contract?</div><blockquote class="gmail_quote">${empty}</blockquote>`)).toBe('Sounds good!');
+    }
+    expect(read(`<div>Thanks.</div><div>${HTML_HEADER}</div><blockquote type="cite"><img src="cid:1"></blockquote><div>Approved.</div>`)).toBe('Thanks.\n\nApproved.');
+  });
+
   test('CRLF line ends', () => {
     expect(read(`<div>Sounds good, thanks!</div>\r\n<div>${HTML_HEADER}</div>\r\n<div>\r\n<div>Can you send the numbers?</div>\r\n<blockquote class="gmail_quote">\r\n<div>${HTML_HEADER}</div>\r\n<div>First draft.</div>\r\n</blockquote>\r\n</div>`)).toBe('Sounds good, thanks!');
   });
@@ -189,7 +218,7 @@ describe('HTML-only replies (#13075)', () => {
 
   test('markup that never closes is read in linear time', () => {
     const started = performance.now();
-    for (const opener of ['<style ', '<!--', '<', '<li ', '<blockquote ', '<blockquote>', 'On ']) for (const last of ['', '<br>', '</p>', '</blockquote>']) read(opener.repeat(150_000) + last);
+    for (const opener of ['<style ', '<!--', '<', '<li ', '<blockquote ', '<blockquote>', '<blockquote style="border:1px">', 'On ']) for (const last of ['', '<br>', '</p>', '</blockquote>']) read(opener.repeat(150_000) + last);
     trimQuotedReply('On page 3 he wrote:\n'.repeat(100_000));
     read(`a${' '.repeat(1_000_000)}b`);
     trimQuotedReply(`Thanks.\n${HEADER}\n2026 10:00 ${'a@'.repeat(80_000)}\n> Can you sign?\nI signed today.`);
