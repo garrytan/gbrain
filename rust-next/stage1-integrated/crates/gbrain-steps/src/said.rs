@@ -33,6 +33,9 @@ pub struct Said {
     pub past: bool,
 }
 
+/// Words of sentences that say something didn't happen, to search for.
+pub const DENIALS: &str = "cancelled canceled called off fell through postponed never didn't wasn't weren't hasn't haven't";
+
 const WRITER: &[&str] = &["i", "we", "my", "our", "us", "me"];
 
 /// One word, or one name with its link.

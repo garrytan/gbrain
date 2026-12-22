@@ -5,7 +5,7 @@ use gbrain_query::{Answer, Ask, Mode, Step};
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Body, Change, Chunk, Member, Page, Rule};
 use gbrain_steps::Verdict;
-use gbrain_steps::day::Day;
+use gbrain_steps::day::{Day, Zone};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -143,6 +143,18 @@ fn the_answer_comes_first_and_then_what_supports_it() {
 }
 
 #[test]
+fn links_are_followed_without_the_keyword_arm() {
+    let t = Test::new();
+    t.lisbon();
+    let a = t.ask("alice", Mode::Vector, None);
+    assert_eq!((names(&a), a.mode), (vec!["Alice Example"], Mode::Vector), "{:?}", a.steps);
+    let voted = |a: &Answer| serde_json::to_value(&a.results).unwrap().to_string();
+    assert!(!voted(&a).contains("keyword"), "{}", voted(&a));
+    let off = t.ask("alice", Mode::Vector, Some(&["names", "time", "beliefs"]));
+    assert_eq!((names(&off), off.steps.as_ref().unwrap().ran.contains(&"links")), (vec![], false));
+}
+
+#[test]
 fn hidden_pages_change_nothing_in_any_stage() {
     let (alone, among) = (Test::new(), Test::new());
     among.secrets();
@@ -197,4 +209,18 @@ fn names_and_dates_follow_every_change_and_a_restart() {
     t.brain = Brain::open(&t.dir).unwrap();
     std::fs::remove_dir_all(&elsewhere).unwrap();
     assert_eq!(found(&t), "Alice Example");
+}
+
+#[test]
+fn the_callers_time_zone_decides_the_day_of_a_moment() {
+    let t = Test::new();
+    t.lisbon();
+    // Half past six in the morning of New Year's Day in Greenwich, still New Year's Eve on the American west coast.
+    t.put("notes/lunch", "meeting", "Lunch", "In Lisbon I met Lix Example over lunch.", FAR, json!({ "date": "2026-01-01T06:30:00Z" }));
+    let found = |minutes| {
+        let zone = Zone::fixed(minutes);
+        let a = t.brain.search().query(&Caller::member("alice"), &Ask { zone, ..ask(Mode::Hybrid, None) }).unwrap();
+        names(&a).join(",")
+    };
+    assert_eq!((found(-480), found(0)), ("Alice Example".into(), String::new()));
 }
