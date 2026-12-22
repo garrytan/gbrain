@@ -32,6 +32,11 @@ describe('splitTranscriptByBudget — single chunk path', () => {
     expect(out[0]).toEqual(content);
   });
 
+  test('empty content stays one empty chunk, and one token per chunk still makes progress', () => {
+    expect(splitTranscriptByBudget('', 'abc123def', 500)).toEqual(['']);
+    expect(splitTranscriptByBudget('\n日', 'abcd', 3)).toEqual(['\n', '日']);
+  });
+
   test('throws on non-positive maxChars', () => {
     expect(() => splitTranscriptByBudget('hi', 'abc', 0)).toThrow(/maxChars/);
     expect(() => splitTranscriptByBudget('hi', 'abc', -5)).toThrow(/maxChars/);

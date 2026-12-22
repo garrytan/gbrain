@@ -88,6 +88,15 @@ for (const kind of testBackends()) {
       expect((await takes())[0]!.q).toBe('incorrect');
     });
 
+    test.each([['date', { since_date: '2020-02-01' }], ['holder', { holder: 'bob-example' }]] as const)('#12738: a take whose %s is corrected during the judge call is judged again', async (_field, over) => {
+      await engine.addTakesBatch([row()]);
+      const first = await grade(() => engine.addTakesBatch([row(over)]));
+      expect(first.details.auto_applied).toBe(0);
+      expect((await takes())[0]!.q).toBeNull();
+      expect(await cached()).toEqual([]);
+      expect((await grade()).details.auto_applied).toBe(1);
+    });
+
     test('#12738: a take superseded during the judge call is not resolved', async () => {
       await engine.addTakesBatch([row()]);
       const run = await grade(() => engine.supersedeTake(pageId, 1, { claim: EDITED, kind: 'bet', holder: 'alice-example', weight: 0.4 }));
@@ -153,6 +162,33 @@ for (const kind of testBackends()) {
       expect(edit).toBeDefined();
       await edit;
       expect(await takes()).toEqual([{ row_num: 1, claim: EDITED, active: true, q: null, by: null }]);
+      expect(await cached()).toEqual([]);
+    }, 60_000);
+
+    test.if(kind === 'postgres')('a batch that rewrites a claim and adds a take on the same page does not deadlock with a grade being saved', async () => {
+      await engine.addTakesBatch([row()]);
+      const transaction = engine.transaction;
+      let edit: Promise<unknown> | undefined;
+      engine.transaction = (fn => transaction.call(engine, async (tx: BrainEngine) => {
+        const lockPageKeys = tx.lockPageKeys.bind(tx);
+        tx.lockPageKeys = (async (...args: Parameters<BrainEngine['lockPageKeys']>) => {
+          const locked = await lockPageKeys(...args);
+          engine.transaction = transaction;
+          edit = engine.addTakesBatch([row({ claim: EDITED }), row({ row_num: 2, claim: 'A new take' })]).then(() => null, (err: unknown) => err);
+          for (let i = 0; i < 200; i++) {
+            const [waiting] = await watcher!<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            if (waiting!.n) break;
+            await Bun.sleep(50);
+          }
+          return locked;
+        }) as BrainEngine['lockPageKeys'];
+        return fn(tx);
+      })) as BrainEngine['transaction'];
+      let run: Awaited<ReturnType<typeof grade>>;
+      try { run = await grade(); } finally { engine.transaction = transaction; }
+      expect(await edit).toBeNull();
+      expect(run.details.auto_applied).toBe(1);
+      expect((await takes()).map(t => [t.claim, t.q])).toEqual([[EDITED, null], ['A new take', null]]);
       expect(await cached()).toEqual([]);
     }, 60_000);
 

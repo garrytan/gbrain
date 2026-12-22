@@ -315,11 +315,11 @@ test('#5280: grade_takes resolves the judged take by page identity when its page
   });
 });
 
-test('#12366: grade_takes does not resolve a take that became a fact before its grade was published', async () => {
+test.each([['became a fact', 'fact', '2025-01'], ['got another date', 'take', '2025-02']])('#12366, #12738: grade_takes does not resolve a take that %s before its grade was published', async (_change, kind, since) => {
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
-  const page = (kind: string) => ['---', 'title: Reclassified', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
-    '|---|-------|------|-----|--------|-------|--------|', `| 1 | Sprockets ship in Q3 | ${kind} | brain | 0.6 | 2025-01 | notes |`, '<!--- gbrain:takes:end -->', ''].join('\n');
-  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/reclassified', page('take')); }, async (engine, sourceId) => {
+  const page = (kind: string, since: string) => ['---', 'title: Reclassified', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+    '|---|-------|------|-----|--------|-------|--------|', `| 1 | Sprockets ship in Q3 | ${kind} | brain | 0.6 | ${since} | notes |`, '<!--- gbrain:takes:end -->', ''].join('\n');
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/reclassified', page('take', '2025-01')); }, async (engine, sourceId) => {
     let judged = false;
     const judge = async ({ take }: { take: { claim: string } }) => {
       if (!take.claim.startsWith('Sprockets')) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
@@ -328,20 +328,20 @@ test('#12366: grade_takes does not resolve a take that became a fact before its 
     };
     let changed = false;
     const racing = Object.create(engine) as BrainEngine;
-    racing.readPageSnapshot = async (slug, opts) => {
+    racing.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
       if (!changed && slug === 'notes/reclassified' && judged) {
         changed = true;
         const current = await engine.readPageSnapshot(slug, { sourceId });
-        await submitPageMutation(ctxFor(engine, sourceId), { operation: 'put_page', params: { slug, expected_revision: current!.revision, request_id: randomUUID(), content: page('fact') } });
+        await submitPageMutation(ctxFor(engine, sourceId), { operation: 'put_page', params: { slug, expected_revision: current!.revision, request_id: randomUUID(), content: page(kind, since) } });
       }
-      return engine.readPageSnapshot(slug, opts);
+      return engine.readPageSnapshot.call(this, slug, opts);
     };
     const result = await runPhaseGradeTakes({ engine: racing, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
-      { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: 'w3-fact' });
+      { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: `w3-${kind}` });
     expect(changed).toBe(true);
     expect(result.details.auto_applied).toBe(0);
     expect(await engine.executeRaw(`SELECT t.kind, t.resolved_quality FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1`, [sourceId]))
-      .toEqual([{ kind: 'fact', resolved_quality: null }]);
+      .toEqual([{ kind, resolved_quality: null }]);
   });
 });
 

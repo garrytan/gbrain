@@ -20,20 +20,28 @@
       "addTakesBatch": {
         "default": [
           {
-            "lane": "pool",
+            "event": "begin",
+            "lane": "tx"
+          },
+          {
+            "lane": "tx",
             "params": [
               "object"
             ],
-            "sql": "SELECT t.id FROM takes t JOIN jsonb_to_recordset(($1::jsonb)->'rows') AS v(page_id int, row_num int, claim text) ON t.page_id = v.page_id AND t.row_num = v.row_num WHERE t.claim IS DISTINCT FROM v.claim ORDER BY t.id FOR UPDATE OF t",
-            "textSha256": "59009ca14ad63e4bd751f5eeffecc1eaac3e1a671aaefada9be2eacbea121608"
+            "sql": "WITH v AS (SELECT * FROM jsonb_to_recordset(($1::jsonb)->'rows') AS r(page_id int, row_num int, claim text)), p AS MATERIALIZED (SELECT id FROM pages WHERE id IN (SELECT page_id FROM v) ORDER BY id FOR KEY SHARE) SELECT t.id FROM p JOIN takes t ON t.page_id = p.id JOIN v ON t.page_id = v.page_id AND t.row_num = v.row_num WHERE t.claim IS DISTINCT FROM v.claim ORDER BY t.id FOR UPDATE OF t",
+            "textSha256": "e365d24200eb867565f9cf592e87809be262108813de5d9992a53d080a5ecc7d"
           },
           {
-            "lane": "pool",
+            "lane": "tx",
             "params": [
               "object"
             ],
             "sql": "WITH v AS (SELECT * FROM jsonb_to_recordset(($1::jsonb)->'rows') AS r( page_id int, row_num int, claim text, kind text, holder text, weight real, since_date text, until_date text, source text, superseded_by int, active boolean )), stale_verdicts AS (DELETE FROM take_grade_cache g USING v JOIN takes t ON t.page_id = v.page_id AND t.row_num = v.row_num WHERE g.take_id = t.id AND t.claim IS DISTINCT FROM v.claim) INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active) SELECT v.page_id, v.row_num, v.claim, v.kind, v.holder, v.weight, v.since_date, v.until_date, v.source, v.superseded_by, v.active FROM v ON CONFLICT (page_id, row_num) DO UPDATE SET embedding = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding END, embedded_at = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_at END, embedding_model = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding_model END, embedded_text_hash = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_text_hash END, resolved_at = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_at END, resolved_quality = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_quality END, resolved_outcome = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_outcome END, resolved_source = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_source END, resolved_value = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_value END, resolved_unit = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_unit END, resolved_by = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.resolved_by END, claim = EXCLUDED.claim, kind = EXCLUDED.kind, holder = EXCLUDED.holder, weight = EXCLUDED.weight, since_date = EXCLUDED.since_date, until_date = EXCLUDED.until_date, source = EXCLUDED.source, superseded_by = EXCLUDED.superseded_by, active = EXCLUDED.active, updated_at = now() WHERE (takes.claim, takes.kind, takes.holder, takes.weight, takes.since_date, takes.until_date, takes.source, takes.superseded_by, takes.active) IS DISTINCT FROM (EXCLUDED.claim, EXCLUDED.kind, EXCLUDED.holder, EXCLUDED.weight, EXCLUDED.since_date, EXCLUDED.until_date, EXCLUDED.source, EXCLUDED.superseded_by, EXCLUDED.active)",
             "textSha256": "4660ae7e664381542bc10d8df19dd158a8c06d6ab1598765f068e6df3b99b7f1"
+          },
+          {
+            "event": "commit",
+            "lane": "tx"
           }
         ]
       },
