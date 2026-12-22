@@ -37,7 +37,7 @@ import { applySnippetCap, DEFAULT_AGENT_SNIPPET_CHARS, resultChunkCap } from '..
 import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, quoteFacts, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
 import { scoresFollowRank } from '../search/score-contract.ts';
 import { hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } from '../search/output-redaction.ts';
-import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
+import { attachRetrievalRowMatchSpans, copyRetrievalRowMatchSpans, leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, leanRetrievalMeta } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { computeTermEvidence } from '../search/term-evidence.ts';
@@ -66,7 +66,7 @@ import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.t
 import { FACT_MATCH_STOPWORDS, matchingSavedFacts } from '../search/saved-facts-match.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
-import { keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, runKeywordOnlySearch, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
+import { copyKeywordPageRebinder, keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, runKeywordOnlySearch, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { heldFilesNotice, stampHeldHits } from '../persistence/held-reads.ts';
 import { opError } from './contract.ts';
@@ -141,8 +141,8 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
     recordRecallOutcome(returned); recordSearchOutcomeRetrievalMeta(output.meta);
-    const cost = searchCostSnapshot();
-    ctx.emitResponseMeta?.('retrieval', { ...output.meta, timings: timings.snapshot(), ...(cost?.calls ? { cost } : {}) });
+    const cost = searchCostSnapshot(), emitted: Record<string, unknown> = { ...output.meta, timings: timings.snapshot(), ...(cost?.calls ? { cost } : {}) };
+    copyKeywordPageRebinder(meta, emitted); copyRetrievalRowMatchSpans(output.meta, emitted); ctx.emitResponseMeta?.('retrieval', emitted);
     return returned;
   };
   const queryText = typeof p.query === 'string' ? p.query : '';
@@ -170,9 +170,9 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
       ? capWeakKeywordDeliveredSnippets(output.results, WEAK_KEYWORD_SNIPPET_CHARS, output.meta.delivery, r => isWeakKeywordLowScore(r, rawScoreOf.get(r)), { capDelivered: capDeliveredSnippets, countTokens: t => countEvidenceTokens(t, output.meta.delivery.tokenizer) })
       : output.results;
   const capped = capEvidenceToBudget(snippetCapped, output.meta.delivery, true, untrusted, operatorMeetings);
-  const delivery = output.meta.delivery;
-  const finalRows = projectRows(fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
-  return emit(output, attachTerms(capped, finalRows, output.meta));
+  const delivery = output.meta.delivery, fenced = fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput);
+  if (rows === 'lean') attachRetrievalRowMatchSpans(output.meta, fenced);
+  return emit(output, attachTerms(capped, projectRows(fenced, rows, lean), output.meta));
 }
 
 /** C1: the per-call row-shape escape hatch shared by `search` and `query` (`detail` is query's low/medium/high). */

@@ -493,11 +493,45 @@ export function queryUnlistedCountFilters(p: Record<string, unknown>): string[] 
   return (['since', 'until', 'lang', 'symbol_kind'] as const).filter(k => typeof p[k] === 'string' && p[k] !== '');
 }
 
+type KeywordPageRebinder = (
+  meta: Record<string, unknown>,
+  keptRows: ReadonlyArray<{ slug?: unknown; source_id?: unknown }>,
+) => boolean;
+
+const KEYWORD_PAGE_REBIND_SYM = Symbol.for('gbrain.keywordPageRebind');
+
+export function attachKeywordPageRebinder(meta: Record<string, unknown>, rebind: KeywordPageRebinder): void {
+  Object.defineProperty(meta, KEYWORD_PAGE_REBIND_SYM, { value: rebind, enumerable: false, configurable: true, writable: true });
+}
+
+export function getKeywordPageRebinder(meta: unknown): KeywordPageRebinder | undefined {
+  return meta && typeof meta === 'object' ? (meta as Record<symbol, KeywordPageRebinder | undefined>)[KEYWORD_PAGE_REBIND_SYM] : undefined;
+}
+
+export function copyKeywordPageRebinder(from: unknown, to: Record<string, unknown>): void {
+  const fn = getKeywordPageRebinder(from);
+  if (fn) attachKeywordPageRebinder(to, fn);
+}
+
+/** Re-anchor a keyword retrieval meta's cursor/shown_to/truncated after MCP drops trailing rows. */
+export function rebindKeywordRetrievalMeta(
+  meta: unknown,
+  keptRows: ReadonlyArray<{ slug?: unknown; source_id?: unknown }>,
+): boolean {
+  const rebind = getKeywordPageRebinder(meta);
+  if (!rebind || !meta || typeof meta !== 'object') return false;
+  return rebind(meta as Record<string, unknown>, keptRows);
+}
+
 /** Adds count fields (and the unavailable stage) to a built retrieval meta. */
 export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Record<string, unknown>; degraded?: DegradedStageEntry | readonly DegradedStageEntry[] }): Record<string, unknown> {
   const incoming = !extra.degraded ? [] : Array.isArray(extra.degraded) ? extra.degraded : [extra.degraded];
-  if (incoming.length === 0) return { ...meta, ...extra.meta };
-  return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), ...incoming] };
+  const merged = incoming.length === 0
+    ? { ...meta, ...extra.meta }
+    : { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), ...incoming] };
+  const rebind = getKeywordPageRebinder(extra.meta) ?? getKeywordPageRebinder(meta);
+  if (rebind) attachKeywordPageRebinder(merged, rebind);
+  return merged;
 }
 
 /** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
@@ -542,28 +576,46 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
   const truncated = probe.length > limit;
   const last = rows[rows.length - 1];
-  let next: Record<string, unknown> | undefined;
-  if (truncated && last) {
-    next = { query: queryText, match: 'keyword' };
+  const buildNextFor = (row: SearchResult, shownTo: number): Record<string, unknown> => {
+    const out: Record<string, unknown> = { query: queryText, match: 'keyword' };
     for (const key of CARRIED_PARAMS) {
       const value = carriedParamValue(key, p[key]);
-      if (value !== undefined) next[key] = value;
+      if (value !== undefined) out[key] = value;
     }
-    next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
-  }
+    out.cursor = encodeCursor({ score: row.score, page_id: row.page_id }, shownTo, p, names);
+    return out;
+  };
+  const next = truncated && last ? buildNextFor(last, start + rows.length) : undefined;
   const counted = 'unavailable' in count ? null : count;
   const degraded = counted ? undefined : keywordCountMeta(count, 0).degraded;
+  const meta: Record<string, unknown> = {
+    match: 'keyword',
+    total: counted ? counted.total : null,
+    ...(counted?.capped ? { total_capped: true } : {}),
+    truncated,
+    shown_from: start + 1,
+    shown_to: start + rows.length,
+    ...(next ? { next } : {}),
+  };
+  attachKeywordPageRebinder(meta, (targetMeta, keptRows) => {
+    if (keptRows.length === 0 || keptRows.length >= rows.length) return false;
+    const lastKept = keptRows[keptRows.length - 1]!;
+    const lastSlug = typeof lastKept.slug === 'string' ? lastKept.slug : undefined;
+    const lastSrc = typeof lastKept.source_id === 'string' ? lastKept.source_id : undefined;
+    let matched: SearchResult | undefined = rows[keptRows.length - 1];
+    if (lastSlug && (!matched || matched.slug !== lastSlug || (lastSrc && matched.source_id !== lastSrc))) {
+      matched = rows.find(r => r.slug === lastSlug && (!lastSrc || r.source_id === lastSrc)) ?? matched;
+    }
+    if (!matched) return false;
+    const shownTo = start + keptRows.length;
+    targetMeta.truncated = true;
+    targetMeta.shown_to = shownTo;
+    targetMeta.next = buildNextFor(matched, shownTo);
+    return true;
+  });
   return {
     rows,
-    meta: {
-      match: 'keyword',
-      total: counted ? counted.total : null,
-      ...(counted?.capped ? { total_capped: true } : {}),
-      truncated,
-      shown_from: start + 1,
-      shown_to: start + rows.length,
-      ...(next ? { next } : {}),
-    },
+    meta,
     ...(degraded ? { degraded } : {}),
     ...(bound ? { bound } : {}),
   };

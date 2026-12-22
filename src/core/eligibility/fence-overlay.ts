@@ -395,8 +395,19 @@ export async function worldLinkContexts<T extends { context?: string | null }>(
       toSourceId: a.ref.to.sourceId, toSlug: a.ref.to.slug, linkType: a.ref.linkType, context: a.context })));
     const excerpted = matches.filter(m => m.link_source == null || BODY_EXCERPT_LINK_SOURCES.includes(m.link_source)).sort((a, b) => Number(a.i) - Number(b.i));
     for (const m of matches) if (!excerpted.includes(m) && !holdsFenceMarker(m.context)) kept.add(Number(m.i));
-    const allPageIds = [...new Set(excerpted.flatMap(m => (m.page_id == null ? [] : [Number(m.page_id)])))];
-    const views = new Map<number, string>();
+    const byPage = new Map<number, typeof excerpted>();
+    const allPageIds: number[] = [];
+    for (const m of excerpted) {
+      if (m.page_id == null) continue;
+      const pid = Number(m.page_id);
+      let bucket = byPage.get(pid);
+      if (!bucket) {
+        bucket = [];
+        byPage.set(pid, bucket);
+        allPageIds.push(pid);
+      }
+      bucket.push(m);
+    }
     const readIds = new Set<number>();
     let batchesRead = 0;
     for (let offset = 0; offset < allPageIds.length; offset += LINK_CONTEXT_PAGE_BOUND) {
@@ -405,17 +416,21 @@ export async function worldLinkContexts<T extends { context?: string | null }>(
       batchesRead++;
       const pages = await engine.readLinkContextOriginPages(batch);
       for (const id of batch) readIds.add(id);
+      // Verify candidates against each origin page immediately and discard its sanitized text
+      // before advancing to the next batch so peak memory stays bounded to one <= 200-page batch.
       for (const p of pages) {
         if (allowedSet && !allowedSet.has(p.source_id)) continue;
+        const candidates = byPage.get(Number(p.id));
+        if (!candidates || candidates.length === 0) continue;
         const compiled = p.compiled_truth ?? '';
         const omitRows = holdsFenceMarker(compiled + (p.timeline ?? ''))
           ? await heldRowsForCaller(engine, remote, { sourceId: p.source_id, slug: p.slug, compiled_truth: compiled, timeline: p.timeline })
           : undefined;
         const shown = sanitizeRemoteBody(compiled, { omitRows }) + '\n' + sanitizeRemoteBody(p.timeline ?? '', { omitRows });
-        views.set(Number(p.id), ensureWellFormed(maskLinksFence(shown)).replace(/\s+/g, ' '));
+        const view = ensureWellFormed(maskLinksFence(shown)).replace(/\s+/g, ' ');
+        for (const m of candidates) if (view.includes(m.context)) kept.add(Number(m.i));
       }
     }
-    for (const m of excerpted) if (m.page_id != null && views.get(Number(m.page_id))?.includes(m.context)) kept.add(Number(m.i));
     // Mark incomplete only when an authorized candidate row was left unverified solely because a batch cap stopped reads.
     if (readIds.size < allPageIds.length) {
       const hadUnreadCandidate = excerpted.some(m => !kept.has(Number(m.i)) && m.page_id != null && !readIds.has(Number(m.page_id)));

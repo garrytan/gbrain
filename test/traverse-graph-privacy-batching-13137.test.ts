@@ -22,6 +22,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetProcessNoticeLedgerForTests } from '../src/core/notice-ledger.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
@@ -621,6 +622,58 @@ for (const kind of testBackends()) {
       const wrongSlug = await callRaw('bob', 'traverse_graph', { slug: dstSlug, depth: 1, direction: 'out', limit: 1, cursor: cursor1 });
       expect(wrongSlug.isError).toBe(true);
       expect(JSON.parse(wrongSlug.content[0]!.text).code).toBe('link_cursor_invalid');
+    });
+
+    test('Fix 3+5: link_context_verification_incomplete repeats per stdio call with _meta.degraded, and get_backlinks stops verifying batches once 44k budget fills', async () => {
+      __resetProcessNoticeLedgerForTests();
+      const origRead = engine.readLinkContextOriginPages.bind(engine);
+      engine.readLinkContextOriginPages = (async () => {
+        throw new Error('simulated stdio origin failure');
+      }) as typeof engine.readLinkContextOriginPages;
+      try {
+        const stdioOpts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'] };
+        for (let callIdx = 0; callIdx < 2; callIdx++) {
+          const r = await dispatchToolCall(engine, 'get_backlinks', { slug: HUB_199, limit: 5 }, stdioOpts as never);
+          expect(r.isError).not.toBe(true);
+          const notices = (r._meta?.gbrain_notices as Array<{ code?: string; kind?: string }> | undefined) ?? [];
+          expect(notices.some(n => n.code === 'link_context_verification_incomplete')).toBe(true);
+          const degraded = (r._meta?.degraded as { reasons?: string[] } | undefined)?.reasons ?? [];
+          expect(degraded).toContain('link_context_verification_incomplete');
+        }
+      } finally {
+        engine.readLinkContextOriginPages = origRead;
+      }
+
+      const heavyHub = `notes/heavy-inc-hub-${randomUUID().slice(0, 8)}`;
+      await engine.putPage(heavyHub, { title: 'Heavy Inc Hub', type: 'note' as never, compiled_truth: '# Heavy Inc Hub\n', timeline: '', frontmatter: {}, source_path: `${heavyHub}.md` });
+      const linksToAdd: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < 260; i++) {
+        const s = `notes/heavy-inc-src-${String(i).padStart(3, '0')}`;
+        const ctx = `heavy-inc-ctx-${i} ` + 'detail-text '.repeat(70) + `[[${heavyHub}]]`;
+        await engine.putPage(s, { title: `Heavy Src ${i}`, type: 'note' as never, compiled_truth: `# Heavy Src ${i}\n\n${ctx}\n`, timeline: '', frontmatter: {}, source_path: `${s}.md` });
+        linksToAdd.push({ from_slug: s, to_slug: heavyHub, link_type: 'mentions', context: ctx, link_source: 'markdown', from_source_id: 'default', to_source_id: 'default' });
+      }
+      await engine.addLinksBatch(linksToAdd as never);
+
+      let totalOriginsRead = 0;
+      const origRead2 = engine.readLinkContextOriginPages.bind(engine);
+      engine.readLinkContextOriginPages = (async (ids: readonly number[]) => {
+        totalOriginsRead += ids.length;
+        return origRead2(ids);
+      }) as typeof engine.readLinkContextOriginPages;
+      try {
+        const r = await callRaw('bob', 'get_backlinks', { slug: heavyHub, limit: 500 });
+        expect(r.isError).not.toBe(true);
+        expect(totalVisibleChars(r)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        const rows = JSON.parse(r.content[0]!.text) as Array<{ context: string; next_cursor?: string }>;
+        expect(rows.length).toBeGreaterThan(10);
+        expect(rows.length).toBeLessThan(200);
+        expect(rows[rows.length - 1]?.next_cursor).toBeDefined();
+        for (const row of rows) expect(row.context).toContain('heavy-inc-ctx-');
+        expect(totalOriginsRead).toBeLessThanOrEqual(LINK_CONTEXT_PAGE_BOUND);
+      } finally {
+        engine.readLinkContextOriginPages = origRead2;
+      }
     });
   });
 }

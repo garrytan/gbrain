@@ -11,6 +11,7 @@
  */
 
 import type { Notice, ToolResultShape } from '../core/agent-output.ts';
+import { rebindKeywordRetrievalMeta } from '../core/search/keyword-paging.ts';
 import { TIMELINE_SEPARATOR } from '../core/page-window/separator.ts';
 import {
   budgetMcpRecallResult,
@@ -53,6 +54,8 @@ export interface McpResultBudgetOpts {
   resultRows?: 'lean' | 'full';
   surface?: 'verbs' | 'core' | 'starter' | 'full';
   canGetPage?: boolean;
+  roomDeclaration?: boolean;
+  retrievalMeta?: unknown;
 }
 
 /** Decide compact vs readable multiline JSON serialization for an MCP tool call. */
@@ -246,15 +249,19 @@ function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notic
   let windowed: Record<string, unknown> = metaRest;
   let keptLines = 0;
   let totalLines = 0;
+  let keptBytes = 0;
+  let midLineCut = false;
   let failedClosed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     const cut = combinedUnwrapped
       ? truncateUnwrappedText(combinedUnwrapped, charBudget)
-      : { text: '', keptLines: 0, totalLines: fallbackTotalLines, truncated: false, failClosed: true };
+      : { text: '', keptLines: 0, totalLines: fallbackTotalLines, keptBytes: 0, midLineCut: false, truncated: false, failClosed: true };
     if (cut.failClosed) {
       failedClosed = true;
       keptLines = 0;
       totalLines = cut.totalLines;
+      keptBytes = 0;
+      midLineCut = false;
       windowed = copyOwnSymbols(rec, {
         ...metaRest,
         body_mode: 'window',
@@ -265,13 +272,18 @@ function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notic
     }
     keptLines = cut.keptLines;
     totalLines = cut.totalLines;
+    keptBytes = cut.keptBytes;
+    midLineCut = cut.midLineCut;
+    const nextSelector = midLineCut
+      ? { bytes: { offset: keptBytes, length: 40_000 } }
+      : { lines: { from: keptLines + 1, count: 200 } };
     windowed = copyOwnSymbols(rec, {
       ...metaRest,
       body_mode: 'window',
       window_truncated: true,
       window_text: cut.text,
-      window_lines: { from: 1, count: keptLines, total_lines: totalLines },
-      ...(slug ? { next: { slug, ...(sourceId ? { source_id: sourceId } : {}), body: 'window', ...(fromContent ? { view: 'markdown' } : {}), lines: { from: keptLines + 1, count: 200 } } } : {}),
+      window_lines: { from: 1, count: keptLines, total_lines: totalLines, ...(midLineCut ? { partial_last_line: true } : {}) },
+      ...(slug ? { next: { slug, ...(sourceId ? { source_id: sourceId } : {}), body: 'window', ...(fromContent ? { view: 'markdown' } : {}), ...nextSelector } } : {}),
     });
     if (multilineJsonLength(windowed) <= WHOLE_READ_BODY_MAX_CHARS) break;
     charBudget = Math.max(4_000, Math.floor(charBudget * 0.78));
@@ -285,7 +297,9 @@ function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notic
       kind: 'info',
       why: failedClosed
         ? `get_page omitted the raw body because it exceeded the 300,000-char whole-read limit with an unrecognized protection wrapper; read it in bounded windows with get_page({ slug: ${JSON.stringify(slug)}, body: "window"${viewHint}, lines: { from: 1, count: 200 } }) or get_chunks.`
-        : `get_page returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit (full round-trip content was omitted so a partial window is never written back whole). Continue with get_page({ slug: ${JSON.stringify(slug)}, body: "window"${viewHint}, lines: { from: ${nextLine}, count: 200 } }) or get_chunks.`,
+        : midLineCut
+          ? `get_page returned lines 1-${keptLines} of ${totalLines} (line ${keptLines} cut mid-line at UTF-8 byte ${keptBytes}) to stay within the 300,000-char whole-read limit. Continue without skipping bytes via get_page({ slug: ${JSON.stringify(slug)}, body: "window"${viewHint}, bytes: { offset: ${keptBytes}, length: 40000 } }) or get_chunks.`
+          : `get_page returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit (full round-trip content was omitted so a partial window is never written back whole). Continue with get_page({ slug: ${JSON.stringify(slug)}, body: "window"${viewHint}, lines: { from: ${nextLine}, count: 200 } }) or get_chunks.`,
     },
   };
 }
@@ -305,6 +319,8 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
   let out: Record<string, unknown> = rec;
   let keptLines = 0;
   let totalLines = 0;
+  let keptBytes = 0;
+  let midLineCut = false;
   let failedClosed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     const cut = truncatePreservingWrappers(rec.text, charBudget, { isQuoted, isEnveloped, suffix: '\n\n[…]' });
@@ -312,6 +328,8 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
       failedClosed = true;
       keptLines = 0;
       totalLines = cut.totalLines;
+      keptBytes = 0;
+      midLineCut = false;
       out = {
         ...rec,
         text: '',
@@ -321,10 +339,18 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
     }
     keptLines = cut.keptLines;
     totalLines = cut.totalLines;
+    keptBytes = cut.keptBytes;
+    midLineCut = cut.midLineCut;
     out = {
       ...rec,
       text: cut.text,
-      metadata: { ...prevMeta, truncated: true, kept_lines: keptLines, total_lines: totalLines },
+      metadata: {
+        ...prevMeta,
+        truncated: true,
+        kept_lines: keptLines,
+        total_lines: totalLines,
+        ...(midLineCut ? { partial_last_line: true, next_byte_offset: keptBytes } : {}),
+      },
     };
     if (multilineJsonLength(out) <= WHOLE_READ_BODY_MAX_CHARS) break;
     charBudget = Math.max(4_000, Math.floor(charBudget * 0.78));
@@ -336,7 +362,9 @@ function capFetchWholeRead(result: unknown): { result: unknown; notice?: Notice 
       kind: 'info',
       why: failedClosed
         ? 'fetch omitted the raw body because it exceeded the 300,000-char whole-read limit with an unrecognized protection wrapper; use get_page with lines or cursor to read it safely.'
-        : `fetch returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit; use get_page with lines or cursor to read further.`,
+        : midLineCut
+          ? `fetch returned lines 1-${keptLines} of ${totalLines} (line ${keptLines} cut mid-line at UTF-8 byte ${keptBytes}) to stay within the 300,000-char whole-read limit; use get_page with bytes: { offset: ${keptBytes}, length: 40000 } or cursor to read further.`
+          : `fetch returned lines 1-${keptLines} of ${totalLines} to stay within the 300,000-char whole-read limit; use get_page with lines or cursor to read further.`,
     },
   };
 }
@@ -363,6 +391,9 @@ export function applyMcpResultBudget(
   }
   if (name === 'search' || name === 'query') {
     const { result: budgeted, notice } = budgetMcpSearchResult(name, result, params, opts);
+    if (name === 'search' && Array.isArray(result) && Array.isArray(budgeted) && budgeted.length < result.length) {
+      rebindKeywordRetrievalMeta(opts.retrievalMeta, budgeted);
+    }
     if (notice) notices.push(notice);
     return budgeted;
   }

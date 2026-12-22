@@ -10,6 +10,7 @@
 
 import type { Notice } from '../core/agent-output.ts';
 import { countLfInString, getDeliveredLineMeta, MAX_LINE_ANCHOR_SPAN } from '../core/line-anchors.ts';
+import { readRetrievalRowMatchSpans } from '../core/search/lean-rows.ts';
 import { atomicRedactionSplit } from '../core/search/output-redaction.ts';
 import { safeSplitIndex } from '../core/text-safe.ts';
 import { ROOM_ACCESS_ROW_OVERHEAD_BYTES, safeExcerptCut, splitTranscriptFence } from './recall-inline-budget.ts';
@@ -62,8 +63,12 @@ export interface SearchInlineBudgetOptions {
   surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** Whether get_page is callable on this connection. */
   canGetPage?: boolean;
+  /** True when room-access marks will be attached to rows (reserves per-row overhead). */
+  roomDeclaration?: boolean;
   /** Override max body UTF-16 chars for tests; defaults to MCP_SEARCH_INLINE_BODY_CHARS. */
   maxBodyChars?: number;
+  /** Internal retrieval response meta carrying non-enumerable per-row match_spans for lean rows. */
+  retrievalMeta?: unknown;
 }
 
 export interface SearchInlineBudgetResult {
@@ -116,6 +121,8 @@ function safeEndIndex(text: string, start: number, rawEnd: number): number {
 }
 
 interface ScoredAnchor {
+  start: number;
+  end: number;
   center: number;
   score: number;
 }
@@ -123,7 +130,7 @@ interface ScoredAnchor {
 function findTopAnchors(body: string, terms: string[], maxAnchors: number): ScoredAnchor[] {
   if (terms.length === 0 || body.length === 0) return [];
   const lower = body.toLowerCase();
-  const hits: Array<{ pos: number; termIdx: number; weight: number }> = [];
+  const hits: Array<{ pos: number; len: number; termIdx: number; weight: number }> = [];
   for (let t = 0; t < terms.length; t++) {
     const term = terms[t]!;
     const weight = /\d/.test(term) ? 2.5 : term.length >= 6 ? 1.6 : 1.0;
@@ -132,7 +139,7 @@ function findTopAnchors(body: string, terms: string[], maxAnchors: number): Scor
     while (from < lower.length && perTerm < 64) {
       const idx = lower.indexOf(term, from);
       if (idx < 0) break;
-      hits.push({ pos: idx, termIdx: t, weight });
+      hits.push({ pos: idx, len: term.length, termIdx: t, weight });
       from = idx + term.length;
       perTerm++;
     }
@@ -150,12 +157,12 @@ function findTopAnchors(body: string, terms: string[], maxAnchors: number): Scor
     let totalHits = 0;
     const seen = new Set<number>();
     let firstPos = -1;
-    let lastPos = -1;
+    let lastEnd = -1;
     for (let j = left; j < hits.length && hits[j]!.pos < end; j++) {
       const h = hits[j]!;
       totalHits++;
       if (firstPos < 0) firstPos = h.pos;
-      lastPos = h.pos;
+      lastEnd = Math.max(lastEnd, h.pos + h.len);
       if (!seen.has(h.termIdx)) {
         seen.add(h.termIdx);
         distinctWeight += h.weight;
@@ -163,7 +170,7 @@ function findTopAnchors(body: string, terms: string[], maxAnchors: number): Scor
     }
     if (totalHits > 0) {
       const score = seen.size * 10 + distinctWeight * 4 + Math.min(totalHits, 6);
-      windows.push({ center: Math.floor((firstPos + lastPos) / 2), score });
+      windows.push({ start: firstPos, end: lastEnd, center: Math.floor((firstPos + lastEnd) / 2), score });
     }
   }
   windows.sort((a, b) => b.score - a.score || a.center - b.center);
@@ -189,6 +196,7 @@ function buildWindowedExcerpt(
   body: string,
   terms: string[],
   budget: number,
+  preferredSpans?: ReadonlyArray<{ start: number; end: number }>,
 ): { excerpt: string; primaryStart: number; primaryEnd: number; mappings: ExcerptMapping[] } {
   if (body.length <= budget) {
     return {
@@ -199,7 +207,19 @@ function buildWindowedExcerpt(
     };
   }
   const maxAnchors = budget >= 2_400 ? 2 : 1;
-  const anchors = findTopAnchors(body, terms, maxAnchors);
+  let anchors = findTopAnchors(body, terms, maxAnchors);
+  if (anchors.length === 0 && preferredSpans && preferredSpans.length > 0) {
+    const spanAnchors: ScoredAnchor[] = [];
+    for (const sp of preferredSpans) {
+      const s = Math.max(0, Math.min(body.length, sp.start));
+      const e = Math.max(s, Math.min(body.length, sp.end));
+      if (e > s) {
+        spanAnchors.push({ start: s, end: e, center: Math.floor((s + e) / 2), score: 1 });
+        if (spanAnchors.length >= maxAnchors) break;
+      }
+    }
+    anchors = spanAnchors;
+  }
 
   if (anchors.length === 0) {
     const cut = safeExcerptCut(body, Math.max(40, budget - TRAIL_OMISSION.length));
@@ -226,8 +246,13 @@ function buildWindowedExcerpt(
     if (end - start < perSpan && start > 0) {
       start = Math.max(0, end - perSpan);
     }
-    start = safeStartIndex(body, start);
-    end = safeEndIndex(body, start, Math.min(body.length, start + perSpan));
+    const maxSafeStart = Math.min(anchor.start, anchor.center - Math.min(16, lead));
+    const snapped = safeStartIndex(body, start);
+    start = snapped <= maxSafeStart ? snapped : safeSplitIndex(body, Math.min(start, anchor.start));
+    const rawEnd = Math.min(body.length, start + perSpan);
+    end = safeEndIndex(body, start, rawEnd);
+    const minAnchorEnd = Math.min(rawEnd, anchor.end);
+    if (end < minAnchorEnd) end = Math.min(body.length, safeSplitIndex(body, Math.max(minAnchorEnd, start + Math.max(40, perSpan))));
     if (end <= start) end = Math.min(body.length, safeSplitIndex(body, start + Math.max(40, perSpan)));
     const prev = ranges[ranges.length - 1];
     if (prev && start <= prev.end + OMISSION.length) {
@@ -453,6 +478,8 @@ export function truncateUnwrappedText(
   text: string;
   keptLines: number;
   totalLines: number;
+  keptBytes: number;
+  midLineCut: boolean;
   truncated: boolean;
   failClosed: boolean;
 } {
@@ -460,11 +487,11 @@ export function truncateUnwrappedText(
   const full = open + body + close;
   const totalLines = body.length === 0 ? 0 : body.split('\n').length;
   if (full.length <= maxTotalChars) {
-    return { text: full, keptLines: totalLines, totalLines, truncated: false, failClosed: false };
+    return { text: full, keptLines: totalLines, totalLines, keptBytes: Buffer.byteLength(body, 'utf8'), midLineCut: false, truncated: false, failClosed: false };
   }
   const available = maxTotalChars - open.length - close.length - suffix.length;
   if (available < 120) {
-    return { text: '', keptLines: 0, totalLines, truncated: false, failClosed: true };
+    return { text: '', keptLines: 0, totalLines, keptBytes: 0, midLineCut: false, truncated: false, failClosed: true };
   }
   const redactionSafe = atomicRedactionSplit(body, available, { keepLeading: true });
   const safe = safeSplitIndex(body, redactionSafe);
@@ -472,10 +499,13 @@ export function truncateUnwrappedText(
   const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
   const sliced = body.slice(0, cut);
   const keptLines = sliced.length === 0 ? 0 : sliced.split('\n').length;
+  const midLineCut = cut < body.length && body[cut] !== '\n' && (cut === 0 || body[cut - 1] !== '\n');
   return {
     text: open + sliced + suffix + close,
     keptLines,
     totalLines,
+    keptBytes: Buffer.byteLength(sliced, 'utf8'),
+    midLineCut,
     truncated: true,
     failClosed: false,
   };
@@ -495,13 +525,15 @@ export function truncatePreservingWrappers(
   text: string;
   keptLines: number;
   totalLines: number;
+  keptBytes: number;
+  midLineCut: boolean;
   truncated: boolean;
   failClosed: boolean;
 } {
   const unwrapped = unwrapProtectedText(text, opts);
   if (!unwrapped) {
     const totalLines = text.length === 0 ? 0 : text.split('\n').length;
-    return { text, keptLines: totalLines, totalLines, truncated: false, failClosed: true };
+    return { text, keptLines: totalLines, totalLines, keptBytes: 0, midLineCut: false, truncated: false, failClosed: true };
   }
   return truncateUnwrappedText(unwrapped, maxTotalChars, opts.suffix ?? '');
 }
@@ -519,6 +551,7 @@ export function extractQueryRelevantExcerpt(
   maxTotalChars: number,
   isQuoted: boolean,
   verifiedBaseLineStart?: number,
+  preferredRawSpans?: ReadonlyArray<{ start: number; end: number }>,
 ): ExcerptResult {
   if (text.length <= maxTotalChars) return { text, compacted: false };
   const unwrapped = unwrapProtectedText(text, { isQuoted });
@@ -533,7 +566,10 @@ export function extractQueryRelevantExcerpt(
   if (rest.length <= innerBudget) return { text, compacted: false };
 
   const terms = extractQueryTerms(query);
-  const { excerpt, primaryStart, primaryEnd, mappings } = buildWindowedExcerpt(rest, terms, innerBudget);
+  const bodyRelativeSpans = preferredRawSpans
+    ?.map(sp => ({ start: Math.max(0, sp.start - bodyOffset), end: Math.min(rest.length, sp.end - bodyOffset) }))
+    .filter(sp => sp.end > sp.start);
+  const { excerpt, primaryStart, primaryEnd, mappings } = buildWindowedExcerpt(rest, terms, innerBudget, bodyRelativeSpans);
   const out = open + excerpt + close;
   // Do not derive source line numbers from enveloped inner bodies where wrapper lines shifted offsets.
   const canProjectLines = !hadEnvelope && typeof verifiedBaseLineStart === 'number' && verifiedBaseLineStart >= 1;
@@ -572,7 +608,12 @@ function isMatchSpanArray(value: unknown): value is MatchSpanLike[] {
   );
 }
 
-function compactSearchRow(row: SearchRowLike, query: string, maxChars: number): { row: SearchRowLike; changed: boolean } {
+function compactSearchRow(
+  row: SearchRowLike,
+  query: string,
+  maxChars: number,
+  sidebandSpans?: ReadonlyArray<MatchSpanLike>,
+): { row: SearchRowLike; changed: boolean } {
   if (typeof row.chunk_text !== 'string' || row.chunk_text.length <= maxChars) {
     return { row, changed: false };
   }
@@ -585,7 +626,16 @@ function compactSearchRow(row: SearchRowLike, query: string, maxChars: number): 
     ? lineMeta.blockLineStart
     : undefined;
 
-  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine);
+  const rawSpansCandidate = prevDeliveredObj && isMatchSpanArray(prevDeliveredObj.match_spans)
+    ? prevDeliveredObj.match_spans
+    : isMatchSpanArray(sidebandSpans)
+      ? sidebandSpans
+      : undefined;
+  const primaryChunkId = lineMeta?.primaryChunkId ?? (typeof row.chunk_id === 'number' ? row.chunk_id : undefined);
+  const orderedSpans = rawSpansCandidate
+    ? [...rawSpansCandidate].sort((a, b) => (a.chunk_id === primaryChunkId ? -1 : b.chunk_id === primaryChunkId ? 1 : 0))
+    : undefined;
+  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine, orderedSpans);
   if (!res.compacted) return { row, changed: false };
 
   if (res.failClosed) {
@@ -663,8 +713,8 @@ function compactSearchRow(row: SearchRowLike, query: string, maxChars: number): 
   };
 }
 
-function bodyCharsWithReserve(rows: SearchRowLike[]): number {
-  return JSON.stringify(rows).length + rows.length * ROOM_ACCESS_ROW_OVERHEAD_BYTES;
+function bodyCharsWithReserve(rows: SearchRowLike[], roomDeclaration?: boolean): number {
+  return JSON.stringify(rows).length + (roomDeclaration ? rows.length * ROOM_ACCESS_ROW_OVERHEAD_BYTES : 0);
 }
 
 function buildCompactionNotice(
@@ -689,8 +739,18 @@ function buildCompactionNotice(
         ? `Read surrounding context with get_page({ slug: ${JSON.stringify(slug)}, around_chunk_id: ${chunkId} }).`
         : 'Read any hit in full with get_page (using slug#line=N-M, lines, around_chunk_id, or cursor).'
     : 'Narrow the query or pass a smaller limit for fuller excerpts.';
+  const shownFrom = typeof (opts.retrievalMeta as { shown_from?: unknown } | undefined)?.shown_from === 'number'
+    ? (opts.retrievalMeta as { shown_from: number }).shown_from
+    : undefined;
+  const baseOffset = typeof params?.offset === 'number' && Number.isFinite(params.offset)
+    ? Math.max(0, Math.floor(params.offset))
+    : (shownFrom !== undefined && shownFrom >= 1 ? shownFrom - 1 : 0);
+  const nextOffset = baseOffset + kept.length;
+  const continueHint = typeof params?.cursor === 'string'
+    ? `continue with the returned next.cursor (or pass offset: ${nextOffset} without cursor)`
+    : `pass offset: ${nextOffset}`;
   const dropNote = dropped > 0
-    ? ` Dropped ${dropped} lower-ranked row${dropped === 1 ? '' : 's'} (${kept.length} of ${origCount} kept); pass offset: ${(typeof params?.offset === 'number' ? params.offset : 0) + kept.length} to read more.`
+    ? ` Dropped ${dropped} lower-ranked row${dropped === 1 ? '' : 's'} (${kept.length} of ${origCount} kept); ${continueHint} to read more.`
     : '';
   return {
     code: 'search_result_compacted',
@@ -715,31 +775,33 @@ export function budgetMcpSearchResult(
   if (!Array.isArray(result) || result.length === 0) return { result, compacted: false };
 
   const rows = result as SearchRowLike[];
+  const roomReserve = opts.roomDeclaration === true;
   const maxBody = opts.maxBodyChars ?? MCP_SEARCH_INLINE_BODY_CHARS;
-  if (bodyCharsWithReserve(rows) <= maxBody) return { result, compacted: false };
+  if (bodyCharsWithReserve(rows, roomReserve) <= maxBody) return { result, compacted: false };
 
   const query = typeof params?.query === 'string' ? params.query : '';
   const origCount = rows.length;
+  const rowMatchSpans = readRetrievalRowMatchSpans(opts.retrievalMeta);
   let working = rows;
   let cap = Math.max(MIN_EXCERPT_CHARS, Math.floor((maxBody - origCount * 380) / Math.max(1, origCount)));
   cap = Math.min(cap, SINGLE_HIT_MAX_EXCERPT_CHARS);
 
   for (let pass = 0; pass < 6; pass++) {
-    working = rows.map((r, i) => compactSearchRow(r, query, rowCharBudget(i, rows.length, cap)).row);
-    if (bodyCharsWithReserve(working) <= maxBody) break;
+    working = rows.map((r, i) => compactSearchRow(r, query, rowCharBudget(i, rows.length, cap), rowMatchSpans?.[i]).row);
+    if (bodyCharsWithReserve(working, roomReserve) <= maxBody) break;
     if (cap <= MIN_EXCERPT_CHARS) break;
     cap = Math.max(MIN_EXCERPT_CHARS, Math.floor(cap * 0.6));
   }
 
   // If still over budget (e.g. very high limit), drop lowest-ranked trailing rows while keeping rank 0.
-  while (working.length > 1 && bodyCharsWithReserve(working) > maxBody) {
+  while (working.length > 1 && bodyCharsWithReserve(working, roomReserve) > maxBody) {
     working = working.slice(0, -1);
   }
 
   // Final guard on single remaining hit if still over budget.
-  if (working.length === 1 && bodyCharsWithReserve(working) > maxBody) {
+  if (working.length === 1 && bodyCharsWithReserve(working, roomReserve) > maxBody) {
     const tightCap = Math.max(MIN_EXCERPT_CHARS, maxBody - 1_200);
-    working = [compactSearchRow(working[0]!, query, tightCap).row];
+    working = [compactSearchRow(working[0]!, query, tightCap, rowMatchSpans?.[0]).row];
   }
 
   return {

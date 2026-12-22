@@ -19,6 +19,7 @@ import { attachDeliveredLineMeta, markDeliveredLineRangeRemapped } from '../src/
 import { budgetMcpSearchResult, extractQueryRelevantExcerpt, truncatePreservingWrappers } from '../src/mcp/search-inline-budget.ts';
 import { applyMcpResultBudget, clampCompactExtraBlocks } from '../src/mcp/mcp-result-format.ts';
 import { formatGetPage } from '../src/cli/page-render.ts';
+import { __resetProcessNoticeLedgerForTests } from '../src/core/notice-ledger.ts';
 import { bodyPageSlot, keepRoomBody } from '../src/core/access/page-items.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { renderTrustedText } from '../src/core/eligibility/labels.ts';
@@ -880,6 +881,175 @@ for (const kind of testBackends()) {
       expect(enforcedLinks.isError).not.toBe(true);
       const eLinks = JSON.parse(enforcedLinks.content[0]!.text) as Array<Record<string, unknown>>;
       expect(eLinks.length).toBe(SHORT_COUNT);
+    });
+
+    test('Fix 1 (stemmed/match_spans): stemmed query on oversized late chat keeps matched passage on full and lean surfaces', async () => {
+      for (const opts of [FULL_REMOTE, STARTER_REMOTE]) {
+        const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'search', { query: 'zephyrs turbines governors restarting' }, opts),
+        );
+        expect(res.isError).not.toBe(true);
+        expect(totalVisibleChars(res)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+        const rows = JSON.parse(res.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+        const hit = rows.find(r => r.slug === LATE_CHAT);
+        expect(hit).toBeDefined();
+        expect(hit!.chunk_text).toContain('418 kPa');
+      }
+    });
+
+    test('Fix 1+2+3 (>42 rows, limits 50/100 & tokenmax): every row shows match, cursor reaches 120/120 exactly once, and drop notice repeats per call', async () => {
+      const filler = Array.from({ length: 85 }, (_, k) => `Turn ${k + 1}: routine discussion about quarterly operations and planning notes.`).join('\n');
+      await asOwner(engine, async tx => {
+        for (let i = 0; i < 120; i++) {
+          const slug = `chat/amber-bulk-${String(i).padStart(3, '0')}`;
+          const body = `${filler}\nTurn 90: unique signal amberbeacon marker for conversation ${i}.\nTurn 91: closing remarks.`;
+          await importFromContent(tx, slug, serializeMarkdown({}, body, '', { type: 'conversation', title: `Amber Bulk ${i}`, tags: [] }), { noEmbed: true, forceRechunk: true });
+        }
+      });
+
+      const stdioRemote = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'] };
+      const extractCursor = (res: Awaited<ReturnType<typeof dispatchToolCall>>): string | null => {
+        const metaNext = (res._meta?.retrieval as { next?: { cursor?: string } } | undefined)?.next?.cursor;
+        if (typeof metaNext === 'string' && metaNext.length > 0) return metaNext;
+        const allText = res.content.map(c => c.text).join('\n');
+        return allText.match(/"cursor":"([A-Za-z0-9_.-]{20,})"/)?.[1] ?? null;
+      };
+      const extractDropOffset = (res: Awaited<ReturnType<typeof dispatchToolCall>>): number | null => {
+        const allText = res.content.map(c => c.text).join('\n');
+        const m = allText.match(/pass offset: (\d+)/);
+        return m ? Number(m[1]) : null;
+      };
+
+      // 1. Keyword limit=50 and limit=100: cursor reaches all 120 pages exactly once, every row shows amberbeacon, <50k/call
+      for (const lim of [50, 100]) {
+        __resetProcessNoticeLedgerForTests();
+        const seen = new Set<string>();
+        let totalRows = 0;
+        let cursor: string | null = null;
+        let dropNoticeCalls = 0;
+        let droppedRowCalls = 0;
+        for (let step = 0; step < 10; step++) {
+          const r = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+            dispatchToolCall(engine, 'search', { query: 'amberbeacon', match: 'keyword', limit: lim, ...(cursor ? { cursor } : {}) }, stdioRemote as never),
+          );
+          expect(r.isError).not.toBe(true);
+          expect(totalVisibleChars(r)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+          const rows = JSON.parse(r.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+          for (const row of rows) {
+            expect(seen.has(row.slug)).toBe(false);
+            seen.add(row.slug);
+            expect(row.chunk_text).toContain('amberbeacon');
+          }
+          totalRows += rows.length;
+          const nextCur = extractCursor(r);
+          if (rows.length < lim && nextCur) {
+            droppedRowCalls++;
+            const dropOff = extractDropOffset(r);
+            if (dropOff !== null) {
+              dropNoticeCalls++;
+              expect(dropOff).toBe(totalRows);
+            }
+          }
+          if (!nextCur) break;
+          cursor = nextCur;
+        }
+        expect(seen.size).toBe(120);
+        expect(totalRows).toBe(120);
+        if (droppedRowCalls > 0) expect(dropNoticeCalls).toBe(droppedRowCalls);
+      }
+
+      // 2. Date-bounded keyword limit=100 (d1. cursor wrapper) also reaches 120/120 exactly once
+      {
+        __resetProcessNoticeLedgerForTests();
+        const seen = new Set<string>();
+        let cursor: string | null = null;
+        for (let step = 0; step < 10; step++) {
+          const r = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+            dispatchToolCall(engine, 'search', { query: 'amberbeacon', match: 'keyword', limit: 100, since: '30d', ...(cursor ? { cursor } : {}) }, stdioRemote as never),
+          );
+          expect(r.isError).not.toBe(true);
+          expect(totalVisibleChars(r)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+          const rows = JSON.parse(r.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+          for (const row of rows) {
+            expect(seen.has(row.slug)).toBe(false);
+            seen.add(row.slug);
+            expect(row.chunk_text).toContain('amberbeacon');
+          }
+          const nextCur = extractCursor(r);
+          if (!nextCur) break;
+          cursor = nextCur;
+        }
+        expect(seen.size).toBe(120);
+      }
+
+      // 3. query in tokenmax mode (limit=50) reaches 100/100 (query pool cap) with every row showing amberbeacon
+      await engine.setConfig('search.mode', 'tokenmax');
+      try {
+        __resetProcessNoticeLedgerForTests();
+        const seen = new Set<string>();
+        let offset = 0;
+        for (let step = 0; step < 8; step++) {
+          const r = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+            dispatchToolCall(engine, 'query', { query: 'amberbeacon', limit: 50, ...(offset > 0 ? { offset } : {}) }, stdioRemote as never),
+          );
+          expect(r.isError).not.toBe(true);
+          expect(totalVisibleChars(r)).toBeLessThan(MCP_COMPACT_CUTOFF_CHARS);
+          const rows = JSON.parse(r.content[0]!.text) as Array<{ slug: string; chunk_text: string }>;
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            expect(seen.has(row.slug)).toBe(false);
+            seen.add(row.slug);
+            expect(row.chunk_text).toContain('amberbeacon');
+          }
+          const nextOff = extractDropOffset(r);
+          offset = nextOff !== null ? nextOff : offset + rows.length;
+          if (offset >= 100) break;
+        }
+        expect(seen.size).toBe(100);
+      } finally {
+        await engine.setConfig('search.mode', 'balanced');
+      }
+    });
+
+    test('Fix 4 (long single line): get_page whole-read mid-line cut continues by byte offset without skipping line tail', async () => {
+      const slug = `notes/single-line-${randomUUID().slice(0, 8)}`;
+      const tailMarker = 'OMEGA-SINGLE-LINE-TAIL-9941';
+      const singleLineBody = 'A'.repeat(290_000) + tailMarker;
+      await asOwner(engine, async tx => {
+        await importFromContent(tx, slug, serializeMarkdown({}, singleLineBody, '', { type: 'note', title: 'Single Line', tags: [] }), { noEmbed: true, forceRechunk: true });
+      });
+
+      for (const extraArgs of [{ body: 'full' }, { include_content: true }]) {
+        const first = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'get_page', { slug, ...extraArgs }, FULL_REMOTE),
+        );
+        expect(first.isError).not.toBe(true);
+        expect(totalVisibleChars(first)).toBeLessThanOrEqual(WHOLE_READ_EXPECTED_CEILING);
+        const p1 = JSON.parse(first.content[0]!.text) as Record<string, unknown>;
+        expect(p1.body_mode).toBe('window');
+        expect(p1.window_truncated).toBe(true);
+        const nextArgs = p1.next as Record<string, unknown> | undefined;
+        expect(nextArgs).toBeDefined();
+        // Must continue by byte offset, never lines: { from: 2 } past EOF!
+        expect(nextArgs?.bytes).toBeDefined();
+        expect(nextArgs?.lines).toBeUndefined();
+
+        let assembled = (p1.window_text as string) ?? '';
+        let callArgs: Record<string, unknown> | undefined = nextArgs;
+        for (let step = 0; step < 6 && callArgs; step++) {
+          const hop = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+            dispatchToolCall(engine, 'get_page', callArgs!, FULL_REMOTE),
+          );
+          expect(hop.isError).not.toBe(true);
+          const hopObj = JSON.parse(hop.content[0]!.text) as Record<string, unknown>;
+          const winText = (hopObj.window as { text?: string } | undefined)?.text ?? '';
+          expect(winText.length).toBeGreaterThan(0);
+          assembled += winText;
+          const hopNext = hopObj.next as { arguments?: Record<string, unknown> } | undefined;
+          callArgs = hopNext?.arguments;
+        }
+        expect(assembled).toContain(tailMarker);
+      }
     });
   });
 }

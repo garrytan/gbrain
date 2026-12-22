@@ -21,7 +21,7 @@ import { capTraverseChainResult, pageAndVerifyTraversePaths, parseTraverseListin
 import { opError, type Operation } from './contract.ts';
 import type { Action } from '../agent-output.ts';
 import { chainStoredEdge, presentEdgeContext, resolveChainAnchors, runRelationalChain, validateChainHops, type ChainEvidenceEdge, type ChainPlan } from '../search/relational-chain.ts';
-import { linkContextVerificationIncompleteNotice, storedEdge, worldLinkContextsDetailed } from '../eligibility/fence-overlay.ts';
+import { LINK_CONTEXT_PAGE_BOUND, linkContextVerificationIncompleteNotice, storedEdge, worldLinkContextsDetailed } from '../eligibility/fence-overlay.ts';
 import { invalidParam, paramUse, readFix } from './op-fix.ts';
 import {
   assertExplicitSourceLive,
@@ -403,13 +403,33 @@ async function readLinkEdges(
   reportTemporal(ctx, opName, p, temporal, hidden);
   if (kept.length === 0 && hidden === 0 && listing.afterId === undefined && !fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
   const allowedSources = policy.sourceIds?.length ? policy.sourceIds : policy.sourceId ? [policy.sourceId] : undefined;
-  const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote, kept, storedEdge, { allowedSources });
-  if (verified.incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
-  const enriched = enrich ? await enrich(policy, verified.rows) : verified.rows;
-  const fitted = ctx.remote !== false && ctx.thinClient !== true && !isEnforcedMemberContext(ctx)
-    ? trimLinksToCharBudget(enriched, nextId)
-    : { rows: enriched, nextId };
-  return { links: fitted.rows, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: fitted.rows.length, nextId: fitted.nextId }) };
+  const applyRemoteBudget = ctx.remote !== false && ctx.thinClient !== true && !isEnforcedMemberContext(ctx);
+  if (!applyRemoteBudget) {
+    const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote, kept, storedEdge, { allowedSources });
+    if (verified.incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
+    const enriched = enrich ? await enrich(policy, verified.rows) : verified.rows;
+    return { links: enriched, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: enriched.length, nextId }) };
+  }
+  // Verify and pack in bounded <= LINK_CONTEXT_PAGE_BOUND steps so large explicit limits
+  // stop loading origin bodies as soon as the 44k serialized-size budget fills.
+  let packed: Link[] = [];
+  let packedNextId = nextId;
+  let incomplete = false;
+  for (let i = 0; i < kept.length; i += LINK_CONTEXT_PAGE_BOUND) {
+    const slice = kept.slice(i, i + LINK_CONTEXT_PAGE_BOUND);
+    const moreAfterSlice = i + slice.length < kept.length;
+    const sliceNextId = moreAfterSlice ? linkId(slice[slice.length - 1]!) : nextId;
+    const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote, slice, storedEdge, { allowedSources });
+    if (verified.incomplete) incomplete = true;
+    const enriched = enrich ? await enrich(policy, verified.rows) : verified.rows;
+    const candidate = packed.length === 0 ? enriched : [...packed, ...enriched];
+    const fitted = trimLinksToCharBudget(candidate, sliceNextId);
+    packed = fitted.rows;
+    packedNextId = fitted.nextId;
+    if (fitted.sizeTrimmed) break;
+  }
+  if (incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
+  return { links: packed, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: packed.length, nextId: packedNextId }) };
 }
 
 /**
