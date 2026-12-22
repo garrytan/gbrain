@@ -69,33 +69,22 @@ describe('a chat call under a spend cap', () => {
     expect(requests).toBe(3);
   });
 
-  test('a refused call costs the cap what the same call costs when it is answered at once', async () => {
+  test('the provider bills one answer, and every attempt is reserved, booked and settled once', async () => {
     const dense = String.fromCodePoint(0x3400).repeat(1000);
     const thinking = { providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } } };
-    for (const extra of [{}, { maxTokens: 5 }, { messages: [{ role: 'user' as const, content: dense }] }, thinking]) {
-      const spend = async (refusals: number) => {
-        serve(PAID, 'ready', refuse(refusals, 503));
-        const tracker = capped(1);
-        await ask(tracker, extra);
-        expect(requests).toBe(refusals + 1);
-        const { callsRecorded, cumulativeCostUsd } = tracker.snapshot();
-        expect(callsRecorded).toBe(1);
-        // Nothing is left reserved: the whole remainder of the cap can be reserved again.
-        expect(() => tracker.holdUsd(1 - cumulativeCostUsd, PAID, 'rest')).not.toThrow();
-        return cumulativeCostUsd;
-      };
-      expect(await spend(2)).toBe(await spend(0));
+    const cases: Array<[Partial<gateway.ChatOpts>, number]> = [[{}, 2], [{ messages: [{ role: 'user', content: dense }] }, 250], [thinking, 2]];
+    for (const [extra, inputTokens] of cases) for (const refusals of [0, 1, 2]) {
+      serve(PAID, 'ready', refuse(refusals, 503));
+      const tracker = capped(1);
+      await ask(tracker, extra);
+      expect(requests).toBe(refusals + 1);
+      const { callsRecorded, cumulativeCostUsd } = tracker.snapshot();
+      expect(callsRecorded).toBe(refusals + 1);
+      // The answer is booked at its reported usage. A refusal bills nothing, and stays booked at its own hold all the same.
+      expect(cumulativeCostUsd).toBeCloseTo(reservationCostUsd(PAID, 'chat', 20, 5)! + refusals * reservationCostUsd(PAID, 'chat', inputTokens, 1000)!, 12);
+      // Nothing is left reserved: the whole remainder of the cap can be reserved again.
+      expect(() => tracker.holdUsd(1 - cumulativeCostUsd, PAID, 'rest')).not.toThrow();
     }
-  });
-
-  test('the call keeps its one reservation while it waits, so a cap with room for one call still survives a refusal', async () => {
-    serve(PAID, 'ready', refuse(1, 503));
-    const tracker = capped(attemptUsd() * 1.5);
-    const call = ask(tracker);
-    while (!requests) await Bun.sleep(0);
-    await expect(ask(tracker)).rejects.toBeInstanceOf(BudgetExhausted);
-    expect((await call).text).toBe('ready');
-    expect(requests).toBe(2);
   });
 
   test('an attempt that may have billed is never sent again', async () => {
@@ -110,25 +99,42 @@ describe('a chat call under a spend cap', () => {
     expect(refusedChatWaitMs({ isRetryable: true, statusCode: 503, data: { usage: { input_tokens: 20 } } }, 0)).toBeNull();
   });
 
-  test('stops after three attempts, throws the provider error and books the call once', async () => {
+  test('stops after three attempts and throws the provider error', async () => {
     serve(PAID, 'ready', refuse(9, 503));
-    const tracker = capped(attemptUsd() * 1.5);
+    await expect(ask(capped(1))).rejects.toThrow(/synthetic refusal/);
+    expect(requests).toBe(3);
+  });
+
+  test('never sends an attempt the cap has no room for: the provider error surfaces and the tracker does not report exhaustion', async () => {
+    serve(PAID, 'ready', refuse(9, 503));
+    const tracker = capped(attemptUsd() * 2.5);
     let exhausted = 0;
     tracker.onExhausted(() => { exhausted++; });
     await expect(ask(tracker)).rejects.toThrow(/synthetic refusal/);
-    expect(requests).toBe(3);
-    expect(tracker.totalSpent).toBeCloseTo(attemptUsd(), 12);
+    expect(requests).toBe(2);
+    expect(tracker.totalSpent).toBeLessThanOrEqual(tracker.cap!);
     expect(exhausted).toBe(0);
     // The next call is refused before it reaches the provider: the cap is real.
     await expect(ask(tracker)).rejects.toBeInstanceOf(BudgetExhausted);
-    expect(requests).toBe(3);
+    expect(requests).toBe(2);
+    expect(exhausted).toBe(1);
+  });
+
+  test('a retry reserves the prompt as it is when the wait ends', async () => {
+    const messages: gateway.ChatOpts['messages'] = [{ role: 'user', content: 'hello' }];
+    serve(PAID, 'ready', () => {
+      if (requests === 1) setTimeout(() => messages.push({ role: 'user', content: 'x'.repeat(5000) }), 5);
+      return { status: 503, headers: { 'retry-after-ms': '50' } };
+    });
+    await expect(ask(capped(reservationCostUsd(PAID, 'chat', 1000, 1)!), { messages, maxTokens: 1 })).rejects.toThrow(/synthetic refusal/);
+    expect(requests).toBe(1);
   });
 
   test('concurrent calls that all retry stay within the cap', async () => {
     serve(PAID, 'ready', refuse(99, 503));
-    const tracker = capped(attemptUsd() * 4.5);
+    const tracker = capped(attemptUsd() * 8.5);
     await Promise.allSettled(Array.from({ length: 6 }, () => ask(tracker)));
-    expect(requests).toBe(4 * 3);
+    expect(requests).toBe(8);
     expect(tracker.totalSpent).toBeLessThanOrEqual(tracker.cap!);
   });
 

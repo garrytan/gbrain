@@ -634,18 +634,19 @@ turned away before running it (429, 503 or 529), which providers do not bill:
 by default up to two more attempts on the same model, after the provider's
 `retry-after`, else 2 s and then 4 s.
 
-- The call keeps the one reservation it was admitted with, also while it waits.
-  A call that is refused and then answered costs the cap what it would have cost
-  answered at once. One that fails in the end is booked once at its reservation,
-  like any failed call.
+- A refused request bills nothing, so a call that is refused and then answered
+  bills what it would have billed answered at once.
+- Each attempt still has its own reservation, and a refused one stays booked at
+  it, so a refusal can make the cap count more than was billed.
+- When the cap has no room for another reservation, the call is not sent again.
 - Any other failure (500, 502, 504, a timeout, a lost connection, an error that
   reports usage) may have billed, so it is not sent again.
 - There is also no further attempt when the provider asks for more than a
   minute, the call reaches its own timeout, or the provider account is out of
   credit. The provider's error surfaces, or a configured `chat_fallback_chain`
   moves on to its next model.
-- A model without a known price has no reservation under a default cap, so it is
-  sent once. Callers that set `maxRetries` and calls inside a job's spend
+- A model without a known price cannot be reserved, so it is sent once under a
+  default cap. Callers that set `maxRetries` and calls inside a job's spend
   approval keep their own attempt count. Automatic event extraction under its
   page cap makes no such retries; a page tried again later takes a daily slot of
   its own.

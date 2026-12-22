@@ -1,9 +1,11 @@
+import type { BudgetEstimate, BudgetReservation, BudgetTracker } from '../budget/budget-tracker.ts';
 import { abortableSleep } from '../retry.ts';
 import { failedCallRawUsage } from './budget-record.ts';
 import { classifyGlobalLlmError, wrappedErrorLayers } from './errors.ts';
+import { hasAIInvocationGuard } from './invocation-guard.ts';
 
 /** The AI SDK's own default: two attempts after the first. */
-export const CHAT_RETRIES = 2;
+const CHAT_RETRIES = 2;
 const FIRST_BACKOFF_MS = 2_000;
 const LONGEST_WAIT_MS = 60_000;
 /** Rate limited, unavailable, overloaded: the provider turned the request away before running it, so it bills nothing. */
@@ -29,19 +31,33 @@ export function refusedChatWaitMs(err: unknown, retry: number): number | null {
 }
 
 /**
- * Send one capped chat request until the provider accepts it (#13159). Under a USD cap the SDK's own retries are off,
- * because they also repeat attempts that may have billed. A refused attempt has not, so the call keeps the one
- * reservation it was admitted with and costs the cap what it would have cost answered at once. The wait ends with
- * the call: a cancel throws the caller's reason, the call's own timeout the provider's error.
+ * Run one chat call with its projection reserved, freeing a reservation the call never billed. Under a USD cap the SDK's
+ * own retries are off: they repeat attempts that may have billed, all inside one reservation. A request the provider
+ * refused is sent again here (#13159), so the call bills no more than if it had been answered at once. Each attempt still
+ * has a reservation of its own, and a refused one stays booked at it. When the cap or the call's `timeoutMs` has no room
+ * for another attempt, the provider's error surfaces. A caller's `maxRetries`, the tracker's `providerRetries` and an
+ * active invocation guard keep their attempt count.
  */
-export async function sendUntilAccepted<T>(retries: number, wait: { abortSignal: AbortSignal; caller?: AbortSignal }, send: () => Promise<T>): Promise<T> {
+export async function withChatReservation<T>(tracker: BudgetTracker | null, estimate: () => BudgetEstimate,
+  opts: { abortSignal?: AbortSignal; maxRetries?: number; timeoutMs: number },
+  attempt: (abortSignal: AbortSignal | undefined, reservation: BudgetReservation | undefined, estimatedInputTokens: number) => Promise<T>): Promise<T> {
+  const caller = opts.abortSignal;
+  const retries = tracker?.cap !== undefined && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
+  const deadline = Date.now() + opts.timeoutMs;
+  const signal = retries > 0 ? AbortSignal.any([AbortSignal.timeout(opts.timeoutMs), ...(caller ? [caller] : [])]) : caller;
+  const hasRoomAfter = (waitMs: number) => Date.now() + waitMs < deadline && tracker!.hasRoomFor(estimate());
   for (let retry = 0; ; retry++) {
+    const held = estimate();
+    const reservation = tracker?.reserve(held);
     try {
-      return await send();
+      return await attempt(signal, reservation, held.estimatedInputTokens);
     } catch (err) {
-      const waitMs = retry < retries ? refusedChatWaitMs(err, retry) : null;
-      if (waitMs === null) throw err;
-      await abortableSleep(waitMs, wait.abortSignal).catch(() => { wait.caller?.throwIfAborted(); throw err; });
+      const waitMs = retry < retries && !caller?.aborted ? refusedChatWaitMs(err, retry) : null;
+      if (waitMs === null || !hasRoomAfter(waitMs)) throw err;
+      await abortableSleep(waitMs, caller).catch(() => caller!.throwIfAborted());
+      if (!hasRoomAfter(0)) throw err;
+    } finally {
+      tracker?.release(reservation);
     }
   }
 }

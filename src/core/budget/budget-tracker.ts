@@ -529,6 +529,18 @@ export class BudgetTracker {
     return admission;
   }
 
+  /**
+   * Whether the cap has measured room for this call now. A refusal fires and logs nothing, for a caller that has
+   * another answer to give (a retry that does not fit surfaces the provider's own error). A model without a price has
+   * no measured room under a cap, also where `reserve()` lets a default cap's first attempt run unmetered.
+   */
+  hasRoomFor(estimate: BudgetEstimate): boolean {
+    if (this.opts.maxRuntimeMs !== undefined && Date.now() - this.startedAt > this.opts.maxRuntimeMs) return false;
+    if (this.opts.maxCostUsd === undefined) return true;
+    const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides, estimate);
+    return projected !== null && this.cumulativeUsd + this.outstandingUsd + projected <= this.opts.maxCostUsd;
+  }
+
   private async admitWhenItFits(estimate: BudgetEstimate, opts: { allowSplit?: boolean; signal?: AbortSignal }): Promise<BudgetAdmission> {
     for (;;) {
       this.assertRuntime(estimate.modelId);
