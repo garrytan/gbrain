@@ -52,7 +52,6 @@ describe('CI runner routing', () => {
       'convergence-nightly.yml',
       'vorflux-notify.yml',
       'nightly-watch.yml',
-      'fix-wave-gate.yml',
       'fix-wave-closeout.yml',
       'ci-health.yml',
       'actionlint.yml',
@@ -69,6 +68,11 @@ describe('CI runner routing', () => {
         expect(runner, `${file}:${name}`).toBe('ubuntu-latest');
       }
     }
+    // Every pull request waits for these three before it merges, and GitHub's shared queue held them for minutes.
+    expect(load('fix-wave-gate.yml').jobs['contributor-gate']!['runs-on']).toBe(small);
+    expect(load('fix-wave-gate.yml').jobs['welcome-comment']!['runs-on']).toBe('ubuntu-latest');
+    expect(load('doc-deletion-guard.yml').jobs['doc-deletion-guard']!['runs-on']).toBe(small);
+    expect(load('rust-master-preserved-base.yml').jobs['master-preserved']!['runs-on']).toBe(small);
     // Mixed workflows: planning/helper jobs run on ubuntu-latest while scale/soak/macOS jobs keep their dedicated runners.
     expect(load('macos-validation.yml').jobs.changes!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs['dynamic-ci']).toBeUndefined();

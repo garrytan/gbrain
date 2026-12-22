@@ -58,7 +58,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
 | `osv-scanner.yml` | Pull requests scan only on a manifest change | Named exception | Weekly OSV schedule; `dependency-audit` on every PR |
 | `nightly-watch.yml` | `workflow_run` event guard | Not a test scope: it files issues from qualifying scheduled and push-to-master runs | — |
-| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state | Not a test scope: merge-process automation | — |
+| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state ([description edits](#description-edits)) | Not a test scope: merge-process automation | — |
 | `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
 | `readme-quickstart.yml` | `pull_request` path-scoped to `README.md`, `src/**`, `skills/**`, `templates/**`, `patches/**`, package/Bun/TS config, and quickstart CI scripts/workflow; `push` to `master` and `workflow_dispatch` run unconditionally | Named exception: skips non-runtime docs/test/Rust/changelog/unrelated-workflow PRs | Every push to master and `workflow_dispatch` |
 | `harness-check.yml` | `pull_request` only (no workflow-level `paths`/`paths-ignore` because `keyless` is a required check on `master`); same-repo PRs only via job-level `if` (fork heads skip cleanly instead of failing red); a missing `HARNESS_EVALS_READ_TOKEN` skips the job, and an in-job fail-open `scope` step skips the heavy Docker/harness build quickly on non-runtime PRs (docs/Rust/`rust-next`/internal/changelog/test/root-markdown) while still reporting a passing `keyless` check | Named exception: required PR check with in-job non-runtime skip ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
@@ -105,6 +105,18 @@ skips both and names them `full-suite-not-run`, so a cheap green can never
 produce either one. Each uploads `full-suite-tree` / `e2e-full-suite-tree`,
 a `tree.json` recording the tested tree (`scripts/ci-full-suite-tree.sh`).
 Pushes to master, the merge queue and schedules always run the full profile.
+
+## Description edits
+
+A pull request's title or description edit starts no full run and restarts no
+check. `contributor-gate`, `doc-deletion-guard` and
+`Rust master preserved (base)` listen to `edited` because a change of base
+branch arrives as that event, so each runs on it only when the base branch
+changed. For any other edit the job is skipped without a runner, in its own
+concurrency group so it cancels nothing, and under another name so a skipped
+job can't replace a failed check. `doc-deletion-guard` treats a label the same
+way unless it is `allow-large-doc-deletion`.
+`test/scripts/ci-text-edit-events.test.ts` evaluates the expressions.
 
 ## macOS runners
 

@@ -623,7 +623,7 @@ describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
     >;
   };
 
-  test('runs on free ubuntu-latest for all pull_request lifecycle and label events with cancel-in-progress', () => {
+  test('runs for every push and for its waiver label, with cancel-in-progress', () => {
     expect(wf.name).toBe('Doc deletion guard');
     expect(wf.on.pull_request).toBeDefined();
     expect(wf.on.pull_request!.paths).toBeUndefined();
@@ -639,8 +639,9 @@ describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
     expect(wf.concurrency['cancel-in-progress']).toBe(true);
 
     const job = wf.jobs['doc-deletion-guard']! as (typeof wf.jobs)[string] & { if?: string };
-    expect(job.if).toBeUndefined();
-    expect(job['runs-on']).toBe('ubuntu-latest');
+    // test/scripts/ci-text-edit-events.test.ts evaluates the condition for each event.
+    expect(job.if).toContain(WAIVER_LABEL);
+    expect(job['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
     expect(job['timeout-minutes']).toBeGreaterThan(0);
     expect(job['timeout-minutes']).toBeLessThanOrEqual(10);
   });

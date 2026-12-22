@@ -5,7 +5,7 @@ name: Doc deletion guard
 # `allow-large-doc-deletion` label. Routine pruning in root *.md and docs/**/*.md
 # passes without a label.
 #
-# Runs on free GitHub-hosted ubuntu-latest with zero package installs
+# Runs with zero package installs
 # (scripts/ci-doc-deletion-guard.ts imports only node:* built-ins) and reports
 # on every pull request so it can be enforced as a required check.
 
@@ -17,13 +17,18 @@ on:
 permissions:
   contents: read
 
+# A title or description edit, or a label other than allow-large-doc-deletion,
+# changes nothing this check reads, so it starts no job, cancels no running one
+# and reports under another name (docs/ci-event-parity.md#description-edits).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   doc-deletion-guard:
-    runs-on: ubuntu-latest
+    name: ${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && 'doc-deletion-guard (text or label edit, not run)' || 'doc-deletion-guard' }}
+    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

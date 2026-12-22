@@ -15,15 +15,16 @@ test('duplicate advisory pull_request workflow remains retired', () => {
   expect(existsSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved.yml'))).toBe(false);
 });
 
-test('one stable base check runs on every master PR without path or job skips', () => {
+test('one stable base check runs on every master PR; only a text edit skips it', () => {
   expect(base.on).toEqual({ pull_request_target: { branches: ['master'], types: ['opened', 'synchronize', 'reopened', 'edited', 'ready_for_review'] } });
   expect(base.permissions).toEqual({ contents: 'read' });
   expect(Object.keys(base.jobs)).toEqual(['master-preserved']);
   const job = base.jobs['master-preserved']!;
-  expect(job.name).toBe('Rust master preserved (base)');
-  expect(job['runs-on']).toBe('ubuntu-latest');
+  // test/scripts/ci-text-edit-events.test.ts evaluates the name and the condition.
+  expect(job.name).toContain("|| 'Rust master preserved (base)' }}");
+  expect(job['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
   expect(job['timeout-minutes']).toBe(10);
-  expect(job.if).toBeUndefined();
+  expect(job.if).toBe("${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}");
 });
 
 test('checks the PR head with full history and no persisted credentials', () => {
