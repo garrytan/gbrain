@@ -5,8 +5,8 @@ import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.t
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
  * or a trust lowering hid on the source stays hidden on the target. Page, timeline and take ids are reassigned by the
- * copy, so those marks are matched by the row's identity (marked takes are seeded on the target by `(page_id, row_num)`
- * so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
+ * copy, so those marks are matched by the row's identity (a marked take missing from the target is seeded by
+ * `(page_id, row_num)`, so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
  * source of the row it names (#10924: an older release filed a cross-source mark under the purged input's source), and a
  * `derived_id` that is not a row id never reaches a bigint cast. Returns the marks written.
  */

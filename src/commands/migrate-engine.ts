@@ -1243,7 +1243,6 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     takesResult = await copyMigrationTakes(sourceEngine, targetEngine, () => progress.tick(1));
     progress.finish();
     takesFailed = reportTakesFailure(takesResult);
-    if (takesFailed > 0) setCliExitVerdict(1);
     loopRowsFailed = reportLoopRowFailures({ open_loops: openLoopsResult, loop_suppressions: loopSuppressionsResult }, opts);
     if (factsResult.failed.length > 0) {
       console.error(`\n${factsResult.failed.length} fact row(s) FAILED to copy:`);

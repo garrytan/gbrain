@@ -26,6 +26,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
   let restores: Array<() => void>;
 
   beforeEach(async () => {
+    _resetCliExitVerdictForTests();
     saved = Object.fromEntries(ENV.map(k => [k, process.env[k]]));
     exitCode = process.exitCode;
     for (const k of ENV) delete process.env[k];

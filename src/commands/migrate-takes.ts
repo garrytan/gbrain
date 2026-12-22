@@ -1,3 +1,4 @@
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
@@ -235,11 +236,12 @@ async function copyOwnerOnlyMarks(source: BrainEngine, tx: BrainEngine): Promise
      ON CONFLICT (row_table, row_id) DO NOTHING`, [JSON.stringify(rows)]);
 }
 
-/** Prints the row that stopped the takes copy and returns how many failed (0 or 1). */
+/** Prints the row that stopped the takes copy, sets the exit verdict and returns how many failed (0 or 1). */
 export function reportTakesFailure(result: MigrateTakesResult): number {
   for (const f of result.failed) {
     console.error(`\nNo takes were copied: the target refused ${f.row} (${f.code}): ${f.reason}`);
     console.error('The active engine was NOT switched. Fix that row on the current brain, then re-run `gbrain migrate`; takes are copied again from the start.');
+    setCliExitVerdict(1);
   }
   return result.failed.length;
 }
