@@ -182,7 +182,10 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     await writeConnectorDbCursor(engine, cursorKey, state, final ? { run_id: runId, finished_at: new Date(now()).toISOString(),
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, facts_retired: summary.factsRetired, failed: summary.failedFiles } } : undefined);
   };
-  /** No writer coordinator guards these files, so a retry must not replace or remove one that holds local edits. */
+  /**
+   * No writer coordinator guards these files. A failed day is retried only while it has no page, and no retry of a
+   * failed or held day replaces a file with local edits or deletes a day Slack no longer returns: it stays held.
+   */
   const unmanagedGit = !managed && cfg.record === 'git';
   const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Slack', tag: 'slack', record: cfg.record, dir: cfg.dir };
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
@@ -304,9 +307,11 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const key = `${channelId}/${day}`;
       if (unmanagedGit ? !holds.isHeld(key) && !await isImported(day) : holds.shouldAttempt(key)) retryDays.add(day);
     }
-    const dueHeldDays = () => holds.dueHeldKeys().filter(key => key.startsWith(`${channelId}/`)).map(key => key.slice(channelId.length + 1))
-      .filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day));
-    const dueHeld = new Set(unmanagedGit ? [] : dueHeldDays());
+    const dueHeld = new Set<string>();
+    for (const key of holds.dueHeldKeys()) {
+      const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
+      if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) dueHeld.add(day);
+    }
     const syncRetryDays = () => {
       if (retryDays.size) ch.retry_days = [...retryDays].sort();
       else delete ch.retry_days;
@@ -337,8 +342,8 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
     // Held or previously failing days now outside the window are read again on their own without reopening older days to deletion.
     const deleteFloor = Math.max(from, runStart - cfg.lookbackDays * 86_400_000);
-    for (const day of [...new Set([...(unmanagedGit ? dueHeldDays() : dueHeld), ...retryDays])].sort()) {
-      if (attemptedDays.has(day) || unmanagedGit && byDay.has(day)) continue;
+    for (const day of [...new Set([...dueHeld, ...retryDays])].sort()) {
+      if (attemptedDays.has(day)) continue;
       const key = `${channelId}/${day}`;
       if (!unmanagedGit && !holds.shouldAttempt(key)) { retryDays.delete(day); syncRetryDays(); continue; }
       const allowDelete = slackDayStartMs(day, cfg.timezone) >= deleteFloor;

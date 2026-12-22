@@ -154,12 +154,12 @@ for (const daysAgo of [2, 7, 20]) {
   }), 180_000);
 }
 
-for (const daysAgo of [2, 20]) {
-  test(`unmanaged, recorded in Git: a held day from ${daysAgo} days ago with uncommitted lines is not overwritten, and is imported once they are committed`, async () => withEnv(env, async () => {
+for (const [daysAgo, changed] of [[2, true], [2, false], [20, true], [20, false]] as const) {
+  test(`unmanaged, recorded in Git: a held day from ${daysAgo} days ago with uncommitted lines${changed ? ' and a change in Slack' : ''} is not overwritten, and is imported once they are committed`, async () => withEnv(env, async () => {
     for (const engine of engines) {
       const { id, dir, sync, page, file, messages } = await importedDay(engine, 'unmanaged-git', daysAgo);
       for (let i = 0; i < 3; i++) expect((await sync({ full: true, failReplies: true })).failed).toBe(1);
-      messages.push({ ts: slackTs(NOON - daysAgo * DAY + 2 * HOUR), user: 'UALICE0001', text: 'Moved to room three.' });
+      if (changed) messages.push({ ts: slackTs(NOON - daysAgo * DAY + 2 * HOUR), user: 'UALICE0001', text: 'Moved to room three.' });
       appendFileSync(file, LOCAL_LINES);
       const before = { bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() };
       expect((await sync({ full: true })).failed).toBe(1);
@@ -168,8 +168,9 @@ for (const daysAgo of [2, 20]) {
       expect({ bytes: readFileSync(file, 'utf8'), head: git(dir, 'rev-parse', 'HEAD'), page: await page() }).toEqual(before);
       expect(await heldKeys(engine, id)).toHaveLength(1);
       git(dir, 'commit', '-q', '-a', '-m', 'local lines');
-      expect((await sync({ full: true })).failed).toBe(0);
-      expect((await page()).compiled_truth).toContain('Moved to room three.');
+      expect((await retryHeld(engine, id)).items).toHaveLength(1);
+      expect((await sync()).failed).toBe(0);
+      expect((await page()).compiled_truth.includes('Moved to room three.')).toBe(changed);
       expect(git(dir, 'show', `HEAD~1:${relative(dir, file)}`)).toBe(before.bytes);
       expect(await heldKeys(engine, id)).toEqual([]);
     }
