@@ -415,6 +415,12 @@ interface PendingLoopLink {
   rel: 'owes_to' | 'awaiting_reply_from';
 }
 
+/** The slug, when the fact writer's own resolver reads it back as the same page; null when it would pick another (`people/a.b` reads as `people/a-b`). */
+async function factEntity(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  return (await resolveEntitySlugWithSource(engine, sourceId, slug))?.slug === slug ? slug : null;
+}
+
 async function projectCommitmentFact(
   engine: BrainEngine,
   opts: {
@@ -726,7 +732,7 @@ export async function runLoopsExtract(
     // The fact goes to the page the loop goes to in this source. An address no page has names nobody: handing the
     // address or the name to the fact writer would let its looser match pick another person (#13293).
     const own: OwnSourceMatch = await ownSourceCounterparty(engine, payload.sourceId, person).catch(() => ({ slug: null, tied: true }));
-    const counterpartyRef = own.slug ?? (own.tied || person.email ? null : person.name || null);
+    const counterpartyRef = own.slug ? await factEntity(engine, payload.sourceId, own.slug).catch(() => null) : own.tied || person.email ? null : person.name || null;
 
     // Projection 1 — facts row (fence-first, deduped/superseding).
     const factId = await projectCommitmentFact(engine, {
@@ -747,7 +753,7 @@ export async function runLoopsExtract(
     let counterparty: ResolvedCounterparty | null = null;
     if (person.email || person.name) {
       try {
-        counterparty = await resolveCounterparty(engine, payload.sourceId, person);
+        counterparty = await resolveCounterparty(engine, payload.sourceId, person, own);
       } catch {
         /* resolution is best-effort */
       }

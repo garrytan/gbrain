@@ -111,8 +111,8 @@ function queries(f: CallerFilters): Array<{ kinds: LearningKind[]; sql: string }
          AND ${liveFactSql('n', f)} AND ${liveFactSql('o', f)}
        ORDER BY li.created_at DESC, li.id DESC LIMIT $4` },
     { kinds: ['promise_found'], sql: `${windowed("'promise_found'", 'open_loops')} SELECT ${ITEM_COLUMNS}, l.id AS loop_id, l.summary, l.page_slug, l.thread_id,
-             CASE WHEN NOT EXISTS (SELECT 1 FROM pages cp WHERE cp.source_id = COALESCE(l.counterparty_source_id, l.source_id) AND cp.slug = l.counterparty_slug AND (${f.pages.cp}) IS NOT TRUE)
-                  THEN l.counterparty_slug END AS counterparty_slug
+             ${f.pages.cp === 'TRUE' ? 'l.counterparty_slug' : `CASE WHEN EXISTS (SELECT 1 FROM pages cp WHERE cp.source_id = COALESCE(l.counterparty_source_id, l.source_id)
+               AND cp.slug = l.counterparty_slug AND cp.deleted_at IS NULL AND ${f.pages.cp}) THEN l.counterparty_slug END`} AS counterparty_slug
         FROM li JOIN LATERAL (SELECT * FROM open_loops l WHERE l.id = li.target_id OFFSET 0) l ON TRUE
        WHERE l.status = 'open'
          AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug

@@ -23,13 +23,14 @@
  * the loop row and its typed edge point.
  */
 import type { BrainEngine } from '../engine.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { exactIdentityStatement, type ExactIdentityProbes, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { isMissingSchemaObject } from '../utils.ts';
-import { bareAddress } from './types.ts';
 
 /** Pages of one source read per address or name; past it nobody is named. */
 const EXACT_CANDIDATES = 100;
+const ENTITY_DIRS: ReadonlySet<string> = new Set(NAME_KEY_PAGE_DIRS);
 
 export interface ResolvedCounterparty {
   slug: string;
@@ -80,22 +81,31 @@ async function emailAliasElsewhere(engine: BrainEngine, sourceId: string, email:
 export interface CounterpartyRef { name?: string | null; email?: string | null }
 
 /**
- * The address given, lowercased and without a display name, or null for a
- * placeholder such as `n/a`. Text with an `@` that is not one address still
- * counts as given, and matches no page.
+ * The one address in the text given, lowercased, or null for a placeholder
+ * such as `n/a`. Text with an `@` that holds no single address still counts as
+ * given, and matches no page.
  */
 export function givenAddress(email: string | null | undefined): string | null {
-  const address = bareAddress(email ?? '');
-  return address.includes('@') ? address : null;
+  const raw = (email ?? '').trim().toLowerCase();
+  const addresses = new Set(raw.match(/[^\s<>()"',;:]+@[^\s<>()"',;:]+/g));
+  return addresses.size === 1 ? [...addresses][0]! : raw.includes('@') ? raw : null;
+}
+
+/** The spellings one name is stored under: as written, without accents, and its words joined by a space, `-` or `_`. */
+async function nameKeys(name: string): Promise<string[]> {
+  const { identityNameKey } = await import('../ops/whois.ts');
+  const plain = identityNameKey(name);
+  const words = plain.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return [...new Set([normalizeAlias(name), plain, ...[' ', '-', '_'].map((sep) => words.join(sep))].filter(Boolean))];
 }
 
 /** `tied`: several people here match, so nobody is named. */
 export interface OwnSourceMatch { slug: string | null; tied?: true }
 
 /**
- * The page of the source that carries the key exactly; two different ones are
- * a tie. A page of an entity type is taken over a note with the same key, and
- * a page of any other type (`contact`, or a pack that did not load) still counts.
+ * The live page of the source that carries the key exactly; two different ones
+ * are a tie. A page of an entity type or in an entity folder is taken over a
+ * note with the same key; with neither, any page counts.
  */
 async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<ExactIdentityProbes>): Promise<OwnSourceMatch> {
   const { resolveEntityTypes } = await import('../schema-pack/entity-types.ts');
@@ -106,16 +116,17 @@ async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<
   });
   const rows = await engine.executeRaw<ExactIdentityRow>(text, params);
   if (rows.length > EXACT_CANDIDATES) return { slug: null, tied: true };
-  const { types } = (await resolveEntityTypes(engine, [sourceId])).filter;
-  const entities = rows.filter((row) => row.type !== null && types.includes(row.type));
-  const live = new Set<string>();
-  for (const row of entities.length ? entities : rows) {
+  const live = new Map<string, string | null>();
+  for (const row of rows) {
     const page = await followRetirement(engine, sourceId, row.slug);
-    if (page) live.add(page.slug);
+    if (page) live.set(page.slug, page.type);
   }
-  if (live.size < 2) return { slug: [...live][0] ?? null };
+  const { types } = (await resolveEntityTypes(engine, [sourceId])).filter;
+  const entities = [...live].filter(([slug, type]) => (type !== null && types.includes(type)) || ENTITY_DIRS.has(slug.split('/')[0]!)).map(([slug]) => slug);
+  const slugs = entities.length ? entities : [...live.keys()];
+  if (slugs.length < 2) return { slug: slugs[0] ?? null };
   const { siblingCanonical } = await import('../mentions/siblings.ts');
-  const sibling = await siblingCanonical(engine, sourceId, [...live]);
+  const sibling = await siblingCanonical(engine, sourceId, slugs);
   return sibling ? { slug: sibling } : { slug: null, tied: true };
 }
 
@@ -125,8 +136,7 @@ export async function ownSourceCounterparty(engine: BrainEngine, sourceId: strin
   if (email) return exactPage(engine, sourceId, { aliasKeys: [normalizeAlias(email)], emails: [email] });
   const name = ref.name?.trim();
   if (!name) return { slug: null };
-  const { identityNameKey } = await import('../ops/whois.ts');
-  const keys = [...new Set([normalizeAlias(name), identityNameKey(name)])];
+  const keys = await nameKeys(name);
   if ((await exactPage(engine, sourceId, { titleKeys: keys, titleRaw: name, aliasKeys: keys })).tied) return { slug: null, tied: true };
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
   const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
@@ -135,14 +145,15 @@ export async function ownSourceCounterparty(engine: BrainEngine, sourceId: strin
 
 /**
  * Where the loop's counterparty page is, or null when nothing resolves with
- * confidence.
+ * confidence. `found` is an ownSourceCounterparty result the caller already has.
  */
 export async function resolveCounterparty(
   engine: BrainEngine,
   sourceId: string,
   ref: CounterpartyRef,
+  found?: OwnSourceMatch,
 ): Promise<ResolvedCounterparty | null> {
-  const own = await ownSourceCounterparty(engine, sourceId, ref);
+  const own = found ?? await ownSourceCounterparty(engine, sourceId, ref);
   if (own.tied) return null;
   if (own.slug) {
     const canonical = await canonicalTwin(engine, sourceId, own.slug);

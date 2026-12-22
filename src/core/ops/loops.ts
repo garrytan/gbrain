@@ -242,7 +242,7 @@ interface LoopView {
   last_activity_at: string;
   counterparty_slug: string | null;
   counterparty_email: string | null;
-  /** The name the mail gave, when the loop has neither a page nor an address. */
+  /** Trusted-local only: the name the mail gave, when the loop has neither a page nor an address. */
   counterparty_name?: string;
   detector: string;
   confidence: number;
@@ -267,9 +267,9 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     confidence: l.confidence,
     page_slug: l.page_slug,
   };
-  const name = l.counterparty_slug || l.counterparty_email ? undefined : l.evidence.find((e) => e.name)?.name;
-  if (name) base.counterparty_name = name;
   if (trusted) {
+    const name = l.counterparty_slug || l.counterparty_email ? undefined : l.evidence.find((e) => e.name)?.name;
+    if (name) base.counterparty_name = name;
     const q = l.evidence.find((e) => e.quote)?.quote;
     if (q) base.quote = q;
     const link = deepLinks.get(`${l.id}`);
@@ -278,24 +278,27 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
   return base;
 }
 
-/**
- * #13293: a loop whose counterparty page this caller may not read is shown
- * without it (the mail's own address stays), and is no answer to a
- * `counterparty` filter that names that page.
- */
-async function withoutHiddenCounterparties(ctx: OperationContext, loops: OpenLoopRow[], filter: string | undefined): Promise<OpenLoopRow[]> {
-  const named = loops.filter((l) => l.counterparty_slug !== null);
-  if (named.length === 0) return loops;
-  const pageKey = (sourceId: string, slug: string) => `${sourceId}\n${slug}`;
+const pageKey = (sourceId: string, slug: string): string => `${sourceId}\n${slug}`;
+
+/** Which of these pages the remote caller may open, as pageKey. */
+async function readablePages(ctx: OperationContext, slugs: readonly string[]): Promise<Set<string>> {
+  if (slugs.length === 0) return new Set();
   const rows = await ctx.engine.executeRaw<{ source_id: string; slug: string }>(
     `SELECT p.source_id, p.slug FROM pages p
-      WHERE p.source_id = ANY(string_to_array($1, E'\\n')) AND p.slug = ANY(string_to_array($2, E'\\n'))
-        AND (${await remoteReadPolicySql(ctx.engine, 'p')}) IS NOT TRUE`,
-    [[...new Set(named.map((l) => l.counterparty_source_id ?? l.source_id))].join('\n'), [...new Set(named.map((l) => l.counterparty_slug))].join('\n')],
-  );
-  const hidden = new Set(rows.map((r) => pageKey(r.source_id, r.slug)));
+      WHERE p.slug = ANY(string_to_array($1, E'\\n')) AND p.deleted_at IS NULL AND (${await remoteReadPolicySql(ctx.engine, 'p')})`,
+    [[...new Set(slugs)].join('\n')]);
+  return new Set(rows.map((r) => pageKey(r.source_id, r.slug)));
+}
+
+/**
+ * #13293: a remote caller sees a loop's counterparty page only when it can open
+ * it; otherwise the mail's own address stays, and the loop is no answer to a
+ * `counterparty` filter that names the page.
+ */
+async function withoutHiddenCounterparties(ctx: OperationContext, loops: OpenLoopRow[], filter: string | undefined): Promise<OpenLoopRow[]> {
+  const readable = await readablePages(ctx, loops.flatMap((l) => l.counterparty_slug ?? []));
   return loops.flatMap((l) => {
-    if (l.counterparty_slug === null || !hidden.has(pageKey(l.counterparty_source_id ?? l.source_id, l.counterparty_slug))) return [l];
+    if (l.counterparty_slug === null || readable.has(pageKey(l.counterparty_source_id ?? l.source_id, l.counterparty_slug))) return [l];
     return filter !== undefined && filter !== l.counterparty_email ? [] : [{ ...l, counterparty_slug: null, counterparty_source_id: null }];
   });
 }
@@ -542,18 +545,21 @@ const open_loops: Operation = {
         { fix: sourcesFix('Lists the sources this connection can read.') },
       );
     }
-    const found = await listOpenLoops(ctx.engine, {
+    // A slug the caller cannot open answers like one that does not exist, before the row cap can tell them apart.
+    const filter = (p.counterparty as string | undefined) || undefined;
+    const hiddenFilter = !trusted && filter !== undefined && !filter.includes('@') && (await readablePages(ctx, [filter])).size === 0;
+    const found = hiddenFilter ? [] : await listOpenLoops(ctx.engine, {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
-      ...(p.counterparty ? { counterparty: p.counterparty as string } : {}),
+      ...(filter ? { counterparty: filter } : {}),
       ...(loopId === undefined ? {} : { loopId }),
       limit: OPEN_LOOPS_ROW_CAP + 1,
     });
     const capped = found.length > OPEN_LOOPS_ROW_CAP;
     if (capped) found.length = OPEN_LOOPS_ROW_CAP;
-    const loops = trusted ? found : await withoutHiddenCounterparties(ctx, found, p.counterparty as string | undefined);
+    const loops = trusted ? found : await withoutHiddenCounterparties(ctx, found, filter);
     const freshness = await googleSourceFreshness(ctx, scope);
     // #8452: a failed sources read proves neither that no google source exists nor that coverage is complete.
     const noGoogleSources = freshness.failed ? null : freshness.sources.length === 0;

@@ -124,7 +124,7 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   }, 60_000);
 
   test('without an address, a name two people share names neither, and waiting shows the name', async () => {
-    for (const name of ['Alex Example', 'ALEX  Example', 'Alex']) {
+    for (const name of ['Alex Example', 'ALEX  Example', 'Alex Example.', 'Alex-Example', 'alex_example', 'Alexx Example', 'Alex']) {
       const loop = await promise(name, '');
       expect(loop).toMatchObject({ page: null, email: null, fact: null, edges: [] });
       for (const slug of [acme, globex]) expect(await cardThreads(slug)).not.toContain(loop.threadId);
@@ -146,6 +146,22 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Robin', `Alex Example <${ALEX_GLOBEX}>`)).toMatchObject({ page: globex, email: ALEX_GLOBEX, fact: globex });
   }, 60_000);
 
+  test('the one address in the text is taken wherever it stands, and two are nobody\'s', async () => {
+    const rose = 'people/rose-example';
+    await page(rose, 'type: person\ntitle: Rose Example\nemail: rose@example.invalid');
+    for (const email of ['"rose@example.invalid"', 'mailto:rose@example.invalid', '"Robin <unknown>" <rose@example.invalid>']) {
+      expect(await promise('Robin', email)).toMatchObject({ page: rose, email: 'rose@example.invalid', fact: rose, edges: [rose] });
+    }
+    const both = `alex <${ALEX_ACME}>, robin <robin@acme.example.invalid>`;
+    expect(await promise('Robin', both)).toMatchObject({ page: null, email: both, fact: null, edges: [] });
+  }, 60_000);
+
+  test('a slug the fact writer would read as another page gets the loop, and the fact goes to nobody', async () => {
+    await page('people/under.score', 'type: person\ntitle: Dotted Example\nemail: dotted@example.invalid');
+    await page('people/under-score', 'type: person\ntitle: Dashed Example');
+    expect(await promise('Dotted Example', 'dotted@example.invalid')).toMatchObject({ page: 'people/under.score', fact: null, edges: ['people/under.score'] });
+  }, 60_000);
+
   test('a page whose address or slug only looks like the one given gets neither the loop nor the fact', async () => {
     await page('people/quinn-example', 'type: person\ntitle: Quinn Example\naliases: [a_b@example.invalid]');
     await page('people/stranger-example-invalid', 'type: person\ntitle: Drew Example');
@@ -165,6 +181,11 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
   test('a page of a type the pack does not list is found, and a note with the same address does not compete with a person', async () => {
     await page('people/vic-example', 'type: vendor-contact\ntitle: Vic Example\naliases: [vic@example.invalid]');
     expect(await promise('Vic Example', 'vic@example.invalid')).toMatchObject({ page: 'people/vic-example', fact: 'people/vic-example' });
+    await page('people/vic-second', 'type: person\ntitle: Vic Second\nemail: vic@example.invalid');
+    expect(await promise('Vic Example', 'vic@example.invalid')).toMatchObject({ page: null, fact: null, edges: [] });
+    await page('people/retired-wren', 'type: person\ntitle: Retired Wren\nemail: wren@example.invalid\ncanonical: false');
+    await page('spare/wren', 'type: vendor-contact\ntitle: Wren Example\naliases: [wren@example.invalid]');
+    expect(await promise('Wren Example', 'wren@example.invalid')).toMatchObject({ page: 'spare/wren', fact: 'spare/wren' });
     await page('notes/call-with-morgan', 'type: note\ntitle: Call with Morgan\nemail: mo@example.invalid');
     expect(await promise('Morgan', 'mo@example.invalid')).toMatchObject({ page: 'people/morgan-example', fact: 'people/morgan-example' });
   }, 60_000);
@@ -207,6 +228,15 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       const seen = await call(tool, params);
       expect(`${tool}: ${seen}`).not.toContain('private-zed');
       expect(`${tool}: ${seen}`).not.toMatch(/unknown_tool|invalid_params/);
+    }
+    const hidden = await promise('Hidden Name Example', '');
+    expect(await call('open_loops', { group_by: 'none' }, false)).toContain('Hidden Name Example');
+    expect(await call('open_loops', { group_by: 'none' })).toContain(`Send the contract of ${hidden.threadId}`);
+    expect(await call('open_loops', { group_by: 'none' })).not.toContain('Hidden Name Example');
+    await engine.updateSlug('people/private-zed', 'people/private-zed-renamed', { sourceId: SRC });
+    for (const counterparty of ['people/private-zed', 'people/private-zed-renamed', undefined]) {
+      expect(await call('open_loops', { group_by: 'none', ...(counterparty ? { counterparty } : {}) })).not.toContain('private-zed');
+      expect(await call('learned', { since: '2026-01-01T00:00:00Z', limit: 100 })).not.toContain('private-zed');
     }
   }, 60_000);
 
