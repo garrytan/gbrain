@@ -97,9 +97,9 @@ export class EmbedAllRun {
     const answers = mine !== null && (continueRun !== undefined || (askedAt !== undefined && mine.startedAt > askedAt));
     const goesOn = mine !== null && (answers || (!mine.finishedAt && !startOver));
     const mark = goesOn ? mine : await startEmbedAllMark(engine, scopeOf(sourceId), { signature: opts.signature, column: column.name });
-    const { done = 0, left = 0 } = mark.finishedAt ? {} : await countEmbedAllPages(engine, mark, sourceId);
-    const note = mark.finishedAt ? `nothing left to embed: the embed --all run that began ${began(mark)} has finished`
-      : goesOn ? `continues the embed --all run that began ${began(mark)}: ${done} page(s) done, ${left} left` : null;
+    const { done = 0, left = 0 } = !mark || mark.finishedAt ? {} : await countEmbedAllPages(engine, mark, sourceId);
+    const note = mark?.finishedAt ? `nothing left to embed: the embed --all run that began ${began(mark)} has finished`
+      : goesOn && mark ? `continues the embed --all run that began ${began(mark)}: ${done} page(s) done, ${left} left` : null;
     return new EmbedAllRun(engine, sourceId, mark, false, note, left);
   }
 

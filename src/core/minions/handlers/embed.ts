@@ -24,7 +24,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
       all: !!job.data.all,
       stale: job.data.all ? false : (job.data.stale !== false),
       // #13396: a repeat of this job goes on with the run it began, or finds it finished.
-      ...(job.data.all && { allAsk: { askedAt: await embedAllJobAskedAt(engine, job.id), startOver: job.data.startOver === true,
+      ...(!!job.data.all && { allAsk: { askedAt: await embedAllJobAskedAt(engine, job.id), startOver: job.data.startOver === true,
         ...(typeof job.data.continueRun === 'string' && { continueRun: job.data.continueRun }) } }),
       // `embed --background` serializes dryRun into the payload (embed.ts's
       // job-args builder). Not reading it back here meant a backgrounded

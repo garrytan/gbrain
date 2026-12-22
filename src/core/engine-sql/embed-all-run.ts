@@ -76,16 +76,15 @@ export async function readEmbedAllMark(raw: Raw, scope: string): Promise<EmbedAl
   return row ? { startedAt: row.started_at, finishedAt: row.finished_at, signature: row.signature, column: row.vector_column } : null;
 }
 
-/** Save a new run's start in place of the scope's last one. The caller holds the backfill locks. */
-export async function startEmbedAllMark(raw: Raw, scope: string, target: EmbedAllTarget): Promise<EmbedAllMark> {
+/** Save a new run's start in place of the scope's last one; null when the engine returned no row for it. The caller holds the backfill locks. */
+export async function startEmbedAllMark(raw: Raw, scope: string, target: EmbedAllTarget): Promise<EmbedAllMark | null> {
   const [row] = await raw.executeRaw<{ started_at: string }>(
     `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
      VALUES ($1, $2, jsonb_build_array(jsonb_build_object('started_at', ${iso('now()')}, 'signature', $3::text, 'column', $4::text)), now())
      ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now(), completed_keys = EXCLUDED.completed_keys
      RETURNING completed_keys->0->>'started_at' AS started_at`,
     [EMBED_ALL_OP, scope, target.signature, target.column]) ?? [];
-  if (!row) throw new Error('The start of this embed --all run was not saved, so nothing was embedded.');
-  return { ...target, startedAt: row.started_at, finishedAt: null };
+  return row ? { ...target, startedAt: row.started_at, finishedAt: null } : null;
 }
 
 /** Stamp the saved run as active, so the seven-day checkpoint purge counts from its last batch. */
