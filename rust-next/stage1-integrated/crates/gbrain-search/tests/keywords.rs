@@ -12,10 +12,9 @@ type Model = BTreeMap<u32, (u64, Vec<(u32, String)>)>;
 fn scan(model: &Model, query: &str, within: Option<&Pages>, count: usize) -> Vec<Hit> {
     let words = words::count(query).1;
     let chunks: Vec<_> = model.iter().flat_map(|(p, (lsn, c))| c.iter().map(move |(n, t)| (*p, *lsn, *n, (words::count(t).0.max(1), words::count(t).1)))).collect();
-    let total = chunks.len().max(1) as f64;
-    let average = (chunks.iter().map(|c| f64::from(c.3.0)).sum::<f64>() / total).max(1e-9);
     let inside = |p: u32| within.is_none_or(|w| w.contains(p));
-    let own = chunks.iter().filter(|c| inside(c.0)).count() as f64;
+    let own: Vec<f64> = chunks.iter().filter(|c| inside(c.0)).map(|c| f64::from(c.3.0)).collect();
+    let (own, average) = (own.len() as f64, if own.is_empty() { 1.0 } else { own.iter().sum::<f64>() / own.len() as f64 });
     let often = |c: &(u32, Vec<(u64, u32)>), h: u64| c.1.iter().find(|w| w.0 == h).map(|w| f64::from(w.1));
     let weights: Vec<f64> = words
         .iter()
@@ -93,6 +92,46 @@ fn matches_a_full_scan_through_edits_purges_joins_and_restarts() {
         assert!(model.iter().all(|(p, (lsn, c))| index.version(*p) == Some((*lsn, c.len()))));
         assert!(index.files().iter().all(|b| *b < most * 2), "{:?}", index.files());
     }
+}
+
+/// The same allowed pages among different hidden ones: every hit and every score stays exactly the same, below the size where a sample
+/// stands in for the caller's pages and above it, and whether or not hidden pages make a word common.
+#[test]
+fn hidden_pages_never_change_a_limited_callers_results() {
+    let mut r = Random(12);
+    let allowed: Pages = (0..12_000).filter(|p| p % 2 == 0).collect();
+    let few: Pages = allowed.iter().take(900).collect();
+    let own: Vec<(u32, String)> = allowed.iter().map(|p| (p, text(&mut r, 30))).collect();
+    let found = |hidden: u64| {
+        let (temp, mut r) = (Temp::new(), Random(100 + hidden));
+        let index = Keywords::with_most(&Dir::open(&temp.0, None).unwrap(), 1, 256 << 10).unwrap();
+        for (i, (page, words)) in own.iter().enumerate() {
+            index.put(*page, 1, &[(0, words)]);
+            if hidden > 0 {
+                let more = "w1 w64 w600 w1024 ".repeat(1 + r.below(40));
+                for lsn in 1..=1 + r.below(2) as u64 {
+                    index.put(page + 1, lsn, &[(0, &text(&mut r, 90)), (1, &more), (2, &more)]);
+                }
+            }
+            if i % (700 + hidden as usize * 211) == 0 {
+                index.flush().unwrap();
+            }
+        }
+        if hidden == 2 {
+            index.purge(&(0..12_000).filter(|p| p % 6 == 1).collect::<Vec<_>>()).unwrap();
+        }
+        let mut found = Vec::new();
+        for query in ["w1 w2 w3", "w1", "w1024 w64", "w5 w600 w1030 w1030", "w64 w65 w9999", "w1 w600 w1024 w70 w12"] {
+            for within in [&allowed, &few] {
+                found.push(index.search(query, Some(within), 50).unwrap());
+            }
+        }
+        found
+    };
+    let alone = found(0);
+    assert!(alone.iter().all(|hits| hits.len() > 20));
+    assert_eq!(alone, found(1));
+    assert_eq!(alone, found(2));
 }
 
 #[test]

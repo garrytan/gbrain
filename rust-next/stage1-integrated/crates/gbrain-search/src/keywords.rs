@@ -1,7 +1,7 @@
 //! Keyword search (BM25+) over small files that are never changed.
 //!
 //! Puts gather in memory. A flush writes them as one new file, so an edit writes its own page and nothing else. Small files are joined when
-//! enough of them have gathered, and a file is written again once a quarter of it is out of date. No file grows past `SEGMENT_MOST`, so
+//! enough of them have gathered, and a file is written again once a quarter of it is out of date. No file grows much past `SEGMENT_MOST`, so
 //! neither a join nor a purge costs more as the brain grows.
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
@@ -11,6 +11,7 @@ use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Tab
 use crate::{Hit, Pages, best_first, words};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -21,11 +22,13 @@ pub const SEGMENT_MOST: u64 = 16 << 20;
 /// This many files of about the same size are joined.
 const JOIN: usize = 8;
 const CACHE_BYTES: usize = 128 << 20;
-/// A word is weighed by the share of the caller's own chunks that hold it, so a score can't tell a caller that a rare word occurs in a page
-/// it may not read. For words in more chunks than this, the share in the whole index stands in.
+/// Without a limit on pages, words in more chunks than this are weighed by every chunk that holds them, replaced ones included.
 const RARE: u64 = 10_000;
-/// For more pages than this, their share of all pages stands in for their share of all chunks.
-const COUNT_PAGES: u64 = 1 << 16;
+/// A caller with a limit on pages gets weights from its own pages alone, so no score depends on a page it may not read. This many of them,
+/// evenly spread, stand in for all.
+const SAMPLE: u64 = 2048;
+/// A word in fewer chunks of the sample than this is counted in full.
+const SURE: u64 = 32;
 /// If fewer than one page in this many may be returned, the search goes page by page.
 const FEW: u64 = 32;
 
@@ -64,14 +67,6 @@ impl Versions {
         leaf.map_or((0, 0, 0), |l| (l.text_lsn[place], l.size[place] >> 40, l.size[place] & ((1 << 40) - 1)))
     }
 
-    /// How many chunks the pages in `within` have.
-    fn chunks_in(&self, within: &Pages) -> u64 {
-        if within.len() > COUNT_PAGES {
-            return (self.chunks as f64 * (within.len() as f64 / self.pages.max(1) as f64).min(1.0)) as u64;
-        }
-        within.iter().map(|p| self.get(p).1).sum()
-    }
-
     fn set(&mut self, page: u32, text_lsn: u64, chunks: u64, words: u64) {
         let (at, place, old) = (page as usize / LEAF, page as usize % LEAF, self.get(page));
         self.leaves.resize(self.leaves.len().max(at + 1), None);
@@ -80,6 +75,47 @@ impl Versions {
         self.pages = self.pages + u64::from(text_lsn > 0) - u64::from(old.0 > 0);
         self.chunks = self.chunks + chunks - old.1;
         self.words = self.words + words - old.2;
+    }
+}
+
+/// Some of a caller's own pages.
+struct Sample {
+    pages: Pages,
+    /// How many of the caller's pages each one stands for.
+    each: f64,
+    chunks: u64,
+    words: u64,
+    /// Their current chunks in each file.
+    places: Vec<Vec<Range<u32>>>,
+}
+
+impl Sample {
+    fn new(within: &Pages, current: &Versions, segments: &[Arc<Segment>]) -> Self {
+        let step = within.len().div_ceil(SAMPLE).max(1);
+        let pages: Pages = within.iter().step_by(step as usize).collect();
+        let places = |s: &Arc<Segment>| {
+            let in_file = &pages & &s.pages;
+            let places = in_file.iter().map(|p| s.table.page.binary_search(&p).unwrap());
+            places.filter(|p| current.get(s.table.page[*p]).0 == s.table.text_lsn[*p]).map(|p| s.table.chunks_of(p)).collect()
+        };
+        let (chunks, words) = pages.iter().map(|p| current.get(p)).fold((0, 0), |sum, (_, chunks, words)| (sum.0 + chunks, sum.1 + words));
+        Self { each: within.len() as f64 / pages.len().max(1) as f64, chunks, words, places: segments.iter().map(places).collect(), pages }
+    }
+
+    /// How many of the sample's chunks in one file hold a word.
+    fn holding(&self, segment: usize, list: &Postings) -> u64 {
+        if list.count == 0 || self.places[segment].is_empty() {
+            return 0;
+        }
+        let (mut cursor, mut holding) = (Cursor::new(list, 0, 0.0, 1.0), 0);
+        for range in &self.places[segment] {
+            cursor.seek(range.start);
+            while range.contains(&cursor.chunk) {
+                holding += 1;
+                cursor.seek(cursor.chunk + 1);
+            }
+        }
+        holding
     }
 }
 
@@ -455,9 +491,15 @@ impl Keywords {
             current.get(page).0 == t.text_lsn[place] && within.is_none_or(|w| w.contains(page))
         };
 
-        let total = current.chunks.max(1);
-        let inside = within.map_or(total, |w| current.chunks_in(w));
-        let average = (current.words as f64 / total as f64).max(1e-9);
+        let tally = |table: &Table, list: &Postings, among: Option<&Pages>| {
+            let mut n = 0;
+            list.each(|chunk, _| n += u64::from(counts(table, chunk) && among.is_none_or(|p| p.contains(table.page[table.chunks[chunk as usize].page as usize]))));
+            n
+        };
+
+        let own = within.map(|w| Sample::new(w, &current, &parts.segments));
+        let (total, length) = own.as_ref().map_or((current.chunks as f64, current.words as f64), |o| (o.chunks as f64 * o.each, o.words as f64 * o.each));
+        let average = if total > 0.0 { length / total } else { 1.0 };
         let mut lists: Vec<Vec<Arc<Postings>>> = vec![Vec::with_capacity(words.len()); tables.len()];
         let mut weights = Vec::with_capacity(words.len());
         for (word, (hash, times)) in words.iter().enumerate() {
@@ -476,15 +518,21 @@ impl Keywords {
                 holding += u64::from(list.count);
                 lists[i].push(list);
             }
-            let mut of = total;
-            if holding <= RARE {
-                (holding, of) = (0, inside);
-                for (table, list) in tables.iter().zip(&lists) {
-                    list.last().unwrap().each(|chunk, _| holding += u64::from(counts(table, chunk)));
+            let tally_all = || tables.iter().zip(&lists).map(|(table, l)| tally(table, &l[word], None)).sum::<u64>() as f64;
+            let holding = match &own {
+                None if holding > RARE => (holding as f64).min(total),
+                None => tally_all(),
+                Some(own) => {
+                    let found: u64 = (0..tables.len())
+                        .map(|i| match i.checked_sub(buffers.len()) {
+                            None => tally(tables[i], &lists[i][word], Some(&own.pages)),
+                            Some(s) => own.holding(s, &lists[i][word]),
+                        })
+                        .sum();
+                    if own.each == 1.0 || found >= SURE { found as f64 * own.each } else { tally_all() }
                 }
-            }
-            let (holding, of) = (holding as f64, of.max(holding) as f64);
-            weights.push(f64::from(*times) * ((of - holding + 0.5) / (holding + 0.5) + 1.0).ln());
+            };
+            weights.push(f64::from(*times) * ((total.max(holding) - holding + 0.5) / (holding + 0.5) + 1.0).ln());
         }
 
         let mut best = Best { hits: Vec::with_capacity(count * 2), count, least: f64::MIN };

@@ -337,7 +337,8 @@ impl Input<'_> {
     }
 }
 
-/// Writes the current pages of `inputs` as new files of about `most` bytes at most. `current` says whether a page's version still counts.
+/// Writes the current pages of `inputs` as new files of about `most` bytes. One reaches one and a half times that at the most, unless a single
+/// page needs more. `current` says whether a page's version still counts.
 /// `next_id` names the files. None is in use until the caller lists it.
 pub fn write(dir: &Dir, inputs: &[Input], current: impl Fn(u32, u64) -> bool, most: u64, next_id: &mut u64) -> io::Result<Vec<Segment>> {
     // Every current page, and where its chunks are: input, place in its table.
@@ -371,7 +372,8 @@ pub fn write(dir: &Dir, inputs: &[Input], current: impl Fn(u32, u64) -> bool, mo
     let mut order: Vec<(u64, u32, u32)> = terms.iter().enumerate().flat_map(|(i, list)| list.iter().enumerate().map(move |(t, (h, _))| (*h, i as u32, t as u32))).collect();
     order.sort_unstable();
 
-    let share = total.div_ceil(size.div_ceil(most).max(1)).max(1);
+    // To the nearest number of files, or writing a full file again would leave two half full.
+    let share = total.div_ceil(((size + most / 2) / most).max(1)).max(1);
     let (mut out, mut from) = (Vec::new(), 0);
     while from < pages.len() {
         let (mut to, mut weight) = (from, 0);
