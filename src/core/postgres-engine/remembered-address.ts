@@ -4,13 +4,19 @@ import { GBrainError } from '../types.ts';
 type Pool = ReturnType<typeof postgres>;
 
 const ADDRESS = Symbol('address the driver resolved');
-type Remembering = { [ADDRESS]?: { pool: Pool; address: Record<string, unknown> } };
+type Remembering = { [ADDRESS]?: { pool: Pool; address: Record<string, unknown>; route: string } };
 
 /** Driver options for where `pool` connects, as the driver resolved them. A `?database=` or `?user=` in the address wins, an empty one too. */
 export function addressOf(pool: Pool): Record<string, unknown> {
   const { host, port, path, database, user, connection } = (pool.options ?? {}) as unknown as Record<string, unknown>;
   const startup = (connection ?? {}) as Record<string, unknown>;
   return { host, port, path, database: startup.database ?? database, user: startup.user ?? user };
+}
+
+/** What decides where `pool` reads and writes: its address, and the startup settings that pick a server behind a pooler, a schema or a role. */
+function routeOf(pool: Pool): string {
+  const { options, search_path, role } = (pool.options?.connection ?? {}) as Record<string, unknown>;
+  return JSON.stringify([addressOf(pool), options, search_path, role]);
 }
 
 /**
@@ -20,7 +26,7 @@ export function addressOf(pool: Pool): Record<string, unknown> {
  * so the user belongs to it.
  */
 export function rememberAddress<T extends object>(config: T, pool: Pool): T {
-  return { ...config, [ADDRESS]: { pool, address: addressOf(pool) } };
+  return { ...config, [ADDRESS]: { pool, address: addressOf(pool), route: routeOf(pool) } };
 }
 
 /** Driver options that send a new pool where the pool of `config` connected; empty when it never connected. */
@@ -32,12 +38,11 @@ export function rememberedAddress(config: object | null | undefined): Record<str
 export function assertSameAddress(config: { database_url?: string } | null, pool: Pool): Pool {
   const before = (config as Remembering | null)?.[ADDRESS];
   if (before?.pool === pool) return pool;
-  const expected = before?.address ?? (config?.database_url ? addressOf(postgres(config.database_url)) : null);
-  if (!expected) return pool;
-  if (JSON.stringify(expected) === JSON.stringify(addressOf(pool))) return pool;
+  const expected = before?.route ?? (config?.database_url ? routeOf(postgres(config.database_url)) : null);
+  if (!expected || expected === routeOf(pool)) return pool;
   throw new GBrainError(
     'Database connection address mismatch',
-    'the shared connection leads to another host, port, database or user than this brain, because its address leaves one out and a PG variable changed, or because the connection was opened again',
+    'the shared connection leads to another host, port, database or user than this brain, or has other startup options, because the address of the brain leaves one out and a PG variable changed, or because the connection was opened again',
     "Name the host, port, database and user in the brain's address, then start gbrain again",
     undefined,
     'database_url_mismatch',

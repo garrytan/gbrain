@@ -324,6 +324,34 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     }
   }), 180_000);
 
+  test('a direct connection that nothing proves is not used', () => asOwnComputer(async () => {
+    const [named, other] = [await createDatabase(), await createDatabase()];
+    const role = `gbrain_test_role_${randomUUID().replaceAll('-', '')}`;
+    const team = new PostgresEngine();
+    const withRole = (url: string) => Object.assign(new URL(url), { username: role, password: 'example' }).toString();
+    try {
+      await admin.unsafe(`CREATE ROLE ${role} LOGIN BYPASSRLS PASSWORD 'example'`);
+      for (const { engine } of [named, other]) {
+        for (const what of ['SCHEMA public', 'ALL TABLES IN SCHEMA public', 'ALL SEQUENCES IN SCHEMA public']) await engine.executeRaw(`GRANT ALL ON ${what} TO ${role}`);
+      }
+      for (const what of ['current_database()', 'pg_control_system()']) await other.engine.executeRaw(`REVOKE EXECUTE ON FUNCTION ${what} FROM PUBLIC`);
+      await withEnv({ GBRAIN_DIRECT_DATABASE_URL: withRole(other.url) }, async () => {
+        await team.connect({ database_url: withRole(named.url), poolSize: 2 });
+        await team.connectionManager!.verifyDirectRoute({ mutateKillSwitch: false });
+        await team.transactionDirect(tx => tx.executeRaw("INSERT INTO config (key, value) VALUES ('example.direct', 'yes')"));
+      });
+      expect(await other.engine.getConfig('example.direct')).toBeNull();
+      expect(await named.engine.getConfig('example.direct')).toBe('yes');
+    } finally {
+      await team.disconnect();
+      for (const { engine } of [named, other]) {
+        await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => {});
+        await engine.disconnect();
+      }
+      await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+    }
+  }), 180_000);
+
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
     try {

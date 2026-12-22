@@ -58,6 +58,16 @@ describe('rememberAddress', () => {
     expect(rememberedAddress(rememberAddress({ database_url: `${url}?database=other` }, postgres(`${url}?database=other`)))).toMatchObject({ database: 'other', user: 'example' });
   });
 
+  test('startup options that pick a server, a schema or a role count', () => {
+    const url = 'postgresql://example@db.example.com:5433/notes';
+    const config = rememberAddress({ database_url: url }, postgres(url));
+    for (const query of ['options=endpoint%3Dother', 'search_path=other', 'role=other']) {
+      expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
+    }
+    const other = postgres(`${url}?application_name=other`);
+    expect(assertSameAddress(config, other)).toBe(other);
+  });
+
   test('an engine that joined without an address is held to where it connected first', () => {
     const [first, second] = ['one', 'two'].map(name => postgres(`postgresql://example@db.example.com:5433/${name}`));
     const joined = rememberAddress({}, first!);

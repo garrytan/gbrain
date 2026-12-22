@@ -51,6 +51,11 @@ export class MainPoolCrossCheckError extends Error {
   }
 }
 
+/** The role may not read what tells the two servers apart: the routes may well match, but nothing proves it. */
+export function isUnprovenRoute(err: unknown): boolean {
+  return (err as { unproven?: unknown } | null)?.unproven === true;
+}
+
 function isPrivilegeDenied(err: unknown): boolean {
   const e = err as { code?: unknown; severity?: unknown; severity_local?: unknown } | null;
   return (e?.code === '42501' || e?.code === '42883') && (e.severity ?? e.severity_local) === 'ERROR';
@@ -146,7 +151,7 @@ export async function verifyPoolsReachSameDatabase(
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
     }
     if (labels.requireServerProof && (!m.db || !d.db || !m.sysid || !d.sysid)) {
-      throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'the database role may not read what tells the two servers apart');
+      throw Object.assign(directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'the database role may not read what tells the two servers apart'), { unproven: true });
     }
     if (!m.sysid || !d.sysid) {
       console.error(
