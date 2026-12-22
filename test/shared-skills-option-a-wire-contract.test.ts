@@ -19,15 +19,16 @@ import type { ClientGrant } from '../src/core/grants/model.ts';
 import { verifyHarnessConnection } from '../src/core/harness/verify.ts';
 import { operationScopesAllowed } from '../src/core/scope.ts';
 import { skillContentDigest, skillMetadata } from '../src/core/shared-skills/manifest.ts';
-import type { SharedSkillDetail, SharedSkillList, SkillDependencyRef } from '../src/core/shared-skills/model.ts';
+import { SHARED_SKILL_LIMITS, type SharedSkillDetail, type SharedSkillList, type SkillDependencyRef, type StoredSkillFile } from '../src/core/shared-skills/model.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { provisionHarnessGrant } from '../src/commands/mcp-provision.ts';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { RateLimiter } from '../src/mcp/rate-limit.ts';
+import { createSkillResources, sharedSkillResourceUri } from '../src/mcp/skill-resources.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 import { startServeHttp } from './helpers/serve-http.ts';
-import { BRAIN_ID, FIXTURE, HOT, SKILL_READS, hideHead, live, pin, reply, republish, setPolicy, skill, withBrain, write, type Brain, type FixtureSkill, type Reply } from './fixtures/skills-read-brain.ts';
+import { BRAIN_ID, FIXTURE, HOT, SKILL_READS, hideHead, live, pin, publish, reply, republish, setPolicy, skill, withBrain, write, type Brain, type FixtureSkill, type Reply } from './fixtures/skills-read-brain.ts';
 
 /** Every field a v2 reply may carry. Clients refuse a reply with any other, so a new field is a contract change. */
 const ITEM_FIELDS = ['allow_follow', 'assets_manifest', 'audience', 'brain_id', 'content_digest', 'declared_tools', 'delivery', 'depends_on', 'description', 'grants_execution_authority', 'mutating', 'name', 'pack_id', 'policy_epoch',
@@ -206,14 +207,14 @@ function suite(databaseUrl?: string) {
       for (const op of ['get_skill', 'get_skill_asset']) {
         const r = await get(parent, revision, op);
         denied(r, 'skill_dependency_denied');
-        expect(r.text).not.toContain(child.name);
+        expect(r.body.why).toContain(live(child.qualified_id));
       }
     };
     expect(await listed()).toMatchObject({ depends_on: [{ revision: child.revision }], usable: true });
 
     let childHead = await republish(b.engine, child.name);
     await refused(parent.revision);
-    expect(await listed()).toMatchObject({ depends_on: [], usable: false, unavailable_requirements: ['dependency'] });
+    expect(await listed()).toMatchObject({ depends_on: [], usable: false, unavailable_requirements: ['dependency', live(child.qualified_id)] });
     expect((await b.call('reader', 'get_skill', pin(parent))).body.depends_on).toEqual([ref(child)]);
 
     childHead = await republish(b.engine, child.name, dependOn(ref(leaf)));
@@ -223,9 +224,117 @@ function suite(databaseUrl?: string) {
 
     await republish(b.engine, leaf.name);
     await refused(parentHead.revision);
+    expect(await listed()).toMatchObject({ depends_on: [], usable: false, unavailable_requirements: ['dependency', live(child.qualified_id)] });
 
     parentHead = await republish(b.engine, parent.name, dependOn(ref(leaf, leaf, false)));
     expect((await get(parent, parentHead.revision)).body.depends_on).toEqual([]);
+  });
+
+  it('V4: the listing and the reads agree over the whole required chain, and name only dependencies the caller can list', async b => {
+    const parent = skill('dep-parent-checklist'); const child = skill('dep-child-helper'); const leaf = skill('mutable-epoch-skill'); const hidden = skill('role-b-only-skill', 'source_beta');
+    const id = (s: FixtureSkill) => live(s.qualified_id);
+    const ref = (s: FixtureSkill, extra: Partial<SkillDependencyRef> = {}): SkillDependencyRef => ({ qualified_id: id(s), source_incarnation: s.source_incarnation, revision: s.revision, content_digest: s.content_digest, required: true, ...extra });
+    const link = async (s: FixtureSkill, refs: SkillDependencyRef[]) => {
+      for (const table of ['shared_skill_revisions', 'shared_skill_heads']) await write(b.engine, `UPDATE ${table} SET metadata=jsonb_set(metadata,'{depends_on}',$2::text::jsonb) WHERE name=$1 AND source_id=$3`, [s.name, JSON.stringify(refs), s.source_id]);
+    };
+    /** What blocks each skill, after checking that every listing shape and both reads give the same answer. */
+    const blocked = async (who: 'role_worker_a' | 'reader' = 'role_worker_a') => {
+      const rows = (await b.call(who, 'list_skills', { schema_version: 2, limit: 100 })).body.skills as SharedSkillList['skills'];
+      const alpha = (await b.call(who, 'list_skills', { schema_version: 2, limit: 100, source_id: 'source_alpha' })).body.skills;
+      expect(alpha).toEqual(rows.filter(s => s.source_id === 'source_alpha'));
+      expect((await b.call(who, 'list_skills', { schema_version: 2, limit: 1 })).body.skills).toEqual(rows.slice(0, 1));
+      const found: Record<string, { by: string[]; refused: string }> = {};
+      for (const row of rows) {
+        const at = { schema_version: 2, qualified_id: row.qualified_id, revision: row.revision };
+        const got = await b.call(who, 'get_skill', at); const asset = await b.call(who, 'get_skill_asset', { ...at, path: `skills/${row.name}/SKILL.md` });
+        const by = row.unavailable_requirements.filter(r => r === 'dependency' || r.startsWith('skill:'));
+        expect([row.name, got.code, asset.code]).toEqual([row.name, ...(by.length ? ['skill_dependency_denied', 'skill_dependency_denied'] : [undefined, undefined])]);
+        if (!by.length) { expect(got.body.depends_on).toEqual(row.depends_on); continue; }
+        expect(row.usable).toBe(false);
+        expect(asset.body).toEqual(got.body);
+        found[row.name] = { by, refused: got.text };
+      }
+      return found;
+    };
+    const by = (found: Awaited<ReturnType<typeof blocked>>) => Object.fromEntries(Object.entries(found).map(([name, { by }]) => [name, by]));
+
+    await link(child, [ref(leaf)]);
+    expect(await blocked()).toEqual({});
+    let leafHead = await republish(b.engine, leaf.name);
+    let found = await blocked();
+    expect(by(found)).toEqual({ [parent.name]: ['dependency', id(child)], [child.name]: ['dependency', id(leaf)] });
+    expect(found[parent.name]!.refused).toContain(id(child));
+    expect(found[child.name]!.refused).toContain(id(leaf));
+    expect(await blocked('reader')).toEqual({});
+
+    const childHead = await republish(b.engine, child.name, metadata => ({ ...metadata, depends_on: [ref(leaf, leafHead)] }));
+    expect(by(await blocked())).toEqual({ [parent.name]: ['dependency', id(child)] });
+    await republish(b.engine, parent.name, metadata => ({ ...metadata, depends_on: [ref(child, childHead)] }));
+    expect(await blocked()).toEqual({});
+
+    await link(parent, [ref(hidden)]);
+    const closed = await blocked();
+    expect(by(closed)).toEqual({ [parent.name]: ['dependency'] });
+    expect(closed[parent.name]!.refused).not.toContain(hidden.name);
+    for (const unknown of [ref(hidden, { qualified_id: `${id(hidden)}-unknown` }), ref(hidden, { revision: randomUUID() }), ref(hidden, { qualified_id: 'skill:not-an-id' })]) {
+      await link(parent, [unknown]);
+      expect(await blocked()).toEqual(closed);
+    }
+    await link(parent, [ref(hidden), ref(child)]);
+    expect(by(await blocked())).toEqual({ [parent.name]: ['dependency', id(child)] });
+    await link(child, [ref(hidden)]); await link(parent, [ref(child, childHead)]);
+    found = await blocked();
+    expect(by(found)).toEqual({ [parent.name]: ['dependency', id(child)], [child.name]: ['dependency'] });
+    for (const { refused } of Object.values(found)) expect(refused).not.toContain(hidden.name);
+
+    await link(child, [ref(leaf, { content_digest: `sha256:${'0'.repeat(64)}`, revision: leafHead.revision, required: false })]);
+    expect(await blocked()).toEqual({});
+    leafHead = await republish(b.engine, leaf.name, metadata => ({ ...metadata, depends_on: [ref(child, childHead)] }));
+    await link(child, [ref(leaf, leafHead)]);
+    expect(by(await blocked())).toEqual({ [parent.name]: ['dependency', id(child)], [child.name]: ['dependency', id(leaf)], [leaf.name]: ['dependency', id(child)] });
+  });
+
+  it('V4: a held view token for one source goes stale when a dependency in another source is replaced', async b => {
+    const parent = skill('collide-slug', 'source_beta'); const leaf = skill('mutable-epoch-skill');
+    const refs = JSON.stringify([{ qualified_id: live(leaf.qualified_id), source_incarnation: leaf.source_incarnation, revision: leaf.revision, content_digest: leaf.content_digest, required: true }]);
+    for (const table of ['shared_skill_revisions', 'shared_skill_heads']) await write(b.engine, `UPDATE ${table} SET metadata=jsonb_set(metadata,'{depends_on}',$2::text::jsonb) WHERE name=$1 AND source_id='source_beta'`, [parent.name, refs]);
+    const list = async (extra = {}) => (await b.call('role_worker_a', 'list_skills', { schema_version: 2, source_id: 'source_beta', ...extra })).body;
+    const first = await list();
+    expect(first.skills).toMatchObject([{ name: parent.name, usable: true }]);
+    expect((await list({ if_view_token: first.view_token })).not_modified).toBe(true);
+    await republish(b.engine, leaf.name);
+    expect(await list({ if_view_token: first.view_token })).toMatchObject({ not_modified: false, skills: [{ name: parent.name, usable: false, unavailable_requirements: ['dependency', live(leaf.qualified_id)] }] });
+  });
+
+  it('V4: a required chain is followed to the same depth bound by the listing and the reads', async b => {
+    const like = skill('dep-child-helper'); const names = Array.from({ length: SHARED_SKILL_LIMITS.closureDepth + 2 }, (_, n) => `chain-${String(n).padStart(2, '0')}`);
+    const [{ metadata }] = await b.engine.executeRaw<{ metadata: any }>('SELECT metadata FROM shared_skill_revisions WHERE revision=$1::uuid', [like.revision]) as [{ metadata: any }];
+    let below: SkillDependencyRef[] = [];
+    for (const name of names) {
+      const bytes = Buffer.from(`---\nname: ${name}\ndescription: Synthetic link\n---\nBody\n`); const revision = randomUUID();
+      const files: StoredSkillFile[] = [{ path: `skills/${name}/SKILL.md`, file_class: 'prose', audience: metadata.audience, media_type: 'text/markdown', size: bytes.length, sha256: sha256(bytes), depends_on: [], content: bytes.toString('base64') }];
+      await publish(b.engine, { ...like, name }, revision, { ...metadata, depends_on: below }, files);
+      below = [{ qualified_id: live(like.qualified_id).replace(like.name, name), source_incarnation: like.source_incarnation, revision, content_digest: skillContentDigest(files), required: true }];
+    }
+    const rows = (await b.call('role_worker_a', 'list_skills', { schema_version: 2, limit: 100 })).body.skills.filter((s: any) => names.includes(s.name));
+    expect(rows.map((s: any) => s.usable)).toEqual(names.map((_, n) => n <= SHARED_SKILL_LIMITS.closureDepth));
+    for (const row of rows) expect((await b.call('role_worker_a', 'get_skill', { schema_version: 2, qualified_id: row.qualified_id, revision: row.revision })).code).toBe(row.usable ? undefined : 'skill_dependency_denied');
+  });
+
+  it('a connection that holds read beside skills_read gets no withdrawn skill back, on any path', async b => {
+    const parent = skill('dep-parent-checklist'); const child = skill('dep-child-helper');
+    const auth = { ...b.clients.role_worker_a.auth, scopes: ['skills_read', 'read'] };
+    await b.engine.executeRaw("UPDATE oauth_clients SET scope='skills_read read' WHERE client_id=$1", [b.clients.role_worker_a.id]);
+    const call = (name: string, args: Record<string, unknown>) => b.call('role_worker_a', name, args, { auth });
+    expect((await call('get_skill', pin(parent))).code).toBeUndefined();
+    await republish(b.engine, child.name);
+    for (const [op, extra] of [['get_skill', {}], ['get_skill_asset', { path: child.files[0]!.path }]] as const) denied(await call(op, pin(child, extra)), 'skill_revision_mismatch', 'revision_unavailable');
+    for (const [op, args] of [['get_skill', pin(parent)], ['get_skill_asset', pin(parent, { path: parent.files[0]!.path })], ['get_skill', { schema_version: 2, qualified_id: live(parent.qualified_id) }], ['get_skill', { name: parent.name }]] as const) denied(await call(op, args), 'skill_dependency_denied');
+    expect((await call('list_skills', { schema_version: 2 })).body.skills.find((s: any) => s.name === parent.name)).toMatchObject({ usable: false, unavailable_requirements: ['dependency', live(child.qualified_id)] });
+    const resources = createSkillResources(b.engine, async () => ({ remote: true, transport: 'http', surface: 'full', surfaceCeiling: 'full', sourceId: auth.sourceId, auth, config: { engine: b.engine.kind, embedding_disabled: true } }));
+    for (const s of [parent, child]) await expect(resources.read(sharedSkillResourceUri(live(s.qualified_id), s.revision))).rejects.toThrow('Skill resource could not be read');
+    expect((await b.call('reader', 'get_skill', pin(child))).body.revision).toBe(child.revision);
+    expect((await b.call('reader', 'get_skill', pin(parent))).body.revision).toBe(parent.revision);
   });
 
   it('V5: a source_incarnation that contradicts the qualified id is a revision mismatch, for hidden and unknown skills alike', async b => {

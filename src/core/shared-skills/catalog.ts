@@ -5,7 +5,7 @@ import { catalogFix, skillHeadFix } from './fixes.ts';
 import { localFederatedScope, sourceScopeOpts } from '../ops/context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
-import { skillsReadOnly } from '../scope.ts';
+import { hasScope, skillsReadOnly } from '../scope.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, sharedSkillPolicyHistory, skillPrincipal } from './policy.ts';
 import { skillContentDigest, skillName, skillPath, skillToolsDeclared } from './manifest.ts';
 import { SHARED_SKILL_LIMITS, type SkillDependencyRef, type SharedSkillDetail, type SharedSkillFile, type SharedSkillKey, type SharedSkillList, type SharedSkillSelector,
@@ -109,14 +109,15 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
   const view = opaque(brain.token_secret, { auth, skills });
   return { brain, auth, view, skills, policies, enabled, principal };
 }
+type CatalogSnapshot = Awaited<ReturnType<typeof readSnapshot>>;
+const revisionKey = (r: Pick<SnapshotSkill, 'source_id' | 'source_incarnation' | 'pack_id' | 'name' | 'revision'>) => [r.source_id, r.source_incarnation, r.pack_id, r.name, r.revision].join('\0');
 /** Adds the digests and manifest of the files this caller may read, without loading any file's content. */
-async function withFiles(ctx: OperationContext, snapshot: Awaited<ReturnType<typeof readSnapshot>>, skills: SnapshotSkill[]): Promise<SharedSkillSummary[]> {
+async function withFiles(ctx: OperationContext, snapshot: CatalogSnapshot, skills: SnapshotSkill[]): Promise<SharedSkillSummary[]> {
   if (!skills.length) return [];
   const rows = await (await ctx.engine.sharedSkillCatalogStore()).listRevisionFiles(skills.map(skill => skill.revision));
-  const id = (r: Pick<SnapshotSkill, 'source_id' | 'source_incarnation' | 'pack_id' | 'name' | 'revision'>) => [r.source_id, r.source_incarnation, r.pack_id, r.name, r.revision].join('\0');
-  const stored = new Map(rows.map(row => [id(row), row.files ?? []]));
+  const stored = new Map(rows.map(row => [revisionKey(row), row.files ?? []]));
   return skills.map(skill => {
-    const files = stored.get(id(skill));
+    const files = stored.get(revisionKey(skill));
     if (!files) {
       throw opError('catalog_unavailable', 'A published skill has no stored files.',
         `The current revision of ${skill.pack_id}/${skill.name} is missing its files on the brain host. Ask its operator to publish the skill again.`);
@@ -124,19 +125,83 @@ async function withFiles(ctx: OperationContext, snapshot: Awaited<ReturnType<typ
     return { ...skill, ...fileFields(approvedFiles(files, snapshot.policies.get(`${skill.source_id}:${skill.source_incarnation}`)!, snapshot.principal)) };
   });
 }
-/** Whether a caller may read this revision of a visible skill. `skills_read` reads the current head only, so publishing over a skill withdraws the old one. */
+/**
+ * Whether a caller may read this revision of a visible skill. A connection that holds `skills_read` reads the current head
+ * only, whatever else it holds, so publishing over a skill withdraws the old one. Any other may read a retained revision.
+ */
 function revisionOpen(ctx: OperationContext, skill: Pick<SnapshotSkill, 'revision'>, revision: string): boolean {
-  return !skillsReadOnly(ctx.auth?.scopes) || skill.revision.toLowerCase() === revision.toLowerCase();
+  return !hasScope(ctx.auth?.scopes ?? [], 'skills_read') || skill.revision.toLowerCase() === revision.toLowerCase();
 }
-/** Names only dependencies this caller can read. A skill whose required dependency it cannot read is listed as not usable. */
-async function withVisibleDependencies(ctx: OperationContext, skills: SharedSkillSummary[], complete: SnapshotSkill[] | null): Promise<SharedSkillSummary[]> {
-  if (!skills.some(skill => skill.depends_on.length)) return skills;
-  const heads = new Map((complete ?? (await readSnapshot(ctx)).skills).map(skill => [skill.qualified_id, skill]));
-  const readable = (ref: SkillDependencyRef) => { const head = heads.get(ref.qualified_id); return head !== undefined && revisionOpen(ctx, head, ref.revision); };
+/** A pinned dependency as this caller may use it now. `requires` is null when it may not read that revision as pinned. */
+interface DependencyPin { listed: boolean; requires: SkillDependencyRef[] | null }
+const pinKey = (ref: SkillDependencyRef) => [ref.qualified_id, ref.source_incarnation, ref.revision, ref.content_digest].join('\0');
+/** Loads every pin reachable from `refs`, one query for each level. `whole` says `snapshot` is the caller's entire catalog. */
+async function loadDependencyPins(ctx: OperationContext, refs: SkillDependencyRef[], snapshot: CatalogSnapshot, whole: boolean): Promise<Map<string, DependencyPin>> {
+  const pins = new Map<string, DependencyPin>();
+  const heads = new Map<string, { head: SnapshotSkill; catalog: CatalogSnapshot } | null>(snapshot.skills.map(head => [head.qualified_id, { head, catalog: snapshot }]));
+  const store = await ctx.engine.sharedSkillCatalogStore();
+  for (let depth = 1, level = refs; level.length && depth <= SHARED_SKILL_LIMITS.closureDepth; depth++) {
+    const open: Array<{ ref: SkillDependencyRef; head: SnapshotSkill; catalog: CatalogSnapshot; pin: DependencyPin }> = [];
+    for (const ref of level) {
+      if (pins.has(pinKey(ref))) continue;
+      const pin: DependencyPin = { listed: false, requires: null };
+      pins.set(pinKey(ref), pin);
+      if (!whole && !heads.has(ref.qualified_id)) {
+        let key: SharedSkillKey;
+        try { key = parseQualifiedSkillId(ref.qualified_id); } catch { continue; }
+        const catalog = await readSnapshot(ctx, key);
+        const head = catalog.skills.find(skill => skill.qualified_id === ref.qualified_id);
+        heads.set(ref.qualified_id, head ? { head, catalog } : null);
+      }
+      const known = heads.get(ref.qualified_id);
+      if (!known) continue;
+      const { head, catalog } = known;
+      pin.listed = true;
+      if (head.source_incarnation === ref.source_incarnation && isRevision(ref.revision) && revisionOpen(ctx, head, ref.revision)) open.push({ ref, head, catalog, pin });
+    }
+    const rows = open.length ? new Map((await store.listRevisionManifests(open.map(({ ref }) => ref.revision))).map(row => [revisionKey(row), row])) : null;
+    level = [];
+    for (const { ref, head, catalog, pin } of open) {
+      const row = rows?.get(revisionKey({ ...head, revision: ref.revision.toLowerCase() }));
+      if (!row || appliesRemoteReadPolicy(ctx.remote) && row.metadata.private) continue;
+      const files = approvedFiles(row.files, catalog.policies.get(`${head.source_id}:${head.source_incarnation}`)!, catalog.principal);
+      if (!files.some(f => f.path === `skills/${head.name}/SKILL.md`) || skillContentDigest(files) !== ref.content_digest) continue;
+      pin.requires = row.metadata.depends_on ?? [];
+      level.push(...pin.requires);
+    }
+  }
+  return pins;
+}
+/**
+ * The one decision the listing and the reads share: which dependencies this caller may use, and which required ones block the
+ * skill. A dependency counts only when every one it requires in turn does; a cycle or a chain over the bounds never does.
+ */
+function checkDependencies(pins: Map<string, DependencyPin>, refs: SkillDependencyRef[], checked = new Map<string, boolean>(), depth = 1): { usable: SkillDependencyRef[]; blocking: SkillDependencyRef[] } {
+  const usable: SkillDependencyRef[] = []; const blocking: SkillDependencyRef[] = [];
+  for (const ref of refs) {
+    const key = pinKey(ref);
+    let allowed = checked.get(key);
+    if (allowed === undefined) {
+      checked.set(key, false);
+      const requires = pins.get(key)?.requires;
+      allowed = !!requires && depth <= SHARED_SKILL_LIMITS.closureDepth && checked.size <= SHARED_SKILL_LIMITS.files && !checkDependencies(pins, requires, checked, depth + 1).blocking.length;
+      checked.set(key, allowed);
+    }
+    if (allowed) usable.push(ref); else if (ref.required) blocking.push(ref);
+  }
+  return { usable, blocking };
+}
+/** The blocking dependencies this caller can list. One it cannot list is never named. */
+function namedBlockers(pins: Map<string, DependencyPin>, blocking: SkillDependencyRef[]): string[] {
+  return [...new Set(blocking.filter(ref => pins.get(pinKey(ref))?.listed).map(ref => ref.qualified_id))];
+}
+/** Lists only dependencies this caller may use, and a skill get_skill would refuse for one as not usable. */
+async function withUsableDependencies(ctx: OperationContext, catalog: CatalogSnapshot, skills: SharedSkillSummary[]): Promise<SharedSkillSummary[]> {
+  const pins = await loadDependencyPins(ctx, skills.flatMap(skill => skill.depends_on), catalog, true);
   return skills.map(skill => {
-    const depends_on = skill.depends_on.filter(readable);
-    return skill.depends_on.some(ref => ref.required && !readable(ref))
-      ? { ...skill, depends_on, usable: false, unavailable_requirements: [...skill.unavailable_requirements, 'dependency'] } : { ...skill, depends_on };
+    const { usable: depends_on, blocking } = checkDependencies(pins, skill.depends_on);
+    return blocking.length
+      ? { ...skill, depends_on, usable: false, unavailable_requirements: [...skill.unavailable_requirements, 'dependency', ...namedBlockers(pins, blocking)] } : { ...skill, depends_on };
   });
 }
 function aggregatePolicyEpoch(skills: SnapshotSkill[]): string {
@@ -162,7 +227,9 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
       throw opError('invalid_params', 'Catalog limit must be 1-100.', `Pass limit as a whole number from 1 to ${SHARED_SKILL_LIMITS.pageSize}, or omit it for 50.`);
     }
     const skills = params.source_id ? snapshot.skills.filter(s => s.source_id === params.source_id) : snapshot.skills;
-    const view = opaque(snapshot.brain.token_secret, { view: snapshot.view, source: params.source_id ?? null });
+    // One source's skills may require another's, so a skill with dependencies is judged against the caller's whole catalog.
+    const catalog = params.source_id && skills.some(skill => skill.depends_on.length) ? await readSnapshot(active) : snapshot;
+    const view = opaque(snapshot.brain.token_secret, { view: snapshot.view, catalog: catalog.view, source: params.source_id ?? null });
     const epochs = { policy_epoch: aggregatePolicyEpoch(skills), serving_epoch: snapshot.brain.serving_epoch };
     if (params.if_view_token !== undefined && sameToken(params.if_view_token, view)) {
       return { schema_version: 2, brain_id: snapshot.brain.brain_id, not_modified: true, view_token: view, ...epochs, skills: [] };
@@ -215,7 +282,7 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
         sourceStatus = null;
       }
     }
-    const page = await withVisibleDependencies(active, await withFiles(active, snapshot, skills.slice(offset, offset + limit)), params.source_id ? null : snapshot.skills);
+    const page = await withUsableDependencies(active, catalog, await withFiles(active, snapshot, skills.slice(offset, offset + limit)));
     return { schema_version: 2, brain_id: snapshot.brain.brain_id, not_modified: false, view_token: view, ...epochs, skills: page,
       ...(sourceStatus !== undefined ? { source_status: sourceStatus } : {}),
       ...(offset + limit < skills.length ? { next_cursor: encodeCursor(snapshot.brain.token_secret,
@@ -256,41 +323,15 @@ async function pinnedSkillGone(ctx: OperationContext, key: SharedSkillSelector, 
   return policyChanged();
 }
 const isRevision = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
-/**
- * Fails closed unless every required dependency, and theirs in turn, is readable by this caller now at its pinned revision
- * and digest. Returns the references this caller may see.
- */
-async function authorizeDependencies(ctx: OperationContext, refs: SkillDependencyRef[], checked = new Map<string, boolean>(), depth = 1): Promise<SkillDependencyRef[]> {
-  const visible: SkillDependencyRef[] = [];
-  for (const ref of refs) {
-    const id = `${ref.qualified_id}@${ref.revision}#${ref.content_digest}`;
-    let allowed = checked.get(id);
-    if (allowed === undefined) {
-      checked.set(id, false);
-      allowed = depth <= SHARED_SKILL_LIMITS.closureDepth && checked.size <= SHARED_SKILL_LIMITS.files && await dependencyReadable(ctx, ref, checked, depth);
-      checked.set(id, allowed);
-    }
-    if (allowed) visible.push(ref);
-    else if (ref.required) {
-      throw opError('skill_dependency_denied', 'A skill this one requires is not readable by this connection at its pinned revision.',
-        'Nothing was returned. Do not run the skill without its dependency; ask the skill owner to publish the dependency to this connection or repin it.', { legacy_error: 'permission_denied' });
-    }
-  }
-  return visible;
-}
-async function dependencyReadable(ctx: OperationContext, ref: SkillDependencyRef, checked: Map<string, boolean>, depth: number): Promise<boolean> {
-  let key: SharedSkillKey;
-  try { key = parseQualifiedSkillId(ref.qualified_id); } catch { return false; }
-  if (key.source_incarnation !== ref.source_incarnation || !isRevision(ref.revision)) return false;
-  const snapshot = await readSnapshot(ctx, key);
-  const head = snapshot.skills.find(skill => skill.qualified_id === ref.qualified_id);
-  if (!head || !revisionOpen(ctx, head, ref.revision)) return false;
-  const row = await (await ctx.engine.sharedSkillCatalogStore()).readRevisionManifest({ ...key, revision: ref.revision });
-  if (!row || appliesRemoteReadPolicy(ctx.remote) && row.metadata.private) return false;
-  const files = approvedFiles(row.files, snapshot.policies.get(`${key.source_id}:${key.source_incarnation}`)!, snapshot.principal);
-  if (!files.some(f => f.path === `skills/${key.name}/SKILL.md`) || skillContentDigest(files) !== ref.content_digest) return false;
-  try { await authorizeDependencies(ctx, row.metadata.depends_on ?? [], checked, depth + 1); return true; }
-  catch (error) { if (error instanceof OperationError && error.canonical === 'skill_dependency_denied') return false; throw error; }
+/** Fails closed unless every required dependency, and theirs in turn, is usable by this caller now. Returns those it may see. */
+async function authorizeDependencies(ctx: OperationContext, snapshot: CatalogSnapshot, refs: SkillDependencyRef[]): Promise<SkillDependencyRef[]> {
+  const pins = await loadDependencyPins(ctx, refs, snapshot, false);
+  const { usable, blocking } = checkDependencies(pins, refs);
+  if (!blocking.length) return usable;
+  const named = namedBlockers(pins, blocking);
+  throw opError('skill_dependency_denied', 'A skill this one requires is not readable by this connection at its pinned revision.',
+    'Nothing was returned. Do not run the skill without its dependency; ask the skill owner to publish the dependency to this connection or repin it.',
+    { legacy_error: 'permission_denied', ...(named.length ? { why: `Not usable as pinned: ${named.join(', ')}.` } : {}) });
 }
 function selectSkill(skills: SnapshotSkill[], params: SharedSkillSelector, skillsOnly: boolean): SnapshotSkill {
   const supplied: SharedSkillSelector = params.qualified_id ? parseQualifiedSkillId(params.qualified_id) : params;
@@ -360,7 +401,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
     throw history.some(earlier => skillContentDigest(approvedFiles(row.files, earlier, snapshot.principal)) === params.expected_content_digest)
       ? policyChanged() : revisionMismatch('The pinned content digest does not match this revision.');
   }
-  const depends_on = await authorizeDependencies(active, row.metadata.depends_on ?? []);
+  const depends_on = await authorizeDependencies(active, snapshot, row.metadata.depends_on ?? []);
   const visible = new Set(files.map(f => f.path));
   const complete = files.length === row.files.length && files.every(f => f.depends_on.every(d => visible.has(d)));
   const { file_policy: _filePolicy, tools_declared: _toolsDeclared, depends_on: _dependsOn, private: isPrivate, ...metadata } = row.metadata;

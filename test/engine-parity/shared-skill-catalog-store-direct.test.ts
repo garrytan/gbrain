@@ -40,10 +40,10 @@ parityTest('shared skill catalog store reads exact revisions, pins and policy hi
     expect((await store.listRevisionFiles([rev(1), NONE])).map(r => ({ name: r.name, revision: r.revision, files: r.files as unknown }))).toEqual([{ name: 'example', revision: rev(1), files: [listed] }]);
     expect(await store.listRevisionFiles([])).toEqual([]);
     expect(await store.readRevision(key)).toMatchObject({ name: 'example', deleted: false, files: [file] });
-    expect(await store.readRevisionManifest(key) as unknown).toEqual({ metadata: { description: 'example' }, files: [listed] });
+    expect(await store.listRevisionManifests([rev(1), rev(2), NONE]) as unknown).toEqual([{ ...key, metadata: { description: 'example' }, files: [listed] }]);
+    expect(await store.listRevisionManifests([])).toEqual([]);
     for (const miss of [{ ...key, name: 'gone', revision: rev(2) }, { ...key, name: 'other' }, { ...key, revision: NONE }, { ...key, source_incarnation: NONE }]) {
       expect(await store.readRevision(miss as never)).toBeNull();
-      expect(await store.readRevisionManifest(miss as never)).toBeNull();
     }
 
     const pinned = await store.findPinnedRevision(rev(1), ['default'], {});

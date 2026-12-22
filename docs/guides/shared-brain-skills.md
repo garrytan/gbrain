@@ -145,9 +145,19 @@ node scripts/shared-skills-package/proof.mjs --install
 Publishing over a skill withdraws the old revision from every `skills_read`
 connection at once: its next read of the old pin is refused with
 `skill_revision_mismatch`, and it lists the catalog again. A skill that requires
-the replaced one is refused too (`skill_dependency_denied`) until its publisher
-pins the new revision. `read` connections can still read a retained older
-revision by name.
+the replaced one, directly or through another skill, is refused too
+(`skill_dependency_denied`) until every skill between them pins the new
+revision, starting with the one nearest the replaced skill.
+
+`list_skills` gives the same answer as `get_skill`: a skill that would be
+refused has `usable: false` and `dependency` in `unavailable_requirements`,
+followed by the `qualified_id` of each direct dependency that blocks it. Follow
+those ids to reach the skill that changed. A blocking dependency this connection
+cannot list is never named; only `dependency` appears.
+
+`read` connections can still read a retained older revision by name. A
+connection granted both `read` and `skills_read` cannot: `skills_read` always
+means the current revision, so adding `read` never brings a withdrawn skill back.
 
 These named scopes are explicit capabilities, not consequences of `admin` or
 ordinary memory-write access. Standard profiles do not add editor or publisher

@@ -14,6 +14,8 @@ type RawSql = Pick<BrainEngine, 'executeRaw'>;
 export interface SkillRevisionKey { source_id: string; source_incarnation: string; pack_id: string; name: string; revision: string }
 /** A revision's files without their content. */
 export interface SkillRevisionFilesRow extends SkillRevisionKey { files: SharedSkillFile[] | null }
+/** A retained revision's metadata, and its files without content. */
+export interface SkillRevisionManifestRow extends SkillRevisionKey { metadata: StoredSkillRevision['metadata']; files: Omit<StoredSkillFile, 'content'>[] }
 /** A stored revision, its source's current incarnation, and whether its head is deleted (null when the head is gone). */
 export interface PinnedSkillRevisionRow {
   source_id: string; source_incarnation: string; current_incarnation: string;
@@ -27,8 +29,8 @@ export interface SharedSkillCatalogStore {
   listRevisionFiles(revisions: readonly string[]): Promise<SkillRevisionFilesRow[]>;
   /** The exact retained revision with its files' content; null when it was deleted, pruned or never existed. */
   readRevision(key: SkillRevisionKey): Promise<StoredSkillRevision | null>;
-  /** The exact retained revision's metadata, and its files without content. */
-  readRevisionManifest(key: SkillRevisionKey): Promise<{ metadata: StoredSkillRevision['metadata']; files: Omit<StoredSkillFile, 'content'>[] } | null>;
+  /** The metadata of each named revision that is retained, and its files without content. */
+  listRevisionManifests(revisions: readonly string[]): Promise<SkillRevisionManifestRow[]>;
   /** The revision in one of `sourceIds` that is not archived, whatever became of its head; `key` narrows it by the fields it names. */
   findPinnedRevision(revision: string, sourceIds: readonly string[], key: SharedSkillSelector): Promise<PinnedSkillRevisionRow | null>;
   /** The incarnation of a source that is not archived. */
@@ -51,12 +53,11 @@ export async function sharedSkillCatalogStore(exec: RawSql): Promise<SharedSkill
       [key.source_id, key.source_incarnation, key.pack_id, key.name, key.revision]);
       return row ?? null;
     },
-    async readRevisionManifest(key) {
-      const [row] = await exec.executeRaw<{ metadata: StoredSkillRevision['metadata']; files: Omit<StoredSkillFile, 'content'>[] | null }>(
-        `SELECT metadata,(SELECT jsonb_agg(f.value - 'content') FROM jsonb_array_elements(files) f) AS files FROM shared_skill_revisions
-    WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 AND name=$4 AND revision=$5::uuid AND NOT deleted`,
-        [key.source_id, key.source_incarnation, key.pack_id, key.name, key.revision]);
-      return row ? { metadata: row.metadata, files: row.files ?? [] } : null;
+    async listRevisionManifests(revisions) {
+      const rows = await exec.executeRaw<Omit<SkillRevisionManifestRow, 'files'> & { files: SkillRevisionManifestRow['files'] | null }>(
+        `SELECT r.source_id,r.source_incarnation,r.pack_id,r.name,r.revision,r.metadata,(SELECT jsonb_agg(f.value - 'content') FROM jsonb_array_elements(r.files) f) AS files
+     FROM shared_skill_revisions r WHERE r.revision=ANY($1::uuid[]) AND NOT r.deleted`, [[...revisions]]);
+      return rows.map(row => ({ ...row, files: row.files ?? [] }));
     },
     async findPinnedRevision(revision, sourceIds, key) {
       const [row] = await exec.executeRaw<PinnedSkillRevisionRow>(
