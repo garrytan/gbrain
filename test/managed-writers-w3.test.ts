@@ -345,6 +345,28 @@ test('#12366: grade_takes does not resolve a take that became a fact before its 
   });
 });
 
+test('#12738: a managed grade is recorded as applied only after its page is written', async () => {
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  const page = ['---', 'title: Applied', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+    '|---|-------|------|-----|--------|-------|--------|', '| 1 | Cogs ship in Q3 | take | brain | 0.6 | 2025-01 | notes |', '<!--- gbrain:takes:end -->', ''].join('\n');
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/applied', page); }, async (engine, sourceId) => {
+    const applied = async () => (await engine.executeRaw<{ applied: boolean }>(`SELECT g.applied FROM take_grade_cache g JOIN takes t ON t.id=g.take_id JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1`, [sourceId])).map(r => r.applied);
+    const judge = async ({ take }: { take: { claim: string } }) => take.claim.startsWith('Cogs')
+      ? { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' } : { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+    let beforeWrite: boolean[] | undefined;
+    const watched = Object.create(engine) as BrainEngine;
+    watched.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
+      if (slug === 'notes/applied') beforeWrite ??= await applied();
+      return engine.readPageSnapshot.call(this, slug, opts);
+    };
+    const result = await runPhaseGradeTakes({ engine: watched, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
+      { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: 'w3-applied' });
+    expect(result.details.auto_applied).toBe(1);
+    expect(beforeWrite).toEqual([false]);
+    expect(await applied()).toEqual([true]);
+  });
+});
+
 test('#5280: grade_takes never applies a verdict to a fence row replaced before publication, and grades it again next run (Codex review)', async () => {
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
   const takes = (claim: string) => ['<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',

@@ -572,13 +572,12 @@ export async function defaultJudge(input: {
   evidence: string;
   modelHint?: string;
 }, chatFn: typeof gatewayChat = gatewayChat): Promise<JudgeVerdict> {
-  const prompt = GRADE_TAKE_PROMPT
-    .replace('{CLAIM}', input.take.claim)
-    .replace('{KIND}', input.take.kind)
-    .replace('{HOLDER}', input.take.holder)
-    .replace('{SINCE_DATE}', input.take.since_date ?? 'unknown')
-    .replace('{WEIGHT}', String(input.take.weight))
-    .replace('{EVIDENCE_BLOCK}', input.evidence);
+  // One pass with a function: `$$` or `{KIND}` inside a claim is text, so the judge reads the claim as it is stored.
+  const values: Record<string, string> = {
+    CLAIM: input.take.claim, KIND: input.take.kind, HOLDER: input.take.holder, SINCE_DATE: input.take.since_date ?? 'unknown',
+    WEIGHT: String(input.take.weight), EVIDENCE_BLOCK: input.evidence,
+  };
+  const prompt = GRADE_TAKE_PROMPT.replace(/\{([A-Z_]+)\}/g, (slot, name: string) => values[name] ?? slot);
 
   const callOpts = resolveGradeJudgeCallOptions(input.modelHint ?? getChatModel());
   const result = await chatFn({
@@ -1100,7 +1099,7 @@ class GradeTakesPhase extends BaseCyclePhase {
       let recorded: boolean;
       let appliedNow = false;
       try {
-        recorded = await recordJudgedVerdict(engine, take, verdictKey, recordedVerdict, shouldApply, applyHere);
+        recorded = await recordJudgedVerdict(engine, take, verdictKey, recordedVerdict, applyHere !== null, applyHere);
         appliedNow = recorded && applyHere !== null;
       } catch (err) {
         if (!applyHere) throw err;
@@ -1123,10 +1122,10 @@ class GradeTakesPhase extends BaseCyclePhase {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Drop the cached verdict so the next run grades the take again instead of skipping it as already applied.
-          await engine.executeRaw(`DELETE FROM take_grade_cache
-            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, [...verdictKey]);
         }
+        // Marked applied only once the page is written. After a failure the verdict is dropped, so the next run grades the take again.
+        await engine.executeRaw(`${appliedNow ? 'UPDATE take_grade_cache SET applied=true' : 'DELETE FROM take_grade_cache'}
+          WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, [...verdictKey]);
       }
       if (appliedNow) {
         result.auto_applied += 1;

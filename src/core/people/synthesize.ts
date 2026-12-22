@@ -187,6 +187,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
       const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides).catch(async (err: unknown) => { await unreadable.release(c); throw err; });
       if (outcome.kind === 'stop') { await unreadable.release(c); stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
+      if (outcome.kind === 'label') await unreadable.release(c);
       if (outcome.kind === 'unparsed') {
         counts.unparsed++;
         if (unreadable.held(c)) counts.held++;
@@ -204,7 +205,6 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
         counts.discarded++;
         continue;
       }
-      await unreadable.release(c);
       counts.labelled++;
     }
     if (stop) break;

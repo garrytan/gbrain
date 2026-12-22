@@ -20,12 +20,14 @@ const PROSE = 'Alice looks like someone the writer knows well.';
 const CUT = '{"label":"person","aliases":["Al';
 const GOOD = '{"label":"person","aliases":[]}';
 let calls = 0;
+let onCall: (() => Promise<unknown>) | undefined;
 let reply: { text: string; stopReason: 'end' | 'length' } = { text: PROSE, stopReason: 'end' };
 
 beforeAll(() => {
   configureGateway({ env: { ANTHROPIC_API_KEY: 'sk-test-people', OPENAI_API_KEY: 'sk-test-people' } });
   __setChatTransportForTests(async opts => {
     calls++;
+    await onCall?.();
     if (reply.text === 'throw') throw new Error('provider unavailable');
     return { text: reply.text, blocks: [{ type: 'text', text: reply.text }], stopReason: reply.stopReason, model: opts.model ?? 'anthropic:claude-haiku-5-5', providerId: 'anthropic',
       usage: { input_tokens: 100, output_tokens: 200, cache_read_tokens: 0, cache_creation_tokens: 0 } };
@@ -104,6 +106,16 @@ for (const kind of testBackends()) {
       for (let i = 0; i < 4; i++) await synthesizePeopleCyclePhase(engine, false).catch(() => {});
       reply = { text: GOOD, stopReason: 'end' };
       expect(await cycles(1)).toMatchObject({ status: 'ok', details: { labelled: 1, held: 0 } });
+    });
+
+    test('a readable answer that is not used is not counted as an unreadable one', async () => {
+      reply = { text: PROSE, stopReason: 'end' };
+      await cycles(2);
+      reply = { text: GOOD, stopReason: 'end' };
+      onCall = () => engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'default'");
+      try { expect((await cycles(1)).details).toMatchObject({ discarded: 1 }); } finally { onCall = undefined; }
+      await engine.executeRaw("UPDATE sources SET archived = false WHERE id = 'default'");
+      expect((await cycles(1)).details).toMatchObject({ labelled: 1, held: 0 });
     });
 
     test('a held candidate that drops out of one listing while another is counted stays held', async () => {

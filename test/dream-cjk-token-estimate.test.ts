@@ -96,11 +96,18 @@ describe('dream.synthesize.budget_usd (#12678)', () => {
   }, 60_000);
   test('#12685: a transcript finished in full under either split is not synthesized again', async () => {
     const mixed = 'a'.repeat(300_000) + '漢'.repeat(90_000);
-    for (const set of [[':c0of2', ':c1of2'], [':c0of2t', ':c1of2t']]) {
+    for (const set of [[':c0of2', ':c1of2'], [':c0of2t350000', ':c1of2t350000']]) {
       expect(await synthesize(mixed, chunked, () => set)).toEqual({ submitted: 0, skips: ['already_synthesized_v2_chunked'] });
       await resetPgliteState(engine);
       await engine.setConfig('version', schemaVersion);
     }
+  }, 60_000);
+  test('#12685: a chunk finished under another token budget is not taken for one of this split', async () => {
+    const han = '漢'.repeat(150_000);
+    expect(await synthesize(han, chunked)).toEqual({ submitted: 2, skips: [] });
+    await engine.executeRaw("UPDATE minion_jobs SET status = 'completed' WHERE name = 'subagent' AND idempotency_key LIKE '%:c0of2%'");
+    await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'subagent' AND status = 'cancelled'");
+    expect(await synthesize(han, { ...chunked, 'dream.synthesize.max_prompt_tokens': '120000' })).toEqual({ submitted: 2, skips: [] });
   }, 60_000);
   test('#12685: a transcript whose split did not move reuses the chunk an earlier run finished, Chinese text or not', async () => {
     expect(await synthesize('a'.repeat(350_000) + '漢漢', chunked, () => [':c0of2'])).toEqual({ submitted: 1, skips: [] });

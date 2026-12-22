@@ -779,7 +779,7 @@ async function runPhaseSynthesizeInner(
           for (const job of completedChildren?.get(t.filePath) ?? []) {
             children.push({ id: job.id, origin: 'reattached' });
             jobRawSource.set(job.id, t.filePath);
-            const chunk = job.idempotency_key.match(/:c(\d+)of\d+t?$/);
+            const chunk = job.idempotency_key.match(/:c(\d+)of\d+(?:t\d+)?$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
           }
           continue;
@@ -796,7 +796,7 @@ async function runPhaseSynthesizeInner(
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
       const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
-      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk, Infinity));
+      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk, Infinity), maxCharsPerChunk);
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -2255,14 +2255,14 @@ export interface ParsedSynthV2Key {
 }
 
 /**
- * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t]]`
+ * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<budget>]]`
  * idempotency key. Returns null on anything outside the grammar (including
  * malformed percent-encoding) — retriage treats unparseable keys as
  * unmatched, never cancels on a guess. Lives next to the producer above so
  * the grammar can't drift.
  */
 export function parseSynthV2Key(key: string): ParsedSynthV2Key | null {
-  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+)t?)?$/.exec(key);
+  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+)(?:t\d+)?)?$/.exec(key);
   if (!m) return null;
   try {
     const source = decodeURIComponent(m[1]);

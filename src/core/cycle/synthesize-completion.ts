@@ -183,15 +183,16 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
   return latest > 0 ? new Date(latest + hours * 3_600_000).toISOString() : null;
 }
 
-const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)(t?)$/;
+const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)(t\d+)?$/;
 
 /**
- * The chunk part of a synth-v2 key, for each chunk. `t` marks a split whose boundaries the token count moved (Japanese,
- * Chinese or Korean text, #12685), so a chunk finished under the older character split never fills a set of the new one.
+ * The chunk part of a synth-v2 key, for each chunk. `t<budget>` marks a split whose boundaries the token count moved
+ * (Japanese, Chinese or Korean text, #12685), so a chunk finished under the older character split, or under another
+ * budget, never fills a set of this one.
  */
-export function synthV2ChunkSuffixes(chunks: string[], characterSplit: string[]): string[] {
+export function synthV2ChunkSuffixes(chunks: string[], characterSplit: string[], maxChars: number): string[] {
   const moved = chunks.length !== characterSplit.length || chunks.some((chunk, i) => chunk !== characterSplit[i]);
-  return chunks.map((_, i) => `:c${i}of${chunks.length}${moved ? 't' : ''}`);
+  return chunks.map((_, i) => `:c${i}of${chunks.length}${moved ? `t${maxChars}` : ''}`);
 }
 
 function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
@@ -204,7 +205,7 @@ function parseSynthV2ChunkSuffix(suffix: string): { i: number; n: number; set: s
   const i = Number(m[1]);
   const n = Number(m[2]);
   if (n < 1 || i < 0 || i >= n) return null;
-  return { i, n, set: `${n}${m[3]}` };
+  return { i, n, set: `${n}${m[3] ?? ''}` };
 }
 
 function synthV2ChildBaseKey(key: string): string | null {
@@ -225,7 +226,7 @@ export interface CompletedSynthChildRow {
  * `idempotency_key = ANY($1::text[])` lookup (served by
  * `uniq_minion_jobs_idempotency`), instead of an unindexable per-transcript
  * `OR left(idempotency_key, ...)` sequential scan. Only exact unchunked keys
- * and strict `:c<i>of<n>[t]` chunk keys (`0 <= i < n`) are queried.
+ * and strict `:c<i>of<n>[t<budget>]` chunk keys (`0 <= i < n`) are queried.
  */
 export async function loadCompletedSynthChildren(
   engine: Pick<BrainEngine, 'executeRaw'>,

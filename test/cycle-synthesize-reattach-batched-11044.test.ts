@@ -163,8 +163,8 @@ describe('findSynthV2Completion strict chunk-suffix matching', () => {
     const hash = 'fedcba98765432100000000000000000';
     const base = v2Key(identity, 'chunked.txt', hash.slice(0, 16));
     const engine = { executeRaw: async <T,>(_sql: string, params?: unknown[]): Promise<T[]> => (params![0] as string[]).map((idempotency_key, i) => ({ id: i + 1, idempotency_key })) as T[] };
-    const byPath = await loadCompletedSynthChildren(engine, [':c1of2', ':c0of2t', ':c1of2t'].map(s => base + s), [{ filePath: '/root/chunked.txt', contentHash: hash }], identity);
-    expect(byPath.get('/root/chunked.txt')!.map(c => c.idempotency_key)).toEqual([`${base}:c0of2t`, `${base}:c1of2t`]);
+    const byPath = await loadCompletedSynthChildren(engine, [':c1of2', ':c0of2t420000', ':c0of2t350000', ':c1of2t350000'].map(s => base + s), [{ filePath: '/root/chunked.txt', contentHash: hash }], identity);
+    expect(byPath.get('/root/chunked.txt')!.map(c => c.idempotency_key)).toEqual([`${base}:c0of2t350000`, `${base}:c1of2t350000`]);
   });
 });
 

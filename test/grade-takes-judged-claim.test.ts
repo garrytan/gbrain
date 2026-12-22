@@ -13,12 +13,22 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine, Take, TakeBatchInput } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
-import { runPhaseGradeTakes, type GradeTakesOpts, type JudgeFn, type JudgeVerdict } from '../src/core/cycle/grade-takes.ts';
+import { defaultJudge, runPhaseGradeTakes, type GradeTakesOpts, type JudgeFn, type JudgeVerdict } from '../src/core/cycle/grade-takes.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const CLAIM = 'Acme ships the widget by 2021';
 const EDITED = 'Acme never ships the widget';
+
+test('#12738: the judge reads the claim and evidence exactly as stored', async () => {
+  const claim = 'New stores will be rated $$ rather than $$$$, {KIND} or $& aside';
+  let prompt = '';
+  await defaultJudge({ take: { claim, kind: 'bet', holder: 'alice-example', since_date: '2020-01-01', weight: 0.7 } as Take, evidence: 'Rated $$ in 2024. {CLAIM}', modelHint: 'anthropic:claude-sonnet-4-6' },
+    (async (request: { messages: Array<{ content: string }> }) => { prompt = request.messages[0]!.content; return { text: '{"verdict":"correct","confidence":0.9,"reasoning":"stub"}', stopReason: 'end' }; }) as never);
+  expect(prompt).toContain(`Claim:    ${claim}\n`);
+  expect(prompt).toContain('Rated $$ in 2024. {CLAIM}');
+  expect(prompt).toContain('Kind:     bet\n');
+});
 
 for (const kind of testBackends()) {
   describe(`grade_takes grades the claim it judged (${kind})`, () => {

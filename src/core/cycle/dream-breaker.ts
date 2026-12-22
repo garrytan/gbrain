@@ -65,7 +65,7 @@ export const DEFAULT_MAX_DEAD_SUBMISSIONS = 3;
 export interface DeadDreamSubmissions { base_key: string; dead_submissions: number; last_dead_at: string }
 
 export function dreamBreakerBaseKey(key: string): string {
-  return key.replace(/:c\d+of\d+t?$/, '');
+  return key.replace(/:c\d+of\d+(t\d+)?$/, '');
 }
 
 export function dreamBreakerResetCommand(baseKey: string): string {
@@ -100,7 +100,7 @@ export async function countDeadDreamSubmissions(engine: BrainEngine): Promise<De
   const resets = await loadResets(engine);
   const dead = await engine.executeRaw<DeadDreamSubmissions>(
     `WITH ended AS (
-       SELECT regexp_replace(COALESCE(idempotency_key, data->>'__released_idempotency_key'), ':c[0-9]+of[0-9]+t?$', '') AS base_key,
+       SELECT regexp_replace(COALESCE(idempotency_key, data->>'__released_idempotency_key'), ':c[0-9]+of[0-9]+(t[0-9]+)?$', '') AS base_key,
               COALESCE(data->>'source_id', 'default') AS source_id, status, queue, finished_at
          FROM minion_jobs
         WHERE name = 'subagent' AND finished_at > now() - interval '24 hours'

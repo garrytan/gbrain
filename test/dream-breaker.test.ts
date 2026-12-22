@@ -159,9 +159,9 @@ describe('gbrain dream reset-key', () => {
   });
 
   test('#12685: resetting by the key of a token-split child clears its transcript', async () => {
-    for (const queue of ['t1', 't2', 't3']) await seedJob({ key: `${KEY}:c0of2t`, status: 'dead', queue, hoursAgo: 2, released: true });
+    for (const queue of ['t1', 't2', 't3']) await seedJob({ key: `${KEY}:c0of2t350000`, status: 'dead', queue, hoursAgo: 2, released: true });
     expect((await loadDreamBreaker(engine))!.tripped.get(KEY)).toBe(3);
-    await resetDreamBreakerKey(engine, `${KEY}:c0of2t`);
+    await resetDreamBreakerKey(engine, `${KEY}:c0of2t350000`);
     expect((await loadDreamBreaker(engine))!.tripped.has(KEY)).toBe(false);
   });
 
