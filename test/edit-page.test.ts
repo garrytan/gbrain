@@ -376,6 +376,39 @@ describe('edit_page section edits and expect_matches guard (ossgb-1206 A1)', () 
     expect(after.indexOf('## Decisions')).toBeLessThan(after.indexOf('<!-- timeline -->'));
   });
 
+  test('saving a new "C" section leaves the "C#" section alone, and "C#" is found and appended to once (#13234)', async () => {
+    await seed('notes/langs', '# Languages\n\n## C#\n\nMy long C# notes.\n');
+    const readSection = await call('get_page', { slug: 'notes/langs', section: 'C#' });
+    expect({ isError: readSection.isError, text: readSection.text }).toMatchObject({ isError: false });
+    expect(readSection.body.section.text).toContain('My long C# notes.');
+
+    const plain = await call('edit_page', {
+      slug: 'notes/langs', expected_revision: (await read('notes/langs')).revision, request_id: randomUUID(),
+      section: { heading: 'C', mode: 'replace', content: 'Plain C notes.', create_if_missing: true },
+    });
+    expect({ isError: plain.isError, text: plain.text }).toMatchObject({ isError: false });
+    let after = (await read('notes/langs')).content;
+    expect(after).toContain('## C#\n\nMy long C# notes.\n\n## C\n\nPlain C notes.');
+
+    let revision = plain.body.revision;
+    for (const heading of ['F#', 'F#']) {
+      const appended = await call('edit_page', {
+        slug: 'notes/langs', expected_revision: revision, request_id: randomUUID(),
+        section: { heading, mode: 'append', content: '- one note', create_if_missing: true },
+      });
+      expect({ isError: appended.isError, text: appended.text }).toMatchObject({ isError: false });
+      revision = appended.body.revision;
+    }
+    const echoed = await call('edit_page', {
+      slug: 'notes/langs', expected_revision: revision, request_id: randomUUID(),
+      section: { heading: 'C#', mode: 'replace', content: '## C#\n\nNew C# notes.' },
+    });
+    expect({ isError: echoed.isError, text: echoed.text }).toMatchObject({ isError: false });
+    after = (await read('notes/langs')).content;
+    expect(after.match(/^## .*$/gm)).toEqual(['## C#', '## C', '## F#']);
+    expect(after).toContain('## C#\n\nNew C# notes.\n\n## C\n\nPlain C notes.\n\n## F#\n\n- one note\n- one note');
+  });
+
   test('duplicate headings require explicit occurrence on write', async () => {
     await seed('notes/sec-dup', '# Doc\n\n## Status\n\nFirst status.\n\n## Status\n\nSecond status.\n');
     const rev = (await read('notes/sec-dup')).revision;

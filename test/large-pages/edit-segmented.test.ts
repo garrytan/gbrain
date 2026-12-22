@@ -423,6 +423,24 @@ for (const kind of testBackends()) {
       expect(Buffer.byteLength(JSON.stringify(bigRep.body.diff))).toBeLessThanOrEqual(8192);
     }, 600_000);
 
+    test('a new "C" section never replaces "## C#", on an inline or a segmented page (#13234)', async () => {
+      for (const [slug, filler, storage] of [['notes/langs-inline', 'Short log.', 'inline'], ['notes/langs-seg', conversationBody(1_200_000, { seed: 23 }), 'segmented']] as const) {
+        await brain.seed(slug, `${fm('Languages')}## C#\n\nMy long C# notes.\n\n## Log\n\n${filler}\n`);
+        expect((await brain.body(slug)).storage).toBe(storage);
+        const outline = (await brain.call('get_page', { slug, body: 'outline' }, { remote: true })).body.outline;
+        expect(outline.entries[0].heading).toBe('C#');
+        const created = await brain.call('edit_page', {
+          slug, expected_revision: await revision(slug, true), request_id: randomUUID(),
+          section: { heading: 'C', mode: 'replace', content: 'Plain C notes.', create_if_missing: true },
+        }, { remote: true });
+        expect({ isError: created.isError, body: created.body }).toMatchObject({ isError: false });
+        const sharp = await brain.call('get_page', { slug, section: 'C#' }, { remote: true });
+        expect({ isError: sharp.isError, text: sharp.body.section?.text }).toMatchObject({ isError: false });
+        expect(sharp.body.section.text).toContain('My long C# notes.');
+        expect((await brain.body(slug)).truth).toContain('## C\n\nPlain C notes.');
+      }
+    }, 300_000);
+
     test('section edit on segmented page refuses protected_fence_in_section while allowing clean sibling sections', async () => {
       const SEG_PF = 'notes/edit-seg-pfence';
       const doc = [

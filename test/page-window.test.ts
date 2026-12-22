@@ -74,6 +74,16 @@ describe('outline', () => {
     expect(o.entries[o.entries.length - 1].byte_end).toBe(b.length);
   });
 
+  test('a closing hash counts only after a space or tab, so "## C#" keeps its hash (#13234)', () => {
+    const cases: Array<[string, string]> = [
+      ['## C#', 'C#'], ['## F#  ', 'F#'], ['## C ##', 'C'], ['## C\t#', 'C'], ['## C# ##', 'C#'], ['## C # #', 'C #'],
+      ['## #', ''], ['## ###', ''], ['## #1 goal', '#1 goal'], ['## # Plans', '# Plans'], ['## Notes', 'Notes'],
+    ];
+    for (const eol of ['\n', '\r\n']) {
+      expect(pageOutline(buf(cases.map(([line]) => line).join(eol))).entries.map(e => e.heading)).toEqual(cases.map(([, heading]) => heading));
+    }
+  });
+
   test('pages without headings outline as blocks with date ranges, paged by from/limit', () => {
     const b = buf(Array.from({ length: 30_000 }, (_, i) => `2026-0${1 + (i % 9)}-1${i % 10} note ${i}`).join('\n'));
     const first = pageOutline(b, 0, 2);

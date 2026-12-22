@@ -20,6 +20,14 @@ describe('markdown-sections shared byte-range scanner', () => {
     expect(normalizeSectionHeading('### Q1 Plan')).toBe('q1 plan');
   });
 
+  test('"C#" and "C" name two different sections (#13234)', () => {
+    const doc = '## C#\n\nSharp notes.\n\n## C ##\n\nPlain notes.\n';
+    const find = (targetHeading: string) => scanMarkdownSectionsSync(doc, { targetHeading }).matches.map(m => [m.heading, m.lineStart]);
+    expect(find('C#')).toEqual([['C#', 1]]);
+    expect(find('## c#')).toEqual([['C#', 1]]);
+    expect(find('C')).toEqual([['C', 5]]);
+  });
+
   test('sync and streaming scans match byte-for-byte across arbitrary chunk splits including multibyte UTF-8', async () => {
     const doc = [
       '# Café Résumé — プロジェクト',
