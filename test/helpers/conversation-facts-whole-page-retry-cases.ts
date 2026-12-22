@@ -1461,6 +1461,65 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
     }
   });
 
+  // Needs two connections: the edit is still uncommitted while the run saves its finished section.
+  test.skipIf(!opts.databaseUrl)('a save waits for a page edit in progress and takes its privacy', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}edit-in-progress`;
+    await seedConversationPage(engine, slug, 'Example', 2);
+    let edit: Promise<unknown> | undefined;
+    try {
+      await engine.setConfig('facts.default_visibility', 'world');
+      installFakeExtractorTransport((_, n) => n === 2 ? 'malformed' : 'ok');
+      duringModelCall = async n => {
+        if (n !== 2 || edit) return;
+        await new Promise<void>((started, failed) => {
+          edit = engine.transaction(async tx => {
+            await tx.lockPageKeys([{ sourceId: 'default', slug }]);
+            await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = 'default' AND slug = $1`, [slug]);
+            started();
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          });
+          edit.catch(failed);
+        });
+      };
+      expect(await runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true })).toMatchObject({ pages_failed: 1, pages_partial: 1 });
+      await edit;
+      const stored = await engine.executeRaw<{ visibility: string }>(`SELECT visibility FROM facts WHERE source_markdown_slug = $1 AND source = $2 AND expired_at IS NULL`, [slug, PER_SEGMENT_SOURCE_PREFIX]);
+      expect(stored).toEqual([{ visibility: 'private' }]);
+    } finally {
+      duringModelCall = null;
+      await edit;
+      await engine.executeRaw("DELETE FROM config WHERE key = 'facts.default_visibility'");
+    }
+  }, 60_000);
+
+  for (const outcome of ['fails', 'completes'] as const) for (const withPrior of [false, true]) test(`a run that lost its page lock writes nothing over its successor (${outcome}, prior facts: ${withPrior})`, async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}lost-lock`;
+    await seedConversationPage(engine, slug, 'Example', 3);
+    if (withPrior) await seedPriorActiveFact(engine, slug, 'An earlier fact');
+    let takeOver = false;
+    let bad: number | null = 3;
+    installFakeExtractorTransport((_, n) => n === bad ? 'malformed' : 'ok');
+    const run = (extra: Partial<ExtractConversationFactsCoreOpts> = {}) => runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true, ...extra });
+    const state = async () => ({ facts: await activeExtractorFacts(engine, slug), saved: await engine.executeRaw(`SELECT occurrence_id::int, state, output FROM page_segment_derivations d JOIN pages p ON p.id = d.page_id WHERE p.slug = $1 ORDER BY 1`, [slug]) });
+    await run();
+    const successor = await state();
+    expect(successor.saved.length).toBeGreaterThan(0);
+    bad = outcome === 'fails' ? 2 : null;
+    duringModelCall = async n => {
+      if (n !== 2 || takeOver) return;
+      takeOver = true;
+      await engine.executeRaw(`UPDATE gbrain_cycle_locks SET acquisition_token = gen_random_uuid() WHERE id LIKE $1`, [`%${slug}`]);
+    };
+    try { await run({ force: true }).catch(() => {}); } finally {
+      duringModelCall = null;
+      await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id LIKE $1', [`%${slug}`]);
+    }
+    expect(takeOver).toBe(true);
+    expect(await state()).toEqual(successor);
+  });
+
   test('a managed page that turned private during the run publishes nothing from before the change', async () => {
     const slug = `${TEST_SLUG_PREFIX}managed-private`;
     await onBrain(true, slug, 3, async (engine, put) => {

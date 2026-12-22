@@ -14,6 +14,7 @@ import {
   mergeSaveTimeResolutionCounts,
   type SaveTimeResolutionCounts,
 } from '../entities/resolve-on-save.ts';
+import { fenceLockRow, LockStolenError, type DbLockHandle } from '../db-lock.ts';
 import { writeDerivedFacts } from '../persistence/derived-facts.ts';
 import type { SourceWindow } from '../page-body/derivations.ts';
 import {
@@ -69,6 +70,8 @@ export interface WholePageRunState extends ConversationWindowRun {
   segmentLimit: number;
   /** Aborts when the page lock is lost: another run may hold the page, so nothing more is saved. */
   lease?: AbortSignal;
+  /** The run's page lock, confirmed again inside every unmanaged write. */
+  lock?: Pick<DbLockHandle, 'id' | 'acquisitionToken'>;
   disableSidecarRead?: boolean;
   cpMap: Map<string, string>;
   result: ManagedRunCounters & {
@@ -269,6 +272,18 @@ async function enqueueManagedPartialOnCut(opts: {
   });
 }
 
+/**
+ * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit or
+ * access rule can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
+ */
+export function writeHeldPage<T>(state: Pick<WholePageRunState, 'engine' | 'sourceId' | 'lock'>, slug: string, fn: (db: BrainEngine) => Promise<T>): Promise<T> {
+  return writeDerivedFacts(state.engine, state.sourceId, slug, async (db) => {
+    await db.lockPageKeys([{ sourceId: state.sourceId, slug }]);
+    if (state.lock && !(await fenceLockRow(db, state.lock.id, state.lock.acquisitionToken)).length) throw new LockStolenError(state.lock.id);
+    return fn(db);
+  });
+}
+
 export async function runWholePageSegmentLoop(opts: {
   state: WholePageRunState;
   snapshot: { page: Page; versionToken: string };
@@ -324,7 +339,7 @@ export async function runWholePageSegmentLoop(opts: {
   const flushPartialUnmanaged = async (): Promise<{ saved: boolean; changed: boolean; stagedWiped?: boolean }> => {
     const flushedCount = pendingSegmentsCount;
     if (flushedCount === 0) return { saved: false, changed: false };
-    const txResult = await writeDerivedFacts(state.engine, state.sourceId, page.slug, async (db) => {
+    const txResult = await writeHeldPage(state, page.slug, async (db) => {
       if (!(await checkCurrent(db))) return { saved: false as const, changed: true as const };
       if (staging) {
         const res = await flushStagedPartialUnmanaged({
@@ -673,18 +688,17 @@ export async function assembleWholePagePublication(opts: {
 
 /** Persist an unmanaged staged partial checkpoint from `assembleWholePagePublication` (e.g. `--segment-limit`). */
 export async function persistUnmanagedStagedPartial(opts: {
-  engine: BrainEngine;
-  sourceId: string;
+  state: Parameters<typeof writeHeldPage>[0];
   page: Page;
   progressCtx: WholePageProgressContext;
   segmentsLen: number;
   loop: WholePageLoopOutcome;
   assembled: AssembledWholePagePublication;
 }): Promise<boolean> {
-  const { engine, sourceId, page, progressCtx, segmentsLen, loop, assembled } = opts;
-  return writeDerivedFacts(engine, sourceId, page.slug, async (db) => {
+  const { state, page, progressCtx, segmentsLen, loop, assembled } = opts;
+  return writeHeldPage(state, page.slug, async (db) => {
     const res = await flushStagedPartialUnmanaged({
-      db, sourceId, page, progressCtx, segmentsLen,
+      db, sourceId: state.sourceId, page, progressCtx, segmentsLen,
       completedByOrdinal: loop.completedByOrdinal,
       gateBlocked: loop.gateBlocked,
       newestEnd: loop.newestEnd,
