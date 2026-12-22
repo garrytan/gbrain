@@ -90,7 +90,7 @@ export function openStagingSnapshotDb(dbPath: string): Database {
     doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
     object_key TEXT NOT NULL,
     fragment_seq INTEGER NOT NULL,
-    doc_canonical_key TEXT NOT NULL UNIQUE,
+    doc_canonical_key TEXT NOT NULL,
     citation_id TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
     doc_date TEXT,
@@ -115,7 +115,8 @@ export function openStagingSnapshotDb(dbPath: string): Database {
     inner_start INTEGER NOT NULL,
     inner_end INTEGER NOT NULL,
     slice_sha256 TEXT NOT NULL,
-    metadata_json TEXT NOT NULL
+    metadata_json TEXT NOT NULL,
+    UNIQUE (object_key, doc_canonical_key)
   );`);
   db.run('CREATE INDEX IF NOT EXISTS idx_docs_date ON documents (doc_date);');
   db.run('CREATE INDEX IF NOT EXISTS idx_docs_pub_rev ON documents (publication_key, revision_id);');

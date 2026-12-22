@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -499,5 +500,146 @@ describe('PR 1 p6-ro Stage 1 blocker regressions', () => {
       expect(citeMetaOnly).not.toMatch(forbiddenJsonToolRe);
       expect(citeMetaOnly).not.toMatch(forbiddenDirectiveRe);
     });
+  });
+
+  test('Blocker 7 (p10-ro): frame_bytes docs under raw framing (gzipped shard without .gz) never split across fragments or drop docs on crash-resume', async () => {
+    const home = mkTempDir('gbrain-p10ro-frame-home-');
+    const corpus = mkTempDir('gbrain-p10ro-frame-corpus-');
+    const mkRow = (n: number) => JSON.stringify({
+      doc_id: `wiki-frame-doc-${n}`,
+      article_title: `San Francisco Relief Depot ${n}`,
+      section: 'History',
+      revision_id: `rev-${n}`,
+      revision_timestamp: `1906-04-1${n + 3}T12:00:00Z`,
+      text: `Depot ${n} distributed emergency water and blankets across Mission District block ${n}.`,
+    });
+    // Two concatenated gzip members (3 docs in member 1 + 2 docs in member 2) in a .dat file with framing: 'raw'
+    const member1 = gzipSync(Buffer.from([1, 2, 3].map(mkRow).join('\n') + '\n', 'utf8'));
+    const member2 = gzipSync(Buffer.from([4, 5].map(mkRow).join('\n') + '\n', 'utf8'));
+    const gzBytes = Buffer.concat([member1, member2]);
+    const shardName = 'shard-001.dat';
+    writeFileSync(join(corpus, shardName), gzBytes);
+    const shardSha = new Bun.CryptoHasher('sha256').update(gzBytes).digest('hex');
+    const manifestPath = join(home, 'manifest-p10ro.json');
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema_version: 1,
+        library_slug: 'p10ro-raw-gzip-frame',
+        title: 'P10RO Raw Gzip Frame Test',
+        adapter_id: 'wiki-revision-v1',
+        adapter_version: '1.0.0',
+        provenance_defaults: {
+          text_origin: 'archive',
+          evidence_kind: 'reference',
+          evidence_group: 'wiki',
+          evidence_group_label: 'Wiki',
+          license_note: 'Public domain synthetic test fixture',
+        },
+        objects: [{
+          key: shardName,
+          content_sha256: shardSha,
+          size_bytes: gzBytes.length,
+          framing: 'raw',
+        }],
+        coverage_declarations: {
+          inventory_complete: true,
+        },
+      }),
+    );
+
+    await attachLibraryHost(sharedEngine, {
+      librarySlug: 'p10ro-raw-gzip-frame',
+      title: 'P10RO Raw Gzip Frame Test',
+      adapterId: 'wiki-revision-v1',
+      backend: 'local',
+      bucketUri: corpus,
+      manifestPath,
+      configuredBackupBucket: null,
+      gbrainHome: home,
+    });
+
+    // Crash right before fragment 1 commits (after fragment 0 commits member 1 atomically with all 3 docs)
+    await expect(
+      indexLibraryHost(sharedEngine, {
+        librarySlug: 'p10ro-raw-gzip-frame',
+        gbrainHome: home,
+        fragmentSizeDocs: 2,
+        faultInjection: {
+          point: 'midFragment',
+          onFragmentSeq: 1,
+          trigger: () => { throw new Error('SIMULATED_CRASH_AFTER_FRAG_0'); },
+        },
+      }),
+    ).rejects.toThrow('SIMULATED_CRASH_AFTER_FRAG_0');
+
+    // Resume must keep all 3 docs from member 1 AND index both docs from member 2 (5 total, 0 silent drops)
+    const done = await indexLibraryHost(sharedEngine, {
+      librarySlug: 'p10ro-raw-gzip-frame',
+      gbrainHome: home,
+      fragmentSizeDocs: 2,
+    });
+    expect(done.status).toBe('indexed');
+    const searchRes = await searchLibrariesHost(sharedEngine, {
+      query: 'Mission District emergency water',
+      caller: OWNER_CALLER,
+      requestedSlugs: ['p10ro-raw-gzip-frame'],
+      explicitScope: true,
+      limitPerLibrary: 10,
+      gbrainHome: home,
+    });
+    expect(searchRes.items.length).toBe(5);
+  });
+
+  test('Blocker 8 (p10-ro): multi-shard archive without doc_id publishes cleanly with UNIQUE(object_key, doc_canonical_key)', async () => {
+    const home = mkTempDir('gbrain-p10ro-multishard-home-');
+    const corpus = mkTempDir('gbrain-p10ro-multishard-corpus-');
+    writeFileSync(
+      join(corpus, 'part-001.jsonl'),
+      JSON.stringify({
+        publication: 'SF Call',
+        issue_date: '1906-04-18',
+        page: '1',
+        headline: 'Morning Relief Bulletin',
+        text: 'Morning relief dispatches arrived from Presidio telegraph station.',
+      }) + '\n',
+    );
+    writeFileSync(
+      join(corpus, 'part-002.jsonl'),
+      JSON.stringify({
+        publication: 'SF Call',
+        issue_date: '1906-04-18',
+        page: '1',
+        headline: 'Evening Relief Bulletin',
+        text: 'Evening relief dispatches confirmed Presidio telegraph station operating.',
+      }) + '\n',
+    );
+
+    await attachLibraryHost(sharedEngine, {
+      librarySlug: 'p10ro-multishard-lib',
+      title: 'P10RO Multi-Shard Test',
+      adapterId: 'newspaper-ocr-v1',
+      backend: 'local',
+      bucketUri: corpus,
+      configuredBackupBucket: null,
+      gbrainHome: home,
+    });
+    const done = await indexLibraryHost(sharedEngine, {
+      librarySlug: 'p10ro-multishard-lib',
+      gbrainHome: home,
+    });
+    expect(done.status).toBe('indexed');
+    expect(done.documents_indexed).toBe(2);
+
+    const searchRes = await searchLibrariesHost(sharedEngine, {
+      query: 'Presidio telegraph station',
+      caller: OWNER_CALLER,
+      requestedSlugs: ['p10ro-multishard-lib'],
+      explicitScope: true,
+      limitPerLibrary: 10,
+      gbrainHome: home,
+    });
+    expect(searchRes.items.length).toBe(2);
+    expect(new Set(searchRes.items.map((i) => i.citation_id)).size).toBe(2);
   });
 });

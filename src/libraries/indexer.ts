@@ -545,12 +545,20 @@ function shiftAndGroupStagingDocuments(
   // Group docs into frame-aligned batches so multi-document gzip/BGZF frames are NEVER split
   // across fragments (verified_prefix_bytes only advances past frame_end once ALL docs in that frame commit!).
   const batches: LibraryDocumentInput[][] = [];
-  if (framing === 'gzip_members' || framing === 'bgzf') {
+  const hasFramedDocs = framing === 'gzip_members' || framing === 'bgzf'
+    || adjustedDocs.some((d) => d.locator.mode === 'frame_bytes');
+  if (hasFramedDocs) {
     const frameGroups: LibraryDocumentInput[][] = [];
     for (const d of adjustedDocs) {
       const prev = frameGroups[frameGroups.length - 1];
-      if (prev && prev[0]!.frame_start === d.frame_start && prev[0]!.frame_end === d.frame_end) {
-        prev.push(d);
+      const sameOrOverlappingFrame = Boolean(
+        prev && (
+          (prev[0]!.frame_start === d.frame_start && prev[0]!.frame_end === d.frame_end)
+          || (d.locator.mode === 'frame_bytes' && prev[0]!.locator.mode === 'frame_bytes' && d.frame_start <= prev[prev.length - 1]!.frame_end)
+        ),
+      );
+      if (sameOrOverlappingFrame) {
+        prev!.push(d);
       } else {
         frameGroups.push([d]);
       }
