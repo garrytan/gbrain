@@ -6,11 +6,11 @@ type Pool = ReturnType<typeof postgres>;
 const ADDRESS = Symbol('address the driver resolved');
 type Remembering = { [ADDRESS]?: { pool: Pool; address: Record<string, unknown> } };
 
-/** Driver options for where `pool` connects, as the driver resolved them. A `?database=` or `?user=` in the address wins. */
+/** Driver options for where `pool` connects, as the driver resolved them. A `?database=` or `?user=` in the address wins, an empty one too. */
 export function addressOf(pool: Pool): Record<string, unknown> {
   const { host, port, path, database, user, connection } = (pool.options ?? {}) as unknown as Record<string, unknown>;
   const startup = (connection ?? {}) as Record<string, unknown>;
-  return { host, port, path, database: startup.database || database, user: startup.user || user };
+  return { host, port, path, database: startup.database ?? database, user: startup.user ?? user };
 }
 
 /**
@@ -31,8 +31,9 @@ export function rememberedAddress(config: object | null | undefined): Record<str
 /** Refuse a shared `pool` that leads somewhere else than `config` did, or would now if it never connected. */
 export function assertSameAddress(config: { database_url?: string } | null, pool: Pool): Pool {
   const before = (config as Remembering | null)?.[ADDRESS];
-  if (before?.pool === pool || !config?.database_url) return pool;
-  const expected = before?.address ?? addressOf(postgres(config.database_url));
+  if (before?.pool === pool) return pool;
+  const expected = before?.address ?? (config?.database_url ? addressOf(postgres(config.database_url)) : null);
+  if (!expected) return pool;
   if (JSON.stringify(expected) === JSON.stringify(addressOf(pool))) return pool;
   throw new GBrainError(
     'Database connection address mismatch',

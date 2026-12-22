@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
@@ -269,6 +270,59 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
       await db.disconnect();
     }
   }), 60_000);
+
+  for (const [name, reopen] of [
+    ['an address with an empty ?database=', (url: string) => `${url}?database=`],
+    ['another address', () => ownUrl],
+  ] as const) {
+    test(`engines refuse the main connection after a program opens it again with ${name}`, () => asOwnComputer(async () => {
+      const [team, joined] = [new PostgresEngine(), new PostgresEngine()];
+      try {
+        await team.connect({ database_url: teamUrl });
+        await joined.connect({});
+        expect((await joined.executeRaw<{ name: string }>('SELECT current_database() AS name'))[0]?.name).toBe(new URL(teamUrl).pathname.slice(1));
+        await db.disconnect();
+        await db.connect({ database_url: reopen(teamUrl) });
+        for (const engine of [team, joined]) await expect(engine.executeRaw('SELECT 1')).rejects.toThrow('Database connection address mismatch');
+      } finally {
+        await db.disconnect();
+      }
+    }), 60_000);
+  }
+
+  test('a restricted role never reaches the server PGPORT names later', () => asOwnComputer(async () => {
+    const { url, engine: setup } = await createDatabase();
+    const role = `gbrain_test_role_${randomUUID().replaceAll('-', '')}`;
+    const team = new PostgresEngine();
+    let reached = 0;
+    const later = createServer(socket => { reached++; socket.destroy(); });
+    await new Promise<void>(resolve => { later.listen(0, '127.0.0.1', resolve); });
+    try {
+      await setup.executeRaw('REVOKE SELECT ON pg_locks FROM PUBLIC');
+      await setup.executeRaw('REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC');
+      await admin.unsafe(`CREATE ROLE ${role} LOGIN BYPASSRLS PASSWORD 'example'`);
+      for (const what of ['SCHEMA public', 'ALL TABLES IN SCHEMA public', 'ALL SEQUENCES IN SCHEMA public']) await setup.executeRaw(`GRANT ALL ON ${what} TO ${role}`);
+      const address = new URL(url);
+      const port = address.port || '5432';
+      Object.assign(address, { username: role, password: 'example', port: '' });
+      await withEnv({ PGPORT: port }, () => team.connect({ database_url: address.toString(), poolSize: 2 }));
+      const imported = notes(join(root, 'notes'), 'imported', 4);
+      await withEnv({ PGPORT: String((later.address() as AddressInfo).port) }, async () => {
+        await expect(runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '2'])).rejects.toThrow('could not confirm that it reached the same database');
+        expect(await slugs(team)).toEqual([]);
+        await team.reconnect();
+        await runImport(team, [join(root, 'notes'), '--no-embed', '--workers', '1']);
+      });
+      expect(await slugs(team)).toEqual(imported);
+      expect(reached).toBe(0);
+    } finally {
+      await team.disconnect();
+      await new Promise(resolve => { later.close(resolve); });
+      await setup.executeRaw(`DROP OWNED BY ${role}`).catch(() => {});
+      await setup.disconnect();
+      await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+    }
+  }), 180_000);
 
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
