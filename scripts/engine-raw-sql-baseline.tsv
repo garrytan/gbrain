@@ -279,6 +279,7 @@ src/commands/sync/rename-collision.ts	execute_raw	2
 src/commands/sync/rename-reconcile.ts	execute_raw	1
 src/commands/sync/renames.ts	execute_raw	1
 src/commands/sync/run.ts	execute_raw	3
+src/commands/sync/skipped-page-edits.ts	execute_raw	1	#11919: the bounded list of a source's pages whose names a sync skips, for the edited-file check; no typed engine method selects pages by slug pattern yet
 src/commands/takes.ts	execute_raw	2
 src/commands/transcripts-audit-unwritten.ts	execute_raw	1	#12828 read-only --check-db batched persistence_requests.request_id lookup across principals (no typed BrainEngine method exists yet)
 src/commands/trust.ts	execute_raw	1
