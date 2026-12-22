@@ -92,14 +92,41 @@ for (const [name, rolledBack] of [
   });
 }
 
-test('a bare BEGIN on a shared engine is refused, so no client\'s write can land inside it; an engine outside serve still takes one', async () => {
-  for (const sql of ['BEGIN', '/* note */ begin isolation level serializable', 'START TRANSACTION']) {
-    expect(await engine.executeRaw(sql).then(() => null, e => e)).toMatchObject({ code: 'pglite_shared_transaction' });
-  }
+const opens: Array<[string, (on: PGLiteEngine) => Promise<unknown>]> = [
+  ['executeRaw', on => on.executeRaw('BEGIN')],
+  ['executeRaw after a comment', on => on.executeRaw('/* note */ begin isolation level serializable')],
+  ['exec', on => on.db.exec('START TRANSACTION')],
+  ['exec with BEGIN last', on => on.db.exec('SELECT 1; BEGIN')],
+  ['a migration with BEGIN last', on => on.runMigration(0, 'SELECT 1; START TRANSACTION')],
+  ['the sql tag', on => on.db.sql`BEGIN`],
+];
+for (const [name, open] of opens) {
+  test(`a call that leaves a transaction open on a shared engine is refused and takes no other client's write with it: ${name}`, async () => {
+    await engine.executeRaw('SELECT 1');
+    await engine.executeRaw('SELECT pg_sleep(0.05)');
+    const opened = new Promise<unknown>(resolve => { setTimeout(() => { open(engine).then(() => 'opened', e => e).then(resolve); }, 0); });
+    const visitors = [visitorAfter(0), visitorAfter(1)];
+    await engine.executeRaw('SELECT 1');
+    expect(await opened).toMatchObject({ code: 'pglite_shared_transaction' });
+    await Promise.all(visitors);
+    await engine.executeRaw('ROLLBACK');
+    expect(await saved()).toEqual(['visitor', 'visitor']);
+    expect(await open(outside).then(() => 'opened', e => e)).toBe('opened');
+    await outside.executeRaw('ROLLBACK');
+  });
+}
+
+test('a call that opens a transaction and then fails keeps its own error, and nothing stays open on a shared engine', async () => {
+  const error = await engine.db.exec(`BEGIN; INSERT INTO seen (who) VALUES ('mine'); SELECT * FROM missing_table`).then(() => null, e => e);
+  expect(error).toMatchObject({ code: '42P01' });
   await engine.executeRaw(`INSERT INTO seen (who) VALUES ('after')`);
+  await engine.executeRaw('ROLLBACK');
   expect(await saved()).toEqual(['after']);
-  await outside.executeRaw('BEGIN');
-  await outside.executeRaw('ROLLBACK');
+});
+
+test('a whole transaction in one call still commits on a shared engine', async () => {
+  await engine.db.exec(`BEGIN; INSERT INTO seen (who) VALUES ('whole'); COMMIT`);
+  expect(await saved()).toEqual(['whole']);
 });
 
 test('no turn inside a transaction that was open before the engine was shared', async () => {

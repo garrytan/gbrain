@@ -19,8 +19,8 @@ export function sharesEventLoop(owner: object): boolean { return (owner as Share
 /**
  * The wait before one statement of `owner`, or undefined for none. Call it while holding PGlite's transaction mutex: a
  * wait before the mutex would let a later statement overtake a queued one. None while a transaction is open outside the
- * mutex: a request let in here would run, and roll back, inside it. A shared engine opens none (its handle refuses a raw
- * BEGIN), so this covers one that was already open when the engine was shared.
+ * mutex: a request let in here would run, and roll back, inside it. A shared engine keeps none (one a
+ * call leaves open is rolled back under the mutex), so this covers one that was already open when the engine was shared.
  */
 export function eventLoopTurns(owner: object, inTransaction: () => boolean): () => Promise<void> | undefined {
   let heldSince: number | undefined;
