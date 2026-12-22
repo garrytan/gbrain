@@ -925,4 +925,17 @@ export class SafeZipReader {
     if (!this.hasEntry(name)) return null;
     return this.readEntry(name);
   }
+
+  /** Reads a member on counters of its own, so it takes nothing from what later reads may use. */
+  readEntryUncounted(name: string): Buffer {
+    const { totalDecompressedRead, totalCompressedRead } = this;
+    this.totalDecompressedRead = 0;
+    this.totalCompressedRead = 0;
+    try {
+      return this.readEntry(name);
+    } finally {
+      this.totalDecompressedRead = totalDecompressedRead;
+      this.totalCompressedRead = totalCompressedRead;
+    }
+  }
 }

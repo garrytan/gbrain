@@ -204,6 +204,7 @@ export function buildSyntheticXlsx(opts: {
   stylesPath?: string;
   /** Raw `<workbookPr/>` element. */
   workbookPrXml?: string;
+  extraEntries?: readonly ZipEntrySpec[];
 }): Buffer {
   const entries: ZipEntrySpec[] = [
     {
@@ -240,6 +241,7 @@ export function buildSyntheticXlsx(opts: {
       data: `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${opts.sheets[i]!.rowsXml}</sheetData></worksheet>`,
     });
   }
+  entries.push(...(opts.extraEntries ?? []));
   return buildSyntheticZip(entries);
 }
 
@@ -254,6 +256,7 @@ export function buildSyntheticPptx(opts: {
   }>;
   /** Presentation order (slide numbers 1..N) — lets tests verify presentation.xml ordering over filename sorting! */
   slideOrder?: readonly number[];
+  extraEntries?: readonly ZipEntrySpec[];
 }): Buffer {
   const order = opts.slideOrder ?? opts.slides.map((s) => s.id);
   const entries: ZipEntrySpec[] = [
@@ -303,6 +306,7 @@ export function buildSyntheticPptx(opts: {
       });
     }
   }
+  entries.push(...(opts.extraEntries ?? []));
   return buildSyntheticZip(entries);
 }
 

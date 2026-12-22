@@ -22,6 +22,7 @@ import {
   buildSyntheticDocx,
   buildSyntheticPptx,
   buildSyntheticXlsx,
+  type ZipEntrySpec,
 } from '../helpers/synthetic-documents.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -111,10 +112,10 @@ describe('XLSX dates, times, durations and percentages', () => {
   test('a moment just before midnight stays on its own day', async () => {
     const late = 46112.99999884259;
     expect(await cellsOf([
-      [14, late], ['yyyy\\-mm\\-dd\\ hh:mm:ss', late], ['yyyy\\-mm\\-dd\\ hh:mm:ss.000', late], [21, 0.99999999],
+      [21, 0.9999999999], [14, late], ['yyyy\\-mm\\-dd\\ hh:mm:ss', late], ['yyyy\\-mm\\-dd\\ hh:mm:ss.000', late], [21, 0.99999999],
       [22, 46112.99999999999], [14, 46112.99999999999], [22, 46098.99998842593], [20, 0.33333],
     ])).toEqual([
-      '2026-03-31 23:59:59', '2026-03-31 23:59:59', '2026-03-31 23:59:59.9', '23:59:59',
+      '00:00', '2026-03-31 23:59:59', '2026-03-31 23:59:59', '2026-03-31 23:59:59.9', '23:59:59',
       '2026-04-01 00:00', '2026-04-01', '2026-03-17 23:59:59', '08:00',
     ]);
     expect(await cellsOf([[14, 44650.99999884259]], DATE_1904)).toEqual(['2026-03-31 23:59:59']);
@@ -136,6 +137,13 @@ describe('XLSX dates, times, durations and percentages', () => {
   test('a condition picks the section that applies to the value', async () => {
     const format = '[<1]0%;[>=40000]yyyy\\-mm\\-dd;General';
     expect(await cellsOf([[format, 0.5], [format, 46098], [format, 12]])).toEqual(['50%', '2026-03-17', '12']);
+  });
+
+  test('a value that fails the condition and gets a text-only section stays as stored', async () => {
+    const date = '[>=40000]yyyy\\-mm\\-dd;"N/A"';
+    const rate = '[<=1]0%;"N/A"';
+    expect(await cellsOf([[date, 1], [date, 46098], [rate, 999], [rate, 0.5], ['[=0]"-";0%', 0]]))
+      .toEqual(['1', '2026-03-17', '999', '50%', '0']);
   });
 
   test('control: plain numbers stay as stored', async () => {
@@ -224,14 +232,6 @@ describe('XLSX dates, times, durations and percentages', () => {
     const result = await convert(bytes, 'data.xlsx');
     expect(result.truncated).toBe(false);
     expect(result.markdown).toContain('| 2026-03-17 |');
-  });
-
-  test('a DOCTYPE in the styles part is refused', async () => {
-    const bytes = buildSyntheticXlsx({
-      stylesXml: `${HEAD}<!DOCTYPE x [<!ENTITY a "b">]><styleSheet xmlns="${S_NS}"/>`,
-      sheets: [{ name: 'Data', rowsXml: '<row r="1"><c><v>1</v></c></row>' }],
-    });
-    await expect(convert(bytes, 'data.xlsx')).rejects.toMatchObject({ code: 'document_unreadable' });
   });
 });
 
@@ -423,6 +423,162 @@ describe('DOCX localized heading styles', () => {
     expect(truncated).toBe(true);
     expect(truncatedReason).toBe('xml_budget (heading styles)');
     expect(bodyLines(markdown)).toEqual(['# Known id', 'Body text']);
+  });
+});
+
+describe('a part that only adds meaning never costs the content', () => {
+  const paragraphs = (n: number): string =>
+    Array.from({ length: n }, (_, i) => `<w:p><w:r><w:t>Line ${i}</w:t></w:r></w:p>`).join('');
+  const footnotes = `${HEAD}<w:footnotes xmlns:w="${W_NS}"><w:footnote w:id="1">${paragraphs(7)}</w:footnote></w:footnotes>`;
+  const numberRow = '<row r="1"><c s="1"><v>46098</v></c><c s="1"><v>0.25</v></c></row>';
+
+  interface Host {
+    readonly file: string;
+    readonly name: string;
+    /** The file with the optional part, or without it: that is the text the content alone gives. */
+    readonly build: (part: string | Buffer | undefined, spec?: Partial<ZipEntrySpec>) => Buffer;
+    readonly good: string;
+    readonly shows: string;
+    readonly open: string;
+    readonly close: string;
+    readonly item: string;
+  }
+  const hosts: Host[] = [
+    {
+      file: 'data.xlsx',
+      name: 'number formats',
+      build: (part, spec) => buildSyntheticXlsx({
+        sheets: [{ name: 'Data', rowsXml: numberRow + '<row><c><v>7</v></c></row>'.repeat(20) }, { name: 'Total', rowsXml: '<row r="1"><c><v>1234567</v></c></row>' }],
+        extraEntries: part === undefined ? [] : [{ name: 'xl/styles.xml', data: part, ...spec }],
+      }),
+      good: stylesXml([0, 14]),
+      shows: '2026-03-17',
+      open: `<styleSheet xmlns="${S_NS}"><cellXfs>`,
+      close: '</cellXfs></styleSheet>',
+      item: '<xf numFmtId="14"/>',
+    },
+    {
+      file: 'plan.docx',
+      name: 'heading styles',
+      build: (part, spec) => buildSyntheticDocx({
+        bodyXml: `${styled('berschrift1', 'Plan')}${paragraphs(3)}`,
+        footnotesXml: footnotes,
+        extraEntries: part === undefined ? [] : [{ name: 'word/styles.xml', data: part, ...spec }],
+      }),
+      good: `${HEAD}<w:styles xmlns:w="${W_NS}">${style('berschrift1', '<w:name w:val="heading 1"/>')}</w:styles>`,
+      shows: '# Plan',
+      open: `<w:styles xmlns:w="${W_NS}">`,
+      close: '</w:styles>',
+      item: style('berschrift1', '<w:name w:val="heading 1"/>'),
+    },
+    {
+      file: 'deck.pptx',
+      name: 'SmartArt',
+      build: (part, spec) => buildSyntheticPptx({
+        slides: [
+          { id: 1, slideXml: slideXml('First', part === undefined ? '' : smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1' }] },
+          { id: 2, slideXml: slideXml('Later', textShape('Still here', 100)) },
+        ],
+        extraEntries: part === undefined ? [] : [{ name: 'ppt/diagrams/rIdD1.xml', data: part, ...spec }],
+      }),
+      good: dataModel(point('1', 'Collect feedback')),
+      shows: '- Collect feedback',
+      open: `<dgm:dataModel xmlns:dgm="${DGM_NS}" xmlns:a="${A_NS}"><dgm:ptLst>`,
+      close: '</dgm:ptLst></dgm:dataModel>',
+      item: point('1', 'Collect feedback'),
+    },
+  ];
+
+  for (const host of hosts) {
+    test(`${host.name}: broken, oversized and odd parts leave the content as it is without them`, async () => {
+      const { open, close, item, good } = host;
+      const whole = open + item + close;
+      const parts: Record<string, [string | Buffer, Partial<ZipEntrySpec>?]> = {
+        empty: [''],
+        'not XML': ['PK\u0003\u0004 not xml'],
+        'cut short': [open + item],
+        'wrong closing tag': [open + item + '</nope>'],
+        'two roots': [whole + whole],
+        DOCTYPE: [`<!DOCTYPE x [<!ENTITY a "b">]>${whole}`],
+        'unknown entity': [open + '<a b="&nope;"/>' + item + close],
+        'processing instruction': [`<?mso-application x?>${whole}`],
+        'UTF-16': [Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(whole, 'utf16le')])],
+        'other encoding': [`<?xml version="1.0" encoding="windows-1252"?>${whole}`],
+        'invalid UTF-8': [Buffer.concat([Buffer.from(open), Buffer.from([0xc3, 0x28]), Buffer.from(close)])],
+        'NUL byte': [`${open}\0${item}${close}`],
+        'repeated attribute': [open + '<a b="1" b="2"/>' + item + close],
+        'too many attributes': [open + `<a ${Array.from({ length: 200 }, (_, i) => `b${i}="1"`).join(' ')}/>` + item + close],
+        'too deep': [open + '<a>'.repeat(100) + '</a>'.repeat(100) + item + close],
+        'too many elements': [open + item + '<a/>'.repeat(300_000) + close, { method: 0 }],
+        'too many cheap elements behind a comment': [`<!-- <cellStyles/> -->${open}${item}${'<a/>'.repeat(300_000)}${close}`, { method: 0 }],
+        'too many elements after a nested name': [`${open}${item}<ext><cellStyles/></ext>${'<a/>'.repeat(300_000)}${close}`, { method: 0 }],
+        'wrong checksum': [good, { crcOverride: 1 }],
+      };
+      const alone = await convert(host.build(undefined), host.file);
+      expect(alone.truncated).toBe(false);
+      for (const [label, [part, spec]] of Object.entries(parts)) {
+        const result = await convert(host.build(part, spec), host.file);
+        expect([label, result.markdown, result.truncated]).toEqual([label, alone.markdown, true]);
+        expect([label, result.truncatedReason]).toEqual([label, expect.stringContaining(`(${host.name})`)]);
+      }
+      const read = await convert(host.build(good), host.file);
+      expect(read.truncated).toBe(false);
+      expect(read.markdown).toContain(host.shows);
+    });
+
+    test(`${host.name}: content that needs the whole XML budget is still read to its end`, async () => {
+      const alone = await convert(host.build(undefined), host.file);
+      const reads = (maxXmlNodes: number): Promise<boolean> =>
+        convert(host.build(undefined), host.file, { maxXmlNodes }).then((r) => r.markdown === alone.markdown, () => false);
+      let needed = 1;
+      while (!(await reads(needed))) needed++;
+      // The frame that points at a diagram is six elements of the slide itself.
+      const maxXmlNodes = needed + (host.file.endsWith('.pptx') ? 6 : 0);
+      const { markdown } = await convert(host.build(host.good), host.file, { maxXmlNodes });
+      const last = { 'data.xlsx': '| 1234567 |', 'plan.docx': 'Line 6', 'deck.pptx': 'Still here' }[host.file]!;
+      expect(alone.markdown).toContain(last);
+      expect(markdown).toContain(last);
+    });
+
+    test(`${host.name}: text it would push past the output limit is left out, not the content`, async () => {
+      const alone = await convert(host.build(undefined), host.file);
+      const filler = 'x'.repeat(1_100);
+      const grow = (part: string | undefined): Buffer => host.file.endsWith('.xlsx')
+        ? buildSyntheticXlsx({
+            sheets: [{ name: 'Data', rowsXml: Array.from({ length: 60 }, () => numberRow).join('') + `<row><c t="inlineStr"><is><t>${filler}</t></is></c></row>` }],
+            stylesXml: part,
+          })
+        : host.file.endsWith('.docx')
+          ? buildSyntheticDocx({
+              bodyXml: Array.from({ length: 40 }, () => styled('berschrift1', 'Plan')).join('') + `<w:p><w:r><w:t>${filler}</w:t></w:r></w:p>`,
+              extraEntries: part === undefined ? [] : [{ name: 'word/styles.xml', data: part }],
+            })
+          : buildSyntheticPptx({
+              slides: [
+                { id: 1, slideXml: slideXml('First', part === undefined ? '' : smartArtFrame('rIdD1')), diagrams: [{ relId: 'rIdD1', dataXml: part }] },
+                { id: 2, slideXml: slideXml('Later', textShape(filler, 100)) },
+              ],
+            });
+      expect(alone.markdown.length).toBeGreaterThan(0);
+      const plain = await convert(grow(undefined), host.file);
+      const limit = Buffer.byteLength(plain.markdown) + 4;
+      const result = await convert(grow(host.good), host.file, { maxOutputBytes: limit });
+      expect(result.markdown).toBe(plain.markdown);
+      expect(result.truncatedReason).toBe(`output_byte_limit (${host.name})`);
+    });
+  }
+
+  test('a DOCTYPE in the content itself is still refused', async () => {
+    const dtd = '<!DOCTYPE x>';
+    const files: Array<[string, Buffer]> = [
+      ['workbook.xlsx', buildSyntheticXlsx({ workbookPrXml: dtd, sheets: [{ name: 'Data', rowsXml: numberRow }] })],
+      ['sheet.xlsx', buildSyntheticXlsx({ sheets: [{ name: 'Data', rowsXml: dtd + numberRow }] })],
+      ['body.docx', buildSyntheticDocx({ bodyXml: dtd + paragraphs(1) })],
+      ['slide.pptx', buildSyntheticPptx({ slides: [{ id: 1, slideXml: slideXml('First', dtd) }] })],
+    ];
+    for (const [file, bytes] of files) {
+      await expect(convert(bytes, file)).rejects.toMatchObject({ code: 'document_unreadable' });
+    }
   });
 });
 

@@ -13,10 +13,12 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
-  readAuxiliaryPart,
+  preferContentOverOptionalPart,
   readOoxmlCoreTitle,
+  readOptionalPart,
   resolveOoxmlInternalTarget,
   resolvePartByType,
+  stylesPartLimits,
 } from './ooxml-common.ts';
 import { readXlsxCellFormats, renderXlsxNumber, type XlsxNumberFormat } from './xlsx-number-format.ts';
 import {
@@ -123,6 +125,21 @@ function resolveCellValue(
   return '';
 }
 
+interface CellFormats {
+  readonly formats: ReadonlyArray<XlsxNumberFormat | undefined>;
+  readonly unreadReason?: 'xml_budget' | 'unreadable_part';
+}
+
+function readCellFormats(zip: SafeZipReader, path: string, limits: ConversionBudgetLimits): CellFormats {
+  const styles = readOptionalPart(zip, path, stylesPartLimits(limits), {
+    parentLocalName: 'styleSheet',
+    childLocalName: 'cellStyles',
+    maxChildren: 0,
+  });
+  if (styles.status === 'ok') return { formats: readXlsxCellFormats(styles.root) };
+  return { formats: [], ...(styles.status === 'absent' ? {} : { unreadReason: styles.status }) };
+}
+
 export class XlsxConverter implements DocumentConverter {
   readonly id = 'xlsx';
   readonly priority = PRIORITY_SPECIFIC_FORMAT;
@@ -139,6 +156,11 @@ export class XlsxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
+    return preferContentOverOptionalPart(limits, 'number formats', (withFormats) =>
+      this.render(bytes, limits, withFormats));
+  }
+
+  private render(bytes: Buffer, limits: ConversionBudgetLimits, withFormats: boolean): DocumentConverterResult {
     const zip = SafeZipReader.open(bytes, limits);
     const wbRaw = zip.readEntry('xl/workbook.xml');
     const wbRoot = parseXmlSafe(wbRaw, limits);
@@ -156,11 +178,9 @@ export class XlsxConverter implements DocumentConverter {
     const rels = parseOoxmlRelationships(zip, 'xl/_rels/workbook.xml.rels', limits);
     const sharedStrings = readSharedStrings(zip, limits);
     const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
-    const styles = readAuxiliaryPart(zip, stylesPath, limits, {
-      budgetShare: 0.5,
-      stopBefore: { parent: 'styleSheet', child: 'cellStyles', openingTag: /<(?:[\w.-]+:)?cellStyles[\s/>]/ },
-    });
-    const cellFormats = styles.status === 'ok' ? readXlsxCellFormats(styles.root) : [];
+    const { formats: cellFormats, unreadReason }: CellFormats = withFormats
+      ? readCellFormats(zip, stylesPath, limits)
+      : { formats: [] };
     const workbookPr = findChild(wbRoot, 'workbookPr');
     const date1904 = /^(?:1|true)$/i.test((workbookPr ? getAttr(workbookPr, 'date1904') : '')?.trim() ?? '');
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
@@ -293,7 +313,7 @@ export class XlsxConverter implements DocumentConverter {
       }
     }
 
-    if (styles.status === 'over_budget') writer.markTruncated('xml_budget (number formats)');
+    if (unreadReason) writer.markTruncated(`${unreadReason} (number formats)`);
 
     const finished = writer.finish();
     return {

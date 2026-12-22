@@ -12,10 +12,12 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
-  readAuxiliaryPart,
+  preferContentOverOptionalPart,
   readOoxmlCoreTitle,
+  readOptionalPart,
   resolvePartByType,
   sanitizeExternalHyperlink,
+  stylesPartLimits,
   type OoxmlRelationship,
 } from './ooxml-common.ts';
 import {
@@ -210,6 +212,17 @@ function readHeadingLevels(stylesRoot: XmlElement): Map<string, number> {
   }
   for (const [id, level] of inherited) if (!levels.has(id)) levels.set(id, level);
   return levels;
+}
+
+interface StyleLevels {
+  readonly levels: ReadonlyMap<string, number>;
+  readonly unreadReason?: 'xml_budget' | 'unreadable_part';
+}
+
+function readStyleLevels(zip: SafeZipReader, path: string, limits: ConversionBudgetLimits): StyleLevels {
+  const styles = readOptionalPart(zip, path, stylesPartLimits(limits));
+  if (styles.status === 'ok') return { levels: readHeadingLevels(styles.root) };
+  return { levels: new Map(), ...(styles.status === 'absent' ? {} : { unreadReason: styles.status }) };
 }
 
 function headingLevelForParagraph(
@@ -803,6 +816,11 @@ export class DocxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
+    return preferContentOverOptionalPart(limits, 'heading styles', (withStyles) =>
+      this.render(bytes, limits, withStyles));
+  }
+
+  private render(bytes: Buffer, limits: ConversionBudgetLimits, withStyles: boolean): DocumentConverterResult {
     const zip = SafeZipReader.open(bytes, limits);
     const docRaw = zip.readEntry('word/document.xml');
     const docRoot = parseXmlSafe(docRaw, limits);
@@ -820,8 +838,9 @@ export class DocxConverter implements DocumentConverter {
     const rels = parseOoxmlRelationships(zip, 'word/_rels/document.xml.rels', limits);
     const numOrdered = parseNumberingKinds(zip, limits);
     const stylesPath = resolvePartByType(rels, 'word', '/styles', 'word/styles.xml');
-    const styles = readAuxiliaryPart(zip, stylesPath, limits, { budgetShare: 0.5 });
-    const styleLevels = styles.status === 'ok' ? readHeadingLevels(styles.root) : new Map<string, number>();
+    const { levels: styleLevels, unreadReason }: StyleLevels = withStyles
+      ? readStyleLevels(zip, stylesPath, limits)
+      : { levels: new Map() };
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
     const state = createTraversalState();
 
@@ -992,7 +1011,7 @@ export class DocxConverter implements DocumentConverter {
     if (state.depthLimitHit && !writer.truncated) {
       writer.markTruncated('nesting_depth_limit');
     }
-    if (styles.status === 'over_budget') writer.markTruncated('xml_budget (heading styles)');
+    if (unreadReason) writer.markTruncated(`${unreadReason} (heading styles)`);
 
     const finished = writer.finish();
     return {

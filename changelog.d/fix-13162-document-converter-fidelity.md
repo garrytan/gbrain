@@ -10,4 +10,6 @@ important: data-loss
 - PowerPoint SmartArt text is imported as a nested list. A diagram that cannot be read marks the note as truncated.
 - Word headings are recognized by style name, outline level or parent style, so documents written in a non-English Word keep their sections.
 
-To correct a note imported earlier, import the original file again with `gbrain import <file>`.
+If styles or SmartArt data are damaged, unsupported or too large, the content is imported as before and the note is marked as truncated.
+
+To correct a note imported earlier, import the original again the way you did the first time: `gbrain import <file>` with the same path, or `gbrain import <dir> --convert-documents` with the same folder. Repeat `--slug` if you used it.

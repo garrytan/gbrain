@@ -175,8 +175,9 @@ function sectionForValue(format: XlsxNumberFormat, value: number): FormatSection
     ? (format.find((s) => s.condition && conditionHolds(value, s.condition)) ??
       format.find((s) => !s.condition))
     : format[value < 0 && format.length > 1 ? 1 : value === 0 && format.length > 2 ? 2 : 0];
-  // `0%;"n/a"` hides a negative rather than changing its unit, so read it like the first section.
-  return picked?.kind === 'literal' ? format[0] : picked;
+  // `0%;"n/a"` hides a negative rather than changing its unit, so read it like the first section. A section
+  // with a condition does not apply to the values its condition leaves out.
+  return picked?.kind === 'literal' && !format[0]!.condition ? format[0] : picked;
 }
 
 function renderClock(totalMs: number, showSeconds: boolean): string {
@@ -230,8 +231,9 @@ export function renderXlsxNumber(
   if (value < 0) return stored;
 
   // Whole milliseconds absorb the noise of a stored fraction; rounding to the second must not reach the next day.
-  const day = Math.floor(Math.round(exactMs) / MS_PER_DAY);
-  const clockMs = Math.min(totalMs - day * MS_PER_DAY, MS_PER_DAY - unit);
+  const roundedDay = Math.floor(Math.round(exactMs) / MS_PER_DAY);
+  const clockMs = Math.min(totalMs - roundedDay * MS_PER_DAY, MS_PER_DAY - unit);
+  const day = section.calendar || value >= 1 ? roundedDay : 0;
   // Day 0 of the 1900 system is no calendar day, and a time-only format has none in either system.
   if (day === 0 && !(date1904 && section.calendar)) {
     return section.clock || clockMs > 0 ? renderClock(clockMs, section.clock && !section.hours) : stored;

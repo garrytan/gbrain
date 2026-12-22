@@ -12,8 +12,9 @@ import {
 import {
   getRelIdAttr,
   parseOoxmlRelationships,
-  readAuxiliaryPart,
+  preferContentOverOptionalPart,
   readOoxmlCoreTitle,
+  readOptionalPart,
   resolveOoxmlInternalTarget,
   type OoxmlRelationship,
 } from './ooxml-common.ts';
@@ -45,7 +46,7 @@ interface SlideContent {
   readonly dir: string;
   readonly rels: ReadonlyMap<string, OoxmlRelationship>;
   readonly blocks: readonly SlideBlock[];
-  notes: readonly string[];
+  readonly notes: readonly string[];
 }
 
 function readOffset(xfrm: XmlElement | undefined): { x: number; y: number } {
@@ -227,20 +228,25 @@ function resolveDiagrams(
   limits: ConversionBudgetLimits,
 ): string | undefined {
   const read = new Map<string, readonly string[] | string>();
+  const budget = currentConversionBudget();
+  let maxXmlNodes = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
+  let maxXmlTextBytes = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
   let incomplete: string | undefined;
   for (const { dir, rels, blocks } of slides) {
     for (const block of blocks) {
       if (block.diagramRelId === undefined) continue;
-      currentConversionBudget()?.check();
       const rel = rels.get(block.diagramRelId);
       const path = (rel && !rel.external ? resolveOoxmlInternalTarget(dir, rel.target) : null) ?? '';
       let result = read.get(path);
       if (result === undefined) {
-        const part = readAuxiliaryPart(zip, path, limits, { budgetShare: 1 });
-        result = part.status === 'over_budget'
-          ? 'xml_budget (SmartArt)'
-          : ((part.status === 'ok' ? renderSmartArtLines(part.root, extractTxBodyLines) : undefined) ??
-            'missing_part (SmartArt)');
+        const part = readOptionalPart(zip, path, { ...limits, maxXmlNodes, maxXmlTextBytes });
+        if (part.status === 'ok') {
+          maxXmlNodes -= part.xmlNodes;
+          maxXmlTextBytes -= part.xmlTextBytes;
+          result = renderSmartArtLines(part.root, extractTxBodyLines) ?? 'missing_part (SmartArt)';
+        } else {
+          result = `${part.status === 'absent' ? 'missing_part' : part.status} (SmartArt)`;
+        }
         read.set(path, result);
       }
       if (typeof result === 'string') incomplete ??= result;
@@ -317,6 +323,11 @@ export class PptxConverter implements DocumentConverter {
     _info: StreamInfo,
     limits: ConversionBudgetLimits,
   ): DocumentConverterResult {
+    return preferContentOverOptionalPart(limits, 'SmartArt', (withDiagrams) =>
+      this.render(bytes, limits, withDiagrams));
+  }
+
+  private render(bytes: Buffer, limits: ConversionBudgetLimits, withDiagrams: boolean): DocumentConverterResult {
     const zip = SafeZipReader.open(bytes, limits);
     const presRaw = zip.readEntry('ppt/presentation.xml');
     const presRoot = parseXmlSafe(presRaw, limits);
@@ -366,19 +377,16 @@ export class PptxConverter implements DocumentConverter {
       const slash = slidePath.lastIndexOf('/');
       const dir = slash === -1 ? '' : slidePath.slice(0, slash);
       const relsPath = `${dir ? `${dir}/` : ''}_rels/${slidePath.slice(slash + 1)}.rels`;
-      const slideRels = parseOoxmlRelationships(zip, relsPath, limits);
-      const slide: SlideContent = { dir, rels: slideRels, blocks, notes: [] };
-      slides.push(slide);
-      renderSlideBlocks(writer, blocks, slides.length);
-      if (!writer.truncated) {
-        slide.notes = readNotesText(zip, dir, slideRels, limits);
-        renderSlideNotes(writer, slide.notes);
-      }
+      renderSlideBlocks(writer, blocks, slides.length + 1);
+      const slideRels = writer.truncated ? new Map() : parseOoxmlRelationships(zip, relsPath, limits);
+      const notes = writer.truncated ? [] : readNotesText(zip, dir, slideRels, limits);
+      slides.push({ dir, rels: slideRels, blocks, notes });
+      renderSlideNotes(writer, notes);
     }
 
     // Diagram text comes from what the slides left of the budget, then takes its place on the slides.
     let incompleteReason: string | undefined;
-    if (slides.some(({ blocks }) => blocks.some((b) => b.diagramRelId !== undefined))) {
+    if (withDiagrams && slides.some(({ blocks }) => blocks.some((b) => b.diagramRelId !== undefined))) {
       incompleteReason = resolveDiagrams(zip, slides, limits);
       const slidesTruncatedReason = writer.truncatedReason;
       writer = newWriter();
