@@ -19,6 +19,22 @@ export type TtlParseResult =
   | { ok: true; validUntil: Date | null }
   | { ok: false; code: 'not_string' | 'iso_duration' | 'unparseable'; input: string };
 
+export function assertTtlAfterValidFrom(
+  validUntil: Date | null,
+  validFrom: unknown,
+  makeError: (code: 'invalid_params', message: string, suggestion: string) => Error,
+): Date | null {
+  const fromMs = typeof validFrom === 'string' ? new Date(validFrom).getTime() : NaN;
+  if (validUntil && Number.isFinite(fromMs) && validUntil.getTime() <= fromMs) {
+    throw makeError(
+      'invalid_params',
+      `remember: ttl ends ${validUntil.toISOString()}, on or before valid_from ${validFrom}, so the fact would never be true; nothing was saved.`,
+      'ttl counts from now ("30d" ends 30 days from today), not from valid_from. Pass the end of the fact as an absolute date after valid_from (ttl: "YYYY-MM-DD"), or omit ttl.',
+    );
+  }
+  return validUntil;
+}
+
 const DURATION_RE = /^(\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?)$/i;
 
 /** Duration shorthand → milliseconds; null when the string is not shorthand. */
