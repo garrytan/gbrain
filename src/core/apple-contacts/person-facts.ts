@@ -196,24 +196,43 @@ function contactOf(row: ContactRow, countryCode: string): LinkedContact {
     claims: personClaims(safePersonFields({ company: text(fm.company), jobTitle: text(fm.role), groups: list(fm.groups) }, emails, phones, countryCode)) };
 }
 
-/** Every person page this source's contact pages are linked to, with those contacts (oldest first), and every active row this source wrote. */
+/**
+ * Every person page this source's contact pages are linked to, with those contacts (oldest first), and every active row
+ * this source wrote on a live page. One table per read, joined here: an embedded database that was never analyzed
+ * plans the joined statement as nested loops, a minute at 10,000 contacts.
+ */
 async function readPersonFactsView(engine: BrainEngine, contactsSourceId: string, countryCode: string): Promise<PersonFactsView> {
-  const linked = new Map<string, LinkedContact[]>(), rows = new Map<string, string[]>(), contacts = new Map<string, LinkedContact>();
-  for (const row of await engine.executeRaw<ContactRow & { source_id: string; slug: string }>(
-    `SELECT ${CONTACT_COLUMNS}, p.source_id, p.slug FROM pages c JOIN entity_identities ce ON ce.source_id=c.source_id AND ce.page_id=c.id
-      JOIN entity_identities pe ON pe.entity_id=ce.entity_id JOIN pages p ON p.id=pe.page_id JOIN sources s ON s.id=p.source_id
-      WHERE c.source_id=$1 AND c.deleted_at IS NULL AND c.frontmatter ? '${APPLE_CONTACT_ID_KEY}' AND p.deleted_at IS NULL AND p.slug LIKE 'people/%'
-        AND s.archived IS NOT TRUE AND COALESCE(s.config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL}) ORDER BY c.id, p.source_id, p.slug`, [contactsSourceId])) {
-    const contact = contacts.get(row.id) ?? contactOf(row, countryCode);
-    contacts.set(row.id, contact);
-    const key = pageKey(row);
-    linked.set(key, [...linked.get(key) ?? [], contact]);
+  const linked = new Map<string, LinkedContact[]>(), rows = new Map<string, string[]>();
+  const contacts = await engine.executeRaw<ContactRow & { page_id: number }>(
+    `SELECT ${CONTACT_COLUMNS}, c.id AS page_id FROM pages c WHERE c.source_id=$1 AND c.deleted_at IS NULL AND c.frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [contactsSourceId]);
+  const own = new Map((await engine.executeRaw<{ page_id: number; entity_id: string }>('SELECT page_id, entity_id FROM entity_identities WHERE source_id=$1', [contactsSourceId]))
+    .map(r => [Number(r.page_id), r.entity_id]));
+  const readable = new Set((await engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE archived IS NOT TRUE AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL})`)).map(r => r.id));
+  const members = await engine.executeRaw<{ page_id: number; entity_id: string }>(
+    'SELECT page_id, entity_id FROM entity_identities WHERE source_id<>$1 AND entity_id=ANY($2::text[])', [contactsSourceId, [...new Set(own.values())]]);
+  const written = await engine.executeRaw<{ source_id: string; slug: string; fact: string }>(
+    `SELECT source_id, COALESCE(source_markdown_slug,entity_slug) AS slug, fact FROM facts WHERE source=$1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())`, [personFactSource(contactsSourceId)]);
+  const live = new Set<string>(), pageOf = new Map<number, string>();
+  const note = (found: Array<{ id: number; source_id: string; slug: string }>) => {
+    for (const p of found) if (readable.has(p.source_id)) { live.add(pageKey(p)); pageOf.set(Number(p.id), pageKey(p)); }
+  };
+  note(await engine.executeRaw("SELECT id, source_id, slug FROM pages WHERE id=ANY($1::int[]) AND deleted_at IS NULL AND slug LIKE 'people/%'", [members.map(m => Number(m.page_id))]));
+  const people = new Map<string, string[]>();
+  for (const m of members) {
+    const page = pageOf.get(Number(m.page_id));
+    if (page) people.set(m.entity_id, [...people.get(m.entity_id) ?? [], page]);
   }
-  for (const row of await engine.executeRaw<{ source_id: string; slug: string; fact: string }>(
-    `SELECT f.source_id, p.slug, f.fact FROM facts f JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug) AND p.deleted_at IS NULL
-      JOIN sources s ON s.id=f.source_id AND s.archived IS NOT TRUE WHERE f.source=$1 AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())`, [personFactSource(contactsSourceId)])) {
+  for (const row of contacts.sort((a, b) => Number(a.page_id) - Number(b.page_id))) {
+    const pages = people.get(own.get(Number(row.page_id)) ?? '');
+    if (!pages) continue;
+    const contact = contactOf(row, countryCode);
+    for (const page of pages) linked.set(page, [...linked.get(page) ?? [], contact]);
+  }
+  const others = [...new Set(written.filter(r => r.slug && !live.has(pageKey(r))).map(r => r.slug))];
+  if (others.length) note(await engine.executeRaw('SELECT id, source_id, slug FROM pages WHERE slug=ANY($1::text[]) AND deleted_at IS NULL', [others]));
+  for (const row of written) {
     const key = pageKey(row);
-    rows.set(key, [...rows.get(key) ?? [], row.fact]);
+    if (live.has(key)) rows.set(key, [...rows.get(key) ?? [], row.fact]);
   }
   return { linked, rows };
 }
