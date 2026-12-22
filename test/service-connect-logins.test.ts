@@ -12,19 +12,22 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { __setDnsLookupForTests } from '../src/core/ssrf-validate.ts';
 import { browserCommand } from '../src/core/creds/redirect.ts';
-import { login, logout } from '../src/service-connect/login.ts';
+import { login as loginNow, logout } from '../src/service-connect/login.ts';
 import { assertServiceAddress, MAX_ANSWER_BYTES, resolveServiceAddress, serviceFetch } from '../src/service-connect/address.ts';
 import { startOAuthTracker, type OAuthTracker } from './fixtures/service-connect/oauth-tracker.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
 const LOGIN = 'tracker:work';
+const SWITCHED_ON = { GBRAIN_TEST_SERVICE_LOGINS: 'made-up-services-only' };
+const login = (...args: Parameters<typeof loginNow>) => withEnv(SWITCHED_ON, () => loginNow(...args));
 
 describe('service connect logins', () => {
   let home: string;
   let service: OAuthTracker;
   let open: Client[];
   let extraEnv: Record<string, string>;
-  const env = () => ({ PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_FORCE_PASTE: '1', GBRAIN_TEST_SERVICE_LOGINS: process.env.GBRAIN_TEST_SERVICE_LOGINS!, ...extraEnv });
+  const env = () => ({ PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_FORCE_PASTE: '1', ...SWITCHED_ON, ...extraEnv });
   const vault = () => new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
   const saved = async () => (await vault().get(LOGIN))!;
   const renewals = () => service.requests.filter(r => r === '/token refresh_token').length;
@@ -73,13 +76,11 @@ describe('service connect logins', () => {
     service = startOAuthTracker();
     open = [];
     extraEnv = {};
-    process.env.GBRAIN_TEST_SERVICE_LOGINS = 'made-up-services-only';
   });
   afterEach(async () => {
     await Promise.allSettled(open.map(c => c.close()));
     await service.stop();
     rmSync(home, { recursive: true, force: true });
-    delete process.env.GBRAIN_TEST_SERVICE_LOGINS;
   });
 
   test.each([
