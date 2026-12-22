@@ -343,8 +343,10 @@ export async function withStagedBodyIf<T extends Publishable>(engine: BrainEngin
 export async function prepareStagedUpload<T extends Publishable>(engine: BrainEngine, row: WriteRequest, prepare: (row: WriteRequest) => Promise<T>): Promise<T> {
   return withStagedUpload(engine, row, async ref => {
     if (ref.bytes > PAGE_MAX_BYTES) return (await import('./upload-streamed.ts')).prepareStreamedUpload(engine, row, ref) as unknown as Promise<T>;
-    const content = await stagedUploadText(engine, ref);
-    if (content === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    const staged = await stagedUploadText(engine, ref);
+    if (staged === null) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    // #8384: a remote upload of what get_page returned carries the read's quote fences; they come off as put_page takes them off.
+    const content = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, staged, 'commit_page_upload') : staged;
     const { body_ref: _ref, ...rest } = row.intent as Record<string, unknown>;
     return prepare({ ...row, intent: { ...rest, content,
       ...(rest.kind === undefined && rest.timeline_section === undefined ? { timeline_section: timelineSectionOf(content, row.slug) } : {}) } });

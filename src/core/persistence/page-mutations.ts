@@ -448,7 +448,7 @@ function unquotedFrontmatter(sent: string, content: string, slug: string): strin
   }
 }
 
-async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string, operation = 'put_page'): Promise<string> {
+export async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: string, content: string, operation = 'put_page'): Promise<string> {
   const bodyUnquoted = unquoteTranscriptText(content, slug, true);
   const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
   const summarized = /, arguments omitted\]/.test(unquoted);
