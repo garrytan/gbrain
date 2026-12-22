@@ -23,7 +23,7 @@ const FILE = 'file_1234567890abcdef.jpg';
 const ORDINARY = ['', '/', '.', ',', '/api/v1/users/profile', '/sendMessage', `/photos/${FILE}`, '/GetUserProfile2026', '/items/3f2b8c1e-9a4d-4e21-8b7c-5d6e7f8a9b0c', '/getFile?chat_id=1234567890', ':error_invalid_token_401', '.example.com/v1/health', '@db1.example.com/prod2', '"}', ' and more'];
 
 /** `login: <user>/<word>`, `password: <token>:<word>` and `TOKEN="<token>:<word>"` name a secret, so the word is one. */
-const isPair = (head: string, after: string) => (/^(?:login|credentials|password): $/.test(head) && /^[/:][^/\s]+$/.test(after)) || (/^TOKEN="$|^Cookie|^\{"/.test(head) && after.startsWith(':'));
+const isPair = (head: string, after: string) => (/^(?:login|credentials|password): $/.test(head) && /^(?:[/:]|@.*\/)[^/\s]+$/.test(after)) || (/^TOKEN="$|^Cookie|^\{"/.test(head) && after.startsWith(':'));
 
 describe('#13182 a store-backed marker and the ordinary text beside it stay', () => {
   for (const rule of RULES) {
@@ -117,6 +117,40 @@ describe('#13182 text beside a claimed credential', () => {
       const url = `token="https://cdn.example.com/assets/${RANDOM}/${marker}"`;
       expect(redactFindings(url, BROAD).text).toBe(url);
     }
+  });
+
+  test('the word a label names after a token or marker is claimed only there, however it is spaced or quoted', () => {
+    const words = [['Release', '2027'], ['May', '4']].map((parts) => parts.join(''));
+    for (const [, opts] of OPTION_SETS.slice(1)) for (const user of [FAKE_TELEGRAM_TOKEN, stored('jwt')]) for (const word of words) for (const between of [' / ', ':"', ' / "', ': ']) {
+      const { claimed, echoValues } = planRedaction(`login: ${user}${between}${word}\nReference ${word} end.`, opts);
+      expect(claimed.filter((claim) => claim.pattern === 'labeled_credential' && !claim.hereOnly)).toEqual([]);
+      expect(echoValues.has(word)).toBe(false);
+    }
+  });
+
+  test('a header with a bot token of any id length, spacing or path keeps its path', () => {
+    const body = FAKE_TELEGRAM_TOKEN.split(':')[1]!;
+    for (const [lane, opts] of OPTION_SETS) for (const id of ['12345', '9292413971', '9292413971234', '9292413971234567']) for (const space of [' ', ' '.repeat(10)]) for (const path of ['/archive/4b23d507ced3b1ff', '/reads/sequence-2d49ee861b5d8fca.parquet', `/${RANDOM}`]) {
+      expect({ lane, text: redactFindings(`Authorization: Bearer${space}${id}:${body}${path}`, opts).text }).toEqual({ lane, text: `Authorization: Bearer${space}<REDACTED:telegram_bot_token>${path}` });
+    }
+  });
+
+  test('a table cell and a cookie keep nothing of a password beside a token or a marker', () => {
+    const lane = OPTION_SETS[2]![1], word = ['River', 'Stone'].join('');
+    for (const cell of [`${RANDOM}:${FAKE_TELEGRAM_TOKEN}`, `${RANDOM}${stored('bearer')}`, `${stored('bearer')}${RANDOM}`]) {
+      const { text } = redactFindings(`| name | password |\n| --- | --- |\n| app | ${cell} |`, lane);
+      expect(text).not.toContain(RANDOM);
+      if (cell.includes('<')) expect(text).toContain(stored('bearer'));
+    }
+    for (const value of [`${GITHUB}:${word}`, `${GITHUB}~Mix42`]) for (const more of ['', `; more=${stored('bearer')}`]) {
+      expect(redactFindings(`Cookie: auth=${value}${more}`, lane).text).not.toMatch(/RiverStone|Mix42/);
+    }
+  });
+
+  test('long punctuation runs beside a claim take linear time', () => {
+    const run = (n: number) => { const start = performance.now(); redactFindings(`Bearer ${GITHUB}/Zy${'+'.repeat(n)}1x TOKEN="${stored('jwt')}${'+'.repeat(n)}1x"`, BROAD); return performance.now() - start; };
+    run(1_000);
+    expect(run(200_000)).toBeLessThan(1_000);
   });
 
   test('a base64 secret with slashes after a claimed id is claimed whole', () => {

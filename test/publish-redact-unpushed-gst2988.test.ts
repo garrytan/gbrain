@@ -135,8 +135,9 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
     for (const order of [lines, [...lines].reverse()]) {
       const r = repo();
       commit(r.root, 'notes.md', `${order.join('\n')}\n`, `use Bearer ${value}`);
+      writeFileSync(join(r.root, 'notes.md'), `local edit\n${order.join('\n')}\n`);
       expect((await publish(r)).outcome).toBe('pushed');
-      const all = `${git(r.remote, 'show', 'main:notes.md')}\n${git(r.remote, 'log', '-1', '--format=%s', 'main')}`;
+      const all = `${git(r.remote, 'show', 'main:notes.md')}\n${git(r.remote, 'log', '-1', '--format=%s', 'main')}\n${readFileSync(join(r.root, 'notes.md'), 'utf8')}`;
       expect(all).not.toContain(value);
       const markers = [...new Set(all.match(new RegExp(MARKER.source, 'g')))];
       expect(markers).toHaveLength(2);

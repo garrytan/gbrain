@@ -199,6 +199,10 @@ function claims(source: string, allowlist: string[], rel: string | null): Span[]
     ? [] : [{ start: hit.start, end: hit.end, value: source.slice(hit.start, hit.end), rule: hit.finding.pattern, ...(hit.hereOnly ? { hereOnly: true } : {}) }]);
 }
 
+/** The claims of a value in `values`, each under that value's one rule, so its marker is the same everywhere. */
+const keepKnown = (spans: Span[], values: ReadonlyMap<string, string>): Span[] =>
+  spans.flatMap(span => { const rule = values.get(span.value); return rule ? [{ ...span, rule }] : []; });
+
 /** Every claim plus, between them, each known value (longest first) wherever it appears bare. */
 const spansIn = (source: string, own: Span[], known: ReadonlyMap<string, string>): Span[] =>
   copySpans(source, own, known).map(span => ({ ...span, value: source.slice(span.start, span.end) }));
@@ -324,7 +328,7 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
     values.delete(value);
     allowedFingerprints.push(`sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`);
   }
-  const keep = (spans: Span[]) => spans.flatMap(s => { const rule = values.get(s.value); return rule ? [{ ...s, rule }] : []; });
+  const keep = (spans: Span[]) => keepKnown(spans, values);
   for (const [key, b] of blobs) b.spans = keep(own.get(key) ?? []);
   for (const [sha, m] of messages) m.spans = keep(ownMessage.get(sha) ?? []);
   const known = new Map([...blobs.values(), ...messages.values()].flatMap(({ spans }) => spans.filter(s => !s.hereOnly).map((s): [string, string] => [s.value, values.get(s.value)!])));
@@ -674,7 +678,7 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
       const local = utf8(bytes);
       if (local === null) continue;
       const rel = c.path.startsWith(p.prefix) ? c.path.slice(p.prefix.length) : null;
-      const redacted = splice(local, spansIn(local, claims(local, p.allowlist, rel).filter(span => ids.has(span.value)), p.known), ids);
+      const redacted = splice(local, spansIn(local, keepKnown(claims(local, p.allowlist, rel), p.values), p.known), ids);
       if (redacted !== local) next = Buffer.from(redacted, 'utf8');
     }
     if (!next) continue;

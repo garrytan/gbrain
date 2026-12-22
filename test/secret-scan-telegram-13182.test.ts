@@ -231,7 +231,7 @@ describe('#13182 only the marker itself is exempt', () => {
   test('a credential glued to a store-backed marker is still found and scrubbed', () => {
     const glued = ['xy95q7ab', 'CXLMNi12t7QR'].join('');
     const phrase = ['Winter2026', '!!', 'Spring'].join('');
-    for (const [before, secret] of [[marker, glued], [`${marker}/`, glued], [marker, phrase], ['API_' + 'KEY=' + tail, glued], ['API_' + 'KEY="' + tail, glued]] as const) {
+    for (const [before, secret] of [[marker, glued], ['API_' + 'KEY="' + `${marker}/`, glued], [marker, phrase], ['API_' + 'KEY=' + tail, glued], ['API_' + 'KEY="' + tail, glued]] as const) {
       const line = before + secret;
       expect({ line, found: patterns(line, BROAD) }).toEqual({ line, found: ['high_entropy_assignment'] });
       expect(redactFindings(line, TRANSCRIPT_LANE_SCAN_OPTS).text).not.toContain(secret);

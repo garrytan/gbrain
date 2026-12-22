@@ -208,10 +208,11 @@ export function trailingDanglingLabel(text: string, opts: DanglingOpts): Danglin
  * (`login <REDACTED:user-pattern> / s3cret!`) still matches. An importer's marker glued to more text
  * (`<REDACTED:x>s3cret!`) is left alone, so that text is still claimed as it was before. Punctuation after a marker
  * ends it only when whitespace or the line end follows (`<REDACTED:x>.` ends a sentence; `<REDACTED:x>,s3cret!` is
- * glued). Text glued to a store-backed marker is judged in secret-scan-marker.ts.
+ * glued). A store-backed marker is always one word, without its rule's name, and text glued to it is judged in
+ * secret-scan-marker.ts.
  */
 export function neutralizeRedactionMarkers(line: string): string {
-  return line.includes('<REDACTED:') ? line.replace(/<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?(?=>[*_]{0,2}(?:[\s/:"'`]|[.,;!?)\]}]{1,8}(?:\s|$)|$))/g, (marker) => marker.replace(/:/g, '_')) : line;
+  return line.includes('<REDACTED:') ? line.replace(/<REDACTED:[A-Za-z0-9_-]{1,64}:ss_[0-9a-f]{12}>/g, (marker) => `<${'x'.repeat(marker.length - 2)}>`).replace(/<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?(?=>[*_]{0,2}(?:[\s/:"'`]|[.,;!?)\]}]{1,8}(?:\s|$)|$))/g, (marker) => marker.replace(/:/g, '_')) : line;
 }
 
 /** Cheap gate before the label regexes run on a line. */

@@ -117,7 +117,7 @@ export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
 import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
-import { freeRanges, indexOutsideMarkers, leftoverClaims, markerBitmaps, markersFor } from './secret-scan-marker.ts';
+import { edgeWithin, endsWithBotMarker, freeRanges, indexOutsideMarkers, leftoverClaim, markerBitmap, maskMarkers, readsUserinfo, textAfterMarkers, type Neighbour } from './secret-scan-marker.ts';
 import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns, isWords } from './secret-scan-colon.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
@@ -146,6 +146,8 @@ interface CompiledPattern {
   re: RegExp; // 'g' or 'gi'; group 1 = boundary/anchor, group 2 = the secret value
   /** When true, a match must also pass the Shannon-entropy gate. */
   entropyGated?: boolean;
+  /** The value is one credential: a match that overlaps an earlier claim or a marker adds nothing. */
+  single?: boolean;
   /** See CorePattern.precheck. */
   precheck?: (line: string) => boolean;
   /** See CorePattern.validate; `head` is the match text before the value. */
@@ -175,6 +177,8 @@ interface CorePattern {
   escaped?: string;
   /** RegExp flags. Default `'g'`; a case-insensitive shape uses `'gi'`. */
   flags?: string;
+  /** See `CompiledPattern.single`. */
+  single?: boolean;
   /**
    * Cheap substring gate run BEFORE the regex on every line: when it returns
    * false the line cannot contain a match and the regex is skipped. Used by
@@ -685,7 +689,7 @@ function compilePatterns(opts: ScanOpts): CompiledPattern[] {
 
 function buildPatterns(opts: ScanOpts): CompiledPattern[] {
   const out: CompiledPattern[] = CORE_PATTERNS.flatMap((p) => {
-    const shared = { name: p.name, ...(p.precheck ? { precheck: p.precheck } : {}), ...(p.validate ? { validate: p.validate } : {}) };
+    const shared = { name: p.name, ...(p.precheck ? { precheck: p.precheck } : {}), ...(p.validate ? { validate: p.validate } : {}), ...(p.single ? { single: true } : {}) };
     const twin = p.prebuilt ? p.escaped : `(${ESCAPE_BOUNDARY})(${p.source})`;
     return [
       // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- p.source is a compile-time literal from CORE_PATTERNS (never caller input); every pattern uses bounded quantifiers, pinned by test/secret-scan-perf.test.ts
@@ -899,28 +903,28 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
     const spans: LineSpans = { all: [] };
     let escaped: boolean | undefined;
     // Claimed-character bitmap behind the first-wins dedupe: allocated on the line's FIRST hit only, then O(value).
-    let taken: Uint8Array | null = null;
-    // A match that reaches into a marker or an earlier claim keeps only what is a credential of its own.
-    const maps = markerBitmaps(line);
+    let taken = null as Uint8Array | null;
+    // Store-backed markers are filler to every rule (all markers to the URL userinfo rules), and are never claimed.
+    const stored = markerBitmap(line, false), anyMarker = markerBitmap(line, true);
+    const masked = stored ? maskMarkers(line, false) : line, userinfoLine = anyMarker ? maskMarkers(line, true) : line;
     let edges = null as Map<number, string> | null; // the rule of the claim that starts or ends at a position
+    // A match that reaches into a marker or an earlier claim keeps only what is a credential of its own.
     const claimLeftovers = (p: Pick<CompiledPattern, 'name' | 'validate'>, start: number, end: number, from: number, markers: Uint8Array | null): boolean => {
-      const pair = !maps?.stored[start - 1] && (p.name !== 'high_entropy_assignment' || /["']/.test(line[start - 1] ?? ''));
-      const rule = { name: p.name, pair, looksRandom: (text: string) => clearsEntropyGate(text, work) || (text.length >= 16 && correctedEntropy(text, work) >= HIGH_ENTROPY_MIN_BITS_PER_CHAR && HIGH_ENTROPY_REQUIRES_NON_DIGIT_RE.test(text)), ...(p.validate ? { validate: (text: string) => p.validate!(text, line.slice(from, start)) } : {}) };
       let found = false;
+      const rule = { name: p.name, isWords, looksRandom: (text: string) => clearsEntropyGate(text, work), ...(p.validate ? { validate: (text: string) => p.validate!(text, line.slice(from, start)) } : {}) };
+      const at = (edge: number, inside: number): Neighbour => markers?.[inside] ? 'marker' : edges?.get(edge) === 'telegram_bot_token' ? 'bot' : undefined;
       for (const [a, b] of freeRanges(taken, markers, start, end)) {
-        const after = edges?.get(a), exact = markers !== null || after === 'telegram_bot_token' || edges?.get(b) === 'telegram_bot_token';
-        for (const left of leftoverClaims(line, a, b, rule, after, exact, isWords)) {
-          taken ??= new Uint8Array(line.length);
-          claim(p.name, line.slice(left.start, left.end), left.start, from, true);
-          found = true;
-        }
+        const before = at(a, a - 1), left = leftoverClaim(line.slice(a, b), rule, before === 'marker' && endsWithBotMarker(line, a) ? 'bot' : before, at(b, b));
+        if (!left) continue;
+        claim(p.name, line.slice(a + left[0], a + left[1]), a + left[0], from, true);
+        found = true;
       }
       return found;
     };
     const claim = (pattern: string, value: string, start: number, from: number, hereOnly = false): void => {
       if (work) work.claims++;
       (edges ??= new Map()).set(start, pattern).set(start + value.length, pattern);
-      taken!.fill(1, start, start + value.length);
+      (taken ??= new Uint8Array(line.length)).fill(1, start, start + value.length);
       // A hit entirely inside a private-key claim (a vendor-shaped run in a key body on a line the claim only partly
       // covers) still takes its characters for the first-wins dedupe but is not reported.
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length)) return;
@@ -932,7 +936,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
       if (p.afterEscape && !(escaped ??= ESCAPE_IN_LINE_RE.test(line))) continue;
       if (p.precheck && !p.precheck(line)) continue;
       p.re.lastIndex = 0;
-      const subject = p.subject ? p.subject(line) : line;
+      const subject = p.subject ? p.subject(masked) : readsUserinfo(p.name) ? userinfoLine : masked;
       let m: RegExpExecArray | null;
       for (;;) {
         if (work) work.regexExecs++;
@@ -944,16 +948,11 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         const end = start + value.length;
         // Zero-width safety: never loop forever on a pathological pattern.
         if (m[0].length === 0) p.re.lastIndex++;
-        const markers = maps && markersFor(p.name, maps);
+        const markers = readsUserinfo(p.name) ? anyMarker : stored;
         if (markers && anyTaken(markers, start, end)) {
-          const reference = p.entropyGated && !maps!.stored[start - 1] && !maps!.stored[start] && !p.validate!(value, m[1]); // a URL
+          // A reference (a URL) is no value, with or without a marker in it.
+          const reference = p.single || (p.entropyGated && p.validate?.(m[2], m[1]) === false);
           if ((reference || !claimLeftovers(p, start, end, m.index, markers)) && p.entropyGated) p.re.lastIndex = start;
-          continue;
-        }
-        // The label is a rule name inside a marker (not just its closing `>`), and other text lies before the value.
-        if (maps?.stored[m.index] && maps.stored[m.index + 1] && !maps.stored[start - 1]) {
-          claimLeftovers({ name: p.name }, start, end, m.index, maps.stored);
-          p.re.lastIndex = start;
           continue;
         }
         // The entropy gate judges the WHOLE matched value (the rule fired on the assignment's value), before any overlap
@@ -970,29 +969,29 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
             continue;
           }
         }
-        if (!taken) {
-          taken = new Uint8Array(line.length);
-        } else if (anyTaken(taken, start, end)) {
+        if (taken && anyTaken(taken, start, end)) {
           if (work) work.unionSplits++;
           // UNION COVERAGE. An earlier claim keeps its attribution and a credential in the rest of this span is claimed too
           // (the PASSWORD of a database URL whose username is a vendor-shaped id); ordinary text in the rest stays.
-          claimLeftovers(p, start, end, m.index, null);
+          if (!p.single) claimLeftovers(p, start, end, m.index, null);
           continue;
         }
-        // The password of a `user:password` pair whose user is a marker or a bot token, which may be a word: only here.
-        claim(p.name, value, start, m.index, p.name === 'labeled_credential' && (maps?.stored[start - 2] === 1 || edges?.get(start - 1) === 'telegram_bot_token'));
+        // The password of a pair whose user is a marker or a bot token may be a word, so it is claimed only here.
+        claim(p.name, value, start, m.index, p.name === 'labeled_credential' && ((stored !== null && anyTaken(stored, m.index, start)) || edgeWithin(edges, 'telegram_bot_token', m.index, start)));
       }
     }
-    for (const c of cells) if ((!taken || !anyTaken(taken, c.start, c.start + c.value.length)) && !(maps && anyTaken(maps.stored, c.start, c.start + c.value.length))) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start); }
-    // GST-2768: cookie values (transcript lane), union coverage around anything already claimed.
-    if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) {
-      for (const c of cookieHeaderValues(line, inCurl)) {
-        const end = c.start + c.value.length, markers = maps?.stored ?? null;
-        if ((taken && anyTaken(taken, c.start, end)) || (markers && anyTaken(markers, c.start, end))) { claimLeftovers({ name: 'cookie_header' }, c.start, end, c.from, markers); continue; }
-        taken ??= new Uint8Array(line.length);
-        claim('cookie_header', c.value, c.start, c.from);
-      }
+    if (stored && opts.highEntropy) for (const [start, value] of textAfterMarkers(line, stored)) {
+      if (isWords(value) || !clearsEntropyGate(value, work) || (taken && anyTaken(taken, start, start + value.length))) continue;
+      claim('high_entropy_assignment', value, start, start, true);
     }
+    // Credential cells of a Markdown table and cookie values (transcript lane, GST-2768), around anything already claimed.
+    const whole = (name: string, start: number, value: string, from: number) => {
+      const end = start + value.length, markers = stored && anyTaken(stored, start, end) ? stored : null;
+      if (markers || (taken && anyTaken(taken, start, end))) { claimLeftovers({ name }, start, end, from, markers); return; }
+      claim(name, value, start, from);
+    };
+    for (const c of cells) whole('labeled_credential', c.start, c.value, c.start);
+    if (opts.transcriptRules === true && COOKIE_PRECHECK_RE.test(line)) for (const c of cookieHeaderValues(masked, inCurl)) whole('cookie_header', c.start, line.slice(c.start, c.start + c.value.length), c.from);
   }
   return hits;
 }

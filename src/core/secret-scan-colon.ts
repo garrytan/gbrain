@@ -66,7 +66,7 @@ function assignmentColonValueIsCredential(value: string): boolean {
 }
 
 /** The gates secret-scan.ts compiles `assignmentColonSource` with. */
-export const ASSIGNMENT_COLON_GATES = { precheck: (line: string) => line.includes(':'), validate: assignmentColonValueIsCredential };
+export const ASSIGNMENT_COLON_GATES = { precheck: (line: string) => line.includes(':'), validate: assignmentColonValueIsCredential, single: true };
 
 /** The core rules, in the shape of secret-scan.ts's `CorePattern`. */
 export function colonCredentialPatterns(escapeBoundary: string) {
@@ -86,6 +86,7 @@ export function colonCredentialPatterns(escapeBoundary: string) {
       escaped: `(${escapeBoundary}${BEARER_VALUE}`,
       precheck: (line: string) => line.includes(':') && (line.includes('earer') || line.includes('EARER')),
       validate: bearerColonValueIsCredential,
+      single: true,
     },
   ];
 }
