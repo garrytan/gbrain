@@ -69,9 +69,9 @@ export interface RemovedPathSlugResolution {
   refused: RefusedSlugResolution[];
 }
 
-/** Separator-normalize for source_path comparisons (mirrors sync-reconcile.ts). */
+/** Separator-normalize for source_path comparisons. Only on Windows: elsewhere a backslash is part of the file's name, so `a\b.ts` is not `a/b.ts` (#12522). */
 function normalizeOriginPath(p: string): string {
-  return p.replace(/\\/g, '/');
+  return sep === '\\' ? p.replace(/\\/g, '/') : p;
 }
 
 /** One-line operator warning for a refused resolution (#3942). */

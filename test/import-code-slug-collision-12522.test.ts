@@ -158,6 +158,31 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(await pages()).toEqual(taken);
     }, 120_000);
 
+    test.skipIf(process.platform === 'win32')('deleting or renaming a skipped file whose name is the holder spelled with a backslash leaves the holder alone', async () => {
+      const literal = 'src/jobs\\watch.ts';
+      write(NESTED, 'export const nested = 1;\n');
+      commit('one page');
+      await sync();
+      const held = await pages();
+      write(literal, 'export const literal = 2;\n');
+      commit('a badly unzipped copy');
+      await sync();
+      expect(await pages()).toEqual(held);
+
+      git('mv', literal, 'src/copy.ts');
+      commit('rename the copy');
+      await sync();
+      expect(await pages()).toEqual([expect.objectContaining({ slug: 'src-copy-ts', source_path: 'src/copy.ts' }), ...held]);
+
+      write(literal, 'export const literal = 3;\n');
+      commit('the copy again');
+      await sync();
+      rmSync(join(root, literal));
+      commit('delete the copy');
+      await sync();
+      expect((await pages()).filter(page => page.slug === SLUG)).toEqual(held);
+    }, 120_000);
+
     test('a rename onto a held slug merges nothing into the page that holds it and keeps the renamed page', async () => {
       write(FLAT, 'export const flat = 1;\n');
       write('src/old.ts', 'export const old = 5;\n');
@@ -180,6 +205,8 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await withProbeRepo(engine, 'managed', home, async repo => {
         root = repo.root; id = repo.sourceId;
+        // The configured strategy makes each pass advance last_commit, so the later ones read the Git delta.
+        await engine.executeRaw(`UPDATE sources SET config = config || '{"strategy":"code"}'::jsonb WHERE id=$1`, [id]);
         const managed = (dryRun = false) => performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', ...(dryRun ? { dryRun } : {}) });
         const collision = [{ slug: SLUG, kept: FLAT, skipped: [NESTED] }];
         try {
