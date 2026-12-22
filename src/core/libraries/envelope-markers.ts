@@ -106,8 +106,8 @@ const LIBRARIES_FLAG_RE = /--libraries(?:=|\s+)(?:"([^"]*)"|'([^']*)'|([^\s"';|&
 const LIBRARY_VERB_RE = new RegExp(
   String.raw`\blibrary["']?\s+(?:index|status|grants?|revoke|disconnect|cache\s+(?:status|evict))((?:\s+["']?[^\s"';|&)]+["']?)+)`, 'g');
 /** The installed command, a downloaded release binary such as `gbrain-linux-x64` or `gbrain.exe`, or the source entry point. */
-export const GBRAIN_BINARY = String.raw`(?:gbrain(?:-(?:linux|darwin|macos|windows)[\w-]*)?(?:\.exe)?|cli\.ts)`;
-const GBRAIN_COMMAND_RE = new RegExp(String.raw`(?:^|[^\w.-])${GBRAIN_BINARY}(?![\w-])`);
+export const BINARY_NAME = String.raw`(?:gbrain(?:-(?:linux|darwin|macos|windows)[\w-]*)?(?:\.exe)?|cli\.ts)`;
+const COMMAND_RE = new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}(?![\w-])`);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const slugsIn = (v: unknown): string[] => (typeof v === 'string' ? v.match(SLUGS_RE) ?? [] : Array.isArray(v) ? v.flatMap(slugsIn) : []);
@@ -135,7 +135,7 @@ export function librarySlugsInArguments(args: unknown): string[] {
   }
   // An argument list (["gbrain", "library", "status", "x"]) reads like the command it runs.
   for (const text of [...texts, texts.join(' ')]) {
-    if (!GBRAIN_COMMAND_RE.test(text)) continue;
+    if (!COMMAND_RE.test(text)) continue;
     for (const re of [LIBRARIES_KEY_RE, LIBRARIES_FLAG_RE]) for (const m of text.matchAll(re)) for (const slug of slugsIn(m.slice(1).find((g) => g !== undefined))) found.add(slug);
     for (const m of text.matchAll(PIN_SLUG_RE)) found.add(m[1]!);
     for (const m of text.matchAll(LIBRARY_VERB_RE)) {

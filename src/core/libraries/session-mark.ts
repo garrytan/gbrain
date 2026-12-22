@@ -12,7 +12,7 @@
  * gbrain, can mark a session. Text that merely mentions the excerpt format, such as
  * a source file the agent read, never does.
  */
-import { connectionSlugsInText, extractLibrarySlugsFromText, GBRAIN_BINARY, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
+import { connectionSlugsInText, extractLibrarySlugsFromText, BINARY_NAME, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
@@ -25,7 +25,7 @@ const WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])
 const DASH = String.raw`\\?["']?-`;
 /** gbrain, then a reading verb; only global flags and their values can come between. */
 const gbrainCommand = (verbs: string) => new RegExp(
-  String.raw`(?:^|[^\w.-])${GBRAIN_BINARY}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`,
+  String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`,
 );
 const LIBRARY_COMMAND_RE = gbrainCommand('query|search|recall|ask|library|call|tools');
 const LIBRARY_SEARCH_RE = gbrainCommand('query|search|recall|ask|call');
