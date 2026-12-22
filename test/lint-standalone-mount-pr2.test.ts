@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixContent, runLint, runLintCore } from '../src/commands/lint.ts';
+import { resolveStandaloneOwner } from '../src/commands/lint-brain.ts';
 import { collapseBlankLinesOutsideFences } from '../src/commands/lint-fences.ts';
 import { gitIgnoresDir } from '../src/commands/import-reserved-paths.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -1281,6 +1282,7 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
     initGitRepo(workARepo);
     initGitRepo(workBRepo);
 
+    writeFileSync(join(hostSrcA, 'code-doc.md'), PREAMBLE_PAGE('Host Src A Code Protected'));
     writeFileSync(join(hostSrcB, 'protected.md'), PREAMBLE_PAGE('Host Src B Protected'));
     writeFileSync(join(workBRepo, 'notes', 'b1.md'), PREAMBLE_PAGE('Work B Protected'));
     writeFileSync(join(monoMount, 'protected.md'), PREAMBLE_PAGE('Mono Enclosed Mount Protected'));
@@ -1361,6 +1363,26 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
           fix: true,
           engine: directClassic,
         })).rejects.toMatchObject({ code: 'source_changed' });
+
+        // 8. DB error in findOwner / listAllSources propagates fail-closed instead of becoming owner=null (unscoped)
+        await expect(resolveStandaloneOwner(
+          hostSrcA,
+          false,
+          hostSrcA,
+          () => Promise.reject(new Error('statement timeout')),
+        )).rejects.toThrow('statement timeout');
+        const origListAllSources = directClassic.listAllSources.bind(directClassic);
+        directClassic.listAllSources = async () => { throw new Error('statement timeout'); };
+        try {
+          await expect(runLintCore({
+            target: hostSrcA,
+            fix: true,
+            engine: directClassic,
+            sourceId: 'host-src-a',
+          })).rejects.toThrow('statement timeout');
+        } finally {
+          directClassic.listAllSources = origListAllSources;
+        }
       } finally {
         await directClassic.disconnect();
       }
@@ -1373,6 +1395,7 @@ describe('PR 2 standalone CLI runLint DB/mount scope & PersistenceConsumer datas
       await expect(runLint([join(outside, 'link-to-unsafe'), '--fix'])).rejects.toMatchObject({ reason: 'unsafe_mount_boundary' });
 
       // Verify zero protected files were mutated
+      expect(readFileSync(join(hostSrcA, 'code-doc.md'), 'utf8')).toContain('Sure! Here is the brain page.');
       expect(readFileSync(join(workBRepo, 'notes', 'b1.md'), 'utf8')).toContain('Sure! Here is the brain page.');
       expect(readFileSync(join(hostSrcB, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');
       expect(readFileSync(join(monoMount, 'protected.md'), 'utf8')).toContain('Sure! Here is the brain page.');

@@ -374,14 +374,14 @@ export async function resolveStandaloneOwner<T extends { id: string; root: strin
   _targetProbeDir: string,
   findOwner: (dir: string) => Promise<T | null>,
 ): Promise<StandaloneOwnerResolution<T>> {
-  let realOwner: T | null = null;
+  let realDir: string | null = null;
   try {
     const realTarget = realpathSync.native(target);
-    const realDir = targetIsFile ? dirname(realTarget) : realTarget;
-    realOwner = await findOwner(realDir);
+    realDir = targetIsFile ? dirname(realTarget) : realTarget;
   } catch { // silent-read-ok: broken or vanished target falls back to hop check
-    realOwner = null;
+    realDir = null;
   }
+  const realOwner: T | null = realDir ? await findOwner(realDir) : null;
 
   for (const hop of collectSymlinkHops(target)) {
     const entryOwner = await findOwner(hop.entryDir);
