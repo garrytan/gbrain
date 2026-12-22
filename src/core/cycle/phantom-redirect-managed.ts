@@ -40,7 +40,7 @@ import { writeFailureDiagnostic } from '../persistence/verb-errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { maintenancePreflight, submitMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { lockPhantomPageRow, movePhantomWithdrawals } from '../engine-sql/phantom-residue.ts';
+import { lockPhantomPageRow, movePhantomWithdrawals, recordPhantomRedirectTombstone } from '../engine-sql/phantom-residue.ts';
 import { inspectRegularFile, mergePhantomFenceRows, mergePhantomLinks, movePhantomFacts, pathsReferToSameFile, phantomHasResidue, type RedirectResult } from './phantom-redirect.ts';
 
 async function loadOptionalActivePack(engine: BrainEngine, sourceId: string, remote: boolean): Promise<ParseOpts['activePack']> {
@@ -336,7 +336,7 @@ export async function preparePhantomMerge(engine: BrainEngine, row: WriteRequest
       await tx.executeRaw(COPY_WITHDRAWAL_SUBJECT_SQL, [row.source_id, phantomSlug, row.slug]);
       const phantomLinks = await tx.executeRaw<{ id: number }>('SELECT id FROM links WHERE from_page_id = $1 AND origin_page_id IS NULL', [phantomId]);
       const phantomFacts = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL', [row.source_id, phantomSlug]);
-      const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap);
+      const moved = await movePhantomFacts(tx, row.source_id, phantomSlug, row.slug, rowMap, phantomId, Number(row.page_id));
       const outcome = await page.apply(tx);
       await mergePhantomLinks(tx, phantomId, Number(row.page_id));
       // W1 #6783 §3: a merge is not a rename; each assertion that moved to the canonical page is one *.transferred from the phantom's lifetime.
@@ -370,7 +370,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
         { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
     }
     const current = await db.readPageSnapshot(row.slug, { sourceId: row.source_id });
-    if (!current || current.page.id !== pageId || await phantomHasResidue(db, current.page, canonicalSlug)) {
+    if (!current || current.page.id !== pageId || await phantomHasResidue(db, current.page)) {
       throw opError('revision_conflict', 'The phantom gained unmoved data after its merge.',
         `Phantom page ${row.slug} in source ${row.source_id} gained unmoved data after its merge, so request ${row.request_id} did not delete it. Review the page; the next cycle re-evaluates it.`,
         { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
@@ -388,6 +388,7 @@ export async function preparePhantomDelete(engine: BrainEngine, row: WriteReques
       }
       await mergePhantomLinks(tx, Number(row.page_id), canonical.page.id);
       const outcome = await page.apply(tx);
+      await recordPhantomRedirectTombstone(tx, Number(row.page_id), row.source_id, row.slug);
       await movePhantomWithdrawals(tx, row.source_id, row.slug, canonicalSlug);
       await recordRenameAlias(tx, row.source_id, row.slug, canonicalSlug);
       return outcome;

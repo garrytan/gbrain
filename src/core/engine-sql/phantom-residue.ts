@@ -137,7 +137,7 @@ WHERE (
   OR EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = $2::text AND starts_with($3::text, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR $3::text = apc.prefix))
   OR gbrain_access_state_unreadable()
   OR CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE (gbrain_owner_only_lineage('pages', $1::int) OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2::text AND (f.source_markdown_slug = $3::text OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text) OR (f.entity_slug = $3::text AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text)))) AND gbrain_owner_only_lineage('facts', f.id))) END
-  OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = ($1::int)::text) OR (di.input_table = 'pages' AND di.input_id = ($1::int)::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = $2::text AND df.dimension IS NULL AND ((df.source_markdown_slug = $3::text AND (df.expired_at IS NOT NULL OR df.row_num = ANY($4::int[]))) OR ($5::text IS NOT NULL AND df.source_markdown_slug = $5::text))))))
+  OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = ($1::int)::text) OR (di.input_table = 'pages' AND di.input_id = ($1::int)::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = $2::text AND df.dimension IS NULL AND df.source_markdown_slug = $3::text AND (df.expired_at IS NOT NULL OR df.row_num = ANY($4::int[]))))))
   OR EXISTS (SELECT 1 FROM facts f JOIN derivation_inputs di ON (di.derived_table = 'facts' AND di.derived_id = f.id::text AND NOT (di.input_table = 'pages' AND di.input_id = ($1::int)::text)) OR (di.input_table = 'facts' AND di.input_id = f.id::text) WHERE f.source_id = $2::text AND (f.source_markdown_slug = $3::text OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text) OR (f.entity_slug = $3::text AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text)))))
   OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE (nr.derived_table = 'pages' AND nr.derived_id = ($1::int)::text) OR (nr.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = (CASE WHEN nr.derived_id ~ '^[0-9]{1,18}$' THEN nr.derived_id::bigint END) AND f.source_id = $2::text AND (f.source_markdown_slug = $3::text OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5($3::text) AND split_part(f.context, ' — ', 1) = $3::text) OR (f.entity_slug = $3::text AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> $3::text)))))))
   OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = $1::int)
@@ -153,10 +153,13 @@ WHERE (
  * retention ($1::text hours) that carry unmoved residue rows.
  *
  * Matches ONLY unprefixed root pages soft-deleted by phantom redirect (via
- * slug_aliases notes='rename' or uncompacted committed managed_maintenance_phantom_delete
+ * durable op_checkpoints phantom-redirect-tombstone marker, slug_aliases
+ * notes='rename', or uncompacted committed managed_maintenance_phantom_delete
  * receipt), excluding origin_twin tombstones (twin-merge intentionally leaves
  * import-owned frontmatter tags on the twin) and intentional user deletes.
  */
+export const PHANTOM_REDIRECT_TOMBSTONE_OP = 'phantom-redirect-tombstone';
+
 export const PHANTOM_RESIDUE_TOMBSTONES_SQL = `
 SELECT p.id, p.source_id, p.slug,
        p.deleted_at < now() - ($1::text || ' hours')::interval AS expired
@@ -166,6 +169,12 @@ WHERE p.deleted_at IS NOT NULL
   AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
   AND (
     EXISTS (
+      SELECT 1 FROM op_checkpoints prt
+      WHERE prt.op = 'phantom-redirect-tombstone'
+        AND prt.fingerprint = p.id::text
+        AND p.deleted_at = (prt.completed_keys->0->>'deleted_at')::timestamptz
+    )
+    OR EXISTS (
       SELECT 1 FROM slug_aliases sa
       WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
     )
@@ -177,7 +186,7 @@ WHERE p.deleted_at IS NOT NULL
         AND pr.completed_at >= p.deleted_at
     )
     OR EXISTS (
-      SELECT 1 FROM pg_catalog.unnest(ARRAY['slug_aliases','persistence_requests']::text[]) AS rls_o(rel)
+      SELECT 1 FROM pg_catalog.unnest(ARRAY['op_checkpoints','slug_aliases','persistence_requests']::text[]) AS rls_o(rel)
       WHERE pg_catalog.row_security_active(rls_o.rel)
     )
   )
@@ -217,7 +226,7 @@ WHERE p.deleted_at IS NOT NULL
     OR EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
     OR gbrain_access_state_unreadable()
     OR CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE (gbrain_owner_only_lineage('pages', p.id) OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))) AND gbrain_owner_only_lineage('facts', f.id))) END
-    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df JOIN slug_aliases sa2 ON sa2.source_id = p.source_id AND sa2.alias_slug = p.slug AND sa2.notes = 'rename' WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = p.source_id AND df.source_markdown_slug = sa2.canonical_slug))))
+    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text))
     OR EXISTS (SELECT 1 FROM facts f JOIN derivation_inputs di ON (di.derived_table = 'facts' AND di.derived_id = f.id::text AND NOT (di.input_table = 'pages' AND di.input_id = p.id::text)) OR (di.input_table = 'facts' AND di.input_id = f.id::text) WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))))
     OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE (nr.derived_table = 'pages' AND nr.derived_id = p.id::text) OR (nr.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = (CASE WHEN nr.derived_id ~ '^[0-9]{1,18}$' THEN nr.derived_id::bigint END) AND f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))))))
     OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = p.id)
@@ -244,6 +253,12 @@ WHERE p.id = $1::int
   AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
   AND (
     EXISTS (
+      SELECT 1 FROM op_checkpoints prt
+      WHERE prt.op = 'phantom-redirect-tombstone'
+        AND prt.fingerprint = p.id::text
+        AND p.deleted_at = (prt.completed_keys->0->>'deleted_at')::timestamptz
+    )
+    OR EXISTS (
       SELECT 1 FROM slug_aliases sa
       WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
     )
@@ -255,7 +270,7 @@ WHERE p.id = $1::int
         AND pr.completed_at >= p.deleted_at
     )
     OR EXISTS (
-      SELECT 1 FROM pg_catalog.unnest(ARRAY['slug_aliases','persistence_requests']::text[]) AS rls_o(rel)
+      SELECT 1 FROM pg_catalog.unnest(ARRAY['op_checkpoints','slug_aliases','persistence_requests']::text[]) AS rls_o(rel)
       WHERE pg_catalog.row_security_active(rls_o.rel)
     )
   )
@@ -295,7 +310,7 @@ WHERE p.id = $1::int
     OR EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
     OR gbrain_access_state_unreadable()
     OR CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE (gbrain_owner_only_lineage('pages', p.id) OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))) AND gbrain_owner_only_lineage('facts', f.id))) END
-    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text AND NOT (di.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts df JOIN slug_aliases sa2 ON sa2.source_id = p.source_id AND sa2.alias_slug = p.slug AND sa2.notes = 'rename' WHERE df.id = (CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint END) AND df.source_id = p.source_id AND df.source_markdown_slug = sa2.canonical_slug))))
+    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text))
     OR EXISTS (SELECT 1 FROM facts f JOIN derivation_inputs di ON (di.derived_table = 'facts' AND di.derived_id = f.id::text AND NOT (di.input_table = 'pages' AND di.input_id = p.id::text)) OR (di.input_table = 'facts' AND di.input_id = f.id::text) WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))))
     OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE (nr.derived_table = 'pages' AND nr.derived_id = p.id::text) OR (nr.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = (CASE WHEN nr.derived_id ~ '^[0-9]{1,18}$' THEN nr.derived_id::bigint END) AND f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))))))
     OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = p.id)
@@ -356,6 +371,130 @@ export async function lockPhantomPageRow(exec: Raw, pageId: number, sourceId: st
   return rows.length > 0;
 }
 
+const RECORD_PHANTOM_REDIRECT_TOMBSTONE_SQL = `
+INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+SELECT 'phantom-redirect-tombstone', p.id::text,
+  jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'deleted_at', p.deleted_at)),
+  now()
+FROM pages p
+WHERE p.id = $1::int AND p.source_id = $2::text AND p.slug = $3::text AND p.deleted_at IS NOT NULL
+ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()
+`;
+
+const PRESERVE_PHANTOM_TOMBSTONE_MARKERS_SQL = `
+INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+SELECT 'phantom-redirect-tombstone', p.id::text,
+  jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'deleted_at', p.deleted_at)),
+  now()
+FROM slug_aliases sa
+JOIN pages p
+  ON p.source_id = sa.source_id
+ AND p.slug = sa.alias_slug
+WHERE sa.source_id = $1::text
+  AND sa.canonical_slug = ANY($2::text[])
+  AND sa.notes = 'rename'
+  AND p.deleted_at IS NOT NULL
+  AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND NOT (p.slug = ANY($2::text[]))
+ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()
+`;
+
+const CLEAR_PHANTOM_TOMBSTONE_MARKERS_SQL = `
+DELETE FROM op_checkpoints
+WHERE op = 'phantom-redirect-tombstone'
+  AND (
+    (completed_keys->0->>'source_id' = $1::text AND completed_keys->0->>'slug' = ANY($2::text[]))
+    OR fingerprint = ANY($3::text[])
+  )
+`;
+
+const REPOINT_MOVED_FACT_DERIVATION_INPUTS_INSERT_SQL = `
+INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+SELECT di.derived_table, di.derived_id, 'pages', $2::text, di.source_id
+FROM derivation_inputs di
+WHERE di.derived_table = 'facts'
+  AND di.derived_id = ANY($3::text[])
+  AND di.input_table = 'pages'
+  AND di.input_id = $1::text
+ON CONFLICT DO NOTHING
+`;
+
+const REPOINT_MOVED_FACT_DERIVATION_INPUTS_DELETE_SQL = `
+DELETE FROM derivation_inputs
+WHERE derived_table = 'facts'
+  AND derived_id = ANY($2::text[])
+  AND input_table = 'pages'
+  AND input_id = $1::text
+`;
+
+/** Record a durable phantom-redirect tombstone marker keyed to the page's exact deleted_at. */
+export async function recordPhantomRedirectTombstone(
+  exec: Raw,
+  pageId: number,
+  sourceId: string,
+  slug: string,
+): Promise<void> {
+  await exec.executeRaw(RECORD_PHANTOM_REDIRECT_TOMBSTONE_SQL, [pageId, sourceId, slug]);
+}
+
+/**
+ * Snapshot durable phantom-redirect tombstone markers before deleting slug_aliases
+ * pointing at canonicalSlugs (canonical purge or repair aliases) so surviving
+ * root tombstones retain their automatic-purge hold without keeping purged canonical slugs.
+ */
+export async function preservePhantomTombstoneMarkersForCanonicalSlugs(
+  exec: Raw,
+  sourceId: string,
+  canonicalSlugs: readonly string[],
+  opts: { ifPresent?: boolean } = {},
+): Promise<void> {
+  if (!canonicalSlugs.length) return;
+  if (opts.ifPresent) {
+    const [present] = await exec.executeRaw<{ ok: boolean }>(
+      "SELECT to_regclass('op_checkpoints') IS NOT NULL AND to_regclass('slug_aliases') IS NOT NULL AS ok",
+    );
+    if (!present?.ok) return;
+  }
+  await exec.executeRaw(PRESERVE_PHANTOM_TOMBSTONE_MARKERS_SQL, [sourceId, [...canonicalSlugs]]);
+}
+
+/** Immediately drop phantom-redirect tombstone markers for pages that were themselves purged. */
+export async function clearPhantomTombstoneMarkersForPurgedSlugs(
+  exec: Raw,
+  sourceId: string,
+  purgedSlugs: readonly string[],
+  opts: { ifPresent?: boolean; pageIds?: readonly number[] } = {},
+): Promise<void> {
+  if (!purgedSlugs.length && !(opts.pageIds?.length)) return;
+  if (opts.ifPresent) {
+    const [present] = await exec.executeRaw<{ ok: boolean }>("SELECT to_regclass('op_checkpoints') IS NOT NULL AS ok");
+    if (!present?.ok) return;
+  }
+  await exec.executeRaw(CLEAR_PHANTOM_TOMBSTONE_MARKERS_SQL, [
+    sourceId,
+    [...purgedSlugs],
+    (opts.pageIds ?? []).map(String),
+  ]);
+}
+
+/**
+ * Repoint self-derivation edges for moved phantom facts from ('pages', phantomId)
+ * to ('pages', canonicalId) inside the redirect commit transaction so purging the
+ * phantom tombstone past retention does not scrub the moved facts from canonical.
+ */
+export async function repointMovedFactDerivationInputs(
+  exec: Raw,
+  phantomId: number,
+  canonicalId: number,
+  movedFactIds: readonly number[],
+): Promise<void> {
+  if (!movedFactIds.length || phantomId === canonicalId) return;
+  const ids = movedFactIds.map(String);
+  await exec.executeRaw(REPOINT_MOVED_FACT_DERIVATION_INPUTS_INSERT_SQL, [String(phantomId), String(canonicalId), ids]);
+  await exec.executeRaw(REPOINT_MOVED_FACT_DERIVATION_INPUTS_DELETE_SQL, [String(phantomId), ids]);
+}
+
 /** True iff the page owns any unmoved row across all residue tables. */
 export async function phantomHasUnmovedRows(
   exec: Raw,
@@ -363,11 +502,10 @@ export async function phantomHasUnmovedRows(
   sourceId: string,
   slug: string,
   fenceRowNums: readonly number[] = [],
-  migratedCanonicalSlug: string | null = null,
 ): Promise<boolean> {
   const rows = await exec.executeRaw<{ has_residue: number }>(
     PHANTOM_UNMOVED_ROWS_SQL,
-    [pageId, sourceId, slug, [...fenceRowNums], migratedCanonicalSlug],
+    [pageId, sourceId, slug, [...fenceRowNums]],
   );
   return rows.length > 0;
 }

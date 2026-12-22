@@ -73,7 +73,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
-import { phantomHasUnmovedRows } from '../engine-sql/phantom-residue.ts';
+import { phantomHasUnmovedRows, recordPhantomRedirectTombstone, repointMovedFactDerivationInputs } from '../engine-sql/phantom-residue.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -257,9 +257,9 @@ async function acquireLockWithRetry(
  * A parse-validation failure throws before any DB state has moved.
  */
 type PreparedCanonicalPlan =
-  | { mode: 'none'; canonicalId: number | null; renumber: Map<number, number> }
+  | { mode: 'none'; canonicalId: number; renumber: Map<number, number> }
   | { mode: 'body'; canonicalId: number; next: { compiled_truth: string; timeline: string }; expected: StoredBody; renumber: Map<number, number> }
-  | { mode: 'file'; canonicalId: number | null; canonicalPath: string; realCanonicalDir: string; tmpPath: string; bytes: string; newBody: string; stored: StoredBody | null; hash: string | null; renumber: Map<number, number> };
+  | { mode: 'file'; canonicalId: number; canonicalPath: string; realCanonicalDir: string; tmpPath: string; bytes: string; newBody: string; stored: StoredBody | null; hash: string | null; renumber: Map<number, number> };
 
 export function inspectRegularFile(filePath: string): 'missing' | 'not_regular' | 'regular' {
   try {
@@ -326,7 +326,7 @@ async function mergeIntoCanonicalFile(
   engine: BrainEngine,
   phantomSlug: string,
   canonical: string,
-  canonicalId: number | null,
+  canonicalId: number,
   sourceId: string,
   canonicalPath: string,
   phantomFacts: ParsedFact[],
@@ -427,11 +427,9 @@ async function commitPhantomRedirectTx(
       if (currentSnap.page.id !== page.id || currentSnap.page.content_hash !== page.content_hash || currentSnap.revision !== expectedRevision) {
         return { outcome: 'changed' as const, migrated: 0 };
       }
-      if (canonicalId !== null) {
-        const canonicalCheck = await tx.getPage(canonical, { sourceId });
-        if (!canonicalCheck || canonicalCheck.id !== canonicalId) {
-          return { outcome: 'canonical_drift' as const, migrated: 0 };
-        }
+      const canonicalCheck = await tx.getPage(canonical, { sourceId });
+      if (!canonicalCheck || canonicalCheck.id !== canonicalId) {
+        return { outcome: 'canonical_drift' as const, migrated: 0 };
       }
       if (await preserveWithdrawnFenceRows(tx, sourceId, overlaidPhantomTruth, page.slug) !== overlaidPhantomTruth) {
         return { outcome: 'changed' as const, migrated: 0 };
@@ -449,16 +447,17 @@ async function commitPhantomRedirectTx(
       }
 
       const canonicalPage = await tx.getPage(canonical, { sourceId });
-      if (canonicalId !== null && (!canonicalPage || canonicalPage.id !== canonicalId)) {
+      if (!canonicalPage || canonicalPage.id !== canonicalId) {
         return { outcome: 'canonical_drift' as const, migrated: 0 };
       }
 
       // Withdrawals move first so the withdrawal trigger honors them as the
       // phantom's fact rows take the canonical subject.
       await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, page.slug, canonical]);
-      const migrated = await movePhantomFacts(tx, sourceId, page.slug, canonical, plan.renumber);
-      if (canonicalPage) await mergePhantomLinks(tx, page.id, canonicalPage.id);
+      const migrated = await movePhantomFacts(tx, sourceId, page.slug, canonical, plan.renumber, page.id, canonicalPage.id);
+      await mergePhantomLinks(tx, page.id, canonicalPage.id);
       await tx.softDeletePage(page.slug, { sourceId });
+      await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {
@@ -569,6 +568,8 @@ export async function movePhantomFacts(
   phantomSlug: string,
   canonicalSlug: string,
   rowMap: ReadonlyMap<number, number>,
+  phantomId?: number,
+  canonicalId?: number,
 ): Promise<number> {
   const rows = await tx.executeRaw<{ id: number; row_num: number | null }>(
     'SELECT id, row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2',
@@ -592,6 +593,9 @@ export async function movePhantomFacts(
         WHERE id = $1 AND source_id = $2`,
       [row.id, sourceId, canonicalSlug, target ?? null],
     );
+  }
+  if (phantomId !== undefined && canonicalId !== undefined && rows.length > 0) {
+    await repointMovedFactDerivationInputs(tx, phantomId, canonicalId, rows.map(r => Number(r.id)));
   }
   return moved;
 }
@@ -722,7 +726,7 @@ function hasNonEmptyFrontmatterTags(tags: unknown): boolean {
  * raw_data, entity_identities, takes, tags, timeline_entries, link_transitions,
  * aliases, open_loops, holds, etc.).
  */
-export async function phantomHasResidue(engine: BrainEngine, page: Page, migratedCanonicalSlug: string | null = null): Promise<boolean> {
+export async function phantomHasResidue(engine: BrainEngine, page: Page): Promise<boolean> {
   if (page.body_storage === 'segmented') return true;
   const residue = stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '')
     + (page.timeline ?? '').trim()
@@ -730,7 +734,7 @@ export async function phantomHasResidue(engine: BrainEngine, page: Page, migrate
   if (residue.length > 0) return true;
   if (hasNonEmptyFrontmatterTags(page.frontmatter?.tags)) return true;
   const fenceRowNums = parseFactsFence(page.compiled_truth ?? '').facts.map(f => f.rowNum);
-  return phantomHasUnmovedRows(engine, page.id, page.source_id ?? 'default', page.slug, fenceRowNums, migratedCanonicalSlug);
+  return phantomHasUnmovedRows(engine, page.id, page.source_id ?? 'default', page.slug, fenceRowNums);
 }
 
 function unlinkVerifiedClassicStubFile(args: {
@@ -941,7 +945,11 @@ export async function tryRedirectPhantom(
     return { outcome: 'drift', canonical };
   }
   const target = await engine.getPage(canonical, { sourceId });
-  if (target) assertInlineBody(target, 'phantom redirect');
+  if (!target) {
+    logPhantomEvent({ phantom_slug: page.slug, outcome: 'drift', source_id: sourceId, reason: 'canonical disappeared before redirect' });
+    return { outcome: 'drift', canonical };
+  }
+  assertInlineBody(target, 'phantom redirect');
   const overlaidPhantomTruth = await preserveWithdrawnFenceRows(engine, sourceId, page.compiled_truth ?? '', page.slug);
   const phantomFence = parseFactsFence(overlaidPhantomTruth);
   const [dbMax] = await engine.executeRaw<{ n: number | string | null }>(
@@ -1032,7 +1040,7 @@ export async function tryRedirectPhantom(
       engine,
       page.slug,
       canonical,
-      target?.id ?? null,
+      target.id,
       sourceId,
       canonicalFilePath,
       phantomFence.facts,
