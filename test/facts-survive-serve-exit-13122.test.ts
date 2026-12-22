@@ -11,15 +11,18 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runServe } from '../src/commands/serve.ts';
+import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { afterConnectorPublish } from '../src/core/connectors/api-source.ts';
-import { configureGateway, resetGateway, __setChatTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import {
   advanceCoveredRevisionOnNonBodyWriteSql,
   claimDerivedCoverageLeaseSql,
@@ -282,6 +285,41 @@ for (const backend of testBackends()) {
         expect(calls).toBeGreaterThan(0);
         expect(await engine.executeRaw("SELECT summary FROM ingest_log WHERE source_type = 'facts:absorb'")).toEqual([]);
         expect(await aliceFacts(sourceId)).toBe(1);
+      } finally {
+        if (backend === 'pglite') await drain('1');
+      }
+    }, 60_000);
+
+    test('closing serve while it extracts itself records the interrupted call before the database closes, and the page is extracted once more', async () => {
+      stopWorker();
+      const drain = (sweep: string) => startFactsDrainScheduler(engine, { owner: 'serve', env: { GBRAIN_SWEEP: sweep }, setInterval: () => 0, clearInterval: () => {} }).stop();
+      if (backend === 'pglite') await drain('0');
+      try {
+        let sent!: () => void;
+        const onTheWire = new Promise<void>(resolve => { sent = resolve; });
+        __setChatTransportForTests((opts: ChatOpts) => new Promise<ChatResult>((_, reject) => {
+          calls++; sent();
+          opts.abortSignal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true });
+        }));
+        const sourceId = await meetingSync();
+        await onTheWire;
+        const atDisconnect: unknown[] = [];
+        const stdin = new EventEmitter();
+        let exit!: () => void;
+        const exited = new Promise<void>(resolve => { exit = resolve; });
+        const served = { kind: engine.kind, disconnect: async () => { atDisconnect.push(...await engine.executeRaw('SELECT outcome, last_error_code FROM page_extraction_state')); } } as unknown as BrainEngine;
+        await runServe(served, [], { stdin: stdin as never, signals: new EventEmitter() as never, exit: () => exit(), log: () => {}, startMcpServer: async () => {},
+          getParentPid: () => 1, probeWatchdog: () => true, mcpStdio: false, bootTimeoutMs: 0, setInterval: () => 0, clearInterval: () => {}, sweepEnabled: false, eofDrainMs: 0, factsDrain: false });
+        _resetStdoutRedirectForTests();
+        stdin.emit('end');
+        await exited;
+        expect(atDisconnect).toEqual([{ outcome: 'failed', last_error_code: 'shutdown_post_dispatch' }]);
+
+        answering();
+        await engine.executeRaw("UPDATE page_extraction_state SET next_retry_at = now() - interval '1 second'");
+        expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
+        expect((await runNextJob()).error).toBeNull();
+        expect([calls, await aliceFacts(sourceId)]).toEqual([2, 1]);
       } finally {
         if (backend === 'pglite') await drain('1');
       }

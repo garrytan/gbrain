@@ -937,6 +937,7 @@ ${bootstrapFromEnv
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
       await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
     try {

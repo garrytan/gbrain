@@ -259,6 +259,16 @@ export function getFactsQueue(opts?: FactsQueueOpts): FactsQueue {
 }
 
 /** Test helper: reset the process-level singleton. */
+/**
+ * #13122: a resident serve's last use of the queue, before it closes the database. Running extractions get `graceMs` to
+ * finish; the rest are aborted while the engine can still record that this shutdown interrupted them, so each page is
+ * extracted once more instead of being held. Pages not started stay pending. The queue takes no work afterwards.
+ */
+export async function stopFactsQueueForExit(graceMs = 1000): Promise<void> {
+  const queue = getFactsQueue();
+  if ((await queue.drainPending({ timeout: graceMs })).unfinished > 0) await queue.shutdown();
+}
+
 export function __resetFactsQueueForTests(): void {
   _singleton = null;
 }

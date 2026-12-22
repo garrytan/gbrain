@@ -880,6 +880,7 @@ function installStdioLifecycle(
       })
       .then(() => drainRegisteredCleanups())
       .then(async () => {
+        await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
         await engine.disconnect();
         disconnectOk = true;
       })
