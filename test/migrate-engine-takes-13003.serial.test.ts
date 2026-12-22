@@ -479,7 +479,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await migrate();
       expect(currentExitCode()).toBe(1);
       expect(activeEngine()).toBe('postgres');
-      expect(output.join('\n')).toContain('not the one the earlier migration was copying into');
+      expect(output.join('\n')).toContain('Nothing shows that the database at the target is the one the earlier migration was copying into');
       expect(await onTarget(takeRows)).toEqual(kept);
     }, 120_000);
 
@@ -569,41 +569,31 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       expect(await onTarget(t => t.executeRaw('SELECT id FROM takes'))).toEqual([]);
     }, 120_000);
 
-    for (const held of [false, true]) test(`refuses a target with its own ${held ? 'hidden ' : ''}takes when the earlier run was by a release that copied none`, async () => {
+    for (const [what, insert, rows] of [
+      ['facts', "INSERT INTO facts (source_id, fact, source) VALUES ('default', 'only copy of this fact', 'cli:remember')", 'SELECT fact FROM facts'],
+      ['takes', "INSERT INTO takes (page_id, row_num, claim, kind, holder) SELECT id, 9, 'only copy of this take', 'take', 'self' FROM pages WHERE slug = 'people/bob-example'", 'SELECT claim FROM takes'],
+    ] as const) test(`after a run by an older release, refuses a new database at the same path that has ${what} of its own, until --force`, async () => {
       await failOnce();
       await asOlderRelease();
+      rmSync(targetPath, { recursive: true, force: true });
       const kept = await onTarget(async target => {
-        await target.addTakesBatch([{ page_id: await pageId(target, TAKE_PAGE), row_num: 9, claim: 'only copy of this take', kind: 'take', holder: 'self' }]);
-        if (held) await target.markNeedsRederive('takes', (await target.executeRaw<{ id: string }>('SELECT id::text AS id FROM takes')).map(t => t.id), 'default', null, 'input_purged', []);
-        return takeRows(target);
+        await target.initSchema();
+        if (what === 'takes') await target.putPage('people/bob-example', { type: 'person', title: 'Bob Example', compiled_truth: 'Bob note.', timeline: '', frontmatter: {} });
+        await target.executeRaw(insert);
+        return target.executeRaw(rows);
       });
+      expect(kept).toHaveLength(1);
       await migrate();
       expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain("Target brain's takes table already has rows about takes");
-      expect(await onTarget(takeRows)).toEqual(kept);
-    }, 120_000);
+      expect(activeEngine()).toBe('postgres');
+      expect(output.join('\n')).toContain('Target brain is not empty');
+      expect(await onTarget(t => t.executeRaw(rows))).toEqual(kept);
 
-    test('goes on after a run by an older release, also when it stops again', async () => {
-      await failOnce();
-      await asOlderRelease();
+      _resetCliExitVerdictForTests();
       const before = await takeRows(source);
-      await failBeforeTakes();
-      await migrate();
+      await migrate('--force');
       expect(activeEngine()).toBe('pglite');
       expect(await onTarget(takeRows)).toEqual(before);
-    }, 120_000);
-
-    test('refuses, after a run by an older release, a database that another move was filling', async () => {
-      await seedTakes(source);
-      await failAtSwitch();
-      const kept = await onTarget(takeRows);
-      const manifestPath = join(process.env.GBRAIN_HOME!, '.gbrain', 'migrate-manifest.json');
-      const { run: _run, ...older } = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      writeFileSync(manifestPath, JSON.stringify(older));
-      await migrate();
-      expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain("Target brain's takes table already has rows about takes");
-      expect(await onTarget(takeRows)).toEqual(kept);
     }, 120_000);
 
     test('goes on when a page with a hidden take changed on this brain since', async () => {

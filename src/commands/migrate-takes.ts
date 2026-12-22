@@ -60,13 +60,13 @@ async function occupiedTakeTable(target: BrainEngine): Promise<string | null> {
 }
 
 /**
- * Whether a retry may go on filling this target. `other`: another database is at that path or address now. Otherwise the
- * name of a table about takes that has rows. Takes land last, right before the switch, so a run that failed left none.
- * Rows there were added since, came from another move, or landed in a run that stopped at the switch itself; the copy
- * never replaces them. A manifest without `run` was written by a release that copied no takes.
+ * Whether a retry may go on filling this target. `other`: nothing shows it is the database the earlier run was filling,
+ * because another one is at that path or address now, or because an older release wrote the manifest, without `run`.
+ * Otherwise the name of a table about takes that has rows. Takes land last, right before the switch, so a run that failed
+ * left none. Rows there were added since, or landed in a run that stopped at the switch itself; the copy never replaces them.
  */
 export async function resumeConflict(target: BrainEngine, run: string | undefined): Promise<'other' | { table: string } | null> {
-  if (run !== undefined && await targetCopyRun(target) !== run) return 'other';
+  if (run === undefined || await targetCopyRun(target) !== run) return 'other';
   const table = await occupiedTakeTable(target);
   return table ? { table } : null;
 }
