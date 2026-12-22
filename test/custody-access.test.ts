@@ -266,4 +266,18 @@ for (const kind of backends) describe(kind, () => {
     engine.executeRaw = (async (sql: string, params?: unknown[]) => { if (/\bsources\b/.test(sql)) throw new Error('stub'); return real(sql, params); }) as never;
     try { expect(bodyOf(await local('credentials_list'))).toEqual({ credentials: [] }); } finally { engine.executeRaw = real as never; }
   });
+
+  test('settings that cannot be read deny every program, and the owner still sees what is stored', async () => {
+    policy(grant('mcp-stdio', [{ id: 'ready' }]));
+    const settings = join(m.gbrain, 'config.json'), before = existsSync(settings) ? readFileSync(settings) : null;
+    writeFileSync(settings, '{ "storage": ', { mode: 0o600 });
+    try {
+      expect(bodyOf(await local('credentials_list'))).toEqual({ credentials: [] });
+      expect(bodyOf(await local('credentials_status', { id: 'ready' })).code).toBe('credential_unavailable');
+      const list = await m.run(['list']), row = list.json.credentials.find((item: any) => item.id === 'ready');
+      expect([list.exit, row.state, row.reason]).toEqual([0, 'invalid', 'settings_unreadable']);
+      expect((await m.run(['doctor'])).out).toContain('The settings in ');
+    } finally { if (before) writeFileSync(settings, before); else rmSync(settings); }
+    expect((await m.run(['list'])).json.credentials.find((item: any) => item.id === 'ready').state).toBe('ready');
+  });
 });

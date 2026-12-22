@@ -28,6 +28,7 @@ export function repairNative(reason: InvalidReason, at: string): string {
     case 'reserved_path': return `${path} is in a place that gbrain, a backup or a brain folder uses. Keep the file somewhere else, such as ~/.ssh or ~/.config, and store it again with that path.`;
     case 'wrong_content': return `${path} does not hold this type of credential.`;
     case 'too_large': return `${path} is larger than this type of credential can be.`;
+    case 'settings_unreadable': return `The settings in ${path} cannot be read, so gbrain does not know whether this file is in a place that it uses. Run gbrain doctor to see what is wrong with them.`;
     default: return 'Run gbrain custody status for this name.';
   }
 }

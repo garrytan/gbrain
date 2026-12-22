@@ -59,7 +59,7 @@ async function credentialsListed(engine: BrainEngine, { transport, auth, stdioMe
     if (!caller.allowed || auth) return caller.allowed;
     const { grantedTo, readPolicy } = await import('../core/custody/policy.ts');
     return grantedTo(readPolicy(), caller.principal, 'metadata').length > 0;
-  } catch { return false; }
+  } catch { return false; } // silent-read-ok: without a readable policy or caller nobody is granted anything, so the two operations aren't shown
 }
 
 export async function disabledOpsForPublishGates(

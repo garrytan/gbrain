@@ -2,6 +2,7 @@
  * What a stored credential is good for right now. The command line, MCP and the SDK all ask here, and no answer holds a
  * value: the encrypted file is opened for its description only.
  */
+import { configPath } from '../config.ts';
 import { computeCredentialReadiness } from '../creds/redact.ts';
 import { openVault } from '../creds/vault.ts';
 import type { CustodyDirs } from './change.ts';
@@ -9,7 +10,7 @@ import type { Descriptor, InvalidReason } from './document.ts';
 import { openVersion } from './entries.ts';
 import { isCustodyError } from './errors.ts';
 import { readNative, repairNative, type ReservedPlaces } from './native.ts';
-import { reservedPlaces } from './places.ts';
+import { reservedIfKnown, reservedPlaces } from './places.ts';
 import { grantedTo, isGranted, type Action, type PolicyView, type Source } from './policy.ts';
 import { shellPath } from './shown.ts';
 import { currentPath, openStore, readState, storeStatus, type Session } from './state.ts';
@@ -22,13 +23,14 @@ export interface Resolved extends Standing { id: string; type: CredentialType; /
 const plain = (state: CredentialState): Standing => ({ state, reason: null, at: null });
 
 /** A credential with no native file is `missing`: programs have no other way to it. */
-export async function standingOf({ type, path, remote, vault }: Descriptor, reserved: ReservedPlaces): Promise<Standing> {
+export async function standingOf({ type, path, remote, vault }: Descriptor, reserved: ReservedPlaces | null): Promise<Standing> {
   if (type === 'harness_grant') return plain('external');
   if (type === 'vault_ref') {
     try { const entry = (await openVault().list()).find(item => item.id === vault); return plain(entry ? computeCredentialReadiness(entry, Date.now()) : 'missing'); }
     catch { return { state: 'invalid', reason: 'damaged', at: null }; } // silent-read-ok: a vault that can't be read has no usable sign-in, and gbrain creds says why
   }
   if (path === null) return plain('missing');
+  if (!reserved) return { state: 'invalid', reason: 'settings_unreadable', at: configPath() };
   const native = readNative(path, type, remote, reserved);
   if (native.state === 'ready') native.bytes.fill(0);
   return native.state === 'invalid' ? { state: 'invalid', reason: native.reason, at: native.at } : plain(native.state);
@@ -59,10 +61,10 @@ async function describe(dirs: CustodyDirs, store: Store & { session: Session }, 
 }
 
 /** Every credential in use that `wanted` lets through, as it stands now. A name that `wanted` refuses, or whose file can't be trusted, isn't there. */
-async function resolve(dirs: CustodyDirs, sources: readonly string[], wanted: (credential: { id: string; type: CredentialType } & Source) => boolean): Promise<Resolved[]> {
+async function resolve(dirs: CustodyDirs, sources: readonly string[], placesOf: typeof reservedIfKnown, wanted: (credential: { id: string; type: CredentialType } & Source) => boolean): Promise<Resolved[]> {
   const store = await readStore(dirs);
   if (!store) return [];
-  const reserved = reservedPlaces(dirs, store.state, sources), found: Resolved[] = [];
+  const reserved = placesOf(dirs, store.state, sources), found: Resolved[] = [];
   for (const { current } of store.state.credentials) {
     if (!store.session) {
       // The record names the type and the file in clear. A reference to something else needs the key before it can be compared.
@@ -76,13 +78,13 @@ async function resolve(dirs: CustodyDirs, sources: readonly string[], wanted: (c
   return found.sort((a, b) => a.id < b.id ? -1 : 1);
 }
 
-/** What the policy grants to this caller for this action. `only` looks at one name. */
+/** What the policy grants to this caller for this action. Settings that can't be read stop it, and a program learns nothing. `only` looks at one name. */
 export async function resolveGranted(dirs: CustodyDirs, policy: PolicyView, principal: string, action: Action, sources: readonly string[], only: string | null): Promise<Resolved[]> {
   const granted = grantedTo(policy, principal, action).filter(item => only === null || item.id === only);
-  return granted.length === 0 ? [] : resolve(dirs, sources, credential => granted.some(item => isGranted(item, credential)));
+  return granted.length === 0 ? [] : resolve(dirs, sources, reservedPlaces, credential => granted.some(item => isGranted(item, credential)));
 }
 /** The same for the owner, who may see all of it. */
-export const resolveStored = (dirs: CustodyDirs, sources: readonly string[]): Promise<Resolved[]> => resolve(dirs, sources, () => true);
+export const resolveStored = (dirs: CustodyDirs, sources: readonly string[]): Promise<Resolved[]> => resolve(dirs, sources, reservedIfKnown, () => true);
 
 /** The one safe next step for a credential that isn't ready. */
 export function repairOf({ id, type, state, reason, at, descriptor }: Resolved): string {

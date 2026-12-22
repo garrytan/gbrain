@@ -9,7 +9,7 @@ import { isInside, nativePath } from './destination.ts';
 import { currentPath, damagedVersions, keyFilesPresent, nearlyFull, oldStores, openStore, readSealed, readState, storeStatus, strayFiles, usageOf, versionPath, whyUnprotected, type OldStore, type Session, type StoreUsage } from './state.ts';
 import type { ReservedPlaces } from './native.ts';
 import { leftovers, type Leftover } from './output.ts';
-import { reservedPlaces } from './places.ts';
+import { reservedIfKnown } from './places.ts';
 import { grantText, policyProblem, readPolicy, unmatched, type PolicyMode } from './policy.ts';
 import { leftoverNotice, readableLeft, readableNotice } from './readable.ts';
 import { repairOf, resolveStored, standingOf, type Standing } from './resolver.ts';
@@ -27,7 +27,7 @@ const liveState = (path: string | null): ListRow['live'] => {
 };
 
 /** `ready` also for a credential that never had a native file: the owner can still get it, and only programs find nothing. */
-async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | null, record: VersionRecord, waiting: boolean, storage: string | null, reserved: ReservedPlaces): Promise<ListRow> {
+async function rowOf(dirs: CustodyDirs, state: CustodyState, session: Session | null, record: VersionRecord, waiting: boolean, storage: string | null, reserved: ReservedPlaces | null): Promise<ListRow> {
   const path = waiting ? versionPath(dirs, record.version_id) : currentPath(dirs, record.id);
   const summary = summaryOf(state, record, storage);
   let reason: string | null = null, description: string | null = null, standing: Standing | null = null;
@@ -54,7 +54,7 @@ export async function listCredentials(dirs: CustodyDirs, storage: string | null,
   if (storeStatus(dirs) === 'absent') return [];
   const session = await sessionOrNull(dirs);
   const state = session?.state ?? readState(dirs);
-  const rows: ListRow[] = [], reserved = reservedPlaces(dirs, state, sources);
+  const rows: ListRow[] = [], reserved = reservedIfKnown(dirs, state, sources);
   for (const entry of state.credentials) rows.push(await rowOf(dirs, state, session, entry.current, false, storage, reserved));
   for (const id of new Set(state.unverified.map(record => record.id))) rows.push(await rowOf(dirs, state, session, state.unverified.find(record => record.id === id && record.role === 'current') ?? state.unverified.find(record => record.id === id)!, true, storage, reserved));
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') rows.push({ id: stray.id, type: null, state: 'invalid', reason: stray.reason, description: null, source: null, live: 'none', sealed: false, backup: 'none', protected: false, origin: null });

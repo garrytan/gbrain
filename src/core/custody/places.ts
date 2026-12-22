@@ -100,6 +100,11 @@ export function reservedPlaces(dirs: CustodyDirs, state: CustodyState, sources: 
   };
 }
 
+/** The same for a look at what is stored. Null when the settings can't be read: then no native file counts as usable, and everything else can still be seen. */
+export function reservedIfKnown(dirs: CustodyDirs, state: CustodyState, sources: readonly string[]): ReservedPlaces | null {
+  return settings().known ? reservedPlaces(dirs, state, sources) : null;
+}
+
 const configuredStorage = (config: GBrainConfig | null) => config?.storage as (StorageConfig & { prefix?: string }) | undefined;
 /**
  * Without an address in the settings, the S3 client takes one from the environment or from an AWS profile, and can put the
