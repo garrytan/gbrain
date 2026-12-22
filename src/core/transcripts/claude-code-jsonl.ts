@@ -45,11 +45,8 @@ import {
   classifyQueuedCommandEntry,
   extractAskUserQuestionItems,
   extractToolRejectionReason,
-  hasNonHumanOrigin,
-  hasNonHumanOriginValue,
   hasTrustedToolRejectionProvenance,
   isGenuineUserText,
-  isRelayedSessionMessage,
   isSkippedTurnEntry,
   recordAskUserQuestionToolUses,
   renderQueuedPromptContent,
@@ -76,10 +73,11 @@ export const SPEC_TARGET: HostSpecTarget = {
     '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", prompt}} ' +
     'records. content is a string or a block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' +
     'Host-provenanced user tool-rejection reasons (is_error:true + host denial metadata + anchored prefix) ' +
-    'and tool_use_id-joined AskUserQuestion answers (questions anchored from tool_use.input.questions, ' +
-    'emitted as assistant question + user answer pairs and numbered when multi-pair) ' +
-    'are extracted alongside [tool result]. Root isSidechain/isMeta/isCompactSummary: true, non-human ' +
-    'origin.kind, and standalone non-human-origin relayed cross-session/teammate/agent envelopes are excluded. Unknown fields tolerated elsewhere.',
+    'and tool_use_id-joined AskUserQuestion answers (structured toolUseResult.answers/annotations.notes ' +
+    'or tool_use.input.questions-anchored prose fallback, emitted as assistant question + user answer pairs ' +
+    'and numbered when multi-pair, omitting option previews) are extracted alongside [tool result]. ' +
+    'Root isSidechain/isMeta/isCompactSummary: true and non-human origin.kind are excluded; missing/unstructured ' +
+    'origins stay compatible. Unknown fields tolerated elsewhere.',
 };
 
 // ── Byte caps ───────────────────────────────────────────────────────────────
@@ -625,54 +623,22 @@ function entryToInjectedBlock(entry: unknown): string | null {
   return GBRAIN_BLOCK_MARKERS.some((m) => text.includes(m)) ? text : null;
 }
 
-// Human-input extraction and standalone relayed-envelope guards live in ./claude-code-user-inputs.ts.
-/**
- * Reconstruct the pre-filter turn text for a non-skipped plain user line whose
- * text was excluded solely by `isRelayedSessionMessage`, so `claude-code.ts`
- * can surface its historical `archiveMessageId` in `filteredMessageIds` and
- * keep already-archived days upgradeable without tripping `never-shrinks`.
- */
-function renderFilteredRelayedTurn(e: Record<string, unknown>): WindowTurn | null {
-  if (e.type !== 'user' || isSkippedTurnEntry(e) || hasNonHumanOriginValue(e.origin)) return null;
-  if (!isRelayedSessionMessage(e)) return null;
-  const msg = e.message;
-  if (typeof msg !== 'object' || msg === null) return null;
-  const m = msg as Record<string, unknown>;
-  const role: WindowTurn['role'] = m.role === 'assistant' || m.role === 'user' ? m.role : 'user';
-  if (role !== 'user') return null;
-  const content = m.content;
-  let text = '';
-  if (typeof content === 'string') {
-    text = content;
-  } else if (Array.isArray(content)) {
-    const parts: string[] = [];
-    for (const block of content) {
-      if (typeof block !== 'object' || block === null) continue;
-      const b = block as Record<string, unknown>;
-      switch (b.type) {
-        case 'text':
-          if (typeof b.text === 'string' && b.text.trim()) parts.push(b.text);
-          break;
-        case 'tool_use':
-          parts.push(`[tool: ${typeof b.name === 'string' && b.name ? b.name : 'unknown'}]`);
-          break;
-        case 'tool_result':
-          parts.push('[tool result]');
-          break;
-        case 'thinking':
-          parts.push('[thinking]');
-          break;
-        case 'image':
-          parts.push('[image]');
-          break;
-        default:
-          parts.push(`[${typeof b.type === 'string' && b.type ? b.type : 'unknown'}]`);
-      }
-    }
-    text = parts.join('\n');
-  }
-  text = text.trim();
-  return text ? { role, text } : null;
+/** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
+const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]/;
+
+function isRelayedSessionMessage(e: Record<string, unknown>): boolean {
+  const content = typeof e.message === 'object' && e.message !== null ? (e.message as Record<string, unknown>).content : undefined;
+  const first = Array.isArray(content)
+    ? (content.find(b => typeof b === 'object' && b !== null && (b as Record<string, unknown>).type === 'text') as Record<string, unknown> | undefined)?.text
+    : content;
+  return typeof first === 'string' && RELAYED_SESSION_MESSAGE_RE.test(first);
+}
+
+function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
+  if (isRelayedSessionMessage(e)) return true;
+  if (typeof e.origin !== 'object' || e.origin === null) return false;
+  const kind = (e.origin as Record<string, unknown>).kind;
+  return typeof kind === 'string' && kind.length > 0 && kind !== 'human';
 }
 
 /** One transcript line → zero, one, or more turns plus structural human-prompt origin. */
@@ -748,7 +714,7 @@ function entryToTurns(
                 if (reason) extracted = [{ kind: 'turn', turn: { role: 'user', text: reason.text }, genuineUser: reason.genuineUser }];
               }
             } else if (expectedQuestions !== undefined && !hasMcpMeta) {
-              extracted = extractAskUserQuestionItems(b, expectedQuestions);
+              extracted = extractAskUserQuestionItems(b, expectedQuestions, toolResultBlockCount === 1 ? e : undefined);
             }
             if (extracted.length > 0) {
               if (!sawAcceptedText) beforeMainItems.push(...extracted);
@@ -982,12 +948,6 @@ export interface ParsedClaudeSession {
    * program or another agent, so its user turns stay speaker-unknown.
    */
   interactive: boolean;
-  /**
-   * Historical rendered turns intentionally filtered out by `isRelayedSessionMessage`,
-   * so `claude-code.ts` can surface their `archiveMessageId`s in `filteredMessageIds`
-   * and allow pre-upgrade archived days to rewrite cleanly without tripping `never-shrinks`.
-   */
-  filteredTurns?: TimedTurn[];
 }
 
 /**
@@ -1007,7 +967,6 @@ export function parseClaudeSessionFile(
   }
   const raw = readFileSync(path, 'utf8');
   const turns: TimedTurn[] = [];
-  const filteredTurns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
   let skippedLines = 0;
@@ -1031,10 +990,6 @@ export function parseClaudeSessionFile(
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
     recordAskUserQuestionToolUses(entry, askUserQuestionInputs);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
-    const filteredRelayed = renderFilteredRelayedTurn(e);
-    if (filteredRelayed) {
-      filteredTurns.push({ role: filteredRelayed.role, text: filteredRelayed.text, timestamp });
-    }
     const parsedTurns = entryToTurns(entry, askUserQuestionInputs);
     const queuedKind = classifyQueuedCommandEntry(e);
     if (
@@ -1070,7 +1025,6 @@ export function parseClaudeSessionFile(
     turnShapedLines,
     excludedUserLines,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
-    ...(filteredTurns.length > 0 ? { filteredTurns } : {}),
   };
 }
 

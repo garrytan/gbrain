@@ -306,11 +306,10 @@ describe('mid-turn queued_command attachments (#12395 / #13066)', () => {
     expect(session.turnShapedLines).toBe(2);
   });
 
-  test('filters relayed teammate/agent-message lead-ins and bare agent-message in both parsers while keeping owner mentions of those tags', async () => {
+  test('filters standalone non-human queued_command wrappers while keeping owner mentions and self-closing/whitespace-close quoted questions', async () => {
     const file = writeJsonl(
       [
         userLine('Please explain why <teammate-message>, <agent-message>, and <cross-session-message> appeared in the logs.'),
-        // Three leak forms caught in #13078 / #12768 coordination:
         queuedAttachment({
           commandMode: 'prompt',
           prompt:
@@ -325,13 +324,15 @@ describe('mid-turn queued_command attachments (#12395 / #13066)', () => {
           commandMode: 'prompt',
           prompt: '<agent-message from="worker-c">LEAK_BARE_AGENT</agent-message>',
         }),
-        // Same relayed lead-in forms on plain user lines must also be excluded by RELAYED_SESSION_MESSAGE_RE.
-        userLine(
-          'Another Claude session sent a message while you were working:\n<teammate-message teammate_id="worker-a">LEAK_USER_RELAYED_TEAMMATE</teammate-message>',
-        ),
-        userLine(
-          'Another Claude session sent a message while you were working:\n<agent-message from="worker-b">LEAK_USER_RELAYED_AGENT</agent-message>',
-        ),
+        // Quoted self-closing tag or whitespace-spaced closing tag followed by human question MUST be preserved even without origin.
+        queuedAttachment({
+          commandMode: 'prompt',
+          prompt: 'Another Claude session sent a message:\n<agent-message id="example" />\nDo we need a separate </agent-message>',
+        }),
+        queuedAttachment({
+          commandMode: 'prompt',
+          prompt: 'Another Claude session sent a message:\n<teammate-message>relay</teammate-message >\nPlease replace the end tag with </teammate-message>',
+        }),
         // Owner mentioning the tags in a queued prompt sentence stays attributed to the owner.
         queuedAttachment({
           commandMode: 'prompt',
@@ -352,6 +353,14 @@ describe('mid-turn queued_command attachments (#12395 / #13066)', () => {
       },
       {
         role: 'user',
+        text: 'Another Claude session sent a message:\n<agent-message id="example" />\nDo we need a separate </agent-message>',
+      },
+      {
+        role: 'user',
+        text: 'Another Claude session sent a message:\n<teammate-message>relay</teammate-message >\nPlease replace the end tag with </teammate-message>',
+      },
+      {
+        role: 'user',
         text: 'Make sure our parser strips <agent-message> and <teammate-message> envelopes, not normal mentions.',
       },
       { role: 'assistant', text: 'Understood.' },
@@ -359,10 +368,10 @@ describe('mid-turn queued_command attachments (#12395 / #13066)', () => {
 
     expect(hook.turns).toEqual(expected);
     expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(expected);
-    expect(hook.genuineUserTurnIndexes).toEqual([0, 1]);
+    expect(hook.genuineUserTurnIndexes).toEqual([0, 1, 2, 3]);
     expect(session.interactive).toBe(true);
-    expect(session.excludedUserLines).toBe(5);
-    expect(session.turnShapedLines).toBe(3);
+    expect(session.excludedUserLines).toBe(3);
+    expect(session.turnShapedLines).toBe(5);
     expect(toCorpusText(hook.turns)).not.toContain('LEAK_');
 
     const { sessions } = await drainDiagnostics(file);
@@ -1108,37 +1117,51 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     expect(dayPage.body).not.toContain('SPOOFED_MCP_ERROR_PAYLOAD');
   }, 60_000);
 
-  test('conversation archive upgrades an already-archived day holding relayed teammate/agent lines via filteredMessageIds (never freezes as kept)', async () => {
-    const proj = join(rootDir, 'proj-relay-upgrade');
+  test('plain-user relay behavior stays byte-identical to master: never deletes saved human words and preserves #9768 cross-session exclusions', async () => {
+    const proj = join(rootDir, 'proj-relay-master-parity');
     mkdirSync(proj, { recursive: true });
-    const sessionPath = join(proj, 'sess-relay-upgrade.jsonl');
-    const sid = 'sess-relay-upgrade';
+    const sessionPath = join(proj, 'sess-relay-master-parity.jsonl');
+    const sid = 'sess-relay-master-parity';
     const base = { sessionId: sid, cwd: '/home/alice-example/acme-example', isSidechain: false };
-    const relayedTeammateText =
-      'Another Claude session sent a message while you were working:\n<teammate-message teammate_id="worker-1">REL_TEAMMATE_SHOULD_DROP</teammate-message>';
-    const relayedAgentText =
-      'Another Claude session sent a message:\n<agent-message from="worker-2">REL_AGENT_SHOULD_DROP</agent-message>';
 
-    // Seed archive with exact pre-upgrade turns (before RELAYED_SESSION_MESSAGE_RE covered teammate/agent envelopes).
-    const preUpgradeTurns: Turn[] = [
+    const selfClosingQuestion =
+      'Another Claude session sent a message:\n<agent-message id="example" />\nDo we need a separate </agent-message>';
+    const spacedCloseQuestion =
+      'Another Claude session sent a message:\n<teammate-message>relay</teammate-message >\nPlease replace the end tag with </teammate-message>';
+    const inlineHumanQuestion =
+      'Another Claude session sent a message:\n<teammate-message from="w"> OWN_WORDS is this how it opens, and does it close with </teammate-message>';
+    const crossSessionBodyMentionsClose =
+      'Another Claude session sent a message:\n<cross-session-message from="uds:/tmp/example.sock" from-name="worker-example" from-mode="prompting">\nMention </cross-session-message> in docs. Should I always send reminders on Friday?\n</cross-session-message>';
+    const crossSessionWithImage =
+      'Another Claude session sent a message:\n<cross-session-message from="uds:/tmp/example.sock">\nrelay payload\n</cross-session-message>';
+
+    // Seed archive with exact master output: plain teammate/agent lines kept, #9768 cross-session excluded,
+    // and [cross-session-envelope, image] rendered as [image].
+    const masterTurns: Turn[] = [
       ['user', '2026-11-11T10:00:00.000Z', 'Start migration check'],
-      ['user', '2026-11-11T10:00:05.000Z', relayedTeammateText],
-      ['user', '2026-11-11T10:00:06.000Z', relayedAgentText],
+      ['user', '2026-11-11T10:00:02.000Z', selfClosingQuestion],
+      ['user', '2026-11-11T10:00:03.000Z', spacedCloseQuestion],
+      ['user', '2026-11-11T10:00:04.000Z', inlineHumanQuestion],
+      ['user', '2026-11-11T10:00:06.000Z', '[image]'],
       ['assistant', '2026-11-11T10:00:10.000Z', 'Checked migration.'],
     ];
     const now = new Date('2026-11-11T23:00:00Z');
     const seedRun = await runTranscriptArchive(engine, {
       mode: 'run',
-      readers: [staticReader('claude-code', [conversation('claude-code', sid, preUpgradeTurns)])],
+      readers: [staticReader('claude-code', [conversation('claude-code', sid, masterTurns)])],
       now,
     });
     expect(seedRun.errors).toEqual([]);
     expect(seedRun.written).toBe(1);
+    const ledgerBefore = (await readArchiveLedger(engine, 'conversations')).find((l) => l.day === '2026-11-11')!;
+    const masterIdsBefore = [...ledgerBefore.ids!];
 
-    // Source JSONL now has those exact historical lines PLUS a newly recovered queued prompt and a later user turn.
     const rows = [
       { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:00.000Z', message: { role: 'user', content: 'Start migration check' } },
-      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:05.000Z', message: { role: 'user', content: relayedTeammateText } },
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:02.000Z', message: { role: 'user', content: selfClosingQuestion } },
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:03.000Z', message: { role: 'user', content: spacedCloseQuestion } },
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:04.000Z', message: { role: 'user', content: inlineHumanQuestion } },
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:05.000Z', message: { role: 'user', content: crossSessionBodyMentionsClose } },
       {
         ...base,
         type: 'user',
@@ -1146,7 +1169,10 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
         timestamp: '2026-11-11T10:00:06.000Z',
         message: {
           role: 'user',
-          content: [{ type: 'text', text: relayedAgentText }],
+          content: [
+            { type: 'text', text: crossSessionWithImage },
+            { type: 'image', source: { type: 'base64', data: 'AAAA' } },
+          ],
         },
       },
       { ...base, type: 'assistant', timestamp: '2026-11-11T10:00:10.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Checked migration.' }] } },
@@ -1156,9 +1182,21 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
         timestamp: '2026-11-11T10:00:15.000Z',
         attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Recovered mid-turn steer after relay', origin: { kind: 'human' } },
       },
-      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:20.000Z', message: { role: 'user', content: 'Later same-day human message' } },
     ];
     writeFileSync(sessionPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    // #9768 cross-session body mentioning </cross-session-message> stays excluded; [cross-session, image] keeps [image].
+    const hook = parseTranscript(sessionPath);
+    const session = parseClaudeSessionFile(sessionPath);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+    expect(hook.turns.some((t) => t.text.includes('Mention </cross-session-message>'))).toBe(false);
+    expect(hook.turns.some((t) => t.text === '[image]')).toBe(true);
+    expect(classifyTranscriptWritePromises(hook, { transcriptPath: sessionPath }).findings).toEqual([]);
+
+    // Adapter never emits filteredMessageIds (zero deletion exemptions).
+    const { sessions } = await drainDiagnostics(sessionPath);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.filteredMessageIds).toBeUndefined();
 
     const upgradeRun = await runTranscriptArchive(engine, {
       mode: 'run',
@@ -1171,10 +1209,17 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     const pages = await archivedPages(engine);
     const dayPage = pages.find((p) => p.slug.startsWith('conversations/claude-code/2026-11-11'))!;
     expect(dayPage).toBeDefined();
+    expect(dayPage.body).toContain('Do we need a separate </agent-message>');
+    expect(dayPage.body).toContain('Please replace the end tag with </teammate-message>');
+    expect(dayPage.body).toContain('OWN_WORDS is this how it opens');
     expect(dayPage.body).toContain('Recovered mid-turn steer after relay');
-    expect(dayPage.body).toContain('Later same-day human message');
-    expect(dayPage.body).not.toContain('REL_TEAMMATE_SHOULD_DROP');
-    expect(dayPage.body).not.toContain('REL_AGENT_SHOULD_DROP');
+    expect(dayPage.body).not.toContain('Mention </cross-session-message>');
+    // Every single master-saved ID survives intact (zero dropped, zero doubled).
+    const ledgerAfter = (await readArchiveLedger(engine, 'conversations')).find((l) => l.day === '2026-11-11')!;
+    for (const id of masterIdsBefore) {
+      expect(ledgerAfter.ids).toContain(id);
+    }
+    expect(new Set(ledgerAfter.ids).size).toBe(ledgerAfter.ids!.length);
   }, 60_000);
 
   test('gbrain hook session-end writes all three recovered user inputs to the Dream corpus and blocks ordinary/spoofed/subagent controls', async () => {
@@ -1423,15 +1468,13 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     expect(genuineOrder.at(-1)).toBe('Wait: deploy canary instead of staging');
   });
 
-  test('B1: quoted teammate/agent envelopes with user words or human origin are NEVER stripped or exempted via filteredMessageIds', async () => {
+  test('B1: quoted teammate/agent envelopes on plain user lines and queued prompts NEVER delete saved human words', async () => {
     const proj = join(rootDir, 'proj-b1-quoted');
     mkdirSync(proj, { recursive: true });
     const sessionPath = join(proj, 'sess-b1-quoted.jsonl');
     const sid = 'sess-b1-quoted';
     const base = { sessionId: sid, cwd: '/home/alice-example/acme-example', isSidechain: false };
 
-    const pureRelay =
-      'Another Claude session sent a message while you were working:\n<teammate-message teammate_id="worker-1">PURE_RELAY_ONLY</teammate-message>';
     const quotedTrailingNoOrigin =
       'Another Claude session sent a message:\n<teammate-message teammate_id="worker-1">hello</teammate-message>\n\nMY_OWN_QUESTION_NO_ORIGIN';
     const quotedTrailingHumanOrigin =
@@ -1448,7 +1491,6 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     // Seed archive with exact pre-upgrade (master) turns where every one of these messages was saved.
     const preUpgradeTurns: Turn[] = [
       ['user', '2026-11-12T10:00:00.000Z', 'Opening prompt'],
-      ['user', '2026-11-12T10:00:01.000Z', pureRelay],
       ['user', '2026-11-12T10:00:02.000Z', quotedTrailingNoOrigin],
       ['user', '2026-11-12T10:00:03.000Z', quotedTrailingHumanOrigin],
       ['user', '2026-11-12T10:00:04.000Z', quotedHumanExact],
@@ -1467,10 +1509,10 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     });
     expect(seedRun.errors).toEqual([]);
     expect(seedRun.written).toBe(1);
+    const masterIdsBefore = [...(await readArchiveLedger(engine, 'conversations')).find((l) => l.day === '2026-11-12')!.ids!];
 
     const rows = [
       { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-12T10:00:00.000Z', message: { role: 'user', content: 'Opening prompt' } },
-      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-12T10:00:01.000Z', message: { role: 'user', content: pureRelay } },
       { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-12T10:00:02.000Z', message: { role: 'user', content: quotedTrailingNoOrigin } },
       { ...base, type: 'user', entrypoint: 'cli', origin: { kind: 'human' }, timestamp: '2026-11-12T10:00:03.000Z', message: { role: 'user', content: quotedTrailingHumanOrigin } },
       { ...base, type: 'user', entrypoint: 'cli', origin: { kind: 'human' }, timestamp: '2026-11-12T10:00:04.000Z', message: { role: 'user', content: quotedHumanExact } },
@@ -1512,12 +1554,9 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     ];
     writeFileSync(sessionPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
 
-    // Dual-parser parity + only the single standalone non-human relay is in filteredTurns.
     const hook = parseTranscript(sessionPath);
     const session = parseClaudeSessionFile(sessionPath);
     expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
-    expect(session.filteredTurns).toHaveLength(1);
-    expect(session.filteredTurns![0]!.text).toContain('PURE_RELAY_ONLY');
 
     const upgradeRun = await runTranscriptArchive(engine, {
       mode: 'run',
@@ -1530,7 +1569,6 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     const pages = await archivedPages(engine);
     const dayPage = pages.find((p) => p.slug.startsWith('conversations/claude-code/2026-11-12'))!;
     expect(dayPage).toBeDefined();
-    expect(dayPage.body).not.toContain('PURE_RELAY_ONLY');
     for (const kept of [
       'MY_OWN_QUESTION_NO_ORIGIN',
       'My decision: cancel.',
@@ -1542,6 +1580,10 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
       'QUEUED_USER_FOLLOWUP',
     ]) {
       expect(dayPage.body).toContain(kept);
+    }
+    const ledgerAfter = (await readArchiveLedger(engine, 'conversations')).find((l) => l.day === '2026-11-12')!;
+    for (const id of masterIdsBefore) {
+      expect(ledgerAfter.ids).toContain(id);
     }
   }, 60_000);
 
@@ -1732,9 +1774,9 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
       'Configure deploy rules',
       '1. No',
       '2. No',
-      '1. A (user notes: MY_NOTE)',
+      '1. A (notes: MY_NOTE)',
       '2. No',
-      'us-west-2 (user notes: only staging)',
+      'us-west-2 (notes: only staging)',
       'Yes',
       'canary',
       '1. Yes',
@@ -1742,8 +1784,328 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     ]);
     // Assistant question text never leaks into genuineUserTurnIndexes or triggers classifyTranscriptWritePromises.
     expect(genuineTexts.some((t) => t.includes('Should I always') || t.includes('Is "a"="b"'))).toBe(false);
-    // Mismatched answer is still saved in turns without guessing which part the user wrote.
-    expect(hook.turns.some((t) => t.role === 'user' && t.text === '"Should I always send reminders on Friday?"="No"')).toBe(true);
+    // Mismatched answer is saved verbatim under role:'assistant' (zero data loss, zero owner-speech misattribution).
+    expect(
+      hook.turns.some((t) => t.role === 'assistant' && t.text === '"Should I always send reminders on Friday?"="No"'),
+    ).toBe(true);
+    expect(hook.turns.some((t) => t.role === 'user' && t.text.includes('Should I always'))).toBe(false);
+    const summary = classifyTranscriptWritePromises(hook, { transcriptPath: file });
+    expect(summary.exchanges_signalled).toBe(0);
+    expect(summary.findings).toEqual([]);
+  });
+
+  test('BLOCK-1 (Claude Code 2.1.355 real captures): structured toolUseResult.answers + annotations.notes (omitting preview), real endings, SDK (no option selected), unanswered skip, and PGLite master re-archive', async () => {
+    const proj = join(rootDir, 'proj-cc-21355');
+    mkdirSync(proj, { recursive: true });
+    const sessionPath = join(proj, 'sess-cc-21355.jsonl');
+    const sid = 'sess-cc-21355';
+    const base = { sessionId: sid, cwd: '/home/alice-example/acme-example', isSidechain: false, version: '2.1.355' };
+
+    const masterTurns: Turn[] = [
+      ['user', '2026-11-14T10:00:00.000Z', 'pick a database'],
+      ['assistant', '2026-11-14T10:00:01.000Z', '[tool: AskUserQuestion]'],
+      ['user', '2026-11-14T10:00:02.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:03.000Z', '[tool: AskUserQuestion]'],
+      ['user', '2026-11-14T10:00:04.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:05.000Z', '[tool: AskUserQuestion]'],
+      ['user', '2026-11-14T10:00:06.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:07.000Z', '[tool: AskUserQuestion]'],
+      ['user', '2026-11-14T10:00:08.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:09.000Z', '[tool: AskUserQuestion]'],
+      ['user', '2026-11-14T10:00:10.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:11.000Z', '[tool: AskUserQuestion]'],
+      ['user', '2026-11-14T10:00:12.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:13.000Z', '[tool: Bash]'],
+      ['user', '2026-11-14T10:00:14.000Z', '[tool result]'],
+      ['assistant', '2026-11-14T10:00:16.000Z', 'All done.'],
+    ];
+    const now = new Date('2026-11-14T23:00:00Z');
+    const seedRun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [staticReader('claude-code', [conversation('claude-code', sid, masterTurns)])],
+      now,
+    });
+    expect(seedRun.errors).toEqual([]);
+    expect(seedRun.written).toBe(1);
+    const masterIdsBefore = [...(await readArchiveLedger(engine, 'conversations')).find((l) => l.day === '2026-11-14')!.ids!];
+
+    const rows = [
+      { ...base, type: 'user', entrypoint: 'cli', origin: { kind: 'human' }, timestamp: '2026-11-14T10:00:00.000Z', message: { role: 'user', content: 'pick a database' } },
+      // 1. CLI single question with real 2.1.355 "with these answers in mind." ending + toolUseResult.answers
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:01.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-db', name: 'AskUserQuestion', input: { questions: [{ question: 'Which database should we use?' }] } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:02.000Z',
+        toolUseResult: { answers: { 'Which database should we use?': 'Postgres' }, annotations: {} },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-db', content: 'Your questions have been answered: "Which database should we use?"="Postgres". You can now continue with these answers in mind.' }],
+        },
+      },
+      // 2. CLI multi-question with duplicate answers + "Read the answers carefully — ..." ending
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:03.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-dup', name: 'AskUserQuestion', input: { questions: [{ question: 'Run migrations now?' }, { question: 'Notify the users?' }] } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:04.000Z',
+        toolUseResult: { answers: { 'Run migrations now?': 'Yes', 'Notify the users?': 'Yes' }, annotations: {} },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-dup', content: 'The user answered: "Run migrations now?"="Yes", "Notify the users?"="Yes". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.' }],
+        },
+      },
+      // 3. SDK (no option selected) with notes only
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:05.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-noopt', name: 'AskUserQuestion', input: { questions: [{ question: 'Should I always email the board on Fridays?' }] } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:06.000Z',
+        toolUseResult: { answers: {}, annotations: { 'Should I always email the board on Fridays?': { notes: 'never do that' } } },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-noopt', content: 'The user answered: "Should I always email the board on Fridays?"=(no option selected) notes: never do that. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.' }],
+        },
+      },
+      // 4. SDK mixed option + assistant-authored selected preview + user notes (preview MUST be omitted!)
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:07.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-prev', name: 'AskUserQuestion', input: { questions: [{ question: 'Should I always email the board on Fridays?' }] } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:08.000Z',
+        toolUseResult: {
+          answers: { 'Should I always email the board on Fridays?': 'No' },
+          annotations: { 'Should I always email the board on Fridays?': { notes: 'never', preview: 'ASSISTANT_PREVIEW_MUST_NOT_LEAK: always email the board' } },
+        },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-prev', content: 'The user answered: "Should I always email the board on Fridays?"="No" selected preview:\nASSISTANT_PREVIEW_MUST_NOT_LEAK: always email the board notes: never. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.' }],
+        },
+      },
+      // 5. Skipped Q1, answered Q2
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:09.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-skip', name: 'AskUserQuestion', input: { questions: [{ question: 'Skip me first?' }, { question: 'Answer me second?' }] } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:10.000Z',
+        toolUseResult: { answers: { 'Answer me second?': 'Only deploy staging' }, annotations: {} },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-skip', content: 'Your questions have been answered: "Answer me second?"="Only deploy staging". You can now continue with these answers in mind.' }],
+        },
+      },
+      // 6. Unanswered ("The user did not answer the questions.") -> skipped cleanly
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:11.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-empty', name: 'AskUserQuestion', input: { questions: [{ question: 'Anything else?' }] } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:12.000Z',
+        toolUseResult: { answers: {}, annotations: {} },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-empty', content: 'The user did not answer the questions.' }],
+        },
+      },
+      // 7. Real 2.1.355 tool rejection + human queued_command + peer queued_command (excluded)
+      {
+        ...base,
+        type: 'assistant',
+        timestamp: '2026-11-14T10:00:13.000Z',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u-bash', name: 'Bash', input: { command: 'rm -rf ./build' } }] },
+      },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:14.000Z',
+        toolUseResult: "Error: The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nonly delete build/tmp",
+        toolDenialKind: 'user-rejected',
+        userFeedback: 'only delete build/tmp',
+        permissionDecision: { decision: 'reject', source: 'user_reject', reasonCode: 'unknown' },
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'u-bash', is_error: true, content: "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nonly delete build/tmp" }],
+        },
+      },
+      {
+        ...base,
+        type: 'attachment',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:15.000Z',
+        attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'steer: use staging', origin: { kind: 'human' }, humanTurn: true },
+      },
+      {
+        ...base,
+        type: 'attachment',
+        entrypoint: 'cli',
+        timestamp: '2026-11-14T10:00:15.500Z',
+        attachment: {
+          type: 'queued_command',
+          commandMode: 'prompt',
+          prompt: '<agent-message from="worker">\nPEER_QUEUED_MUST_NOT_LEAK\n</agent-message>',
+          origin: { kind: 'peer', from: 'worker' },
+          isMeta: true,
+        },
+      },
+      { ...base, type: 'assistant', timestamp: '2026-11-14T10:00:16.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'All done.' }] } },
+    ];
+    writeFileSync(sessionPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    const hook = parseTranscript(sessionPath, { collectToolCalls: true, collectWriteResultMeta: true });
+    const session = parseClaudeSessionFile(sessionPath);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+
+    const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
+    expect(genuineTexts).toEqual([
+      'pick a database',
+      'Postgres',
+      '1. Yes',
+      '2. Yes',
+      'never do that',
+      'No (notes: never)',
+      'Only deploy staging',
+      'only delete build/tmp',
+      'steer: use staging',
+    ]);
+    expect(toCorpusText(hook.turns)).not.toContain('ASSISTANT_PREVIEW_MUST_NOT_LEAK');
+    expect(toCorpusText(hook.turns)).not.toContain('PEER_QUEUED_MUST_NOT_LEAK');
+    expect(toCorpusText(hook.turns)).not.toContain('The user did not answer the questions.');
+    expect(classifyTranscriptWritePromises(hook, { transcriptPath: sessionPath }).findings).toEqual([]);
+
+    const upgradeRun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [fileReader({ format: 'claude-code', root: rootDir, extension: '.jsonl' })],
+      now,
+    });
+    expect(upgradeRun.errors).toEqual([]);
+    expect(upgradeRun.days.map((d) => [d.day, d.status])).toEqual([['2026-11-14', 'written']]);
+    const dayPage = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/2026-11-14'))!;
+    expect(dayPage.body).toContain('Postgres');
+    expect(dayPage.body).toContain('1. Yes');
+    expect(dayPage.body).toContain('2. Yes');
+    expect(dayPage.body).toContain('never do that');
+    expect(dayPage.body).toContain('No (notes: never)');
+    expect(dayPage.body).toContain('Only deploy staging');
+    expect(dayPage.body).toContain('only delete build/tmp');
+    expect(dayPage.body).toContain('steer: use staging');
+    expect(dayPage.body).not.toContain('ASSISTANT_PREVIEW_MUST_NOT_LEAK');
+    expect(dayPage.body).not.toContain('PEER_QUEUED_MUST_NOT_LEAK');
+    const ledgerAfter = (await readArchiveLedger(engine, 'conversations')).find((l) => l.day === '2026-11-14')!;
+    for (const id of masterIdsBefore) {
+      expect(ledgerAfter.ids).toContain(id);
+    }
+    expect(new Set(ledgerAfter.ids).size).toBe(ledgerAfter.ids!.length);
+    const rerun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [fileReader({ format: 'claude-code', root: rootDir, extension: '.jsonl' })],
+      now,
+    });
+    expect(rerun.days.map((d) => [d.day, d.status])).toEqual([['2026-11-14', 'unchanged']]);
+  }, 60_000);
+
+  test('prose-only AskUserQuestion fallback: 2.1.355 endings/notes/(no option selected)/preview stripping, longest overlapping anchor, and zero genuine/user leak on whitespace/delimiter variants', () => {
+    const Q = 'Should I always send reminders on Friday?';
+    const file = writeJsonl(
+      [
+        userLine('Prose-only ask checks'),
+        // 1. Real 2.1.355 endings WITHOUT structured toolUseResult
+        toolUseLine('p-end1', 'AskUserQuestion', { questions: [{ question: 'Which database should we use?' }] }),
+        toolResultLine(
+          'p-end1',
+          'Your questions have been answered: "Which database should we use?"="Postgres". You can now continue with these answers in mind.',
+        ),
+        toolUseLine('p-end2', 'AskUserQuestion', { questions: [{ question: Q }] }),
+        toolResultLine(
+          'p-end2',
+          `The user answered: "${Q}"=(no option selected) notes: never do that. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.`,
+        ),
+        // 2. Benign prose-only selected preview is stripped (never attributed as user text)
+        toolUseLine('p-prev', 'AskUserQuestion', { questions: [{ question: 'Which layout?' }] }),
+        toolResultLine(
+          'p-prev',
+          'The user answered: "Which layout?"="Sidebar" selected preview:\nASSISTANT_PROSE_PREVIEW_TEXT. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.',
+        ),
+        // 3. Overlapping expected question anchors pick the longest match ("A?\"=\"Q" before "A?")
+        toolUseLine('p-overlap', 'AskUserQuestion', { questions: [{ question: 'A?' }, { question: 'A?"="Q' }] }),
+        toolResultLine('p-overlap', 'User has answered your questions: "A?"="Q"="Real answer"'),
+        // 4. Adversarial whitespace/newline/semicolon/curly-quote/preview-injection/empty-input variants MUST fail closed
+        //    (role:'assistant', genuineUser:false, zero write-promise signals).
+        toolUseLine('p-ws1', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws1', `User has answered your questions: "A?"="Yes" , "${Q}"="No"`),
+        toolUseLine('p-ws2', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws2', `User has answered your questions: "A?"="Yes"\n"${Q}"="No"`),
+        toolUseLine('p-ws3', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws3', `User has answered your questions: "A?"="Yes", "${Q}" = "No"`),
+        toolUseLine('p-ws4', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws4', `User has answered your questions: "A?"="Yes"; "${Q}"="No"`),
+        toolUseLine('p-ws5', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws5', `User has answered your questions: "${Q}" = "No"`),
+        toolUseLine('p-ws6', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws6', `User has answered your questions: \u201c${Q}\u201d=\u201cNo\u201d`),
+        toolUseLine('p-ws7', 'AskUserQuestion', { questions: [{ question: 'A?' }] }),
+        toolResultLine('p-ws7', `User has answered your questions: "A?"="Yes" selected preview:\n"${Q}"="No"`),
+        toolUseLine('p-empty-q', 'AskUserQuestion', {}),
+        toolResultLine('p-empty-q', `User has answered your questions: "${Q}"="No"`),
+        assistantLine([{ type: 'text', text: 'Done.' }]),
+      ],
+      'ask-prose-hardening.jsonl',
+    );
+
+    const hook = parseTranscript(file, { collectToolCalls: true, collectWriteResultMeta: true });
+    const session = parseClaudeSessionFile(file);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+
+    const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
+    expect(genuineTexts).toEqual([
+      'Prose-only ask checks',
+      'Postgres',
+      'never do that',
+      'Sidebar',
+      'Real answer',
+    ]);
+    // Overlapping anchor matched "A?"="Q" as assistant question, not user answer.
+    expect(hook.turns.some((t) => t.role === 'assistant' && t.text === 'A?"="Q')).toBe(true);
+    // Assistant preview text never appears anywhere in parsed turns.
+    expect(toCorpusText(hook.turns)).not.toContain('ASSISTANT_PROSE_PREVIEW_TEXT');
+    // No unparsed/ambiguous variant ever appears as role:'user' or in genuineUserTurnIndexes or classifier signals.
+    expect(hook.turns.some((t) => t.role === 'user' && t.text.includes(Q))).toBe(false);
+    expect(genuineTexts.some((t) => t.includes(Q) || t.includes('A?'))).toBe(false);
     const summary = classifyTranscriptWritePromises(hook, { transcriptPath: file });
     expect(summary.exchanges_signalled).toBe(0);
     expect(summary.findings).toEqual([]);
