@@ -49,7 +49,8 @@ export interface TargetTokens {
 // ── Bounded O(n) CommonMark / quote / paste stripper ────────────────────────
 
 const HARNESS_PLACEHOLDER_RE = /^\[(?:tool:[^\]]*|tool result|thinking|image|unknown)\]$/;
-const HARNESS_XML_BLOCK_RE = /<(local-command-stdout|local-command-stderr|command-name|command-message|command-args|tool_result|system-reminder)>[\s\S]*?<\/\1>/gi;
+const HARNESS_XML_BLOCK_RE = /<(local-command-stdout|local-command-stderr|command-name|command-message|tool_result|system-reminder)>[\s\S]*?<\/\1>/gi;
+const COMMAND_ARGS_TAG_RE = /<\/?command-args>/gi;
 const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const CLOSE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const BLOCKQUOTE_RE = /^ {0,3}>/;
@@ -112,6 +113,7 @@ export function stripNonProseForSignals(raw: string): string {
   const withoutPasted = stripPastedContent(
     capped
       .replace(HARNESS_XML_BLOCK_RE, ' ')
+      .replace(COMMAND_ARGS_TAG_RE, ' ')
       .replace(/^\[Pasted (?:text|content) #\d+[^\]]*\](?:\r?\n(?!\r?\n).*)*$/gim, ' '),
   ).text;
   const lines = withoutPasted.replace(/\r\n/g, '\n').split('\n');
