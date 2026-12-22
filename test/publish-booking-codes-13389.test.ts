@@ -64,6 +64,15 @@ describe('a labelled booking code is masked and its label stays', () => {
     ['| Confirmation | Notes | Flight |\n|---|---|---|\n| QX7RT2 (confirmation number) | confirmation emailed | UA1234 |', '| Confirmation | Notes | Flight |\n|---|---|---|\n| on file (confirmation number) | confirmation emailed | UA1234 |'],
     ['| Confirmation | Notes |\n|---|---|\n| QX7RT2 | conf123456 |\nConfirmation: XK12PL', '| Confirmation | Notes |\n|---|---|\n| on file | conf on file |\nConfirmation: on file'],
     ['| Confirmation: QX7RT2 | Notes |\n|---|---|\n| Alpha | paid |', '| Confirmation: on file | Notes |\n|---|---|\n| Alpha | paid |'],
+    ['ConfirmationQX7RT2', 'Confirmation on file'],
+    ['Confirmation:\n123 456', 'Confirmation:\non file'],
+    ['Confirmation: 123 456, 789 012', 'Confirmation: on file, on file'],
+    ['Confirmation number: 4829.1037', 'Confirmation number: on file'],
+    ['Confirmation: 123X-ABCD', 'Confirmation: on file'],
+    ['Confirmation: 12ST-ABCD', 'Confirmation: on file'],
+    ['Confirmation flight: 84920', 'Confirmation flight: on file'],
+    ['Confirmation flight: 123 456', 'Confirmation flight: on file'],
+    ['> | Hotel | Confirmation |\n> |---|---|\n> | Hilton | pending |\n> | Delta | QX7RT2 |', '> | Hotel | Confirmation |\n> |---|---|\n> | Hilton | pending |\n> | Delta | on file |'],
     ['Hotel booked, conf # ab12cd34.', 'Hotel booked, conf # on file.'],
     ['Hotel booked, conf 123456.', 'Hotel booked, conf on file.'],
     ['conf123456', 'conf on file'],
@@ -86,6 +95,13 @@ describe('ordinary words are not codes', () => {
     'The order confirmation arrived on Monday.',
     'The confirmation number arrived on Monday.',
     'Confirmation required: 24-hour notice',
+    'Order confirmation emailed on 03/04/2027 for $1,250.00.',
+    'Confirmation from Alice Example, 12 May 2027 to 15 May 2027 at 10:30 am.',
+    'Confirmation: 2 adults, 3 nights, room 1204',
+    'Confirmation of 12,500 points earned by the 118th member.',
+    'Send the confirmation to alice@mail.example by 5 PM.',
+    'Flight UA1234, seat 12A. Confirmation pending.',
+    'Confirmation: Hilton Garden Inn, Lisbon',
     'Confirmation: OpenTable',
     'Confirmation: 12MAR',
     'Confirmation: phone 5550100123',
@@ -101,6 +117,22 @@ describe('a line whose code is not certain stops the command', () => {
   for (const text of [
     'Confirmation: qxkrtm',
     'Confirmation: QxKrTm',
+    'Confirmation number: QXK RTM',
+    'Confirmation: AB12 / CD34',
+    'Confirmation: qx7 rt2',
+    'Confirmation: QX7/RT2',
+    'Confirmation: QX7<wbr>RT2',
+    'Confirmation: 7,482,113',
+    'Confirmation 123 456',
+    'Confirmation for Alice Example 123 456',
+    '123 456 is my confirmation number',
+    'Confirmation for Alice — QXKRTN',
+    '| Confirmation (Delta) | QXKRTN |',
+    'Confirmation: QX7RT2\nXK12PL',
+    '<a href="https://air.example/manage?id=QX7RT2">Confirmation</a>',
+    '[Manage booking](https://air.example/manage?id=QX7RT2) — confirmation',
+    'Confirmation: https://air.example/manage?pnr=qxkrtm',
+    'Confirmation: 123456\nConfirmation: SECRET9-123456 (see 123456)',
     'XKQPLM (confirmation number)',
     'Confirmation via 7234567890',
     '| Confirmation | QX7RT2 |\n|---|---|\n| Hotel | Alpha |',
@@ -117,7 +149,7 @@ describe('a line whose code is not certain stops the command', () => {
       const error = refusal(text);
       expect(error.code).toBe('confirmation_required');
       expect(error.message).toMatch(/line \d+/);
-      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|7234567890/i);
+      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm|QXKRTN|QXK|QX7|CD34|SECRET9|123|7,482|7234567890/i);
     });
   }
 
@@ -126,9 +158,32 @@ describe('a line whose code is not certain stops the command', () => {
     expect(refusal(page).message).toContain('line 6 ("Confirmation for Alice …"); line 12 ("Confirmation for Bob …")');
   });
 
+  test('numbers the visible line when a comment or the frontmatter holds the same text', () => {
+    const line = 'Confirmation for Alice QX7RT2';
+    expect(refusal(`---\ntitle: Trip\n---\n<!--\n${line}\n-->\n${line} <!-- checked -->\n`).message).toContain('line 7 ("Confirmation for Alice …")');
+  });
+
   test('publishes it as it is when the user says so, and still masks what is certain', () => {
     expect(makeShareable('Confirmation for Alice Example QX7RT2\nConfirmation: XK12PL', { publishAnyway: true })).toBe('Confirmation for Alice Example QX7RT2\nConfirmation: on file');
   });
+});
+
+test('a code of letters and digits is masked or refused wherever it stands near the label', () => {
+  const layouts = ['Confirmation: #', 'Confirmation number #', 'conf #', '**Confirmation:** `#`', '> Confirmation: #', 'Confirmation (#)', '# (confirmation)', 'Hotel # is my confirmation', 'Confirmation for Alice — #', 'Confirmation: 12 March 2027, #',
+    'Confirmation: AB12CD, #', 'Confirmation: AB12CD\n#', 'Confirmation:\n- #', 'Confirmation: [#](https://air.example/trips)', '| Confirmation (Delta) | # |', '| Hotel | Confirmation |\n|---|---|\n| Alpha | # |', '| Confirmation | Notes |\n|---|---|\n| AB12CD | Confirmation: # |', '| Confirmation | # |\n|---|---|\n| Hotel | Alpha |'];
+  let seed = 13389;
+  const pick = (from: string) => from[(seed = (seed * 48271) % 2147483647) % from.length]!;
+  const readable: string[] = [];
+  for (let n = 0; n < 300; n++) {
+    // Letters that spell no month, unit or ordinal, so no code here reads as a date or "120mins".
+    const code = pick('BCFGJKLQRVXZ') + pick('23456789') + Array.from({ length: 3 + n % 4 }, () => pick('BCFGJKLQRVXZ23456789')).join('');
+    for (const written of [code, code.toLowerCase(), [...code].reverse().join('')]) for (const layout of layouts) {
+      let shared = '';
+      try { shared = makeShareable(layout.replace('#', written)); } catch { continue; }
+      if (shared.includes(written)) readable.push(layout.replace('#', written));
+    }
+  }
+  expect(readable).toEqual([]);
 });
 
 test('long lines are read in well under a second', () => {
@@ -179,4 +234,14 @@ describe('gbrain publish', () => {
       expect(existsSync(join(dir, name))).toBe(true);
     });
   }
+
+  test('says a line was published only after the copy is written', async () => {
+    const page = join(dir, 'page.md');
+    writeFileSync(page, 'Confirmation for Alice QX7RT2\n');
+    const stderr = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(runPublish([page, '--out', page, '--publish-anyway'])).rejects.toThrow('the page itself');
+      expect(stderr).not.toHaveBeenCalled();
+    } finally { stderr.mockRestore(); }
+  });
 });

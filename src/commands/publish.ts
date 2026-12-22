@@ -97,7 +97,11 @@ const BRAIN_LINK = /\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g;
 
 /** Each line by its number in the page file and its text before the possible code, which is never printed. */
 function uncertainLineNames(content: string, uncertain: UncertainLine[]): string[] {
-  const source = content.split(/\r\n?|\n/).map(line => line.replace(SOURCE_CITATION, '').replace(BRAIN_LINK, '$1').trim());
+  const hide = (text: string) => text.replace(/[^\n]+/g, '');
+  const page = content.replace(/\r\n?/g, '\n');
+  const body = frontmatterBodyOffset(page);
+  const source = (hide(page.slice(0, body)) + page.slice(body).replace(/[ \t]*<!--[\s\S]*?(?:-->|$)/g, hide))
+    .split('\n').map(line => line.replace(SOURCE_CITATION, '').replace(BRAIN_LINK, '$1').trim());
   let from = 0;
   return uncertain.map(({ line, before }) => {
     const at = source.indexOf(line.trim(), from);
@@ -720,11 +724,9 @@ export async function runPublish(args: string[]) {
 
   const resolvedInput = resolveCallerPath(inputPath, process.env, process.cwd());
   const raw = readFileSync(resolvedInput, 'utf-8');
-  const cleaned = makeShareable(raw, {
-    publishAnyway: args.includes('--publish-anyway'),
-    fix: publishAnywayFix(args, pwIdx),
-    onVisible: lines => console.error(`Published with these lines as they are, because of --publish-anyway: ${lines.join('; ')}.`),
-  });
+  let visible: string[] = [];
+  const cleaned = makeShareable(raw, { publishAnyway: args.includes('--publish-anyway'), fix: publishAnywayFix(args, pwIdx), onVisible: lines => { visible = lines; } });
+  const nameVisible = () => { if (visible.length) console.error(`Published with these lines as they are, because of --publish-anyway: ${visible.join('; ')}.`); };
 
   if (markdownOnly) {
     const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.shared.md', process.env, process.cwd());
@@ -737,6 +739,7 @@ export async function runPublish(args: string[]) {
       throw e;
     }
     console.log(`Stripped markdown: ${outPath}`);
+    nameVisible();
     return;
   }
   const title = (titleIdx >= 0 ? args[titleIdx + 1] : null) || extractTitle(cleaned);
@@ -761,6 +764,7 @@ export async function runPublish(args: string[]) {
   writeFileSync(outPath, html);
 
   console.log(`Published: ${outPath}`);
+  nameVisible();
   if (encrypted) {
     console.log('  (password protected, AES-256-GCM encrypted)');
   } else {
