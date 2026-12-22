@@ -292,9 +292,9 @@ for (const backend of testBackends()) {
         }), 180_000);
       }
 
-      test('a row that took the number of an ended fact is left alone', () => onBrain({ [ALICE]: NOTED }, async (brain) => {
+      for (const [title, row] of [['', CAT], [', though it says the same from another source', TICKET.replace(`| manual | ${ITEM} |`, '| chat |  |')]] as const) test(`a row that took the number of an ended fact is left alone${title}`, () => onBrain({ [ALICE]: NOTED }, async (brain) => {
         const { engine } = brain;
-        const changed = NOTED.replace(TICKET, CAT);
+        const changed = NOTED.replace(TICKET, row);
         let edited = false;
         const edit = async () => {
           if (edited) return;
@@ -315,8 +315,8 @@ for (const backend of testBackends()) {
         } });
         await retireFactsFromPage(racing, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: kind === 'managed', ctx: brain.ctx });
         if (kind === 'managed') await settleManagedGitEffects(engine);
-        expect(file(brain)).toContain(CAT);
-        expect(await stored(brain)).toContain(CAT);
+        expect(file(brain)).toContain(row);
+        expect(await stored(brain)).toContain(row);
       }), 180_000);
 
       if (kind === 'unmanaged') test('a replaced fact stays ended', () => onBrain({ [ALICE]: NOTED }, async (brain) => {
