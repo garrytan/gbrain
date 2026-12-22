@@ -5,19 +5,20 @@ import { join, relative, extname, basename, dirname, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, storedObjectMatchesHash, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
-import { sqlQueryForEngine } from '../core/sql-query.ts';
+import { executeRawJsonb, FILES_METADATA_MERGE_SQL, sqlQueryForEngine } from '../core/sql-query.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import {
   ensureUnboundOwnerClaimed,
+  FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
+  isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
   readUniqueActivePageForSlug,
   releaseUnboundOwnerClaim,
   storagePathConcurrentClaimError,
   storagePathExistsError,
-  upsertGuardedFileRow,
 } from '../core/engine-sql/file-upload-guard.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { humanSize } from '../core/file-resolver.ts';
@@ -189,9 +190,30 @@ async function listFiles(engine: BrainEngine, slug?: string) {
 function parseSourceFlag(args: string[]): string | null {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--source' && i + 1 < args.length) return args[i + 1]!;
-    if (args[i]!.startsWith('--source=')) return args[i]!.slice('--source='.length) || null;
   }
   return null;
+}
+
+async function upsertGuardedFileRow(
+  engine: BrainEngine,
+  p: { pageSlug: string | null; filename: string; storagePath: string; mimeType: string | null; sizeBytes: number; contentHash: string; sourceId: string; targetPageId: number | null; metadata: Record<string, unknown> },
+): Promise<boolean> {
+  const written = await executeRawJsonb(
+    engine,
+    `INSERT INTO files (page_slug, filename, storage_path, mime_type, size_bytes, content_hash, source_id, page_id, metadata)
+     VALUES (COALESCE((SELECT p.slug FROM pages p WHERE p.id = $8 AND p.deleted_at IS NULL FOR SHARE), $1), $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+     ON CONFLICT (storage_path) DO UPDATE SET
+       content_hash = EXCLUDED.content_hash, size_bytes = EXCLUDED.size_bytes, mime_type = EXCLUDED.mime_type,
+       source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
+       page_id = COALESCE(EXCLUDED.page_id, files.page_id),
+       page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
+       ${FILES_METADATA_MERGE_SQL}
+     WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
+     RETURNING 1`,
+    [p.pageSlug, p.filename, p.storagePath, p.mimeType, p.sizeBytes, p.contentHash, p.sourceId, p.targetPageId],
+    [p.metadata],
+  );
+  return written.length > 0;
 }
 
 function localFileMatchesHash(destPath: string, expectedSha256: string, expectedSize: number): boolean {
@@ -306,7 +328,7 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject) {
+    if (uploadedNewObject && await isStoragePathUnrecorded(engine, storagePath)) {
       try {
         await storage.delete(storagePath);
       } catch { /* best effort cleanup */ }
@@ -452,7 +474,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
-      if (copiedExclusively) {
+      if (copiedExclusively && await isStoragePathUnrecorded(engine, storagePath)) {
         try {
           unlinkSync(dest);
         } catch { /* best effort cleanup */ }
@@ -555,7 +577,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject) {
+    if (uploadedNewObject && await isStoragePathUnrecorded(engine, storagePath)) {
       try {
         await storage.delete(storagePath);
       } catch { /* best effort cleanup */ }
@@ -760,7 +782,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
-      if (uploadedNewObject) {
+      if (uploadedNewObject && await isStoragePathUnrecorded(engine, storagePath)) {
         try {
           await storage.delete(storagePath);
         } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error

@@ -18,6 +18,7 @@ import {
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
+  isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
   releaseUnboundOwnerClaim,
@@ -212,8 +213,8 @@ const file_upload: Operation = {
     } catch (dbErr) {
       await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
-      // Rollback only a brand-new exclusive object; never delete a pre-existing or adopted object.
-      if (uploadedNewObject) {
+      // Rollback only a brand-new exclusive object that no concurrent adopter recorded in files.
+      if (uploadedNewObject && await isStoragePathUnrecorded(ctx.engine, storagePath)) {
         try {
           await storage.delete(storagePath);
         } catch { /* best effort cleanup */ }

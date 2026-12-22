@@ -659,5 +659,93 @@ for (const backend of testBackends()) {
       expect(syncMatch.stdout).toContain('1 uploaded');
       expect(await fileRow(fionaKey)).toMatchObject({ page_slug: syncOrphanSlug, content_hash: sha256(fionaBytes) });
     }), 60_000);
+
+    test('Gap 4 rollback safety: creator DB error never deletes bytes committed by a concurrent identical-bytes adopter', () => withEnv(env(), async () => {
+      const tag = randomUUID().slice(0, 8);
+
+      // Case 1: Creator A creates a new exclusive object, concurrent adopter B commits the files row
+      // before A's DB insert fails — A's rollback must NOT delete B's committed object.
+      const slugAdopted = `people/iris-example-${tag}`;
+      await makePage(slugAdopted);
+      const adoptedKey = `${slugAdopted}/deck.pdf`;
+      const adoptedBytes = 'iris-example shared deck bytes';
+      const creatorFile = writeTempInput(join(cwdFixtureDir, `rb-adopt-a-${tag}`), 'deck.pdf', adoptedBytes);
+      const adopterFile = writeTempInput(join(cwdFixtureDir, `rb-adopt-b-${tag}`), 'deck.pdf', adoptedBytes);
+
+      let injectedConcurrentAdopt = false;
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (!injectedConcurrentAdopt && sql.includes('INSERT INTO files') && params?.includes(adoptedKey)) {
+            injectedConcurrentAdopt = true;
+            const bRes = await operationsByName.file_upload!.handler(ctxFor(false), {
+              path: adopterFile,
+              page_slug: slugAdopted,
+            });
+            expect((bRes as { status: string }).status).toBe('uploaded');
+            throw new Error('simulated creator DB failure after concurrent adopt');
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          await expect(
+            operationsByName.file_upload!.handler(ctxFor(false), { path: creatorFile, page_slug: slugAdopted }),
+          ).rejects.toThrow('simulated creator DB failure after concurrent adopt');
+        },
+      );
+      expect(injectedConcurrentAdopt).toBe(true);
+      expect(existsSync(join(storageDir, adoptedKey))).toBe(true);
+      expect(readFileSync(join(storageDir, adoptedKey), 'utf8')).toBe(adoptedBytes);
+      expect(await fileRow(adoptedKey)).toMatchObject({ page_slug: slugAdopted, content_hash: sha256(adoptedBytes) });
+
+      // Case 2: Creator A creates a new exclusive object and DB insert fails with NO concurrent adopter —
+      // rollback still removes the unrecorded orphan object.
+      const slugClean = `people/jack-example-${tag}`;
+      await makePage(slugClean);
+      const cleanKey = `${slugClean}/solo.pdf`;
+      const cleanFile = writeTempInput(join(cwdFixtureDir, `rb-clean-${tag}`), 'solo.pdf', 'jack solo bytes');
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (sql.includes('INSERT INTO files') && params?.includes(cleanKey)) {
+            throw new Error('simulated solo creator DB failure');
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          await expect(
+            operationsByName.file_upload!.handler(ctxFor(false), { path: cleanFile, page_slug: slugClean }),
+          ).rejects.toThrow('simulated solo creator DB failure');
+        },
+      );
+      expect(existsSync(join(storageDir, cleanKey))).toBe(false);
+      expect(await fileRow(cleanKey)).toBeNull();
+
+      // Case 3: DB is also unreachable during rollback probe — fail closed and keep stored bytes intact.
+      const slugDbDown = `people/kate-example-${tag}`;
+      await makePage(slugDbDown);
+      const dbDownKey = `${slugDbDown}/memo.pdf`;
+      const dbDownBytes = 'kate memo bytes';
+      const dbDownFile = writeTempInput(join(cwdFixtureDir, `rb-down-${tag}`), 'memo.pdf', dbDownBytes);
+      await withExecuteRawHook(
+        engine,
+        async (next, sql, params, opts) => {
+          if (
+            (sql.includes('INSERT INTO files') || sql.includes('SELECT 1 FROM files WHERE storage_path'))
+            && params?.includes(dbDownKey)
+          ) {
+            throw new Error('simulated db outage during insert and rollback probe');
+          }
+          return next(sql, params, opts);
+        },
+        async () => {
+          await expect(
+            operationsByName.file_upload!.handler(ctxFor(false), { path: dbDownFile, page_slug: slugDbDown }),
+          ).rejects.toThrow('simulated db outage during insert and rollback probe');
+        },
+      );
+      expect(existsSync(join(storageDir, dbDownKey))).toBe(true);
+      expect(readFileSync(join(storageDir, dbDownKey), 'utf8')).toBe(dbDownBytes);
+    }), 60_000);
   });
 }
