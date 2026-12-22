@@ -9,7 +9,6 @@ import { emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY } from '../core/degr
 import { installSigchldHandler } from '../core/zombie-reap.ts';
 import { timelineScopeLabel } from '../core/timeline-grading.ts';
 installSigchldHandler();
-
 import { readFileSync, existsSync, unlinkSync } from 'fs';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { readStdinBounded as readStdinPayload } from '../core/interaction.ts';
