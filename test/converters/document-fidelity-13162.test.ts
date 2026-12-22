@@ -164,6 +164,16 @@ describe('XLSX dates, times, durations and percentages', () => {
       .toEqual(['-5', '2958466', '1e+300', 'n/a', '1e307']);
   });
 
+  test('a style number that no cell format can have changes nothing', async () => {
+    for (const style of ['4294967297', '-4294967295', '0x1', '1.0', '1e0', '-1', ' ', '99']) {
+      const { markdown } = await convert(buildSyntheticXlsx({
+        stylesXml: stylesXml([0, 9]),
+        sheets: [{ name: 'Data', rowsXml: `<row><c s="${style}"><v>999</v></c><c s="1"><v>0.5</v></c></row>` }],
+      }), 'data.xlsx');
+      expect([style, bodyLines(markdown)[1]]).toEqual([style, '| 999 | 50% |']);
+    }
+  });
+
   test('text, booleans, errors, ISO dates and formulas in date-formatted cells are not numbers', async () => {
     const bytes = buildSyntheticXlsx({
       stylesXml: stylesXml([14]),
@@ -668,6 +678,46 @@ describe('a part that only adds meaning never costs the content', () => {
       expect(budget.totalDecompressedBytes).toBe(4_900);
       expect(budget.failure).toBeNull();
     });
+  });
+
+  test('an optional part never trips a budget, whichever limits are the tighter ones', async () => {
+    const loose = resolveConversionLimits();
+    const convertUnder = (host: Host, outer: Partial<ConversionBudgetLimits>, own: Partial<ConversionBudgetLimits>) =>
+      runWithConversionBudget(resolveConversionLimits(outer), async () => {
+        const converter = defaultDocumentConverterRegistry.listConverters().find((c) => host.file.endsWith(`.${c.id}`))!;
+        return converter.convert(host.build(host.good), { filename: host.file }, resolveConversionLimits(own));
+      });
+    for (const host of hosts) {
+      const alone = await convert(host.build(undefined), host.file);
+      const contentLines = bodyLines(alone.markdown).length;
+      for (const key of ['maxTotalDecompressedBytes', 'maxXmlNodes', 'maxXmlTextBytes'] as const) {
+        const used = await runWithConversionBudget(loose, async (budget) => {
+          await defaultDocumentConverterRegistry.listConverters().find((c) => host.file.endsWith(`.${c.id}`))!
+            .convert(host.build(host.file.endsWith('.pptx') ? '' : undefined), { filename: host.file }, loose);
+          return { maxTotalDecompressedBytes: budget.totalDecompressedBytes, maxXmlNodes: budget.xmlNodes, maxXmlTextBytes: budget.xmlTextBytes }[key];
+        });
+        // An archive that declares more than the converter's own total is refused when it is opened.
+        const own = key === 'maxTotalDecompressedBytes' ? [] : [[{}, { [key]: used }] as const];
+        for (const limits of [[{ [key]: used }, {}] as const, ...own]) {
+          const { markdown } = await convertUnder(host, ...limits);
+          expect([host.name, key, bodyLines(markdown).length]).toEqual([host.name, key, contentLines]);
+        }
+      }
+    }
+  });
+
+  test('a part at the exact edge of the compression ratio is skipped, not refused', async () => {
+    const bytes = buildSyntheticXlsx({
+      sheets: [{ name: 'Data', rowsXml: '<row><c><v>46098</v></c></row>' }],
+      stylesXml: `<styleSheet><cellXfs><xf numFmtId="14"/></cellXfs><!--${'x'.repeat(96)}--></styleSheet>`,
+    });
+    const entries = SafeZipReader.open(bytes).entries.filter((entry) => entry.name !== '[Content_Types].xml');
+    const total = (key: 'uncompressedSize' | 'compressedSize') => entries.reduce((sum, entry) => sum + entry[key], 0);
+    const ratio = total('uncompressedSize') / total('compressedSize');
+    for (let step = -8; step <= 8; step += 0.5) {
+      const { markdown } = await convert(bytes, 'data.xlsx', { maxCompressionRatio: ratio * (1 + step * Number.EPSILON), ratioGraceBytes: 1_000 });
+      expect(markdown).toMatch(/\| (?:46098|2026-03-17) \|/);
+    }
   });
 
   test('a stop from the caller of the converter ends the conversion', async () => {

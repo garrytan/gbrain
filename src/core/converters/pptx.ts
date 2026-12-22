@@ -239,8 +239,8 @@ function diagramEdits(
     const name = (path === undefined ? undefined : zip.getEntry(path))?.name ?? '';
     let result = read.get(name);
     if (result === undefined) {
-      const maxXmlNodes = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
-      const maxXmlTextBytes = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
+      const maxXmlNodes = Math.max(0, Math.min(limits.maxXmlNodes, budget?.limits.maxXmlNodes ?? Infinity) - (budget?.xmlNodes ?? 0));
+      const maxXmlTextBytes = Math.max(0, Math.min(limits.maxXmlTextBytes, budget?.limits.maxXmlTextBytes ?? Infinity) - (budget?.xmlTextBytes ?? 0));
       const part = readOptionalPart(zip, name, { ...limits, maxXmlNodes, maxXmlTextBytes }, {
         onCost: (xmlNodes, xmlTextBytes) => {
           budget?.chargeXmlNodes(Math.min(xmlNodes, maxXmlNodes));

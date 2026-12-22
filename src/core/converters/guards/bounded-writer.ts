@@ -31,9 +31,13 @@ function escapeTableCell(raw: string): string {
     .trim();
 }
 
-/** A written table row with `change` applied to its cells. A `|` inside a cell is escaped, so ` | ` only separates. */
-export function mapTableRow(row: string, change: (cell: string, index: number) => string): string {
-  return `| ${row.slice(2, -3).split(' | ').map(change).join(' | ')} |\n`;
+/** The cells of a written table row. A `|` inside a cell is escaped, so ` | ` only separates. */
+export function tableRowCells(row: string): string[] {
+  return row.slice(2, -3).split(' | ');
+}
+
+export function tableRowText(cells: readonly string[]): string {
+  return `| ${cells.join(' | ')} |\n`;
 }
 
 /**
@@ -178,7 +182,7 @@ export class BoundedMarkdownWriter {
       if (cell === null) return false;
       formatted.push(cell);
     }
-    return this.appendLine(`| ${formatted.join(' | ')} |`);
+    return this.append(tableRowText(formatted));
   }
 
   finish(): BoundedWriterResult {

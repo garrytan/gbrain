@@ -245,16 +245,21 @@ interface OutlineLine {
   readonly kind: 'paragraph' | 'item' | 'gap';
   readonly at: number;
   readonly style?: string;
-  readonly text?: string;
+  /** Length of the list marker before the text. */
+  readonly marker: number;
 }
 
-function outlineEdits(lines: readonly OutlineLine[], levels: ReadonlyMap<string, number>): TextEdit[] {
+function outlineEdits(
+  writer: BoundedMarkdownWriter,
+  lines: readonly OutlineLine[],
+  levels: ReadonlyMap<string, number>,
+): TextEdit[] {
   const edits: TextEdit[] = [];
   let afterItem = false;
-  for (const { kind, at, style, text } of lines) {
+  for (const { kind, at, style, marker } of lines) {
     currentConversionBudget()?.check();
     const level = style === undefined ? 0 : (levels.get(style) ?? 0);
-    const heading = (): string => `${'#'.repeat(level)} ${(text ?? '').replace(/\s+/g, ' ')}\n`;
+    const heading = (): string => `${'#'.repeat(level)} ${writer.pieceAt(at).slice(marker, -1).replace(/\s+/g, ' ')}\n`;
     if (kind === 'gap') {
       if (!afterItem) edits.push({ from: at, to: at + 1, text: () => '' });
       afterItem = false;
@@ -858,8 +863,8 @@ export class DocxConverter implements DocumentConverter {
     const state = createTraversalState();
 
     const outline: OutlineLine[] = [];
-    const note = (kind: OutlineLine['kind'], written: boolean, style?: string, text?: string): void => {
-      if (written) outline.push({ kind, at: writer.position - 1, style, text });
+    const note = (kind: OutlineLine['kind'], written: boolean, style?: string, marker = 0): void => {
+      if (written) outline.push({ kind, at: writer.position - 1, style, marker });
     };
     let prevWasList = false;
     const renderBlocks = (container: XmlElement, depth = 0): void => {
@@ -889,13 +894,13 @@ export class DocxConverter implements DocumentConverter {
               if (list) {
                 prevWasList = true;
                 const prefix = '  '.repeat(list.indent) + (list.ordered ? '1. ' : '- ');
-                note('item', writer.appendLine(`${prefix}${text.replace(/\n+/g, ' ')}`), headingStyleOf(child), text);
+                note('item', writer.appendLine(`${prefix}${text.replace(/\n+/g, ' ')}`), headingStyleOf(child), prefix.length);
               } else {
                 if (prevWasList) note('gap', writer.appendLine());
                 prevWasList = false;
                 const written = writer.appendLine(text);
                 const style = headingStyleOf(child);
-                if (style !== undefined) note('paragraph', written, style, text);
+                if (style !== undefined) note('paragraph', written, style);
                 writer.appendLine();
               }
             }
@@ -1036,7 +1041,7 @@ export class DocxConverter implements DocumentConverter {
     if (outline.some((line) => line.style !== undefined)) {
       const stylesPath = resolvePartByType(rels, 'word', '/styles', 'word/styles.xml');
       const styles = readOptionalPart(zip, stylesPath, stylesPartLimits(limits));
-      if (styles.root) edits = outlineEdits(outline, readHeadingLevels(styles.root));
+      if (styles.root) edits = outlineEdits(writer, outline, readHeadingLevels(styles.root));
       else unread = styles.reason;
     }
     const finished = writer.finishWithEdits(edits, 'heading styles', unread);

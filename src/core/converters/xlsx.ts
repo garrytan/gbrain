@@ -1,5 +1,5 @@
 import { currentConversionBudget } from './budget.ts';
-import { BoundedMarkdownWriter, mapTableRow, type TextEdit } from './guards/bounded-writer.ts';
+import { BoundedMarkdownWriter, tableRowCells, tableRowText, type TextEdit } from './guards/bounded-writer.ts';
 import { SafeZipReader } from './guards/zip-guard.ts';
 import {
   collectElementText,
@@ -118,35 +118,51 @@ function resolveCellValue(
   return '';
 }
 
-/** A written row with numbers in it. `styles` holds the style index of each number, and -1 for other cells. */
-interface NumberRow {
-  readonly at: number;
-  readonly styles: Int32Array;
-}
+/** The numbers in the written rows, three entries each: the position of the row, the column and the style index. */
+type WrittenNumbers = number[];
 
-function formatNumberRows(
+function formatNumbers(
   zip: SafeZipReader,
   path: string,
   limits: ConversionBudgetLimits,
   writer: BoundedMarkdownWriter,
-  rows: readonly NumberRow[],
+  numbers: WrittenNumbers,
   date1904: boolean,
 ): { edits: TextEdit[]; unread?: string } {
-  if (rows.length === 0) return { edits: [] };
+  if (numbers.length === 0) return { edits: [] };
   const part = readOptionalPart(zip, path, stylesPartLimits(limits), {
     stopAfterChild: { parentLocalName: 'styleSheet', childLocalName: 'cellStyles', maxChildren: 0 },
   });
   if (!part.root) return { edits: [], ...(part.reason ? { unread: part.reason } : {}) };
   const formats = readXlsxCellFormats(part.root);
   const edits: TextEdit[] = [];
-  for (const { at, styles } of rows) {
+  for (let start = 0, end = 0; start < numbers.length; start = end) {
     currentConversionBudget()?.check();
-    if (!styles.some((style) => formats[style])) continue;
-    const text = (): string =>
-      mapTableRow(writer.pieceAt(at), (cell, i) => renderXlsxNumber(cell, formats[styles[i]!], date1904));
+    const at = numbers[start]!;
+    let formatted = false;
+    for (end = start; numbers[end] === at; end += 3) formatted ||= formats[numbers[end + 2]!] !== undefined;
+    if (!formatted) continue;
+    const [first, last] = [start, end];
+    const text = (): string => {
+      const cells = tableRowCells(writer.pieceAt(at));
+      for (let n = first; n < last; n += 3) {
+        const column = numbers[n + 1]!;
+        cells[column] = renderXlsxNumber(cells[column]!, formats[numbers[n + 2]!], date1904);
+      }
+      return tableRowText(cells);
+    };
     edits.push({ from: at, to: at + 1, text });
   }
   return { edits };
+}
+
+/** The style index of a cell that holds a number; undefined for text, errors and ISO dates. */
+function numberStyleOf(cell: XmlElement, value: string): number | undefined {
+  const type = getAttr(cell, 't') ?? 'n';
+  if ((type !== 'n' && type !== '') || !Number.isFinite(Number(value))) return undefined;
+  // A cell without `s` uses style 0.
+  const style = getAttr(cell, 's') ?? '0';
+  return /^\d{1,9}$/.test(style) ? Number(style) : undefined;
 }
 
 export class XlsxConverter implements DocumentConverter {
@@ -181,7 +197,7 @@ export class XlsxConverter implements DocumentConverter {
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'xl/_rels/workbook.xml.rels', limits);
     const sharedStrings = readSharedStrings(zip, limits);
-    const numberRows: NumberRow[] = [];
+    const numbers: WrittenNumbers = [];
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
 
     const sheetNodes = findChildren(sheetsEl, 'sheet');
@@ -270,7 +286,7 @@ export class XlsxConverter implements DocumentConverter {
 
         const cells = findChildren(rowNodes[r]!, 'c');
         const rowValues = new Array<string>(activeCols).fill('');
-        const rowStyles = new Int32Array(activeCols).fill(-1);
+        const styles = new Map<number, number>();
         let hasAnyValue = false;
         let nextImplicitCol = 0;
         for (const c of cells) {
@@ -285,9 +301,9 @@ export class XlsxConverter implements DocumentConverter {
             const val = resolveCellValue(c, sharedStrings);
             if (val.length > 0) hasAnyValue = true;
             rowValues[colIdx] = val;
-            // A cell without `s` uses style 0; text, errors and ISO dates are not numbers.
-            const type = getAttr(c, 't') ?? 'n';
-            rowStyles[colIdx] = (type === 'n' || type === '') && Number.isFinite(Number(val)) ? Number(getAttr(c, 's') ?? 0) : -1;
+            const style = numberStyleOf(c, val);
+            if (style === undefined) styles.delete(colIdx);
+            else styles.set(colIdx, style);
           }
         }
         if (!hasAnyValue) continue;
@@ -295,9 +311,7 @@ export class XlsxConverter implements DocumentConverter {
         // Pre-append UTF-8 byte budget enforced BEFORE escaping/joining row cells!
         // Defeats XLSX shared-string quadratic expansion bombs deterministically.
         if (!writer.appendTableRow(rowValues)) break;
-        if (rowStyles.some((style) => style >= 0)) {
-          numberRows.push({ at: writer.position - 1, styles: rowStyles });
-        }
+        for (const [column, style] of styles) numbers.push(writer.position - 1, column, style);
         if (!wroteHeader) {
           wroteHeader = true;
           if (!writer.appendLine(`| ${Array.from({ length: activeCols }, () => '---').join(' | ')} |`)) break;
@@ -322,7 +336,7 @@ export class XlsxConverter implements DocumentConverter {
     const workbookPr = findChild(wbRoot, 'workbookPr');
     const date1904 = /^(?:1|true)$/i.test((workbookPr ? getAttr(workbookPr, 'date1904') : '')?.trim() ?? '');
     const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
-    const { edits, unread } = formatNumberRows(zip, stylesPath, limits, writer, numberRows, date1904);
+    const { edits, unread } = formatNumbers(zip, stylesPath, limits, writer, numbers, date1904);
     const finished = writer.finishWithEdits(edits, 'number formats', unread);
     return {
       markdown: renderedSheets > 0 && finished.markdown ? finished.markdown : '*(Empty spreadsheet.)*',

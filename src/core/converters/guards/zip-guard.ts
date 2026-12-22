@@ -942,14 +942,15 @@ export class SafeZipReader {
     budget?.check();
     const entry = this.getEntry(name);
     if (!entry || entry.isDirectory) return null;
-    const { maxTotalDecompressedBytes, maxCompressionRatio, ratioGraceBytes } = this.limits;
-    const hasRoom = (decompressedBefore: number, compressedBefore: number): boolean => {
+    const hasRoom = (limits: ConversionBudgetLimits, decompressedBefore: number, compressedBefore: number): boolean => {
       const decompressed = decompressedBefore + entry.uncompressedSize;
-      return decompressed <= maxTotalDecompressedBytes
-        && (decompressed <= ratioGraceBytes || decompressed <= (compressedBefore + entry.compressedSize) * maxCompressionRatio);
+      if (decompressed > limits.maxTotalDecompressedBytes) return false;
+      // The same division as the charge below, so that rounding cannot make the two disagree.
+      return decompressed <= limits.ratioGraceBytes
+        || decompressed / (compressedBefore + entry.compressedSize) <= limits.maxCompressionRatio;
     };
-    if (!hasRoom(this.totalDecompressedRead, this.totalCompressedRead)) return null;
-    if (budget && !hasRoom(budget.totalDecompressedBytes, budget.totalCompressedBytes)) return null;
+    if (!hasRoom(this.limits, this.totalDecompressedRead, this.totalCompressedRead)) return null;
+    if (budget && !hasRoom(budget.limits, budget.totalDecompressedBytes, budget.totalCompressedBytes)) return null;
     this.totalDecompressedRead += entry.uncompressedSize;
     this.totalCompressedRead += entry.compressedSize;
     budget?.chargeDecompressed(entry.uncompressedSize, entry.compressedSize);
