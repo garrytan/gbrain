@@ -454,7 +454,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     private get rawTransaction(): factsTrustImpl.EngineRawTransaction { return fn => this.transaction(tx => fn((sql, params, opts) => tx.executeRaw(sql, params, opts))); }
     listFactsForRelevance(q: factsTrustImpl.FactRelevanceQuery) { return factsTrustImpl.listFactsForRelevance(this.executeRaw.bind(this), this.rawTransaction, q); }
     listFactQuotedPageMatches(q: Parameters<typeof factsTrustImpl.listFactQuotedPageMatches>[1]) { return factsTrustImpl.listFactQuotedPageMatches(this.executeRaw.bind(this), q); }
-    countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }) { return sourcesImpl.countSourcePages(unscopedExecutor(this.engineSql, 'sources: source commands counted pages unscoped through executeRaw'), sourceId, opts); }
+    countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }) { return this.engineSqlRead(exec => sourcesImpl.countSourcePages(unscopedExecutor(exec, 'sources: source commands counted pages unscoped through executeRaw'), sourceId, opts)); }
     archiveSource(sourceId: string, ttlHours: number) { return sourceArchiveImpl.archiveSource(this.autocommitSql, sourceId, ttlHours); }
     listArchivedSourceRows() { return sourceArchiveImpl.listArchivedSourceRows(unscopedExecutor(this.engineSql, 'source archive: the archive list read ran through executeRaw unscoped')); }
     listAccessMemberStatuses() { return doctorJoinImpl.listAccessMemberStatuses(this.executeRaw.bind(this)); }

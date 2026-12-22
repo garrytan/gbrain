@@ -23,14 +23,17 @@ import { loadConfig } from '../config.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
-import { callerMember, factVisibilitySql, memberPageSlug, ownerSpeaksForItself } from '../access/member-facts.ts';
+import { callerMember, factVisibilitySql, memberPageSlug, ownMemberFactIds, ownerSpeaksForItself } from '../access/member-facts.ts';
 import { hiddenPersonalSources } from '../access/member-sources.ts';
 import { listMembers } from '../access/members.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { brainServes } from '../access/serves.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { ownerReachesFact, readForgetTarget } from '../persistence/forget-prepare.ts';
+import { withdrawScopedFactsByRuleRef } from '../facts/scoped-correction-capture.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { writeResponse } from '../persistence/service.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
@@ -143,6 +146,34 @@ const RULE_LEASE_STALE_MS = 5 * 60_000;
 async function withRuleLease<T>(engine: BrainEngine, sourceId: string, slug: string, fn: () => Promise<T>): Promise<T> {
   return withLease(engine, `${sourceId}:${slug}`, () => opError('rule_busy', `Another correction, approval or retirement of rule ${ruleIdOf(slug)} is running, so nothing was written.`,
     'Retry in a few seconds; the other call finishes on its own.'), fn);
+}
+
+const ENGINE_CAPTURE_QUEUES = Symbol('gbrain.scopedCaptureQueues');
+
+async function withEngineScopedCaptureQueue<T>(engine: BrainEngine, key: string, fn: () => Promise<T>): Promise<T> {
+  const holder = engine as unknown as Record<symbol, Record<string, Promise<unknown>>>;
+  const queues = (holder[ENGINE_CAPTURE_QUEUES] ??= Object.create(null) as Record<string, Promise<unknown>>);
+  const prev = queues[key] ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const tail = prev.then(() => current, () => current);
+  queues[key] = tail;
+  await prev.catch(() => {}); // silent-read-ok: prior caller's rejection must not block queued capture
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (queues[key] === tail) delete queues[key];
+  }
+}
+
+/** Serializes scoped-correction capture and withdrawal per source across processes on SQL engines and per-engine on non-raw-SQL engines. */
+export async function withScopedCaptureLease<T>(engine: BrainEngine, sourceId: string, fn: () => Promise<T>): Promise<T> {
+  if (engine.capabilities && !engine.capabilities.has('raw_sql')) {
+    return withEngineScopedCaptureQueue(engine, `scoped-capture:${sourceId}`, fn);
+  }
+  return withLease(engine, `scoped-capture:${sourceId}`, () => opError('rule_busy', `Another scoped correction capture is running for source ${sourceId}, so nothing was written.`,
+    'Retry in a few seconds; the other capture finishes on its own.'), fn);
 }
 
 async function withLease<T>(engine: BrainEngine, name: string, busy: () => OperationError, fn: () => Promise<T>): Promise<T> {
@@ -516,13 +547,18 @@ const factNotFound = (id: string) => opError('fact_not_found', `No fact with id 
 async function remoteFact(ctx: OperationContext, id: number, sourceId: string, member: string | null, withdraw: boolean, owner: boolean): Promise<{ entity_slug: string | null; own: boolean } | null> {
   if (!owner && !callerIsOwner() && (await hiddenPersonalSources(ctx.engine, [sourceId], member ?? '', false)).has(sourceId)) return null;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, true);
-  const found = member ? await readForgetTarget(ctx.engine, id, sourceId, true, excludePrivate, false, memberPageSlug(member)) : null;
+  const mineOk = member ? (await ownMemberFactIds(ctx.engine, sourceId, [id])).has(id) : false;
+  const found = mineOk ? await readForgetTarget(ctx.engine, id, sourceId, true, excludePrivate, false, memberPageSlug(member!)) : null;
   const mine = found && !found.expired_at ? found : null;
   if (mine) return owner ? { entity_slug: mine.entity_slug ?? null, own: false } : withdraw ? { entity_slug: mine.entity_slug ?? null, own: true } : null;
-  const readable = !withdraw ? "facts.visibility = 'world'" : callerIsOwner() ? 'TRUE' : factVisibilitySql('facts', ['world']);
-  const eligible = projectionEligibleSql('facts', 'facts', await resolveReadEligibility(ctx));
-  const provenance = excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : '';
-  const [row] = await ctx.engine.executeRaw<{ entity_slug: string | null }>(`SELECT entity_slug FROM facts WHERE id=$1 AND source_id=$2 AND expired_at IS NULL AND ${readable} AND ${eligible}${provenance}`, [id, sourceId]);
+  if (schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
+  const elig = await resolveReadEligibility(ctx);
+  const [row] = await withEngineScope(ctx.engine, () => {
+    const readable = !withdraw ? "facts.visibility = 'world'" : callerIsOwner() ? 'TRUE' : factVisibilitySql('facts', ['world']);
+    const eligible = projectionEligibleSql('facts', 'facts', elig);
+    const provenance = excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : '';
+    return ctx.engine.executeRaw<{ entity_slug: string | null }>(`SELECT entity_slug FROM facts WHERE id=$1 AND source_id=$2 AND expired_at IS NULL AND ${readable} AND ${eligible}${provenance}`, [id, sourceId]);
+  });
   if (row) return { entity_slug: row.entity_slug ?? null, own: false };
   return null;
 }
@@ -542,7 +578,7 @@ async function factEntity(ctx: OperationContext, factId: string, sourceId: strin
   if (!seen && (!reader || reader.owner)) {
     const access = currentCallerAccess();
     const reach = !reader || await ownerReachesFact(ctx.engine, id, sourceId, { identity: access.identity, satisfied: access.satisfiedRuleIds });
-    const target = reach ? await readForgetTarget(ctx.engine, id, sourceId, !!reader && !reader.withdraw, false) : null;
+    const target = reach ? await readForgetTarget(ctx.engine, id, sourceId, !!reader && !reader.withdraw, false, false, null, !!reader) : null;
     if (target && !target.expired_at) seen = { entity_slug: target.entity_slug ?? null, own: false };
   }
   if (!seen) throw factNotFound(factId);
@@ -656,6 +692,28 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     return p.resume === true ? resumeCorrect(ctx, p.receipt_id, opts) : correctStatus(ctx, p.receipt_id);
   }
   const input = parseCorrectInput(ctx, p);
+  const author = await authorOf(ctx);
+  const ownerId = remote ? await ownerMemberId(ctx.engine) : null;
+  const ownerSubject = !remote || callerIsOwner() || (author.member !== null && author.member === ownerId);
+  const solo = remote && ownerId === null && !author.member && (await listMembers(ctx.engine)).length === 0;
+  if (remote && input.scope === 'me' && !ownerSubject && !author.member && !solo) {
+    throw opError('invalid_params', 'A rule with scope me belongs to one member, and this connection acts for no member, so nothing was written.',
+      'Pass scope team, or call with a credential bound to one member.');
+  }
+  if (ctx.dryRun) {
+    try {
+      const dryPrincipal = ctx.auth?.principal ?? { kind: (remote ? 'local_stdio' : 'local_cli') as 'local_stdio' | 'local_cli', id: '' };
+      await refuseGuestSourceWrite(ctx.engine, input.source_id, () => Promise.resolve(dryPrincipal), 'correct');
+    } catch (e) {
+      if (codeOf(e) !== 'source_writer_restricted' && codeOf(e) !== 'guest_page_immutable') throw e;
+      throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
+        'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
+    }
+    const entity = input.fact_id
+      ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: ownerSpeaksForItself(ctx) } : null)
+      : input.entity;
+    return { dry_run: true, action: 'correct', scope: input.scope, rule: input.rule, fact: input.fact_id ? { action: input.corrected_fact ? 'replace' : 'withdraw', id: input.fact_id, entity } : null };
+  }
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
   try {
@@ -665,27 +723,18 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
       'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
   }
-  const author = await authorOf(ctx);
-  const ownerId = remote ? await ownerMemberId(ctx.engine) : null;
-  const ownerSubject = !remote || callerIsOwner() || (author.member !== null && author.member === ownerId);
-  const solo = remote && ownerId === null && !author.member && (await listMembers(ctx.engine)).length === 0;
-  if (remote && input.scope === 'me' && !ownerSubject && !author.member && !solo) {
-    throw opError('invalid_params', 'A rule with scope me belongs to one member, and this connection acts for no member, so nothing was written.',
-      'Pass scope team, or call with a credential bound to one member.');
-  }
   const key = receiptPrincipal(principal);
   let receiptId = `cr-${digestOf([key, input.request_id ?? intentOf(input)]).slice(0, 16)}`;
   const intent = intentOf(input);
   let prior = await readReceipt(ctx.engine, receiptId);
   if (prior && !input.request_id && (prior.state === 'committed' || prior.state === 'conflicted')) { receiptId = `cr-${randomBytes(8).toString('hex')}`; prior = null; }
-  if (prior && !ctx.dryRun) {
+  if (prior) {
     if (prior.intent !== intent) throw opError('idempotency_conflict', 'The request_id already belongs to a different correction, so nothing was written.', 'Use a new request_id for a new correction.');
     return receiptView(prior.state === 'conflicted' ? prior : await continueReceipt(ctx, prior), remote);
   }
   const entity = input.fact_id
     ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: ownerSpeaksForItself(ctx) } : null)
     : input.entity;
-  if (ctx.dryRun) return { dry_run: true, action: 'correct', scope: input.scope, rule: input.rule, fact: input.fact_id ? { action: input.corrected_fact ? 'replace' : 'withdraw', id: input.fact_id, entity } : null };
   const underCap = async (stored: Awaited<ReturnType<typeof readAllReceipts>>) => {
     if (remote && stored.filter(({ receipt: r }) => r?.principal?.split('|')[0] === principalKey(principal) && OPEN_STATES.has(r.state)).length >= OPEN_RECEIPTS_PER_PRINCIPAL) {
       throw opError('correct_proposals_capped', `This connection already has ${OPEN_RECEIPTS_PER_PRINCIPAL} corrections waiting (proposed or unfinished), so nothing was written.`,
@@ -864,9 +913,11 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   const snap = await engine.readPageSnapshot(slug, { sourceId });
   const rule = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: sourceId }) : null;
   if (!rule) throw opError('page_not_found', `No standing rule ${ruleIdOf(slug)}.`, 'gbrain rules list shows each rule\'s id.');
+  const retireRefs = rule.id === slug ? [rule.id] : [rule.id, slug];
   if (rule.status === 'retired') {
     await settleRetired(engine, rule.receipt, slug);
-    return { retired: true, rule_id: rule.id, unchanged: true };
+    const withdrawnFactIds = await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
+    return { retired: true, rule_id: rule.id, unchanged: true, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
   }
   const fm = snap!.page.frontmatter ?? {};
   const page = renderRulePage({ scope: rule.scope, status: 'retired', text: rule.text, corrects: rule.corrects, attribution: rule.attribution, receipt: rule.receipt ?? '', checks: rule.checks,
@@ -875,7 +926,8 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);
-  return { retired: true, rule_id: rule.id };
+  const withdrawnFactIds = await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
+  return { retired: true, rule_id: rule.id, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
 }
 
 /** A retired rule's unfinished receipt ends conflicted, so it writes nothing more and no longer counts as waiting. */

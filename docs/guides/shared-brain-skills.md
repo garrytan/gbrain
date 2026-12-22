@@ -104,10 +104,33 @@ body/manifest/asset links. Resources use the same operation, source, surface,
 publication, and grant checks as tools. This is GBrain's resource binding, not
 a claim of conformance to a draft Skills-over-MCP extension.
 
-The **starter** surface includes shared-skill discovery and membership tools,
-subject to authorization. The **verbs** surface remains exactly the seven
-memory verbs and does not provide shared skills. Choosing full surface does
-not add authority. A client can read an authorized catalog without joining.
+Shared skills are an [opt-in pack](../mcp/TOOL_REFERENCE.md#opt-in-packs),
+not part of the default **starter** list. A stdio session can load the
+`skills` pack when session widening is enabled. For a read-only HTTP client,
+use an effective **full** surface with `read` and a `list_skills,get_skill` grant
+restricted to the intended source. Check `tools/list` on that connection.
+Full does not grant authority, and a `source_id` filter does not restrict a
+broader grant. Neither **core** nor **verbs** includes shared skills.
+Reading a published, self-contained skill requires no membership or sync.
+
+On a managed brain, a source added after shared-skill activation can have
+an active writer but still lack its skill publication protocol. Before the
+first publication, the owner must stop writers, review the roots and
+[activate shared skills again](../../skills/migrations/v0.53.0.0.md#2-stop-old-writers-and-activate-the-host-protocol).
+This is not a reader setup step. To inspect the policy of a non-default source
+from the host, select the same source for the CLI and the operation:
+`gbrain call --source project-a get_skill_policy '{"source_id":"project-a"}'`.
+
+The [isolated package check](../../scripts/shared-skills-package/proof.mjs)
+uses two synthetic sources, not your brain. Run it from the repository root on
+Linux with user, PID and network namespaces, `ip`, Node 24.22.3 and Bun 1.4.4.
+It installs the GitHub package at `dc6d6dab2a7c` (0.60.843.0), not the current
+checkout. Only installation needs network access. The fixture runs on loopback
+and removes both the temporary installation and its data.
+
+```bash
+node scripts/shared-skills-package/proof.mjs --install
+```
 
 ## Approve publication, following, and editing separately
 

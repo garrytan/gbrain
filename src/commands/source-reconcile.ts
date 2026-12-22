@@ -263,7 +263,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
     if (!brain) throw opError('invalid_params', 'Select the brain explicitly with --brain <id> (use --brain host for the local brain).',
       'Add --brain host to reconcile the local brain, or --brain with a mounted brain ID from the command in fix.',
       { fix: readFix('Lists the mounted brains and their IDs.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
-    const config = persistenceConfigForBrain(loadConfig(), brain, brain === 'host' ? [] : loadMounts());
+    const config = persistenceConfigForBrain(brain === 'host' ? loadConfig() : null, brain, brain === 'host' ? [] : loadMounts());
     if (!config) throw opError('invalid_params', 'The selected brain has no configuration.',
       `Brain '${brain}' is not configured on this machine. Use --brain host for the local brain, or a mounted brain ID from the command in fix.`,
       { fix: readFix('Lists the mounted brains and their IDs.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
@@ -276,12 +276,21 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
     let result: Record<string, unknown>;
     if (delegated.handled) result = delegated.result as Record<string, unknown>;
     else {
+      const { isReadOnlyPersistenceAdmin } = await import('../core/persistence/admin-contract.ts');
+      const isPreview = isReadOnlyPersistenceAdmin(parsed.operation, parsed.params);
       if (!connected) {
-        const { createEngine } = await import('../core/engine-factory.ts');
-        owned = await createEngine(toEngineConfig(config));
+        if (isPreview) {
+          const { constructEngine } = await import('../core/engine-construct.ts');
+          owned = await constructEngine(toEngineConfig(config));
+        } else {
+          const { createEngine } = await import('../core/engine-factory.ts');
+          owned = await createEngine(toEngineConfig(config));
+        }
         await owned.connect(toEngineConfig(config));
       }
-      const engine = connected ?? owned!;
+      const engine = isPreview
+        ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'source-reconcile:' + parsed.operation)
+        : (connected ?? owned!);
       const registration = await readLocalWriter(engine, 'cli');
       result = await withVerifiedLocalRegistration(engine, registration,
         () => runPersistenceAdministration(engine, parsed.operation, parsed.params));

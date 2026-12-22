@@ -128,6 +128,7 @@ function makeInMemDailyLedger() {
       const id = 'res-' + (++seq);
       reserved += estimateUsd;
       rows.set(id, { estimate: estimateUsd, status: 'held' });
+      // expiry-clock-ok: in-memory mock ledger stub, never compared to wall clock
       return { ok: true, reservation: { id, day: '2026-12-12', estimateUsd, expiresAt: '2026-12-12T23:59:59Z' } };
     },
     async dispatch(id: string) {

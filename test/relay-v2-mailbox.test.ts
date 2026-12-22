@@ -327,10 +327,12 @@ describe('Relay v2 Peer Mailbox — Frozen Contract Vectors & Migration', () => 
       }),
     ).toBe(true);
 
-    // Vector 4: Standard Webhooks v1.0.0
+    // Vector 4: Standard Webhooks v1.0.0 (derived from fixedTsSec so the payload never relies on live wall clock)
+    const fixedCreatedIso = new Date(fixedTsSec * 1000).toISOString();
+    const fixedExpiresIso = new Date((fixedTsSec + 7 * 86_400) * 1000).toISOString();
     const whBody = JSON.stringify({
       type: 'mailbox.message.received',
-      timestamp: '2026-12-14T22:40:00.000Z',
+      timestamp: fixedCreatedIso,
       data: {
         message_id: 'mmsg_00000000000000000000000000000001',
         seq: 1,
@@ -339,8 +341,8 @@ describe('Relay v2 Peer Mailbox — Frozen Contract Vectors & Migration', () => 
         from_principal_id: 'peer-a',
         to_principal_id: 'peer-b',
         content_mode: 'plaintext',
-        created_at: '2026-12-14T22:40:00.000Z',
-        expires_at: '2026-12-21T22:40:00.000Z',
+        created_at: fixedCreatedIso,
+        expires_at: fixedExpiresIso,
       },
     });
     const syntheticWhSecret = 'whsec_' + Buffer.from(Array.from({ length: 32 }, (_, i) => 0x70 + i)).toString('base64');

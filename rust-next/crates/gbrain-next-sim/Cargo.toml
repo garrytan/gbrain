@@ -1,0 +1,18 @@
+[package]
+name = "gbrain-next-sim"
+description = "Deterministic crash simulator, fsyncgate page-cache fault injector, and SIGKILL recovery harness for gbrain-next-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gbrain-next-storage.workspace = true
+redb.workspace = true
+
+[dev-dependencies]
+gbrain-next-domain.workspace = true
+
+[lints]
+workspace = true

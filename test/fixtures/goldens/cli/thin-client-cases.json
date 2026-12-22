@@ -163,6 +163,16 @@
       "stdout": []
     },
     {
+      "argv": "episodes",
+      "exitCode": 1,
+      "stderr": [
+        "Error [requires_local_engine]: `gbrain episodes` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
+        "Fix: gbrain episodes",
+        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
+      ],
+      "stdout": []
+    },
+    {
       "argv": "migrate",
       "exitCode": 1,
       "stderr": [

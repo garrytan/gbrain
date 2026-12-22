@@ -10,6 +10,7 @@ import {
   validateMaxBytes,
   type StorageBackend,
   type StorageObjectMeta,
+  type UploadFileOptions,
 } from '../storage.ts';
 
 export interface LocalStorageOptions {
@@ -305,8 +306,10 @@ export class LocalStorage implements StorageBackend {
   }
 
   /** Streams into a sibling temporary file and renames it over the key, so a source that is the stored object itself is never truncated and a refused upload leaves the stored object as it was; in privateMode enforces 0700 dirs and 0600 mode, otherwise an existing object keeps its mode as a plain write would. */
-  async uploadFile(path: string, filePath: string, _mime?: string, sha256?: string): Promise<void> {
-    const full = this.privateMode ? this.containedKey(path) : this.contained(path);
+  async uploadFile(path: string, filePath: string, _mime?: string, sha256?: string, opts?: UploadFileOptions): Promise<void> {
+    const exclusive = opts?.exclusive === true;
+    const full = (this.privateMode || exclusive) ? this.containedKey(path) : this.contained(path);
+    if (exclusive) this.assertNoSymlinkSegments(full, path);
     this.ensureDir(dirname(full));
     const partial = this.partialPath(full);
     const hash = createHash('sha256');
@@ -317,11 +320,24 @@ export class LocalStorage implements StorageBackend {
       if (sha256 !== undefined && hash.digest('hex') !== sha256) throw fileChangedDuringUpload(filePath);
       if (this.privateMode) {
         if (process.platform !== 'win32') chmodSync(partial, 0o600);
-      } else if (existsSync(full)) {
+      } else if (!exclusive && existsSync(full)) {
         chmodSync(partial, statSync(full).mode & 0o7777);
       }
-      renameSync(partial, full);
-      renamed = true;
+      if (exclusive) {
+        try {
+          linkSync(partial, full);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'EEXIST') throw new StorageAlreadyExistsError(path);
+          if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
+            throw new Error(`LocalStorage.uploadFile(exclusive) requires filesystem hardlink support (${code}): ${path}`);
+          }
+          throw err;
+        }
+      } else {
+        renameSync(partial, full);
+        renamed = true;
+      }
     } finally {
       if (!renamed) rmSync(partial, { force: true });
     }

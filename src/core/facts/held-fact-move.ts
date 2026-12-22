@@ -13,7 +13,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { folderHoldingSlug, holdingSlugSql, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
-import { maintenancePreflight, planHeldRowDrop, submitMaintenanceIntent, submitPlannedFactFenceAdoption, type HeldDrop } from '../persistence/prepared-maintenance.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { maintenancePreflight, planHeldRowDrop, readFacts, submitMaintenanceIntent, submitPlannedFactFenceAdoption, type HeldDrop } from '../persistence/prepared-maintenance.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { assertStrictGitHome } from '../persistence/git-declared.ts';
@@ -170,7 +171,7 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
   const rows = await engine.executeRaw<HeldRow>(
     `SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
             claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
-       FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, [sourceId]);
+       FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL AND ${projectionEligibleSql('facts', 'f', undefined)} ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, [sourceId]);
   // A struck row keeps its facts row (expired) at its row number; one an active fact reuses is not struck.
   const struck = await engine.executeRaw<{ from_slug: string; entity_slug: string; row_num: number; fact: string }>(
     `SELECT DISTINCT ON (f.source_markdown_slug, f.row_num) f.source_markdown_slug AS from_slug, f.entity_slug, f.row_num, f.fact FROM facts f
@@ -189,13 +190,23 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
       if (group.length) plan.unmovable.push({ code: 'held_fact_unmovable', slug: key, fact_ids: group.map(r => Number(r.id)), reason: dest.unmovable });
       continue;
     }
+    let movable = group;
+    if (movable.length) {
+      const mode = dest.kind === 'page' ? 'target' : 'prospective_target';
+      const allowed = new Set((await readFacts(engine, sourceId, movable.map(r => Number(r.id)), false, mode, dest.slug)).map(f => f.id));
+      const blocked = movable.filter(r => !allowed.has(Number(r.id)));
+      if (blocked.length) {
+        plan.unmovable.push({ code: 'held_fact_unmovable', slug: key, fact_ids: blocked.map(r => Number(r.id)), reason: 'origin_blocked' });
+      }
+      movable = movable.filter(r => allowed.has(Number(r.id)));
+    }
     // A fact moved into a page not every reader of the source can read, or off a folder's holding page, leaves the
     // holding page with no trace of where it went.
     const [page] = dest.kind === 'page' && from === UNATTRIBUTED_MEMORY_SLUG && !opts.hidden?.(dest.slug) ? await engine.executeRaw<{ visible: boolean }>(
       `SELECT ${privatePagesFilterFragment('p')} AS visible FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL`, [sourceId, dest.slug]) : [];
     const note = page?.visible === true ? `moved to ${dest.slug}` : 'moved';
-    if (group.length) plan.groups.push({ slug: dest.slug, kind: dest.kind, from, key, group, note, struck: note === 'moved' ? withdrawn : [] });
-    else if (note === 'moved') plan.groups.push({ slug: from, kind: 'drop', from, key, group, note, struck: withdrawn });
+    if (movable.length) plan.groups.push({ slug: dest.slug, kind: dest.kind, from, key, group: movable, note, struck: note === 'moved' ? withdrawn : [] });
+    else if (note === 'moved' && withdrawn.length) plan.groups.push({ slug: from, kind: 'drop', from, key, group: [], note, struck: withdrawn });
   }
   return plan;
 }
@@ -286,6 +297,7 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
   // entity with no page whose folder a rule now covers moves to that folder's holding page.
   for (const { slug, kind, from, key, group, note, struck } of plan.groups) {
     let requestId: string | undefined;
+    let attemptedIds = group.map(r => r.id);
     try {
       if (kind === 'drop') {
         const snapshot = await engine.readPageSnapshot(from, { sourceId });
@@ -312,10 +324,14 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
         if (kind !== 'rehome' && held && await pageHasFile(engine, sourceId, from, held) && !await pageHasFile(engine, sourceId, slug, page)) {
           unmovable(slug, group.map(r => r.id), 'entity_page_database_only'); continue;
         }
-        const plan = await planManagedPage(engine, authority, sourceId, slug, group, { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
+        const allowedIds = new Set((await readFacts(engine, sourceId, group.map(r => Number(r.id)), false, 'target', slug)).map(f => f.id));
+        const liveGroup = group.filter(r => allowedIds.has(Number(r.id)));
+        if (!liveGroup.length) continue;
+        attemptedIds = liveGroup.map(r => r.id);
+        const plan = await planManagedPage(engine, authority, sourceId, slug, liveGroup, { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
           ...(from === UNATTRIBUTED_MEMORY_SLUG ? {} : { from_slug: from }), ...(struck.length ? { drop: struck } : {}) });
         if (plan.kind === 'no_page') continue;
-        if (plan.kind === 'warnings') { unmovable(slug, group.map(r => r.id), `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
+        if (plan.kind === 'warnings') { unmovable(slug, attemptedIds, `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
         const rejected = plan.kind === 'unadoptable' ? plan.records : plan.fence.rejected;
         for (const reason of new Set(rejected.map(r => r.class))) unmovable(slug, rejected.filter(r => r.class === reason).map(r => r.fact_id), reason);
         if (plan.kind === 'unadoptable') continue;
@@ -333,7 +349,7 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
     } catch (error) {
       // An accepted publication still pending is neither moved nor failed: the receipt names it until it commits.
       if (requestId && error instanceof OperationError && error.code === 'write_pending') { outcome.pending.push({ slug, from, request_id: requestId }); continue; }
-      unmovable(slug, group.map(r => r.id), (error instanceof Error ? error.message : String(error)).slice(0, 300));
+      unmovable(slug, attemptedIds, (error instanceof Error ? error.message : String(error)).slice(0, 300));
       if (!isFenceHold(error)) outcome.write_errors += 1;
     }
   }

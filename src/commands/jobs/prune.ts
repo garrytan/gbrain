@@ -1,13 +1,24 @@
 /** `gbrain jobs prune` (dispatched by runJobs in src/commands/jobs.ts). */
 import { assertBulkPurgeSafe } from '../../core/persistence/bulk-purge-breaker.ts';
+import { strictArgsRefusal } from '../../cli/strict-args.ts';
+import { exitCliError, usageError } from '../../cli/cli-error.ts';
 import { hasFlag, parseFlag, type JobsCommandContext } from './shared.ts';
 
 export async function runJobsPrune({ args, queue }: JobsCommandContext): Promise<void> {
+  const strictArgs = args[0] === 'prune' ? args : ['prune', ...args];
+  const json = hasFlag(args, '--json');
+  const refusal = strictArgsRefusal('jobs', strictArgs);
+  if (refusal) exitCliError(refusal, 'jobs', { json });
+
   const olderThanStr = parseFlag(args, '--older-than') ?? '30d';
-  const days = parseInt(olderThanStr, 10);
-  if (isNaN(days) || days <= 0) {
-    console.error('Error: --older-than must be a positive number (days). Example: --older-than 30d');
-    process.exit(1);
+  const rawDays = olderThanStr.endsWith('d') ? olderThanStr.slice(0, -1) : olderThanStr;
+  const days = Number(rawDays);
+  if (!/^0*[1-9]\d{0,4}$/.test(rawDays) || !Number.isSafeInteger(days) || days <= 0) {
+    exitCliError(
+      usageError(`--older-than must be a positive whole number of days (30 or 30d), got "${olderThanStr}".`, 'Example: gbrain jobs prune --older-than 30d'),
+      'jobs',
+      { json },
+    );
   }
 
   try { await queue.ensureSchema(); }

@@ -27,7 +27,7 @@
  *   pending list lives in a target-owned config row so a crash resumes it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { ANN_BUILD_MESSAGE, buildDeferredAnnIndexes, type DeferredAnnIndex } from '../embedding-ann-build.ts';
+import { ANN_BUILD_MESSAGE, buildDeferredAnnIndexes, deferredAnnHnswTarget, type DeferredAnnIndex } from '../embedding-ann-build.ts';
 import type { ColumnMeta, GraduationEngines, Inventory, InventoryEntry, TriggerBypass } from './engine-graduation.types.ts';
 import { digestPlan, quoteIdent, tableColumns, withDigestSession, type DigestPlan } from './graduation-digest.ts';
 import { fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
@@ -343,7 +343,7 @@ export async function buildDeferredIndexes(target: BrainEngine, opts: { runId?: 
   const built: string[] = [];
   for (const index of await readDeferred(target)) {
     if (index.method === 'hnsw') {
-      const column = /USING hnsw \(([a-z_][a-z0-9_]*) /.exec(index.def)?.[1];
+      const column = deferredAnnHnswTarget(index.def)?.column;
       const [dims] = await target.executeRaw<{ dims: number }>(`SELECT a.atttypmod AS dims FROM pg_attribute a
         WHERE a.attrelid = to_regclass(format('public.%I', $1::text)) AND a.attname = $2`, [index.relation, column ?? '']);
       const targetDims = Number(dims?.dims ?? 0);
@@ -354,6 +354,7 @@ export async function buildDeferredIndexes(target: BrainEngine, opts: { runId?: 
         log: opts.log ?? (line => process.stderr.write(`${line.replace(`[migrate] ${ANN_BUILD_MESSAGE}`, '[graduation] building deferred vector index')}\n`)),
       });
       if (result.skipped_over_cap.length) throw new Error(`deferred index ${index.name} exceeds the HNSW dimension cap on the target`);
+      if (result.skipped_unsupported?.length) throw new Error(`deferred index ${index.name} requires halfvec support unavailable on the target`);
     } else {
       await target.transaction(async tx => {
         await tx.executeRaw('SET LOCAL statement_timeout = 0');

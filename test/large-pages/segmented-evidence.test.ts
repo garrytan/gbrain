@@ -76,7 +76,9 @@ async function expectSafeEvidence(slug: string, pageId: number, hits: number[], 
         for (const token of Object.values(PUBLIC)) if (r.chunk_text.includes(token)) seen.add(token);
         if (r.delivered.unit === 'chunk') continue;
         windows++;
-        for (const run of r.chunk_text.split(EVIDENCE_OMISSION)) expect(projection.includes(run.trim())).toBe(true);
+        expect(r.chunk_text).toMatch(/^\[observed [^\]]+\]\n/);
+        const bodyText = r.chunk_text.replace(/^\[observed [^\]]+\]\n/, '');
+        for (const run of bodyText.split(EVIDENCE_OMISSION)) expect(projection.includes(run.trim())).toBe(true);
       }
     }
   }
@@ -117,7 +119,9 @@ for (const kind of testBackends()) {
         expect(block!.chunk_text).toContain('zzevidenceneedle');
         const span = block!.delivered.match_spans.find(s => s.chunk_id === Number(hit!.id))!;
         expect(block!.chunk_text.slice(span.start, span.end)).toContain('zzevidenceneedle');
-        for (const run of block!.chunk_text.split(EVIDENCE_OMISSION)) expect(projection.includes(run.trim())).toBe(true);
+        expect(block!.chunk_text).toMatch(/^\[observed [^\]]+\]\n/);
+        const bodyText = block!.chunk_text.replace(/^\[observed [^\]]+\]\n/, '');
+        for (const run of bodyText.split(EVIDENCE_OMISSION)) expect(projection.includes(run.trim())).toBe(true);
       }
     }, 240_000);
 
@@ -153,7 +157,8 @@ for (const kind of testBackends()) {
         for (const unit of ['window', 'section', 'page']) {
           const [block] = await evidence(slug, [Number(hit!.id)], unit);
           expect({ unit, delivered: block!.delivered.unit, reason: block!.delivered.fallback_reason }).toEqual({ unit, delivered: 'chunk', reason: 'segment_read_failed' });
-          expect(block!.chunk_text).toBe(hit!.chunk_text);
+          expect(block!.chunk_text).toMatch(/^\[observed [^\]]+\]\n/);
+          expect(block!.chunk_text.replace(/^\[observed [^\]]+\]\n/, '')).toBe(hit!.chunk_text);
         }
       } finally {
         engine.readSegmentTexts = read;

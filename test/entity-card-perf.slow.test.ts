@@ -36,9 +36,9 @@
  * entities → assembleContextPack, the seam the `context_pack` op handler
  * calls) and delta (a ~150-page changed slice behind a cursor →
  * assembleDeltaContext). Each gate is p99 < 1000ms × the same multiplier.
- * No ratio guard on these: a pack is ~8 entity cards end-to-end and the card
- * itself is already ratio-guarded above — an O(N) regression in the shared
- * arms trips the card gate first.
+ * context_pack uses sample() (steal-filtered thread CPU time) across best-of-3
+ * passes against the 1000ms SLA bar plus a paired pack/8-cards ratio guard
+ * (canceling runner CPU speed while retaining wall-clock p50/p99 logging).
  *
  * Entity recall: the `entity` verb's path (includeReferences: referenced_by
  * groups + coverage) has two gates on the same corpus. Ordinary entities keep
@@ -57,6 +57,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { heapSize } from 'bun:jsc';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { measureWithoutSteal } from './helpers/hypervisor-steal.ts';
+import {
+  computeAttemptMetrics,
+  percentile,
+  roundMs,
+  writeEntityCardPerfReceipt,
+  type EntityCardPerfReceipt,
+  type PerfAttemptMetrics,
+} from './helpers/perf-receipt.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import {
   assembleContextPack,
@@ -75,12 +83,26 @@ const WARMUP = 20;
 const MEASURED = 200;
 const TARGET_ENTITIES = 50; // pages the measured calls rotate over
 
-const P99_BUDGET_MS = 100 * (Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER) || 1);
+const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER) || 1;
+const P99_BUDGET_MS = 100 * BUDGET_MULTIPLIER;
 // v0.45.7 boundary verbs — MEMORY_VERBS_v1.md promises "zero-LLM, sub-second"
 // for context_pack and delta; same multiplier convention as the entity gate.
-const BOUNDARY_P99_BUDGET_MS = 1000 * (Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER) || 1);
+const BOUNDARY_P99_BUDGET_MS = 1000 * BUDGET_MULTIPLIER;
 const BOUNDARY_WARMUP = 10;
 const BOUNDARY_MEASURED = 100; // p99 index 98 — second-largest, not the raw max
+// context_pack: 3 separated passes over 34 rotated 8-entity windows (102 calls,
+// matching the original 100-call envelope while covering all 50 target entities
+// across all three resolution arms). Keeping the lowest-CPU reading per slot
+// filters one-sided host SMT/GC spikes while catching any real regression
+// against the unchanged 1000ms SLA bar.
+const PACK_PASSES = 3;
+const PACK_SLOTS = 34;
+// Paired ratio guard: alternating pack vs its 8 raw buildEntityCard calls on
+// the exact same entities cancels runner CPU speed (calibrated median ~2.2x,
+// range 1.9x..2.4x across repeated runs; ceiling 4x catches pack-level N+1 or
+// unbatched regressions).
+const PACK_RATIO_PAIRS = 10;
+const PACK_RATIO_CEILING = 4;
 const DELTA_CHANGED_PAGES = 150; // realistic heartbeat slice (spec: ~50-200 changed)
 const DELTA_CHANGED_FACTS = 100;
 // entity p99 ≤ 100× max(getPage p50, 1ms) — see the calibration note above.
@@ -134,10 +156,19 @@ function slowest(samples: Sample[]): string {
     .map(s => `${s.name} wall=${s.wall.toFixed(1)} cpu=${s.cpu.toFixed(1)} heapΔ=${s.heapDeltaMB.toFixed(1)}MB steal=${s.steal.join('/')}`).join(' | ');
 }
 
-function percentile(sorted: number[], p: number): number {
-  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
-  return sorted[Math.max(0, idx)];
-}
+const perfReceipt: EntityCardPerfReceipt = {
+  schema_version: 1,
+  file: 'test/entity-card-perf.slow.test.ts',
+  generated_at: new Date().toISOString(),
+  budget_multiplier: BUDGET_MULTIPLIER,
+  corpus: {
+    pages: PAGES,
+    links: LINKS,
+    aliases: ALIASES,
+    facts: FACTS,
+  },
+  gates: {},
+};
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
@@ -312,6 +343,7 @@ describe('entity verb with referenced_by (entity recall)', () => {
     const PASSES = 3;
     const best: Sample[] = [];
     const passP99s: number[] = [];
+    const attempts: PerfAttemptMetrics[] = [];
     for (let pass = 0; pass < PASSES; pass++) {
       const passRuns: Sample[] = [];
       for (let i = 0; i < MEASURED; i++) {
@@ -320,20 +352,43 @@ describe('entity verb with referenced_by (entity recall)', () => {
         passRuns.push(reading);
         if (pass === 0 || reading.cpu < best[i]!.cpu) best[i] = reading;
       }
-      passP99s.push(percentile(passRuns.map(r => r.cpu).sort((a, b) => a - b), 99));
+      const attempt = computeAttemptMetrics(pass + 1, passRuns);
+      attempts.push(attempt);
+      passP99s.push(attempt.cpu_p99_ms);
     }
     // eslint-disable-next-line no-console
     console.log(`[entity-recall-perf] slowest: ${slowest(best)}`);
     const samples = best.map(r => r.cpu).sort((a, b) => a - b);
     const walls = best.map(r => r.wall).sort((a, b) => a - b);
     const p50 = percentile(samples, 50);
+    const p95 = percentile(samples, 95);
     const p99 = percentile(samples, 99);
+    const wallP50 = percentile(walls, 50);
+    const wallP95 = percentile(walls, 95);
+    const wallP99 = percentile(walls, 99);
     // eslint-disable-next-line no-console
     console.log(
       `[entity-recall-perf] ordinary entity+references cpu p50=${p50.toFixed(2)}ms p99=${p99.toFixed(2)}ms ` +
       `(best of ${PASSES} passes: raw p99s=${passP99s.map(v => `${v.toFixed(1)}ms`).join('/')}; ` +
-      `wall p99=${percentile(walls, 99).toFixed(2)}ms) | budget=${P99_BUDGET_MS}ms`,
+      `wall p99=${wallP99.toFixed(2)}ms) | budget=${P99_BUDGET_MS}ms`,
     );
+    perfReceipt.gates.entity_recall_ordinary = {
+      gate: 'entity_recall_ordinary',
+      suite: 'entity verb with referenced_by (entity recall)',
+      sample_count: MEASURED,
+      passes: PASSES,
+      cpu_p50_ms: roundMs(p50),
+      cpu_p95_ms: roundMs(p95),
+      cpu_p99_ms: roundMs(p99),
+      wall_p50_ms: roundMs(wallP50),
+      wall_p95_ms: roundMs(wallP95),
+      wall_p99_ms: roundMs(wallP99),
+      attempts,
+      threshold_ms: P99_BUDGET_MS,
+      passed: p99 < P99_BUDGET_MS,
+    };
+    perfReceipt.generated_at = new Date().toISOString();
+    writeEntityCardPerfReceipt(perfReceipt);
     expect(p99).toBeLessThan(P99_BUDGET_MS);
   }, 300_000);
 
@@ -408,33 +463,148 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       });
     }
 
-    const samples: number[] = [];
-    let lastCardCount = 0;
-    for (let i = 0; i < BOUNDARY_MEASURED; i++) {
-      const t0 = performance.now();
-      const res = await assembleContextPack(engine, {
-        sourceId: 'default',
-        entities: entitiesAt(i),
-        sessionId: `pack-${i}`,
-      });
-      samples.push(performance.now() - t0);
-      lastCardCount = res.cards?.length ?? 0;
+    Bun.gc(true);
+
+    // Run 3 separated passes through sample() (thread CPU + measureWithoutSteal)
+    // and keep the lowest-CPU reading per slot, matching the entity-recall gate above.
+    const best: Sample[] = [];
+    const passCpuP99s: number[] = [];
+    const attempts: PerfAttemptMetrics[] = [];
+    const allWalls: number[] = [];
+    for (let pass = 0; pass < PACK_PASSES; pass++) {
+      const passRuns: Sample[] = [];
+      for (let i = 0; i < PACK_SLOTS; i++) {
+        let attempt = 0;
+        let cardCount = 0;
+        let minCardCount = Infinity;
+        const reading = await sample(`pack-${i}`, async () => {
+          const res = await assembleContextPack(engine, {
+            sourceId: 'default',
+            entities: entitiesAt(i),
+            sessionId: `pack-${pass}-${i}-${attempt++}`,
+          });
+          cardCount = res.cards?.length ?? 0;
+          if (cardCount < minCardCount) minCardCount = cardCount;
+        });
+        // Real-work guard on EVERY sampled iteration (and any steal retry): every
+        // rotated name resolves, so all 8 cards must build on every single sample.
+        expect(cardCount).toBe(PACK_DEFAULT_MAX_ENTITIES);
+        expect(minCardCount).toBe(PACK_DEFAULT_MAX_ENTITIES);
+        passRuns.push(reading);
+        allWalls.push(reading.wall);
+        if (pass === 0 || reading.cpu < best[i]!.cpu) best[i] = reading;
+      }
+      const attemptMetrics = computeAttemptMetrics(pass + 1, passRuns);
+      attempts.push(attemptMetrics);
+      passCpuP99s.push(attemptMetrics.cpu_p99_ms);
     }
-    samples.sort((a, b) => a - b);
-    const p50 = percentile(samples, 50);
-    const p99 = percentile(samples, 99);
+    const cpuSamples = best.map(r => r.cpu).sort((a, b) => a - b);
+    const bestWalls = best.map(r => r.wall).sort((a, b) => a - b);
+    allWalls.sort((a, b) => a - b);
+    const cpuP50 = percentile(cpuSamples, 50);
+    const cpuP95 = percentile(cpuSamples, 95);
+    const cpuP99 = percentile(cpuSamples, 99);
+    const wallP50 = percentile(allWalls, 50);
+    const wallP95 = percentile(allWalls, 95);
+    const wallP99 = percentile(allWalls, 99);
+    const bestWallP50 = percentile(bestWalls, 50);
+    const bestWallP95 = percentile(bestWalls, 95);
+    const bestWallP99 = percentile(bestWalls, 99);
+
+    // Paired ratio guard: alternate assembleContextPack and the 8 underlying
+    // buildEntityCard calls on the exact same entities in rotating order so
+    // runner CPU speed cancels out.
+    const ratios: number[] = [];
+    const pairCardsCpus: number[] = [];
+    const pairPackCpus: number[] = [];
+    for (let i = 0; i < PACK_RATIO_PAIRS; i++) {
+      const entities = entitiesAt(i);
+      let pairAttempt = 0;
+      let packCardCount = 0;
+      let packMinCardCount = Infinity;
+      let builtCards = 0;
+      let minBuiltCards = Infinity;
+      const runPack = () => sample(`pack-pair-${i}`, async () => {
+        const res = await assembleContextPack(engine, {
+          sourceId: 'default',
+          entities,
+          sessionId: `pack-pair-${i}-${pairAttempt++}`,
+        });
+        packCardCount = res.cards?.length ?? 0;
+        if (packCardCount < packMinCardCount) packMinCardCount = packCardCount;
+      });
+      const runCards = () => sample(`cards-pair-${i}`, async () => {
+        let found = 0;
+        for (const name of entities) {
+          const r = await buildEntityCard(engine, 'default', name, { remote: true });
+          if (r.found && r.card) found++;
+        }
+        builtCards = found;
+        if (found < minBuiltCards) minBuiltCards = found;
+      });
+      let pack: Sample;
+      let cards: Sample;
+      if (i % 2 === 0) { pack = await runPack(); cards = await runCards(); }
+      else { cards = await runCards(); pack = await runPack(); }
+      expect(packCardCount).toBe(PACK_DEFAULT_MAX_ENTITIES);
+      expect(packMinCardCount).toBe(PACK_DEFAULT_MAX_ENTITIES);
+      expect(builtCards).toBe(PACK_DEFAULT_MAX_ENTITIES);
+      expect(minBuiltCards).toBe(PACK_DEFAULT_MAX_ENTITIES);
+      pairPackCpus.push(pack.cpu);
+      pairCardsCpus.push(cards.cpu);
+      ratios.push(pack.cpu / Math.max(cards.cpu, 1));
+    }
+    ratios.sort((a, b) => a - b);
+    const pairedRatio = percentile(ratios, 50);
+    pairPackCpus.sort((a, b) => a - b);
+    pairCardsCpus.sort((a, b) => a - b);
 
     // eslint-disable-next-line no-console
     console.log(
+      `[context-pack-perf] slowest: ${slowest(best)}\n` +
       `[context-pack-perf] corpus=${PAGES}p+${LINKS}l+${ALIASES}a+${FACTS}f ` +
-      `entities=${PACK_DEFAULT_MAX_ENTITIES} pack p50=${p50.toFixed(2)}ms p99=${p99.toFixed(2)}ms ` +
+      `entities=${PACK_DEFAULT_MAX_ENTITIES} pack cpu p50=${cpuP50.toFixed(2)}ms p99=${cpuP99.toFixed(2)}ms ` +
+      `(best of ${PACK_PASSES} passes: raw cpu p99s=${passCpuP99s.map(v => `${v.toFixed(1)}ms`).join('/')}; ` +
+      `wall p50=${wallP50.toFixed(2)}ms p99=${wallP99.toFixed(2)}ms, best-slot wall p99=${bestWallP99.toFixed(2)}ms) ` +
+      `| paired pack/8-cards=${pairedRatio.toFixed(2)}x (median of ${PACK_RATIO_PAIRS} pairs, ` +
+      `${ratios[0]!.toFixed(2)}x..${ratios.at(-1)!.toFixed(2)}x; pack cpu p50=${percentile(pairPackCpus, 50).toFixed(1)}ms ` +
+      `vs 8-cards cpu p50=${percentile(pairCardsCpus, 50).toFixed(1)}ms; ceiling ${PACK_RATIO_CEILING}x) ` +
       `| budget=${BOUNDARY_P99_BUDGET_MS}ms`,
     );
 
-    // The gate must measure real work: every rotated name resolves, so all 8
-    // cards build on every call — an empty pack passing the budget is a bug.
-    expect(lastCardCount).toBe(PACK_DEFAULT_MAX_ENTITIES);
-    expect(p99).toBeLessThan(BOUNDARY_P99_BUDGET_MS);
+    const wallBudgetMs = BOUNDARY_P99_BUDGET_MS * 2;
+    perfReceipt.gates.context_pack = {
+      gate: 'context_pack',
+      suite: 'context_pack p99 latency gate (v0.45.7 ambient recall)',
+      sample_count: PACK_SLOTS,
+      passes: PACK_PASSES,
+      cpu_p50_ms: roundMs(cpuP50),
+      cpu_p95_ms: roundMs(cpuP95),
+      cpu_p99_ms: roundMs(cpuP99),
+      wall_p50_ms: roundMs(bestWallP50),
+      wall_p95_ms: roundMs(bestWallP95),
+      wall_p99_ms: roundMs(bestWallP99),
+      all_passes_wall_p50_ms: roundMs(wallP50),
+      all_passes_wall_p95_ms: roundMs(wallP95),
+      all_passes_wall_p99_ms: roundMs(wallP99),
+      attempts,
+      threshold_ms: BOUNDARY_P99_BUDGET_MS,
+      wall_threshold_ms: wallBudgetMs,
+      ratio_observed: roundMs(pairedRatio),
+      ratio_ceiling: PACK_RATIO_CEILING,
+      passed:
+        cpuP99 < BOUNDARY_P99_BUDGET_MS &&
+        bestWallP99 < wallBudgetMs &&
+        pairedRatio <= PACK_RATIO_CEILING,
+    };
+    perfReceipt.generated_at = new Date().toISOString();
+    writeEntityCardPerfReceipt(perfReceipt);
+
+    // gstack-timing-ok: MEMORY_VERBS_v1 sub-second context_pack p99 latency SLA contract
+    expect(cpuP99).toBeLessThan(BOUNDARY_P99_BUDGET_MS);
+    // gstack-timing-ok: loose 2x wall-clock backstop catches async/lock stalls invisible to threadCpuUsage
+    expect(bestWallP99).toBeLessThan(wallBudgetMs);
+    expect(pairedRatio).toBeLessThanOrEqual(PACK_RATIO_CEILING);
   }, 300_000);
 });
 

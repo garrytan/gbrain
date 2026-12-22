@@ -39,7 +39,7 @@ pub struct LocalPathSourceRow {
 }
 
 /// One source as the resolver routes on it: `SourceRoutingRow`. `default_has_pages` is the same
-/// on every row: whether the `default` source has a live page.
+/// on every row: whether the `default` source has any page (live or soft-deleted).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SourceRoutingRow {
     pub id: String,
@@ -133,12 +133,13 @@ fn any_visible_page(
     failure.map_or(Ok(found), Err)
 }
 
-fn default_has_live_pages(read: &dyn KvRead) -> Result<bool> {
+fn default_has_pages(read: &dyn KvRead) -> Result<bool> {
     let mut found = false;
-    scan_live_pages(
+    scan_prefix(
         read,
         &keys::text(keys::PAGE, &[DEFAULT_SOURCE, ""]),
-        &mut |_| {
+        false,
+        &mut |_, _| {
             found = true;
             false
         },
@@ -422,7 +423,7 @@ impl Store {
     pub fn list_source_routing_rows(&self) -> Result<Vec<SourceRoutingRow>> {
         let read = self.read()?;
         let sources = all_sources(&*read)?;
-        let default_has_pages = default_has_live_pages(&*read)?;
+        let default_has_pages = default_has_pages(&*read)?;
         Ok(sources
             .into_iter()
             .map(|s| SourceRoutingRow {

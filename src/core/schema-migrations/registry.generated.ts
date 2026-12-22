@@ -353,6 +353,13 @@ import { v349 } from './v349-index-unfinished-persistence-effects.ts';
 import { v350 } from './v350-scope-page-withdrawal-guards.ts';
 import { v351 } from './v351-conversation-publication-clock.ts';
 import { v352 } from './v352-facts-keyword-leaf.ts';
+import { v353 } from './v353-pages-source-lower-path-index.ts';
+import { v354 } from './v354-chunk-fts-projection.ts';
+import { v355 } from './v355-engineering-episodes.ts';
+import { v356 } from './v356-write-gate-receipt-acknowledgments.ts';
+import { v357 } from './v357-continuity-ledger.ts';
+import { v358 } from './v358-derived-coverage-state.ts';
+import { v359 } from './v359-vector-halfvec-index.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -704,4 +711,11 @@ export const MIGRATIONS: Migration[] = [
   v350,
   v351,
   v352,
+  v353,
+  v354,
+  v355,
+  v356,
+  v357,
+  v358,
+  v359,
 ];

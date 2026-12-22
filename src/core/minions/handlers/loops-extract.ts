@@ -1,6 +1,7 @@
 /**
  * `loops_extract` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 
@@ -12,12 +13,18 @@ import type { MinionHandler } from '../types.ts';
  */
 export function makeLoopsExtractHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'loops_extract aborted');
     const slug = typeof job.data.slug === 'string' ? job.data.slug : undefined;
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
     if (!slug || !sourceId) throw new Error('loops_extract job requires data.slug and data.sourceId');
     const threadId = typeof job.data.threadId === 'string' ? job.data.threadId : undefined;
     const { runLoopsExtract } = await import('../../google/loops-extract.ts');
-    const result = await runLoopsExtract(engine, { slug, sourceId, ...(threadId ? { threadId } : {}) });
+    const result = await runLoopsExtract(
+      engine,
+      { slug, sourceId, ...(threadId ? { threadId } : {}) },
+      { signal: job.signal },
+    );
+    rethrowIfAborted(job.signal, 'loops_extract aborted');
     // #5867 (E9): the revision-bound outcome is the catch-up's evidence, not job completion.
     // A failed record never fails the job (that would repeat a paid extraction); the catch-up then re-checks the thread.
     try {

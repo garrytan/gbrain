@@ -103,6 +103,25 @@ d('decide store (live Postgres)', () => {
     expect(v.refused).toEqual({ p: 'egress_private_denied' });
   });
 
+  test('#11799: batched egress allows world pages alongside an owner_only source on Postgres', async () => {
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('decide-oo', 'Decide OO', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`);
+    await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, frontmatter) VALUES ('default', 'decide/world-oo', 'note', 'w', '{}'::jsonb), ('default', 'decide/private-oo', 'note', 'p', '{"visibility":"private"}'::jsonb), ('decide-oo', 'decide/secret-oo', 'note', 'oo', '{}'::jsonb) ON CONFLICT (source_id, slug) DO NOTHING`);
+    try {
+      const cfg = readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'allow', 'decide.egress.typesafe.candidates': 'allow' });
+      const cand = (slug: string, source_id = 'default') => ({ text: slug, class: 'candidates' as const, slug, source_id });
+      const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', { query: { text: 'q', class: 'query' } }, [
+        { id: 'w', kind: 'noul', instructions: 'q', inputs: { c: cand('decide/world-oo') } },
+        { id: 'p', kind: 'noul', instructions: 'q', inputs: { c: cand('decide/private-oo') } },
+        { id: 'oo', kind: 'noul', instructions: 'q', inputs: { c: cand('decide/secret-oo', 'decide-oo') } },
+      ]);
+      expect(v.refused).toEqual({ p: 'egress_private_denied', oo: 'egress_private_denied' });
+    } finally {
+      await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'decide-oo' OR slug IN ('decide/world-oo', 'decide/private-oo')`);
+      await engine.executeRaw(`DELETE FROM sources WHERE id = 'decide-oo'`);
+      await engine.executeRaw(`DO $reset_oo$ BEGIN IF pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL THEN TRUNCATE public.owner_only_marks; COMMENT ON TABLE public.owner_only_marks IS NULL; END IF; END $reset_oo$`);
+    }
+  });
+
   test('decide_health runs on Postgres', async () => {
     const checks = await decideHealthEntry.run({ engine, progress: { heartbeat() {}, finish() {} } } as unknown as DoctorContext) as Check[];
     expect(checks.map((c) => c.name)).toEqual(['decide_health']);

@@ -33,7 +33,7 @@ export function warmRoundTripTimeout(command: string, ms: number, side: 'serve' 
 }
 
 /** The read operations a serve answers over the socket. Everything else keeps the cold path. */
-export const CLI_SOCKET_OPS = ['search', 'query', 'get_page'] as const;
+export const CLI_SOCKET_OPS = ['search', 'query', 'get_page', 'episode_query'] as const;
 export type CliSocketOp = typeof CLI_SOCKET_OPS[number];
 
 export interface CliSocketRouting {

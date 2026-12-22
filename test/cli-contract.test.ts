@@ -171,6 +171,7 @@ const JSON_ROWS: Record<string, JsonRow> = {
     okOnEmpty: true,
     okE2E: 'test/relay-v1-1.test.ts',
   },
+  episodes: { ok: ['episodes', 'status', '--json'], fail: ['episodes', 'status', '--json'] },
 };
 
 function parsedShape(mode: 'document' | 'ndjson', stdout: string): unknown[] {

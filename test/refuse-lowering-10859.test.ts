@@ -110,6 +110,12 @@ for (const backend of testBackends()) describe(`[${backend}] #10859 refuse_lower
       });
       expect(res.isError).toBe(true);
       expect(res.body.code ?? res.body.error).toBe('trust_lowering_refused');
+      expect(res.body.write_error).toBe('trust_lowering_refused');
+      expect(JSON.parse(res.body.detail)).toEqual({ stored_tier: tier, writer_tier: 'agent_written' });
+      expect(res.body.why).toBeTruthy();
+      expect(res.body.docs).toContain('docs/guides/memory-trust.md#scoped-status-updates');
+      expect(res.body.suggestion).not.toMatch(/without\s+refuse_lowering/i);
+      expect(res.body.fix).toMatchObject({ actor: 'agent', next: 'run', mcp: { tool: 'get_page', arguments: { slug, source_id: 'default' } } });
       const after = await pageState(slug);
       expect(after).toEqual(before);
     }
@@ -232,7 +238,17 @@ for (const backend of testBackends()) describe(`[${backend}] #10859 refuse_lower
     });
     expect(res.isError).toBe(false);
     expect(res.body.counts).toMatchObject({ total: 2, committed: 1, failed: 1 });
-    expect(res.body.pages[0]).toMatchObject({ slug: confirmed, state: 'failed', error: { code: 'trust_lowering_refused' } });
+    expect(res.body.pages[0]).toMatchObject({
+      slug: confirmed,
+      state: 'failed',
+      error: {
+        code: 'trust_lowering_refused',
+        write_error: 'trust_lowering_refused',
+        docs: 'docs/guides/memory-trust.md#scoped-status-updates',
+        fix: { actor: 'agent', next: 'run', mcp: { tool: 'get_page', arguments: { slug: confirmed, source_id: 'default' } } },
+      },
+    });
+    expect(JSON.parse(res.body.pages[0].error.detail)).toEqual({ stored_tier: 'user_confirmed', writer_tier: 'agent_written' });
     expect(res.body.pages[1]).toMatchObject({ slug: agent, state: 'committed' });
     expect(await pageState(confirmed)).toEqual(cBefore);
     expect((await pageState(agent)).body).toContain('Updated in batch.');

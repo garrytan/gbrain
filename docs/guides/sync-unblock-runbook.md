@@ -382,7 +382,7 @@ with a live pending request is kept; the loop above owns it
 
 ## Soak counters
 
-`gbrain doctor --json` reports `sync_soak_counters` (info, never a warning):
+`gbrain doctor --json` reports `sync_soak_counters` (info when readable; warns with `details.health: "unknown"` if `op_checkpoints` cannot be read):
 how often a person or an agent had to step in, per UTC day for the last seven
 days, so a soak can show that sync keeps moving on its own.
 

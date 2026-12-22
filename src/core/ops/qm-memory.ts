@@ -23,8 +23,9 @@ import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import type { FactRow } from '../engine.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
-import { currentReadMode, scopeReadAccess } from '../access/scope-read.ts';
+import { currentReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused } from '../access/scope-read.ts';
 import { callerMember, memberPageSlug, ownMemberFactIds, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
 import { markedScopeSources, sourceNotAttested, withoutScopeSources } from '../access/attest-sources.ts';
 import { ACTOR_ARGUMENT, ACTOR_HEADER } from '../access/actor-model.ts';
@@ -130,7 +131,7 @@ type ReadPolicy = { excludePrivate: boolean; eligibility: Awaited<ReturnType<typ
 
 /** The caller's own facts written in the last 24 hours on its member page, newest first; none outside a member caller. */
 async function ownRecentFacts(ctx: OperationContext, sources: string[], read: ReadPolicy): Promise<FactRow[]> {
-  const member = ctx.remote === false ? null : callerMember();
+  const member = !appliesRemoteReadPolicy(ctx.remote) ? null : callerMember();
   if (!member) return [];
   const since = new Date(Date.now() - OWN_RECENT_WINDOW_HOURS * 3_600_000);
   const lists = await Promise.all(sources.map(src => ctx.engine.listFactsSince(src, since, {
@@ -153,13 +154,13 @@ async function recallSources(ctx: OperationContext, p: Record<string, unknown>):
 }
 
 async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const read: ReadPolicy = { excludePrivate: asScope && remote ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote), eligibility: await resolveReadEligibility(ctx, {}) };
   const own = asScope || !sources.length ? [] : await ownRecentFacts(ctx, sources, read);
   const { rankFactsByQuestion } = await import('../facts/question-recall.ts');
   const ranked = query && sources.length ? (await rankFactsByQuestion(ctx, {
     question: query, params: { question: query }, factSources: sources, limit: MEMORY_RECALL_ARM_LIMIT, entity: null, sessionId: null, since: null, grep: null,
-    scope: { sourceIds: sources, worldOnly: remote, excludePrivate: read.excludePrivate, minTrust: read.eligibility.floor, suppressFlagged: read.eligibility.suppressFlagged },
+    scope: { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: read.excludePrivate, minTrust: read.eligibility.floor, suppressFlagged: read.eligibility.suppressFlagged },
   })).rows : [];
   const seen = new Set<number>();
   const rows = [...own.map(r => ({ ...r, arm: 'own' as const })), ...ranked.map(r => ({ ...r, arm: 'ranked' as const }))].filter(r => !seen.has(r.id) && !!seen.add(r.id));
@@ -195,8 +196,11 @@ const memory_recall: Operation = {
     const { sources, named } = await recallSources(ctx, p);
     const mode = currentReadMode();
     const cut = queryTruncated === undefined ? {} : { query_truncated: queryTruncated };
-    if (!named || ctx.remote === false || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
-    return { ...await withCallerAccess(await scopeReadAccess(ctx.engine), () => recallFacts(ctx, query, maxChars, sources, true)), ...cut };
+    if (!named || !appliesRemoteReadPolicy(ctx.remote) || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
+    if (currentCallerAccess().labelledOnly) throw scopeReadLabelledOnlyRefused('memory_recall');
+    const scopeAccess = await scopeReadAccess(ctx.engine);
+    const access = currentCallerAccess().applyRemoteReadPolicy ? { ...scopeAccess, applyRemoteReadPolicy: true } : scopeAccess;
+    return { ...await withCallerAccess(access, () => recallFacts(ctx, query, maxChars, sources, true)), ...cut };
   },
 };
 

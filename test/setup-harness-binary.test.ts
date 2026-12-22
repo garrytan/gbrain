@@ -256,7 +256,7 @@ describe('detectHarnessBinary (unit)', () => {
         id: 'hist-1',
         stage: 'latest',
         sessions: 1,
-        expires_at: '2026-12-31T00:00:00Z',
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
         accept_argv: ['gbrain', 'setup', 'claude-code', '--history-decision', 'hist-1'],
         decline_argv: ['gbrain', 'setup', 'claude-code', '--history', 'decline'],
       },

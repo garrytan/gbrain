@@ -9,10 +9,13 @@
 import type { BrainEngine } from '../engine.ts';
 
 const TTL_MS = 60_000;
+const VECTOR_CUTOFF_GUARD_TARGET = Symbol.for('gbrain.vectorCutoffGuardTarget');
 const cache = new WeakMap<object, { at: number; value: boolean }>();
+const cacheKey = (engine: object): object => ((engine as Record<symbol, object | undefined>)[VECTOR_CUTOFF_GUARD_TARGET] ?? engine);
 
 export async function brainHasImageVectors(engine: Pick<BrainEngine, 'executeRaw'>, now = Date.now()): Promise<boolean> {
-  const hit = cache.get(engine);
+  const key = cacheKey(engine);
+  const hit = cache.get(key);
   if (hit && now - hit.at < TTL_MS) return hit.value;
   let value = true;
   try {
@@ -22,11 +25,11 @@ export async function brainHasImageVectors(engine: Pick<BrainEngine, 'executeRaw
   } catch {
     value = true;
   }
-  cache.set(engine, { at: now, value });
+  cache.set(key, { at: now, value });
   return value;
 }
 
 /** Test seam: forget the cached answer for an engine (after writing image chunks). */
 export function forgetImageVectorPresence(engine: object): void {
-  cache.delete(engine);
+  cache.delete(cacheKey(engine));
 }

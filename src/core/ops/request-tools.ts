@@ -168,7 +168,7 @@ async function visibleOpsForCaller(
   if (!gateExempt) {
     try {
       const { disabledOpsForPublishGates } = await import('../../mcp/publish-gates.ts');
-      gateDisabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport });
+      gateDisabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport, auth: ctx.auth, checkCaller: true });
     } catch {
       // Fail-closed: if the resolver can't even load, hide every gated op.
       gateDisabled = new Set(operations.filter(o => o.publishGateKey).map(o => o.name));
@@ -185,7 +185,7 @@ async function visibleOpsForCaller(
         const { readLocalWriter, verifyLocalWriter } = await import('../persistence/identity.ts');
         const verified = await verifyLocalWriter(ctx.engine, await readLocalWriter(ctx.engine, 'stdio'));
         if (verified.remote) {
-          stdioScopes = verified.grant.scopes;
+          stdioScopes = verified.grant.scopes.filter(s => s !== 'agent');
           stdioAllowedOps = verified.grant.operations;
         }
       }
@@ -205,6 +205,7 @@ async function visibleOpsForCaller(
 
   return filterOpsForSurface(operations, ceiling, undefined, ctx.stdioSurface?.enabledPackOps.size ? ctx.stdioSurface.enabledPackOps : undefined).filter(op =>
     (canSeeLocalOnly || !op.localOnly)
+    && !(ctx.remote !== false && ctx.transport === 'stdio' && !ctx.auth && op.scope === 'agent')
     && (ctx.remote === false || (scopes === null && !op.requiredScopes?.length)
       || (ctx.transport === 'stdio' && !ctx.auth && !op.requiredScopes?.length)
       || operationScopesAllowed(scopes ?? [], op))

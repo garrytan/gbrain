@@ -73,7 +73,7 @@ fn local_path_sources_keep_archived_rows_and_skip_sources_without_a_path() {
 }
 
 #[test]
-fn routing_rows_carry_config_archived_and_whether_default_has_a_live_page() {
+fn routing_rows_carry_config_archived_and_whether_default_has_any_page() {
     let dir = TempDir::new("cli-src-routing");
     let store = open(&dir);
     source(
@@ -102,8 +102,17 @@ fn routing_rows_carry_config_archived_and_whether_default_has_a_live_page() {
             .iter()
             .all(|r| r.default_has_pages)
     );
-    // A soft-deleted page is not live.
+    // A soft-deleted page is still recoverable in default (#11856), so default stays non-empty until purged.
     store.soft_delete_page("notes/d", Some("default")).unwrap();
+    assert!(
+        store
+            .list_source_routing_rows()
+            .unwrap()
+            .iter()
+            .all(|r| r.default_has_pages)
+    );
+    // Purging the row makes default empty again.
+    store.delete_page("notes/d", Some("default")).unwrap();
     assert!(
         store
             .list_source_routing_rows()

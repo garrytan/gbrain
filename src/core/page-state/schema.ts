@@ -58,13 +58,31 @@ export const PAGE_STATE_SCHEMA_STATEMENTS = [
       ALTER TABLE pages ALTER COLUMN knowledge_revision SET NOT NULL;
     END IF;
   END $do$`,
-  `ALTER TABLE pages ADD COLUMN IF NOT EXISTS text_projection_revision UUID`,
-  `ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS knowledge_revision UUID`,
-  `ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS timeline TEXT`,
-  `ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS title TEXT`,
-  `ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS type TEXT`,
-  `ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS tags JSONB`,
-  PAGE_VERSION_DELETION_SCHEMA_SQL,
+  `DO $do$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'text_projection_revision' AND NOT attisdropped) THEN
+      ALTER TABLE pages ADD COLUMN IF NOT EXISTS text_projection_revision UUID;
+    END IF;
+  END $do$`,
+  `DO $do$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'knowledge_revision' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS knowledge_revision UUID;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'timeline' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS timeline TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'title' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS title TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'type' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS type TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'tags' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS tags JSONB;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'is_deleted' AND NOT attisdropped) THEN
+      ${PAGE_VERSION_DELETION_SCHEMA_SQL}
+    END IF;
+  END $do$`,
   `CREATE TABLE IF NOT EXISTS page_write_guards (
     source_incarnation UUID NOT NULL REFERENCES sources(incarnation) ON DELETE CASCADE,
     slug TEXT NOT NULL,
@@ -100,12 +118,10 @@ export const PAGE_STATE_SCHEMA_STATEMENTS = [
       END IF;
       RETURN NEW;
     END $fn$`,
-  `DROP TRIGGER IF EXISTS pages_knowledge_revision ON pages`,
-  `CREATE TRIGGER pages_knowledge_revision BEFORE UPDATE ON pages
+  `CREATE OR REPLACE TRIGGER pages_knowledge_revision BEFORE UPDATE ON pages
     FOR EACH ROW EXECUTE FUNCTION gbrain_advance_page_revision()`,
   TAG_REVISION_FUNCTION_SQL,
-  `DROP TRIGGER IF EXISTS tags_knowledge_revision ON tags`,
-  `CREATE TRIGGER tags_knowledge_revision AFTER INSERT OR DELETE OR UPDATE ON tags
+  `CREATE OR REPLACE TRIGGER tags_knowledge_revision AFTER INSERT OR DELETE OR UPDATE ON tags
     FOR EACH ROW EXECUTE FUNCTION gbrain_advance_tag_revision()`,
 ] as const;
 

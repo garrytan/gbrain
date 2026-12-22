@@ -10,7 +10,8 @@
  */
 import net from 'node:net';
 import { format } from 'node:util';
-import { loadConfig, configDir, configPath, isThinClient } from '../core/config.ts';
+import { configDir, configPath, isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from './safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { VERSION } from '../version.ts';
@@ -22,10 +23,11 @@ import {
   CONNECT_TIMEOUT_MS, DEFAULT_READ_WALLCLOCK_MS, FrameReader, HANDSHAKE_TIMEOUT_MS, isHandshakeFrame, isResultFrame, MAX_RESPONSE_BYTES,
   MAX_ROUND_TRIP_MS, reviveOperationError, warmRoundTripTimeout, type CliSocketOp, type CliSocketRequest, type OutputChunk, type ResultFrame,
 } from '../core/cli-socket/protocol.ts';
-import type { OperationError } from '../core/ops/contract.ts';
+import { OperationError } from '../core/ops/contract.ts';
+import { helpFlagRequested } from './subcommands.ts';
 
-export const CLI_SOCKET_COMMANDS: readonly string[] = ['search', 'query', 'get', 'recall'];
-const SOCKET_OPS: Record<string, CliSocketOp> = { search: 'search', query: 'query', get_page: 'get_page' };
+export const CLI_SOCKET_COMMANDS: readonly string[] = ['search', 'query', 'get', 'recall', 'episodes'];
+const SOCKET_OPS: Record<string, CliSocketOp> = { search: 'search', query: 'query', get_page: 'get_page', episode_query: 'episode_query' };
 
 function debug(reason: string): void {
   if (process.env.GBRAIN_DEBUG === '1') process.stderr.write(`[cli-socket] cold path: ${reason}\n`);
@@ -145,11 +147,20 @@ async function replay(frame: { output: OutputChunk[] }): Promise<void> {
 }
 
 async function opRequest(command: string, args: string[]): Promise<{ op: OperationMeta; params: Record<string, unknown> } | string> {
-  const { cliOps } = await import('./op-manifest.ts');
+  const { cliOps, OPERATION_MANIFEST } = await import('./op-manifest.ts');
   const { cliAliases, parseOpArgs } = await import('./main.ts');
-  const op = cliOps.get(command) ?? cliAliases.get(command);
+  let op: OperationMeta | undefined;
+  let opArgs = args;
+  if (command === 'episodes') {
+    if (args[0] !== 'query' || args.includes('--help') || args.includes('-h')) return 'not_a_socket_op';
+    const { rewriteEpisodeQuerySourceFlag } = await import('./commands/episodes.ts');
+    op = OPERATION_MANIFEST.find(o => o.name === 'episode_query');
+    opArgs = rewriteEpisodeQuerySourceFlag(args.slice(1));
+  } else {
+    op = cliOps.get(command) ?? cliAliases.get(command);
+  }
   if (!op || !SOCKET_OPS[op.name]) return 'not_a_socket_op';
-  const params = parseOpArgs(op, args);
+  const params = parseOpArgs(op, opArgs);
   if (op.cliHints?.stdin && !params[op.cliHints.stdin]) return 'stdin_input';
   if (typeof params.image === 'string' && params.image.length > 0) return 'image_query';
   if (Object.entries(op.params).some(([key, def]) => def.required && params[key] === undefined)) return 'missing_param';
@@ -242,18 +253,18 @@ export async function renderOp(command: string, op: OperationMeta, params: Recor
  */
 export async function maybeServeFromCliSocket(command: string, args: string[]): Promise<boolean> {
   if (!CLI_SOCKET_COMMANDS.includes(command) || process.env.GBRAIN_CLI_SOCKET === '0' || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
-  const config = loadConfig();
-  if (!config || config.engine !== 'postgres' || !config.database_url || isThinClient(config)) { debug('not a local postgres brain'); return false; }
   const cliOpts = getCliOptions();
   if (cliOpts.explain) { debug('--explain runs locally'); return false; }
+  let brainId: string;
+  try { brainId = resolveBrainId(cliOpts.brain); } catch { debug('brain did not resolve'); return false; }
+  if (brainId !== 'host') { debug(`mount brain ${brainId}`); return false; }
+  const config = tryLoadConfig();
+  if (!config || config.engine !== 'postgres' || !config.database_url || isThinClient(config)) { debug('not a local postgres brain'); return false; }
   const home = configDir();
   const path = cliSocketPath(home);
   const problem = connectProblem(path, cliSocketDir(home));
   if (problem === 'missing') { debug(`no socket at ${path}; start the serve with gbrain serve --cli-socket or set serve.cli_socket true`); return false; }
   if (problem) { debug(`socket refused before connect (${problem})`); return false; }
-  let brainId: string;
-  try { brainId = resolveBrainId(cliOpts.brain); } catch { debug('brain did not resolve'); return false; }
-  if (brainId !== 'host') { debug(`mount brain ${brainId}`); return false; }
 
   const base = {
     v: 1 as const,
@@ -266,9 +277,9 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
 
   if (command === 'recall') {
     const recall = await import('../commands/recall.ts');
-    if (args.includes('--help') || args.includes('-h')) return false;
+    if (helpFlagRequested(args)) return false;
     let flags: ReturnType<typeof recall.parseFlags>;
-    try { flags = recall.parseFlags(args); } catch { return false; }
+    try { flags = recall.parseFlags(args); } catch (error) { if (error instanceof OperationError) throw error; return false; }
     if (!recall.isRecallVerbForm(flags)) return false;
     if (!recall.isOneShotRecall(flags)) recall.validateAndNormalizeFlags(flags);
     const outcome = await exchangeCliSocket(path, { ...base, kind: 'recall', args }, resultTimeoutMs);

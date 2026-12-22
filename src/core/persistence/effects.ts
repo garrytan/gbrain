@@ -6,7 +6,7 @@ import { targetedWithdrawalEffect, upgradeWithdrawalEffect } from './effect-targ
 import { existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -48,6 +48,7 @@ import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { dispatchFactsBackstopEffect } from './effect-facts.ts';
 import { runLinksEffect } from './effect-links.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
+import { readFreshGitHeadPins, stampGitEffectHeadPin } from '../facts/derived-page-purge.ts';
 import { visibleCommitNote } from './change-reason.ts';
 import { fileContentHash } from './large-file.ts';
 import { isSyncMetafile, metafileIsPage, readMetafilePagesMode } from '../sync.ts';
@@ -199,6 +200,8 @@ function isFileDatabaseDrift(error: unknown): boolean {
 /** The target a failing attempt was working on; unset means the failure is effect-wide. */
 interface EffectAttempt {
   target?: string;
+  /** #12022: true while publishing page A's deleted_target step before the v2 target-page walk. */
+  deletedTarget?: boolean;
   /** GBRA-130 A-12: the request's withdrawal mirror, read when this Git or embedding attempt executes. */
   gate?: MirrorGate;
 }
@@ -248,9 +251,11 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   const keep = effectClaimKeeper(engine, effect, effectRenewalIntervalMs);
   let file: Awaited<ReturnType<typeof prepareFileTarget>>;
   let content: string | StreamedFileContent;
+  const targetEntry = effect.data.targets?.find(t => t.slug === snapshot.page.slug);
+  const mirrorStrippedRows = targetEntry?.revision === snapshot.revision ? effect.data.stripped_rows?.[snapshot.page.slug] : undefined;
   try {
     file = binding?.local_path ? await prepareFileTarget(engine, { ...effect, slug: snapshot.page.slug }, snapshot,
-      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, { allowMissing: true, between: keep }) : undefined;
+      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, { allowMissing: true, between: keep, ...(mirrorStrippedRows?.length ? { mirrorStrippedRows } : {}) }) : undefined;
     if (!file || snapshot.page.deleted_at || !existsSync(file.path)) {
       // A withdrawal cannot resurrect a deleted or missing physical page.
       await materializeAndAdvance(engine, effect, snapshot, opts.hostId);
@@ -267,6 +272,10 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
     if (!isFileDatabaseDrift(error)) throw error;
     await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'file_database_drift');
     return;
+  }
+  if (file.expectedHeadPin && binding?.local_path) {
+    const relTarget = relative(binding.local_path, file.path).split(sep).join('/');
+    await stampGitEffectHeadPin(engine, effect.request_id, relTarget, file.expectedHeadPin);
   }
   const target = { kind: 'withdrawal-mirror' as const, path: file.path, root: file.root, beforeHash: file.expectedBeforeHash ?? null,
     mode: statSync(file.path).mode & 0o7777, ownerEpoch: String(binding!.owner_epoch), pageId: snapshot.page.id,
@@ -493,6 +502,52 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
   }
+  // #12022: a page purge that both removed page A's file and rewrote derived target pages B commits page A's removal first,
+  // and re-runs it when an operator explicitly retries a parked deleted_target via retry_slugs.
+  const dtKey = effect.data.deleted_target ? (effect.data.deleted_target.slug ?? effect.data.deleted_target.relative_path) : undefined;
+  const dtRetrying = dtKey !== undefined && (effect.data.retry_slugs ?? []).includes(dtKey);
+  if (effect.data.deleted_target && (!effect.data.deleted_target_done || dtRetrying)) {
+    const dt = effect.data.deleted_target;
+    attempt.target = dtKey;
+    attempt.deletedTarget = true;
+    if (!dt.push_only) {
+      const sourceRoot = join(root, binding.relative_path);
+      let dtPath = join(root, dt.relative_path);
+      if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
+      dtPath = nativeFileTarget(root, dtPath, 'git_target_unsafe');
+      if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
+      const dtExpected = dt.expected_hash ?? null;
+      const dtDbOnly = typeof dt.slug === 'string' && isSourceDbOnlySlug(sourceRoot, dt.slug, 'not_db_only');
+      if (!dtDbOnly && persistenceFileHash(dtPath) === dtExpected) {
+        const dtTarget = relative(root, dtPath).split(sep).join('/');
+        const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
+        await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin);
+      }
+    }
+    const remainingRetry = dtRetrying ? (effect.data.retry_slugs ?? []).filter(s => s !== dtKey) : undefined;
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(
+        `UPDATE persistence_effects
+            SET data = CASE
+                  WHEN $3::boolean AND $4::int > 0 THEN jsonb_set(data || '{"deleted_target_done":true}'::jsonb, '{retry_slugs}', $5::text::jsonb, true)
+                  WHEN $3::boolean THEN (data - 'retry_slugs') || '{"deleted_target_done":true}'::jsonb
+                  ELSE data || '{"deleted_target_done":true}'::jsonb
+                END,
+                updated_at = now()
+          WHERE id = $1 AND execution_token = $2::uuid`,
+        [effect.id, effect.execution_token, dtRetrying, remainingRetry?.length ?? 0, JSON.stringify(remainingRetry ?? [])],
+      );
+    });
+    // Mutate in place so run()'s catch -> recordFailure preserves deleted_target_done and updated retry_slugs on requeue/park.
+    effect.data.deleted_target_done = true;
+    if (dtRetrying) {
+      if (remainingRetry?.length) effect.data.retry_slugs = remainingRetry;
+      else delete effect.data.retry_slugs;
+    }
+    attempt.target = undefined;
+    attempt.deletedTarget = false;
+  }
   // Only a page walk reads snapshots; a single-file effect completes by its recorded hash.
   const snapshot = await selectedEffectPage(engine, effect);
   if (!snapshot) {
@@ -551,6 +606,10 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
     : rendered ?? (content === null ? undefined : fileContentHash(content));
   const relTarget = relative(root, path).split(sep).join('/');
+  if (effect.data.targets?.length) {
+    const dbPins = await readFreshGitHeadPins(engine, effect.id);
+    if (dbPins) effect.data.head_pins = { ...(effect.data.head_pins ?? {}), ...dbPins };
+  }
   const v2Pin = effect.data.head_pins && isGitHeadPin(effect.data.head_pins[relTarget]) ? effect.data.head_pins[relTarget] : undefined;
   const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin);
   if (result.reason === 'durability_not_enabled') await completeEffect(engine, effect, result);
@@ -799,7 +858,7 @@ function embeddingStorageFailure(error: unknown): unknown {
       { fix: readFix('Checks the brain database connection and schema health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) }) : error;
 }
 
-async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures): Promise<void> {
+async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
@@ -858,7 +917,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
   if (current?.recovering) { await retryEffect(engine, effect, code, 30_000); return; }
   // GBRA-133: a target a .gitignore rule excludes fails the same way on every attempt; it parks at once, naming the rule.
-  if (code === 'git_target_ignored' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail); return; }
+  if (code === 'git_target_ignored' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, deletedTarget); return; }
   // A retried parked target has exactly one authorized attempt; otherwise the
   // counter only accumulates while the same target keeps failing.
   const prior = target !== undefined && effect.data.retry_slugs?.includes(target) ? PARK_AFTER_FAILURES - 1
@@ -868,7 +927,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
     await requeueEffect(engine, effect, { ...effect.data, target_failures: failures, ...(target === undefined ? {} : { failing_target: target }) }, code, 30_000);
     return;
   }
-  await parkEffectTarget(engine, effect, code, target);
+  await parkEffectTarget(engine, effect, code, target, undefined, deletedTarget);
 }
 
 /** Effects whose work is derived from a committed page: they count failures without a target and end terminal at the cap. */
@@ -908,11 +967,23 @@ const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required
  * or a failure outside any target, parks the whole effect. Parked work stays
  * retained until `gbrain sources writer retry-effects` authorizes another attempt.
  */
-async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, code: string, target: string | undefined, rule?: string): Promise<void> {
+async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, code: string, target: string | undefined, rule?: string, deletedTarget?: boolean): Promise<void> {
   const { target_failures: _failures, failing_target: _target, retry_slugs: retrying = [], ...data } = effect.data;
   const scanning = target !== undefined && (targetedWithdrawalEffect(effect) || effect.data.source_scan === true);
   const parked = [...(effect.data.parked ?? []), { ...(target ?? effect.data.slug ? { slug: target ?? effect.data.slug } : {}), error_code: code, ...(rule ? { rule } : {}) }];
   if (!scanning) { await parkEffect(engine, effect, { ...data, ...(retrying.length ? { retry_slugs: retrying } : {}), parked }); return; }
+  if (deletedTarget) {
+    // Park page A's deleted_target and mark it done so the v2 walk still commits/pushes derived target pages B,
+    // while keeping any remaining retry_slugs intact.
+    const remaining = retrying.filter(slug => slug !== target);
+    await requeueEffect(engine, effect, {
+      ...data,
+      deleted_target_done: true,
+      parked,
+      ...(remaining.length ? { retry_slugs: remaining, target_failures: PARK_AFTER_FAILURES - 1 } : {}),
+    }, code, 0);
+    return;
+  }
   const remaining = retrying.filter(slug => slug !== target);
   // An embedding scan's next page starts with a full attempt budget, as when the cursor advances.
   await requeueEffect(engine, effect, { ...data, parked, ...(effect.kind === 'embedding' ? { embedding_attempt_base: effect.attempts } : {}),
@@ -1062,7 +1133,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
           : embedPage(engine, config, effect, opts, attempt));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
-    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived); }
+    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget); }
     finally { await lock?.release(); }
   };
   // A git effect first needs its durability probe (git child processes, one

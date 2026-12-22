@@ -30,6 +30,8 @@ import {
   bareAddress,
   DEFAULT_CALENDAR_ID,
   GOOGLE_SERVICE_API,
+  isExcludedGmailMessage,
+  isUnsentGmailDraft,
   splitAddressList,
   type GoogleService,
   type CalendarEventData,
@@ -585,8 +587,27 @@ export class GmailClient extends GoogleApiClient {
       throw new Error('Gmail returned malformed thread identities; historical metadata was preserved.');
     }
     const normalizedThreadId = typeof raw.id === 'string' && raw.id ? raw.id : threadId;
+    const allRawMessages = raw.messages ?? [];
+    const rawMessages = opts.metadataOnly
+      ? allRawMessages
+      : allRawMessages.filter((m) => !isExcludedGmailMessage(m.labelIds ?? []));
+    const excludedMessageCount = allRawMessages.length - rawMessages.length;
+    let pathAnchor: { internalDateMs: number; subject: string } | undefined;
+    if (!opts.metadataOnly && excludedMessageCount > 0 && rawMessages.length > 0) {
+      let earliestMs = Infinity;
+      let earliestSubject = '';
+      for (const m of allRawMessages) {
+        if (isUnsentGmailDraft(m.labelIds ?? [])) continue;
+        const ms = Number(m.internalDate ?? 0);
+        if (ms < earliestMs) {
+          earliestMs = ms;
+          earliestSubject = header(m, 'Subject');
+        }
+      }
+      if (Number.isFinite(earliestMs)) pathAnchor = { internalDateMs: earliestMs, subject: earliestSubject };
+    }
     let receiptBudget: number = GMAIL_MIME_LIMITS.receiptBytes;
-    const messages: GmailMessageMeta[] = (raw.messages ?? []).map((m, index) => {
+    const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
       const fromRaw = header(m, 'From');
       const { text: rawText, isHtml } = opts.metadataOnly ? { text: '', isHtml: false } : extractBody(m.payload);
@@ -624,7 +645,13 @@ export class GmailClient extends GoogleApiClient {
       };
     });
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId: normalizedThreadId, account, messages };
+    return {
+      threadId: normalizedThreadId,
+      account,
+      messages,
+      ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}),
+      ...(pathAnchor ? { pathAnchor } : {}),
+    };
   }
 }
 

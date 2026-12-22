@@ -36,13 +36,14 @@ export interface ManagedRootBindingRow {
   source_incarnation: string;
   worktree_id: string | null;
   topology_generation: string | number | null;
+  relative_path: string | null;
 }
 
 /** Every managed root host `hostId` binds, plus every source with a local path, in one snapshot. */
 export async function listManagedRootBindings(exec: LegacyUnscopedRead, hostId: string, opts?: { signal?: AbortSignal }): Promise<ManagedRootBindingRow[]> {
-  return exec.executeRaw<ManagedRootBindingRow>(`SELECT h.local_path,s.source_id,s.source_incarnation,s.worktree_id,s.topology_generation
+  return exec.executeRaw<ManagedRootBindingRow>(`SELECT h.local_path,s.source_id,s.source_incarnation,s.worktree_id,s.topology_generation,s.relative_path
       FROM persistence_host_bindings h JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.host_id=$1::uuid
-      UNION SELECT local_path,id,incarnation,NULL,NULL FROM sources WHERE local_path IS NOT NULL`, [hostId], opts?.signal ? { signal: opts.signal } : undefined);
+      UNION SELECT local_path,id,incarnation,NULL,NULL,NULL FROM sources WHERE local_path IS NOT NULL`, [hostId], opts?.signal ? { signal: opts.signal } : undefined);
 }
 
 /**

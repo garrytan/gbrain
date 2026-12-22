@@ -1,10 +1,12 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
-import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
+import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
+import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
+import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
@@ -274,6 +276,7 @@ export interface GBrainConfig {
     vector_legacy_guard?: boolean;
     /** #6132 pgvector iterative scan mode (search/hnsw-iterative-scan.ts); file > DB, env wins over both. */
     hnsw_iterative_scan?: string;
+    vector_halfvec_index?: boolean; // resource-gated default-on Postgres halfvec expression HNSW (false opts out; search/vector-halfvec-index.ts)
     /** #5989 CJK keyword arm deadline in ms (search/cjk-keyword-deadline.ts); file > DB. */
     cjk_keyword_deadline_ms?: number;
     /** #6495 Postgres keyword/title statement_timeout in ms (postgres-engine/keyword-statement-timeout.ts); file > DB, resolved per connection. */
@@ -555,6 +558,7 @@ export interface GBrainConfig {
      * Default OFF; local CLI callers bypass. The MCP advisor is read-only.
      */
     publish_advisor?: boolean;
+    publish_episodes?: boolean;
     /**
      * Explicit skills-dir override. Wins over autodetect — makes which skills
      * get published deterministic across laptop / daemon / container launches.
@@ -734,12 +738,8 @@ export function loadConfig(): GBrainConfig | null {
   // untrusted (#427 guard above).
   loadGbrainEnvFile(getConfigDir);
 
-  let fileConfig: GBrainConfig | null = null;
-  try {
-    const raw = readFileSync(getConfigPath(), 'utf-8');
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    fileConfig = migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig;
-  } catch { /* no config file */ }
+  const parsed = readConfigFileStrict(getConfigPath);
+  const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
   const dbUrl = effectiveEnvDatabaseUrl();
@@ -867,6 +867,8 @@ async function mergeSearchScanKnobs(
   if (mergedSearch.vector_legacy_guard === undefined && dbVectorLegacyGuard !== undefined) mergedSearch.vector_legacy_guard = dbVectorLegacyGuard;
   const dbHnswIterativeScan = await dbStr('search.hnsw_iterative_scan');
   if (mergedSearch.hnsw_iterative_scan === undefined && dbHnswIterativeScan !== undefined) mergedSearch.hnsw_iterative_scan = dbHnswIterativeScan;
+  const dbHalfvecIndex = await dbBoolStrict('search.vector_halfvec_index');
+  if (mergedSearch.vector_halfvec_index === undefined && dbHalfvecIndex !== undefined) mergedSearch.vector_halfvec_index = dbHalfvecIndex;
   const dbCjkDeadline = Number(await dbStr('search.cjk_keyword_deadline_ms'));
   if (mergedSearch.cjk_keyword_deadline_ms === undefined && Number.isFinite(dbCjkDeadline) && dbCjkDeadline > 0) mergedSearch.cjk_keyword_deadline_ms = dbCjkDeadline;
   const dbKeywordTimeout = Number(await dbStr('search.keyword_statement_timeout_ms'));
@@ -1416,9 +1418,11 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #5824 one-release rollback, latched per engine (search/vector-legacy-guard.ts).
   'search.vector_legacy_guard',
   'search.hnsw_iterative_scan',
+  'search.vector_halfvec_index',
   'search.cjk_keyword_deadline_ms',
   'search.keyword_statement_timeout_ms',
   'search.keyword_timeout_negative_cache_seconds', // #6495: the longest skip in seconds, default 600, 0 = off; #7082: a serve's background re-run ends it sooner (postgres-engine/keyword-timeout-cache.ts)
+  'search.vector_bounded_fallback', // FALLBACK-289975 / DEFAULT-290115: default-on Postgres bounded concurrent vector fallback admission + adaptive walk cooldown ('on' default | 'off' opt-out)
   'search.adaptive_return',
   'search.adaptive_return_entity_max',
   'search.adaptive_return_other_max',
@@ -1446,6 +1450,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.keyword_arm_confidence_floor',
   // Ranker wave (Phase E3): metadata boost gate — `lexical` skips post-fusion metadata boosts when the vector arm was the only voter (mode.ts reads; `always` | `lexical`).
   'search.metadata_boost_gate',
+  'search.supersession_promote', // GST-6937/XMEMORY-283180 opt-in toggle (default false; env GBRAIN_SEARCH_SUPERSESSION_PROMOTE) for Arm 3 supersession promotion, echo collapse & relaxed-title split
   'search.crag_escalation',
   'search.crag_think',
   // Evidence delivery (search/evidence-delivery.ts): default unit (auto),
@@ -1457,7 +1462,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.return_budget_max_remote',
   'search.auto_packing',
   'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: off | window | section (default) | page (search/evidence-delivery.ts)
-  'search.evidence_date_header', // C1: one-line date header per delivered block (default off; search/evidence-date.ts)
+  'search.evidence_date_header', // C1: one-line date header per delivered block (default on; explicit false/off/0/no opts out; search/evidence-date.ts)
   'search.evidence_titles', 'search.query_budget_unit', // GBRA-205, default off: titles on page date headers and think <page> tags (search/evidence-date.ts); query token_budget as the delivery hard cap, chunk | auto (search/evidence-packing.ts)
   'search.evidence_tail_trim', // GBRA-156: protected top-3 tail trim of auto conversation blocks (default off; search/evidence-tail-trim.ts)
   'search.entity_anchoring', // entity-anchored retrieval for entity-scoped current-state query/search (default off; search/entity-anchor.ts)
@@ -1689,6 +1694,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // not prose skills. Default OFF; read-only over MCP.
   'mcp.publish_advisor',
   'mcp.publish_memory_settings', // GBRA-219: operator grant for set_memory_writeback over MCP (admin scope too); default off
+  'mcp.publish_episodes',
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
@@ -1922,6 +1928,7 @@ export function isConfigTruthy(raw: unknown): boolean {
 }
 
 export function saveConfig(config: GBrainConfig): void {
+  assertValidGbrainHomeForWrite();
   mkdirSync(getConfigDir(), { recursive: true });
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
@@ -1992,12 +1999,9 @@ export function ensureGitignore(): void {
 }
 
 export function toEngineConfig(config: GBrainConfig): EngineConfig {
-  return {
-    engine: config.engine,
-    database_url: config.database_url,
-    database_path: config.database_path,
-    keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms,
-  };
+  const isPglite = (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'pglite';
+  if (isPglite && !config.database_path && config.database_url) throw new GBrainError('PGLite configuration requires database_path (not database_url).', 'Missing PGLite database_path', 'Set database_path to a local filesystem directory or switch engine to postgres.', undefined, 'config_unreadable');
+  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
 }
 
 export function configDir(): string {
@@ -2009,10 +2013,10 @@ export function configDir(): string {
   if (override && override.trim()) {
     const trimmed = override.trim();
     if (!isAbsolute(trimmed)) {
-      throw new Error(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`);
+      throw new GBrainError(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`, 'Invalid GBRAIN_HOME configuration', 'Set GBRAIN_HOME to an absolute parent directory path (without ..), or unset it to use ~/.gbrain.', undefined, 'gbrain_home');
     }
     if (trimmed.split(/[\\/]/).includes('..')) {
-      throw new Error(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`);
+      throw new GBrainError(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`, 'Invalid GBRAIN_HOME configuration', 'Set GBRAIN_HOME to an absolute parent directory path without .. segments, or unset it to use ~/.gbrain.', undefined, 'gbrain_home');
     }
     return join(trimmed, '.gbrain');
   }
@@ -2045,9 +2049,10 @@ export function getDbUrlSource(): DbUrlSource {
   // user where the URL came from — reporting env:DATABASE_URL while
   // loadConfig ignores it would send them debugging the wrong layer.
   if (effectiveEnvDatabaseUrl()) return 'env:DATABASE_URL';
-  if (!existsSync(configPath())) return null;
   try {
-    const raw = readFileSync(configPath(), 'utf-8');
+    const cfgPath = configPath();
+    if (!existsSync(cfgPath)) return null;
+    const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
     if (parsed.database_path) return 'config-file-path';

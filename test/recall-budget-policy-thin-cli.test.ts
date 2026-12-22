@@ -174,7 +174,7 @@ describe('actual remote source selection', () => {
       const body = JSON.parse(result.stdout);
       const expected = entry.expected.map(source => `Telescope evidence from ${source}.`).sort();
       expect(body.facts.map((row: any) => row.fact).sort()).toEqual(expected);
-      expect(body.results.map((row: any) => row.chunk).sort()).toEqual(expected);
+      expect(body.results.map((row: any) => row.chunk).sort()).toEqual(expected.map(t => `[observed unknown]\n${t}`));
       expect(result.calls[0].arguments?.source_id).toBe(entry.wire);
       expect(result.localStoreCreated).toBe(false);
     }

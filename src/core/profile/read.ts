@@ -71,9 +71,10 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const self = await profileSelf(ctx);
   if (!self) return { entity: null, facets: [], constraints: [], relationships: [], preferences: [] };
   // The owner page's own source, where remember saves profile facts; the trusted CLI reads it whatever its home source.
-  const sources = self.source_id ? (ctx.remote === false || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
-  const [{ worldOnlyFacts, resolveExcludePrivatePages }, { factEntitySlugs }, { stampRowTrust }] = await Promise.all([
+  const [{ appliesRemoteReadPolicy, worldOnlyFacts, resolveExcludePrivatePages }, { factEntitySlugs }, { stampRowTrust }] = await Promise.all([
     import('../search/private-visibility.ts'), import('../mentions/siblings.ts'), import('../eligibility/stamp.ts')]);
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const sources = self.source_id ? (!remoteRead || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
   const visibility = worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   const hideOwnerPrivate = visibility !== undefined && self.kind === 'owner';
@@ -87,7 +88,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const homeSources = [...new Set([...sources, ...readable])];
   const targets: Array<[string, string]> = [...sources.map((s): [string, string] => [s, self.slug]), ...(self.homes ?? []).flatMap(h => homeSources.map((s): [string, string] => [s, h]))];
   for (const [src, home] of targets) {
-    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: ctx.remote !== false }).catch(() => { partial = true; return [home]; });
+    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: remoteRead }).catch(() => { partial = true; return [home]; });
     for (const slug of slugs) {
       for (let offset = 0; ; offset += PAGE) {
         if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
@@ -118,8 +119,8 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   })).sort(order);
   const { buildEntityCard } = await import('../verbs/entity-card.ts');
   const card = sources.length === 0 ? null : await buildEntityCard(ctx.engine, sources[0]!, self.slug, {
-    remote: ctx.remote !== false, readerRemote: ctx.remote !== false, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
-    omitQuarantined: ctx.remote !== false,
+    remote: remoteRead, readerRemote: remoteRead, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
+    omitQuarantined: remoteRead,
   }).catch(() => { partial = true; return null; });
   const relationships = (card?.card?.edges ?? []).map(e => ({ type: e.type, direction: e.direction, slug: e.slug, context: e.context ?? null }));
   const faceted = items.filter(i => i.facet !== null);

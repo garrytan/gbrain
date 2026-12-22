@@ -64,6 +64,7 @@ test('export rejects every changed canonical fact field including provenance, co
   const [fact] = await ctx.engine.executeRaw<{ id: number }>('SELECT id FROM facts');
   const changes: Record<string, unknown> = { fact: 'Changed fact', kind: 'preference', visibility: 'world', entity_slug: 'notes/other',
     notability: 'high', context: 'Changed context', source: 'Changed provenance', confidence: 0.2,
+    // expiry-clock-ok: static column-mutation conflict detector fixture, never compared to wall clock
     valid_from: '2024-01-01', valid_until: '2027-01-01', expired_at: '2026-01-01',
     claim_metric: 'arr', claim_value: 999, claim_unit: 'EUR', claim_period: 'yearly', superseded_by: fact.id };
   for (const [field, value] of Object.entries(changes)) {

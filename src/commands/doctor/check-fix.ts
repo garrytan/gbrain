@@ -11,7 +11,7 @@
  */
 import { cliRenderContext, redactForTransport, renderAction, type Action, type RenderContext, type RenderedAction } from '../../core/agent-output.ts';
 import { embeddingEnablement, type ReadinessEntry, type ReadinessState } from '../../core/readiness.ts';
-import { loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { classifyPgAccessError } from '../../core/pg-access-classify.ts';
 import { brainRoutingArgs } from '../../core/brain-resolver.ts';
 import { repairForCheck } from '../../core/repair/registry.ts';
@@ -82,7 +82,7 @@ export function infoCheck(name: string, message: string, state: ReadinessState, 
  */
 export function keylessEnablementFix(): Action | undefined {
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     return cfg ? embeddingEnablement(cfg) : undefined;
   } catch {
     return undefined;

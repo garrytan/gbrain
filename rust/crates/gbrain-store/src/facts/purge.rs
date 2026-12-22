@@ -20,7 +20,8 @@ use super::embedding::{cosine_distance, float4_out};
 use super::privacy::PrivacyPolicy;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, ROW, bigint, count_arg, fact_by_number,
-    hidden_by_policy, invalid, opt_time, page_rows, real, rows_under, source_rows, write_fact,
+    hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, invalid,
+    is_readers_sourced_fact, opt_time, page_rows, real, rows_under, source_rows, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -342,17 +343,34 @@ impl Store {
         let limit = count_arg(OP, "limit", q.limit)?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let mut rows: Vec<FactRecord> = source_rows(&*read, &q.source_id)?
-            .into_iter()
-            .filter(|r| {
-                r.entity_slug.is_none()
-                    && r.active(now)
-                    && r.row_num.is_none()
-                    && r.source_markdown_slug.is_none()
-                    && i64::try_from(r.id).is_ok_and(|id| id > after)
-                    && since.is_none_or(|at| r.created_at_us >= at)
-            })
-            .collect();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in source_rows(&*read, &q.source_id)? {
+            if r.entity_slug.is_none()
+                && r.active(now)
+                && r.row_num.is_none()
+                && r.source_markdown_slug.is_none()
+                && i64::try_from(r.id).is_ok_and(|id| id > after)
+                && since.is_none_or(|at| r.created_at_us >= at)
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+                && !is_readers_sourced_fact(&*read, &r)?
+                && super::privacy::fact_origin_allowed_on_target_opt(
+                    &*read,
+                    &r,
+                    None,
+                    None,
+                    crate::owner_only::OwnerOnlyForm::Fn,
+                    false,
+                    &mut owner_only,
+                )?
+            {
+                rows.push(r);
+            }
+        }
         rows.sort_by_key(|r| r.id);
         Ok(rows
             .iter()
@@ -414,6 +432,7 @@ impl Store {
         };
         let mut ranked: Vec<(f64, u64)> = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let Some(vector) = row.embedding.as_deref() else {
                 continue;
@@ -434,7 +453,12 @@ impl Store {
                     target.len()
                 )));
             }
-            if hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)? {
+            if super::hidden_by_deleted_page(&*read, &row)?
+                || super::hidden_by_quarantine(&*read, &row)?
+                || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
+                || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
+            {
                 continue;
             }
             let distance = cosine_distance(vector, target);
@@ -482,6 +506,7 @@ impl Store {
         let page = q.page_slug.as_deref();
         let mut found: Option<FactRecord> = None;
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let fits_page = match page {
                 Some("") => false,
@@ -503,6 +528,10 @@ impl Store {
                         row.id < best.id
                     }
                 })
+                && !hidden_by_deleted_page(&*read, &row)?
+                && !hidden_by_quarantine(&*read, &row)?
+                && !super::hidden_by_rederive(&*read, &row)?
+                && !super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 && !hidden_by_policy(&*read, &row, &q.remote_floor, &mut owner_only)?
             {
                 found = Some(row);
@@ -524,10 +553,38 @@ impl Store {
             }
             None => rows_under(&*read, &[keys::FACT, ROW])?,
         };
-        let mut rows: Vec<FactRecord> = candidates
-            .into_iter()
-            .filter(|r| r.row_num.is_none() && r.expired_at_us.is_none() && r.dimension.is_none())
-            .collect();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in candidates {
+            if r.row_num.is_none()
+                && r.expired_at_us.is_none()
+                && r.dimension.is_none()
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                let target_ok = match &r.entity_slug {
+                    Some(slug) => match read_page(&*read, &r.source_id, slug)? {
+                        Some(target) if target.deleted_at_us.is_none() => {
+                            super::privacy::fact_origin_allowed_on_target(
+                                &*read,
+                                &r,
+                                &target,
+                                false,
+                                &mut owner_only,
+                            )?
+                        }
+                        _ => true,
+                    },
+                    None => true,
+                };
+                if target_ok {
+                    rows.push(r);
+                }
+            }
+        }
         rows.sort_by(|a, b| {
             a.source_id
                 .cmp(&b.source_id)

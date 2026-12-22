@@ -277,7 +277,7 @@ const run_skillopt: Operation = {
       ...(reflectMaxTokens !== undefined ? { reflectMaxTokens } : {}),
       mode: 'patch',
       optimizerMode,
-      dryRun: (p.dry_run as boolean) === true,
+      dryRun: ctx.dryRun || (p.dry_run as boolean) === true,
       noMutate: (p.no_mutate as boolean) === true,
       allowMutateBundled: (p.allow_mutate_bundled as boolean) === true,
       bootstrapReviewed: false,

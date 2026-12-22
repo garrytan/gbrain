@@ -88,7 +88,7 @@ export async function runGoogleAttachments(args: string[], connected?: BrainEngi
   try {
     const parsed = parseGoogleAttachmentsArgs(args);
     const brain = resolveBrainId(parsed.brain ?? getCliOptions().brain);
-    const config = persistenceConfigForBrain(loadConfig(), brain, brain === 'host' ? [] : loadMounts());
+    const config = persistenceConfigForBrain(brain === 'host' ? loadConfig() : null, brain, brain === 'host' ? [] : loadMounts());
     if (!connected && (!config || isThinClient(config))) {
       throw opError('permission_denied', 'Attachment repair requires the configured canonical host, not a remote token.',
         `Brain ${brain} is not a local brain on this machine. Ask the user to run the repair on the machine that hosts it; a remote token cannot repair attachments.`,

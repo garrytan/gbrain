@@ -47,31 +47,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci): one output
-  # per gated job key; a gated job runs unless its output is exactly 'false', so it
-  # fails open. Learning mode records verdicts and skips nothing.
-  # Event parity (docs/ci-event-parity.md#trunk-dynamic-ci): pull_request only; the
-  # nightly and dispatch runs skip it and run every gated job as before.
-  # scripts/check-dynamic-ci.ts guards the wiring.
-  dynamic-ci:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      scale: ${{ steps.dynamic-ci.outputs.scale }}
-    steps:
-      - id: dynamic-ci
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef  # v1 (v0.1.13)
-        continue-on-error: true
-        timeout-minutes: 3
-        with:
-          token: ${{ secrets.TRUNK_API_TOKEN }}
-          job-keys: scale
-          enable-annotation: 'true'
-
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -159,10 +134,9 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "pages=$pages" >> "$GITHUB_OUTPUT"
 
-  # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   scale:
-    needs: [plan, dynamic-ci]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.scale != 'false' && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' }}
     name: scale ${{ matrix.engine }} ${{ matrix.pages }}
     strategy:
       fail-fast: false

@@ -600,7 +600,7 @@ describe('delivery-time line_start / line_end', () => {
     expect(segSingle.line_start).toBe(inlSingle.line_start);
     expect(segSingle.line_end).toBe(inlSingle.line_end);
     const jumpedSingle = await get({ slug: `logs/days-segmented#line=${segSingle.line_start}-${segSingle.line_end}` }, true);
-    expect(jumpedSingle.window.text.trim()).toBe(segSingle.chunk_text.trim());
+    expect(segSingle.chunk_text.trim()).toBe(`[observed unknown]\n${jumpedSingle.window.text.trim()}`);
 
     // Disjoint multi-run: two hits ~20,000 lines apart — must emit primary verified hit's range ONLY
     const segMulti = (await assembleOp.handler(makeCtx(true), {

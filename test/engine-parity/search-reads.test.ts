@@ -77,6 +77,26 @@ describe('engine parity: search reads', () => {
     },
   );
 
+  parityTest(
+    'supersedingPageSlugs: self-edges never mark a live page superseded while distinct superseders still do',
+    { methods: ['putPage', 'addLink', 'supersedingPageSlugs'] },
+    async (engine) => {
+      const solo = await put(engine, 'notes/self-only');
+      const replaced = await put(engine, 'notes/self-and-other');
+      await put(engine, 'notes/z-distinct-canon');
+      await engine.addLink('notes/self-only', 'notes/self-only', '', 'supersedes', 'manual');
+      await engine.addLink('notes/self-and-other', 'notes/self-and-other', '', 'supersedes', 'manual');
+      await engine.addLink('notes/z-distinct-canon', 'notes/self-and-other', '', 'supersedes', 'manual');
+      const name = slugsOf([solo, replaced]);
+      const view = (m: Map<number, string>) => sorted([...m].map(([id, by]) => `${name([id])[0]}<${by}`));
+      const open = view(await engine.supersedingPageSlugs([solo.id, replaced.id]));
+      const scoped = view(await engine.supersedingPageSlugs([solo.id, replaced.id], { sourceId: 'default' }));
+      expect(open).toEqual(['notes/self-and-other<notes/z-distinct-canon']);
+      expect(scoped).toEqual(open);
+      return { open, scoped };
+    },
+  );
+
   // Hybrid search's supersession stage reads supersedingPageSlugs after fusion and tells an empty map ("nothing here is
   // superseded") from a rejection ("currency was not verified": the degraded stage supersede_check_failed). So every arm must
   // reject a read it cannot run, never answer an empty map, and must see an edge written right after an empty answer.
@@ -110,7 +130,7 @@ describe('engine parity: search reads', () => {
   // refuses unknown options (the Rust arm) answers the healthy read and the replaced page stays out of the identity slot.
   parityTest(
     'structuralExactLookup: a replaced page never takes the identity slot, on every arm, and a healthy read reports no degraded stage',
-    { methods: ['putPage', 'addLink', 'supersedingPageSlugs'] },
+    { methods: ['putPage', 'addLink', 'supersedingPageEdges'] },
     async (engine) => {
       await put(engine, 'notes/canon');
       await put(engine, 'notes/stale');
@@ -133,7 +153,7 @@ describe('engine parity: search reads', () => {
   // and a brain without links costs one probe per search. Counted on each arm's own `hasSupersedeEdges` member, one query.
   parityTest(
     'hybridSearch: on a brain with a supersedes link the existence probe runs once, then every search reuses the answer; with none it runs on every search',
-    { methods: ['putPage', 'sealChunks', 'addLink', 'searchKeyword', 'hasSupersedeEdges', 'supersedingPageSlugs'] },
+    { methods: ['putPage', 'sealChunks', 'addLink', 'searchKeyword', 'hasSupersedeEdges', 'supersedingPageEdges'] },
     async (engine) => {
       for (const slug of ['notes/canon', 'notes/stale']) {
         await seedPage(engine, { slug, input: { type: 'note', title: slug, compiled_truth: `Page ${slug}.`, timeline: '' } as never, chunks: [chunk(0, `The tapirword fee for ${slug} is stated here.`)] });
@@ -619,6 +639,49 @@ describe('engine parity: search reads', () => {
       expect(scoped).toEqual([]);
       expect(unread).toEqual(live);
       return { open, live, scoped, unread };
+    },
+  );
+
+  parityTest(
+    'supersedingPageEdges: returns distinct same-source provenance edges, excludes self-edges, and matches supersedingPageSlugs visibility',
+    { methods: ['putPage', 'sealChunks', 'upsertChunks', 'addLink', 'supersedingPageEdges'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'other');
+      const v1 = await put(engine, 'notes/e-v1', { effective_date: '2026-01-01T00:00:00Z' });
+      const v2 = await put(engine, 'notes/e-v2', { effective_date: '2026-01-05T00:00:00Z' });
+      const v3 = await put(engine, 'notes/e-v3', { effective_date: '2026-01-20T00:00:00Z' });
+      const unsealed = await put(engine, 'notes/e-unsealed', { effective_date: '2026-01-06T00:00:00Z' });
+      const cross = await put(engine, 'notes/e-cross', { effective_date: '2026-01-06T00:00:00Z' }, { sourceId: 'other' });
+      await engine.sealChunks('notes/e-v1', [{ chunk_index: 0, chunk_text: 'v1 text', chunk_source: 'compiled_truth' }]);
+      await engine.sealChunks('notes/e-v2', [{ chunk_index: 0, chunk_text: 'v2 text', chunk_source: 'compiled_truth' }]);
+      await engine.sealChunks('notes/e-v3', [{ chunk_index: 0, chunk_text: 'v3 text', chunk_source: 'compiled_truth' }]);
+      await engine.upsertChunks('notes/e-unsealed', [{ chunk_index: 0, chunk_text: 'unsealed text', chunk_source: 'compiled_truth' }]);
+      // Earlier unpromotable manual edge + later authored frontmatter edge on same pair MUST both survive (no shadowing).
+      await engine.addLink('notes/e-v2', 'notes/e-v1', '', 'supersedes', 'manual');
+      await engine.addLink('notes/e-v2', 'notes/e-v1', '', 'supersedes', 'frontmatter', 'notes/e-v2');
+      // Self-edge MUST be excluded across every backend.
+      await engine.addLink('notes/e-v1', 'notes/e-v1', '', 'supersedes', 'manual');
+      await engine.addLink('notes/e-v3', 'notes/e-v2', '', 'supersedes', 'frontmatter', 'notes/e-v3');
+      await engine.addLink('notes/e-unsealed', 'notes/e-v1', '', 'supersedes', 'frontmatter', 'notes/e-unsealed');
+      await engine.addLink('notes/e-cross', 'notes/e-v1', '', 'supersedes', 'manual', undefined, undefined, { fromSourceId: 'other', toSourceId: 'default' });
+
+      const name = slugsOf([v1, v2, v3, unsealed, cross]);
+      const view = (rows: Array<{ to_page_id: number; by_slug: string; link_source: string | null; from_page_id: number; origin_page_id: number | null }>) =>
+        sorted(rows.map((r) => name([r.to_page_id])[0] + '<' + r.by_slug + '[' + r.link_source + ',selfOrigin=' + (r.origin_page_id === r.from_page_id) + ']'));
+
+      const all = view(await engine.supersedingPageEdges([v1.id, v2.id], {}));
+      const safeOnly = view(await engine.supersedingPageEdges([v1.id, v2.id], { requireSafeChunks: true }));
+      const empty = await engine.supersedingPageEdges([]);
+
+      expect(all).toEqual([
+        'notes/e-v1<notes/e-unsealed[frontmatter,selfOrigin=true]',
+        'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
+        'notes/e-v1<notes/e-v2[manual,selfOrigin=false]',
+        'notes/e-v2<notes/e-v3[frontmatter,selfOrigin=true]',
+      ]);
+      expect(safeOnly).toEqual(all);
+      expect(empty).toEqual([]);
+      return { all, safeOnly };
     },
   );
 

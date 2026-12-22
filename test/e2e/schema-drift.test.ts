@@ -67,6 +67,9 @@ const PG_ONLY_TABLES = [
   // file_migration_ledger drives the v0.18 storage-object rewrite on
   // Postgres. PGLite never had blob storage so the ledger has no consumer.
   'file_migration_ledger',
+  // OREGON-281393 PR D1 (v354): skinny visibility-free FTS projection on
+  // Postgres only (PGLite stays on content_chunks.search_vector).
+  'chunk_fts',
 ];
 
 /**
@@ -79,6 +82,9 @@ const INDEX_ALLOWLIST: string[] = [
   // Lives on file_migration_ledger, which is on PG_ONLY_TABLES above (PGLite
   // never had blob storage, so neither the table nor its index exist there).
   'idx_file_migration_ledger_status',
+  // Lives on chunk_fts, which is on PG_ONLY_TABLES above (v354 Postgres-only
+  // skinny FTS projection).
+  'idx_chunk_fts_l8b',
   // Migration 76 creates this partial GIN on minion_jobs.data on Postgres only
   // (sqlFor.pglite is deliberately empty): PGLite's single-host doctor audit
   // query is fine with a sequential scan, per the migration's own comment.

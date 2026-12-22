@@ -9,6 +9,9 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { isThinClient, loadConfigFileOnly, type GBrainConfig } from '../config.ts';
+import { HOST_BRAIN_ID } from '../brain-registry.ts';
+import { resolveBrainId } from '../brain-resolver.ts';
+import { getCliOptions } from '../cli-options.ts';
 import { classifyBrainAudience, SHARED_CLIENT_THRESHOLD, type BrainAudience } from '../facts/writeback-audience.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 
@@ -16,8 +19,8 @@ export const ARCHIVE_ENABLED_KEY = 'transcripts.archive.enabled';
 
 export interface ArchiveEnablement {
   enabled: boolean;
-  /** explicit: the switch is set; default: the audience decided; the rest resolve off. */
-  source: 'explicit' | 'default' | 'thin_client' | 'remote' | 'config_unreadable';
+  /** explicit: the switch is set; default: the audience decided; mount: non-host/unresolvable brain; the rest resolve off. */
+  source: 'explicit' | 'default' | 'thin_client' | 'remote' | 'mount' | 'config_unreadable';
   audience: BrainAudience | null;
   /** A shared or unknown brain with the switch unset: offered with gbrain transcripts archive on, never turned on. */
   offered: boolean;
@@ -29,16 +32,27 @@ export interface ArchiveEnablement {
 const ON = new Set(['1', 'true', 'on', 'yes']);
 const OFF = new Set(['0', 'false', 'off', 'no']);
 
+function resolveActiveBrainForArchive(explicit?: string | null): string | null {
+  if (explicit !== undefined) return explicit;
+  try {
+    return resolveBrainId(getCliOptions().brain);
+  } catch { // silent-read-ok: fail closed to disabled archive when brain routing cannot resolve safely
+    return null;
+  }
+}
+
 export async function resolveArchiveEnabled(
   engine: Pick<BrainEngine, 'getConfig'>,
   /** config: the caller's loaded config (the commands layer passes loadConfig()); it names a thin client and may declare
    * brain.audience. Undefined reads the config file. */
-  opts: { remote?: boolean; config?: GBrainConfig | null } = {},
+  opts: { remote?: boolean; config?: GBrainConfig | null; brainId?: string | null } = {},
 ): Promise<ArchiveEnablement> {
   const off = (source: ArchiveEnablement['source'], reason: string): ArchiveEnablement => ({ enabled: false, source, audience: null, offered: false, reason });
   if (opts.remote) return off('remote', 'a remote caller never runs the archive');
   const config = opts.config === undefined ? loadConfigFileOnly() : opts.config;
   if (isThinClient(config)) return off('thin_client', 'a thin client reads a remote brain; the archive runs on the brain host');
+  const brainId = resolveActiveBrainForArchive(opts.brainId);
+  if (!brainId) return off('mount', 'active brain could not be resolved safely; local conversation archiving is off');
   let raw: string | null;
   try {
     raw = await engine.getConfig(ARCHIVE_ENABLED_KEY);
@@ -48,6 +62,9 @@ export async function resolveArchiveEnabled(
   const value = String(raw ?? '').trim().toLowerCase();
   if (ON.has(value)) return { enabled: true, source: 'explicit', audience: null, offered: false, reason: ARCHIVE_ENABLED_KEY + ' is on' };
   if (OFF.has(value)) return { enabled: false, source: 'explicit', audience: null, offered: false, reason: ARCHIVE_ENABLED_KEY + ' is off' };
+  if (brainId !== HOST_BRAIN_ID) {
+    return off('mount', `off by default on mounted brain "${brainId}": local harness conversations archive only to the personal host brain unless explicitly enabled for this brain with gbrain --brain ${brainId} transcripts archive on`);
+  }
   const { audience, reasons } = await classifyBrainAudience(engine as BrainEngine, config);
   if (audience === 'personal') {
     // GBRA-585: a brain that serves several people with brain.audience unset reads personal until its clients say otherwise; say so, so setup, status and doctor agree on why it is on and when it turns off.

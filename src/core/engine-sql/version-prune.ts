@@ -40,7 +40,25 @@ export async function countPageVersionRows(exec: Raw, pageId: number): Promise<n
  */
 export async function markPrunedHistory(tx: Raw, pageId: number, pruned: number[]): Promise<void> {
   if (!pruned.length) return;
-  await tx.executeRaw(`UPDATE page_versions SET successor_pruned = true WHERE page_id = $1 AND id IN (
-      SELECT (SELECT max(k.id) FROM page_versions k WHERE k.page_id = $1 AND k.id < d.id) FROM unnest($2::int[]) AS d(id))`, [pageId, pruned]);
+  await tx.executeRaw(`WITH version_stream AS (
+      SELECT id, id AS kept_id, false AS is_pruned FROM page_versions WHERE page_id = $1
+      UNION ALL
+      SELECT d.id, NULL::int AS kept_id, true AS is_pruned FROM unnest($2::int[]) AS d(id) WHERE d.id IS NOT NULL
+    ),
+    marked AS (
+      SELECT is_pruned,
+             max(kept_id) OVER (ORDER BY id ASC, is_pruned DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prev_kept_id
+        FROM version_stream
+    ),
+    targets AS (
+      SELECT DISTINCT prev_kept_id AS id
+        FROM marked
+       WHERE is_pruned AND prev_kept_id IS NOT NULL
+    )
+    UPDATE page_versions
+       SET successor_pruned = true
+     WHERE page_id = $1
+       AND id = ANY(ARRAY(SELECT id FROM targets))
+       AND successor_pruned IS DISTINCT FROM true`, [pageId, pruned]);
   await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [pageId]);
 }

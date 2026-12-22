@@ -72,7 +72,6 @@ export const SHARED_SKILLS_DELIVERY_LEASE_SCHEMA_STATEMENTS: readonly string[] =
     END LOOP;
     RETURN NEW;
   END $$`,
-  `DROP TRIGGER IF EXISTS shared_skill_delivery_lease ON shared_skill_delivery_batches`,
-  `CREATE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON shared_skill_delivery_batches
+  `CREATE OR REPLACE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON shared_skill_delivery_batches
     FOR EACH ROW EXECUTE FUNCTION gbrain_lease_shared_skill_delivery()`,
 ];

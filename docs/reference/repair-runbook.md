@@ -2330,12 +2330,23 @@ once to an instant the preview and apply carry), `--key <owner>`
   or purged), is refused whole and listed `refused`; the apply exits incomplete
   and nothing of that key changes.
 - `--mode release-held` publishes a held result once: `shrunk`, `valve` and
-  `attempts_exhausted` always, `oversize` after `generations.max_items` was
-  raised. `no_proof`, `fence_absent`, `segmented_unsupported` and `tie` are
-  refused, because releasing them would supply the proof they lack. On a
-  managed brain, purging the page (`gbrain delete --purge`, or the purge of an
-  expired tombstone) drops its fence holds, since the purge deletes the rows
-  they would retire.
+  `attempts_exhausted` when a retained proposal and live origin page exist,
+  `oversize` after `generations.max_items` was raised. `no_proof`,
+  `fence_absent`, `segmented_unsupported` and `tie` are refused, because
+  releasing them would supply the proof they lack. On a managed brain,
+  `--mode release-held` supports both `atom` (`source_slug:`) and
+  `chronicle_event` (`depth:`) keys (enforcing depth liveness, privacy
+  non-widening, and operator-edit protection, and syncing
+  `chronicle_page_state`). Explicit page purge (`gbrain delete --purge`) and
+  managed expired-tombstone purges drop all page-origin holds owned by that
+  page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
+  and their attempt counters.
+- `--mode cleanup --held` previews and drops verified orphaned holds belonging
+  to physically purged pages (neither live nor soft-deleted) for both fence
+  kinds (`fact_fence`, `take_fence`) and page-origin kinds (`atom`,
+  `chronicle_event`, `extracted_facts`, `dream_summary`,
+  `think_synthesis`, `drift_report`), under a preview hash and generation
+  key lock.
 
 The preview saves the set under its hash; `--apply --expect <hash> --yes`
 applies exactly that set and rechecks each key under its locks
@@ -3312,7 +3323,8 @@ table is struck in that page as `superseded by #N` through a revision-bound
 page write when the kept row is in the same table; otherwise it is reported as
 `fence_kept_elsewhere` and kept. A copy in the Facts table of a segmented page
 is reported as `segmented_page` and kept, in the preview and in an apply that
-finds the page segmented since. Near duplicates (different wording) are never
+finds the page segmented since; a copy whose page has an unreadable or lossy
+facts fence is reported as `fence_unreadable` and kept. Near duplicates (different wording) are never
 touched. A row that changed since the preview reports `changed_since_preview`
 and is kept. To keep the backfill from extracting one source at all, set
 `gbrain config set cycle.conversation_facts_backfill.exclude_sources '["source-a"]'`.
@@ -4316,10 +4328,12 @@ gbrain older than v0.60.47.0 blocks the source on the first file it refuses.
 Doctor reports the same state: `git_held_files` (warn per source with counts,
 the first paths and the commands; `fail` above `GBRAIN_SYNC_HOLD_ESCALATE_COUNT`,
 default 50) and `frontmatter_repairable` (files the repair can fix, including
-ones that import only after quoting). Both are explicit-only findings:
+ones that import only after quoting). `frontmatter_repairable` and frontmatter or
+mixed `git_held_files` holds are explicit-only findings:
 `gbrain doctor --remediation-plan --json` lists them as `explicit_kind_required`
 with `gbrain repair frontmatter --source <id>`, and `--remediate` never runs the
-repair. `frontmatter_hook` warns when an installed pre-commit hook is older
+frontmatter repair; fence-only `git_held_files` holds map to the `fences` repair
+kind instead. `frontmatter_hook` warns when an installed pre-commit hook is older
 than the running gbrain's hook; refresh it with `gbrain frontmatter install-hook --force`.
 
 **A hold that blames the write owner, not the file.** A `preparation_stalled`

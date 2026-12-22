@@ -832,8 +832,10 @@ drives `tools/list`, the `gbrain://capabilities` resource (`access:
 "read-only"`), skill resources and dispatch, so a guessed `put_page`,
 `delete_page`, `remember`, `capture` or `request_tools` call answers
 `unknown_tool` before any handler runs. It denies agent-requested
-mutations; owner maintenance on the same process (startup migrations, hook
-IPC banking) is a separate control. The default is `--access full`.
+mutations and wraps MCP dispatch in a read-only engine guard. On Postgres and
+Rust it also connects probe-only (skipping startup migrations), while on PGLite
+the single-process resident owner still runs startup migrations and hook IPC
+banking separately. The default is `--access full`.
 `--access=read-only` is the same flag; a repeated `--access` never widens a
 read-only value. `--surface=verbs` is likewise the same as `--surface verbs`, and a
 repeated `--surface` takes the narrowest value. An invalid value of either flag,

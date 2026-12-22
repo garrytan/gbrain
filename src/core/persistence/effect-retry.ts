@@ -17,6 +17,7 @@ import { targetedWithdrawalEffect, upgradeWithdrawalEffect } from './effect-targ
 import { declarePersistenceProtocol } from './protocol.ts';
 import { writerAdminState } from './admin-intent.ts';
 import { getWorktreeBinding } from './ownership.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 
 const ownerStatusFix = (sourceId: string): Action => readFix(`Shows source ${sourceId}'s canonical owner with its blocking, retrying and parked effects, read-only.`,
   { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
@@ -29,9 +30,10 @@ const unregisteredHost = (sourceId: string, requestId: string) => opError('permi
   `This machine has no registered gbrain host identity, so it cannot authorize another attempt for request ${requestId} in source ${sourceId}; nothing was queued. Run retry-effects on the brain host that owns ${sourceId}; the owner status names it.`,
   { fix: ownerStatusFix(sourceId) });
 
-async function mountedEmbeddingSignature(engine: BrainEngine): Promise<string> {
+async function mountedEmbeddingSignature(engine: BrainEngine, lock = true): Promise<string> {
+  const suffix = lock && !isReadOnlyEngine(engine) ? ' FOR SHARE' : '';
   const rows = await engine.executeRaw<{ key: string; value: string }>(`SELECT key,value FROM config
-    WHERE key IN ('embedding_model','embedding_dimensions','search_embedding_column','embedding_columns') ORDER BY key FOR SHARE`);
+    WHERE key IN ('embedding_model','embedding_dimensions','search_embedding_column','embedding_columns') ORDER BY key${suffix}`);
   const values = Object.fromEntries(rows.map(row => [row.key, row.value]));
   let column;
   try {
@@ -68,11 +70,11 @@ export function refusalEnvelope(error: OperationError): { code: string; message:
 /** #6697: the stored authority's refusal, or null while the original writer may still act. */
 export async function storedAuthorityRefusal(tx: BrainEngine, request: WriteRequest, sourceId: string, opts: { pageVisibility?: boolean } = {}): Promise<OperationError | null> {
   try {
-    await authorizeStoredRequest(tx, request, true, { pageVisibility: opts.pageVisibility ?? true });
+    await authorizeStoredRequest(tx, request, !isReadOnlyEngine(tx), { pageVisibility: opts.pageVisibility ?? true });
     if (opts.pageVisibility !== false) {
       const authority = await submissionAuthority({ engine: tx, remote: false, sourceId } as OperationContext,
         request.operation, sourceId, request.source_incarnation, request.slug);
-      await authorizeWrite(tx, authority, request.operation, request.slug, true);
+      await authorizeWrite(tx, authority, request.operation, request.slug, !isReadOnlyEngine(tx));
     }
     return null;
   } catch (error) {
@@ -107,8 +109,8 @@ async function ownerRevokedError(tx: BrainEngine, sourceId: string, request: Wri
  * The binding guard for a retried effect. #7985: an effect of a former binding is refused `source_changed` as before, but
  * the refusal names its recorded binding, the current one and the settle preview, never only "inspect the owner".
  */
-async function guardRetriedEffect(tx: BrainEngine, effect: PersistenceEffect, hostId: string, request: WriteRequest): Promise<void> {
-  try { await guardEffectSource(tx, effect, hostId); }
+async function guardRetriedEffect(tx: BrainEngine, effect: PersistenceEffect, hostId: string, request: WriteRequest, readOnly = false): Promise<void> {
+  try { await guardEffectSource(tx, effect, hostId, readOnly); }
   catch (error) {
     if (!(error instanceof OperationError) || error.code !== 'source_changed') throw error;
     const current = await getWorktreeBinding(tx, effect.source_id, hostId);
@@ -151,8 +153,8 @@ export async function retryParkedEffects(engine: BrainEngine, sourceId: string, 
       tracked.some(effect => effect.kind === 'git' && effect.state === 'failed' && effect.error_code === 'targets_parked')) : null;
     const effects = [];
     for (const selected of tracked) {
-      await guardRetriedEffect(tx, selected, hostId, request);
-      const [effect] = await tx.executeRaw<PersistenceEffect>('SELECT * FROM persistence_effects WHERE id=$1 FOR UPDATE', [selected.id]);
+      await guardRetriedEffect(tx, selected, hostId, request, dryRun);
+      const [effect] = await tx.executeRaw<PersistenceEffect>(`SELECT * FROM persistence_effects WHERE id=$1${dryRun ? '' : ' FOR UPDATE'}`, [selected.id]);
       const parked = effect.data.parked ?? [];
       const summary = { kind: effect.kind, error_code: effect.error_code, parked_targets: parked.length, targets: parked.slice(0, 20), retried: effect.data.retried ?? 0 };
       const parkedState = effect.error_code === 'targets_parked' ? 'parked' : 'failed';
@@ -262,24 +264,24 @@ export async function retryEmbeddingEffect(engine: BrainEngine, sourceId: string
   const configuredSignature = config?.embedding_model && config.embedding_dimensions
     ? `${config.embedding_model}:${config.embedding_dimensions}` : null;
   const result = await engine.transaction(async tx => {
-    await declarePersistenceProtocol(tx);
+    if (!dryRun) await declarePersistenceProtocol(tx);
     const [selected] = await tx.executeRaw<PersistenceEffect>("SELECT * FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [request.id]);
     if (!selected) throw opError('invalid_params', 'The embedding obligation is unavailable.',
       `The embedding effect of request ${requestId} in source ${sourceId} disappeared while retry-effects ran (it settled or was compacted), so nothing was queued. Preview the request again.`,
       { fix: previewFix(sourceId, requestId) });
-    if (selected.data.source_scan && selected.data.version === undefined) {
+    if (!dryRun && selected.data.source_scan && selected.data.version === undefined) {
       if (selected.worktree_id) await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [selected.worktree_id]);
       await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
     }
-    await guardEffectSource(tx, selected, hostId);
-    await authorizeStoredRequest(tx, request, true);
+    await guardEffectSource(tx, selected, hostId, dryRun);
+    await authorizeStoredRequest(tx, request, !dryRun);
     const authority = await submissionAuthority({ engine: tx, remote: false, sourceId } as OperationContext,
       request.operation, sourceId, request.source_incarnation, request.slug);
-    await authorizeWrite(tx, authority, request.operation, request.slug, true);
+    await authorizeWrite(tx, authority, request.operation, request.slug, !dryRun);
     if (request.state !== 'committed') throw opError('write_pending', 'Only committed canonical requests have retryable embedding obligations.',
       `Request ${requestId} in source ${sourceId} is ${request.state}, not committed, so its embedding effect cannot be retried yet and nothing was queued. Read its receipt and wait until it is final; a request that ends failed or in conflict has no embedding to retry.`,
       { fix: receiptFix(requestId) });
-    const [stored] = await tx.executeRaw<PersistenceEffect>('SELECT * FROM persistence_effects WHERE id=$1 FOR UPDATE', [selected.id]);
+    const [stored] = await tx.executeRaw<PersistenceEffect>(`SELECT * FROM persistence_effects WHERE id=$1${dryRun ? '' : ' FOR UPDATE'}`, [selected.id]);
     if (!stored || stored.source_id !== sourceId || stored.source_incarnation !== request.source_incarnation || stored.recovery) {
       throw opError('source_changed', 'The effect source or recovery state changed.',
         `Source ${sourceId} was archived or replaced, or the embedding effect of request ${requestId} now holds a recovery record, so nothing was queued. Inspect the source's owner and its effects.`,
@@ -297,8 +299,8 @@ export async function retryEmbeddingEffect(engine: BrainEngine, sourceId: string
           { argv: ['gbrain', 'get', '--source', sourceId, '--', request.slug] }) });
     }
     if (snapshot) {
-      await authorizeWrite(tx, request.authority, request.operation, snapshot.page.slug, true);
-      await authorizeWrite(tx, authority, request.operation, snapshot.page.slug, true);
+      await authorizeWrite(tx, request.authority, request.operation, snapshot.page.slug, !dryRun);
+      await authorizeWrite(tx, authority, request.operation, snapshot.page.slug, !dryRun);
     }
     const receipt = { request_id: request.request_id, source_id: sourceId, kind: 'embedding', attempts: effect.attempts,
       retry_limit: MAX_RATE_LIMIT_RETRIES, dry_run: dryRun,
@@ -313,12 +315,12 @@ export async function retryEmbeddingEffect(engine: BrainEngine, sourceId: string
     if (effect.execution_token !== null) throw opError('write_claim_lost', 'A failed effect still has an execution claim; inspect it before retrying.',
       `The failed embedding effect of request ${requestId} in source ${sourceId} is still claimed by a worker, so nothing was queued. Inspect the owner's effects; once the claim is released, preview it again with --dry-run.`,
       { fix: ownerStatusFix(sourceId) });
-    const signature = policy === 'mounted_database' && !scanComplete ? await mountedEmbeddingSignature(tx) : configuredSignature;
+    const signature = policy === 'mounted_database' && !scanComplete ? await mountedEmbeddingSignature(tx, !dryRun) : configuredSignature;
     if (!signature && !scanComplete) return { ...receipt, state: 'failed', action: 'blocked', reason: 'embedding_unconfigured', next_action: 'Configure embeddings, then inspect this request again.' };
     const pending = scanComplete || snapshot?.page.deleted_at ? [] : (await readEmbeddingEffectProjection(tx, effect, snapshot!, hostId, signature!)).pending;
     const complete = scanComplete || pending.length === 0 && !scanning;
     if (!complete) {
-      await tx.executeRaw("SELECT key FROM config WHERE key='embedding_disabled' FOR SHARE");
+      if (!dryRun) await tx.executeRaw("SELECT key FROM config WHERE key='embedding_disabled' FOR SHARE");
       try { await assertEmbeddingEffectEnabled(tx, config); }
       catch (error) {
         if (!(error instanceof EmbeddingDisabledError)) throw error;

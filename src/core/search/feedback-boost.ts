@@ -63,11 +63,13 @@ async function readPageFeedback(
 export async function applyFeedbackStage(
   engine: BrainEngine,
   results: SearchResult[],
-  opts: { reranked: boolean; onMeta?: (m: FeedbackStageMeta) => void },
+  opts: { reranked: boolean; beforeDate?: string; onMeta?: (m: FeedbackStageMeta) => void },
 ): Promise<SearchResult[]> {
   if (results.length === 0) return results;
   let meta: FeedbackStageMeta = { applied: false, boosted: 0, errored: false };
   try {
+    // Mutable, unversioned retrieval_weights have no point-in-time history; skip under --until.
+    if (opts.beforeDate) return results;
     const settings = await loadFeedbackSettings(engine);
     if (!settings.enabled) return results;
     const pageIds = [...new Set(results.map(r => r.page_id).filter(id => Number.isFinite(id)))];

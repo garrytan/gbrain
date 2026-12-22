@@ -154,6 +154,12 @@ export const SECTIONS: DocSection[] = [
         path: "docs/ENGINES.md",
       },
       {
+        title: "docs/architecture/rust-roadmap.md",
+        description: "Current public Rust roadmap: supported PostgreSQL and PGLite engines, why the PostgreSQL Rust accelerator was shelved, legacy rust/ addon vs active standalone rust-next/ engine, merged milestones, remaining work, reproducible benchmark scopes, and how to contribute.",
+        path: "docs/architecture/rust-roadmap.md",
+        includeInFull: false,
+      },
+      {
         title: "docs/reference/engines-internals.md",
         description: "Engine internals and operator reference: engine-sql domains, Postgres RLS SQL recipes, openEngine embedded-host API, canonical schema sources, pool diagnostics, JSONB rules, and experimental Rust engine shell and shadow mode.",
         path: "docs/reference/engines-internals.md",
@@ -176,6 +182,13 @@ export const SECTIONS: DocSection[] = [
         description:
           "Move a PGLite brain to Postgres with its history: --url-env target setup, plan (exit 3) then --yes --expect, status/resume/rollback, what moves vs stays on this computer, recovery by error code.",
         path: "docs/guides/move-to-postgres.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/guides/pooled-postgres-operations.md",
+        description:
+          "Multi-process pooled Postgres 16 + PgBouncer operations: search-outcome buckets, dual-denominator per-1,000 comparable-search cancellation normalization, independent per-workaround retirement gates, and the parameterized topology regression profile.",
+        path: "docs/guides/pooled-postgres-operations.md",
         includeInFull: false,
       },
       {

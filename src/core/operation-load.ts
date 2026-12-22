@@ -11,6 +11,7 @@
  */
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
+import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
 import { withGuestMarks } from './guests/marker.ts';
@@ -18,6 +19,7 @@ import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
 import { OP_DESTRUCTIVE } from './ops/destructive.ts';
+import { withDryRunGuard } from './ops/dry-run.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -73,6 +75,8 @@ const OP_AREAS: Record<string, string> = {
   // ontology
   ontology_get: 'ontology', ontology_propose: 'ontology',
   ontology_dimensions: 'ontology', ontology_conflicts: 'ontology',
+  // continuity (proposal-only worker MCP)
+  task_context: 'continuity', action_propose: 'continuity',
   // admin + operations
   get_stats: 'admin', get_health: 'admin', run_doctor: 'admin', get_brain_health: 'admin', mute_notice: 'admin',
   get_status_snapshot: 'admin', run_onboard: 'admin', run_skillopt: 'admin',
@@ -155,7 +159,7 @@ function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): O
   if (op.mutating !== true && !RECEIPT_READS.has(op.name)) return handler;
   return async (ctx, params) => {
     const result = await handler(ctx, params);
-    if (ctx.remote === false || typeof ctx.engine?.executeRaw !== 'function') return result;
+    if (!appliesRemoteReadPolicy(ctx.remote) || typeof ctx.engine?.executeRaw !== 'function') return result;
     const grant = op.mutating === true ? ctx.auth?.privateFacts?.sources : undefined;
     return (await import('./trust/privacy-hold-reply.ts')).hidePrivacyHoldRefs(ctx.engine, ctx.remote, result, grant);
   };
@@ -183,8 +187,8 @@ export function finalizeOperation(op: Operation): void {
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op, withPolicyGuard(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })));
+  const handler = withNormalizedSlugParams(op, withDryRunGuard(op, withPolicyGuard(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }

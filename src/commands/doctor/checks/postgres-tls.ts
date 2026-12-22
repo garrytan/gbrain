@@ -10,7 +10,7 @@
  * The TLS default itself is src/core/pg-tls.ts.
  */
 
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { pgConnectHosts, pgFirstHostPort, isLoopbackPgHost, probeServerTls, resolvePgTls } from '../../../core/pg-tls.ts';
 import { SUPABASE_ROOT_2021_CA_NOT_AFTER } from '../../../core/pg-tls-roots.ts';
@@ -123,7 +123,7 @@ async function runPostgresTls(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   if (engine.kind !== 'postgres') return checks;
-  const url = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl ?? loadConfig()?.database_url;
+  const url = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl ?? tryLoadConfig()?.database_url;
   if (!url) return checks;
   let session: SessionTls | null = null;
   try {

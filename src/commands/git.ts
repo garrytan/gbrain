@@ -30,9 +30,12 @@ import { writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { execFileSync } from '../core/spawn.ts';
 import { gitChildEnv } from '../core/git-env.ts';
 import { GIT_ENV } from '../core/git-transport.ts';
-import { managedFilesystemRootFor, staleEnclosingMarker } from '../core/persistence/filesystem-guard.ts';
+import { existingLocalHostId } from '../core/persistence/identity.ts';
+import { managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclosingMarker, suppressConnectRootRefresh } from '../core/persistence/filesystem-guard.ts';
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
-import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords } from '../core/persistence/root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
+import { git } from '../core/git/git-run.ts';
+import { findCanonicalDuplicateOrigins, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
 const HELP = `Usage: gbrain git commit-push [--path <dir>] -m <msg> [--json] [--] <paths...>
        gbrain git commit-push --push-only [--path <dir>] [--branch <b>]
@@ -193,19 +196,156 @@ function parseResolutions(specs: string[]): Map<string, Resolution> {
  * one, or be a directory of it that its HEAD tracks; a repository that only encloses a registered checkout (a nested clone)
  * is not a source checkout, even with the stale marker an older gbrain wrote in its git dir (#7988).
  */
-function assertSourceCheckout(repo: string): void {
-  const registered = registeredManagedRootRecords();
-  if (!registered.length) return;
-  const marker = managedRootMarkerFor(repo);
-  if (marker && !staleEnclosingMarker({ root: marker.root, evidence: marker.marker })) return;
+interface SiblingCheckoutGuard {
+  assertAllowedPaths: (paths: readonly string[]) => void;
+  assertAllowedCommits: (target: string, trackingRef: string, remote: string) => void;
+}
+
+interface SourceCheckoutOpts {
+  explicitPath?: boolean;
+  cwd?: string;
+  paths?: string[];
+  pull?: boolean;
+  pushOnly?: boolean;
+  untrack?: boolean;
+  pending?: boolean;
+  branch?: string;
+  message?: string;
+  dryRun?: boolean;
+}
+
+function duplicateOriginCheckoutError(
+  repo: string,
+  top: string,
+  duplicate: DuplicateOriginMatch,
+  extra?: { subtrees?: string[]; offendingPaths?: string[]; context?: 'paths' | 'commits'; failClosedReason?: string },
+): Error {
+  const sample = extra?.offendingPaths?.slice(0, 10).join(', ');
+  const suffix = extra?.context === 'commits' && sample
+    ? ` Unpushed commit(s) in ${repo} touch protected brain subtree path(s): ${sample}.`
+    : extra?.context === 'paths' && sample
+      ? ` Named or renamed path(s) overlap protected brain subtree(s) (${extra.subtrees?.join(', ')}): ${sample}.`
+      : extra?.failClosedReason
+        ? ` Could not verify unpushed commits against protected brain subtrees (${extra.failClosedReason}).`
+        : '';
+  return opError('checkout_not_a_source',
+    `${repo} is not the canonical source checkout of this brain: it shares Git origin ${duplicate.origin} with registered canonical checkout ${duplicate.root}${duplicate.source_id ? ` (${duplicate.source_id})` : ''}${duplicate.sparse ? ' and is a sparse checkout' : ''}.${suffix} Nothing was staged.`,
+    `Pass the registered canonical checkout with --path ${duplicate.root}, for example gbrain git commit-push --path ${duplicate.root} -m <msg> -- <paths>.`,
+    { detail: JSON.stringify({ reason: duplicate.sparse ? 'duplicate_origin_sparse_checkout' : 'duplicate_origin_checkout', checkout: top, canonical_root: duplicate.root, ...(duplicate.source_id ? { source_id: duplicate.source_id } : {}), origin: duplicate.origin, sparse: duplicate.sparse, ...(extra?.subtrees ? { protected_subtrees: extra.subtrees } : {}), ...(extra?.offendingPaths?.length ? { offending_paths: extra.offendingPaths.slice(0, 20) } : {}) }),
+      fix: { argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', duplicate.root], consent: [], actor: 'user', requires_exclusive: false,
+        why: 'The dry run shows the registered canonical checkout, branch and lock without writing anything.',
+        user_message: `gbrain git commit-push resolved ${repo}, which is a non-canonical${duplicate.sparse ? ' sparse' : ''} duplicate clone of ${duplicate.origin} instead of registered canonical checkout ${duplicate.root}.${suffix} Switch the command or script to pass --path ${duplicate.root}.`,
+        verify: { argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', duplicate.root] },
+        docs: 'docs/guides/shared-checkout-git.md#outcomes' } });
+}
+
+function hasExistingLocalHostId(): boolean {
+  try { return existingLocalHostId() !== null; } catch { return false; }
+}
+
+/** True only when post-refresh duplicate probing still finds every legacy root with its worktree_id and explicit scope intact. */
+export function hasVerifiedPostRefreshLegacyRoots(
+  legacyRoots: ReadonlySet<string>,
+  duplicates: readonly DuplicateOriginMatch[],
+): boolean {
+  if (!duplicates.length) return false;
+  return [...legacyRoots].every(root => {
+    const matches = duplicates.filter(m => canonicalFilesystemPath(m.root) === root);
+    return matches.length > 0 && matches.every(
+      m => Boolean(m.worktree_id) && (typeof m.relative_path === 'string' || Array.isArray(m.relative_paths)),
+    );
+  });
+}
+
+async function refreshLegacyManagedRoots(
+  legacyRoots: ReadonlySet<string>,
+  currentRegistered: ReadonlyArray<RegisteredManagedRootRecord>,
+  dryRun: boolean,
+): Promise<RegisteredManagedRootRecord[] | null> {
+  if (!legacyRoots.size || !hasExistingLocalHostId()) return null;
+  return withLocalBrain(
+    (engine, signal) => refreshVerifiedLegacyManagedRoots(engine, legacyRoots, currentRegistered, dryRun, signal),
+    10_000,
+    { suppressRootRefresh: true },
+  );
+}
+
+async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
+  let registered = registeredManagedRootRecords(false, true);
+  if (!registered.length) return undefined;
   const top = canonicalFilesystemPath(repo);
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };
   const metadata = checkoutGitMetadata(top);
-  if (registered.some(record => within(record.root, top) || (within(top, record.root) && metadata !== null && existsSync(record.root) && checkoutGitMetadata(record.root) === metadata))) return;
-  if (existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return;
+  const isRegisteredCanonical = (records: typeof registered) => records.some(record => {
+    const recTop = existsSync(record.root) ? canonicalFilesystemPath(record.root) : record.root;
+    if (recTop === top) return true;
+    return metadata !== null && existsSync(record.root) && checkoutGitMetadata(recTop) === metadata && (within(recTop, top) || within(top, recTop));
+  });
+  if (isRegisteredCanonical(registered)) return undefined;
+  // GST-7048: a secondary clone or linked worktree sharing origin with a registered canonical checkout refuses before
+  // staging unless explicit --path targets strictly non-brain paths disjoint from all protected canonical brain subtrees.
+  let duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
+  if (duplicates.length) {
+    let resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+    if (opts.explicitPath && !opts.pending && !resolved.subtrees && resolved.needsRegistryRefresh) {
+      const legacyRoots = new Set(
+        duplicates
+          .filter(m => typeof m.worktree_id === 'string' && m.worktree_id.length > 0 && m.relative_path == null && m.relative_paths == null)
+          .map(m => canonicalFilesystemPath(m.root)),
+      );
+      const refreshed = await refreshLegacyManagedRoots(legacyRoots, registered, Boolean(opts.dryRun));
+      if (refreshed) {
+        registered = refreshed;
+        if (isRegisteredCanonical(registered)) return undefined;
+        duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
+        // Guard against any legacy managed root disappearing (e.g. transient origin probe failure) or losing its
+        // worktree_id / explicit scope during refresh: empty or downgraded duplicates stay fail-closed.
+        if (hasVerifiedPostRefreshLegacyRoots(legacyRoots, duplicates)) {
+          resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+        }
+      }
+    }
+    const { primary, subtrees } = resolved;
+    if (!opts.explicitPath || !subtrees || opts.pending) {
+      throw duplicateOriginCheckoutError(repo, top, primary, subtrees ? { subtrees } : undefined);
+    }
+    const paths = opts.paths ?? [];
+    if (opts.pull && !opts.pushOnly && !opts.untrack && !paths.length && !opts.message && !opts.branch) return undefined;
+    const assertAllowedPaths = (candidatePaths: readonly string[]): void => {
+      const offending = overlappingProtectedPaths(repo, candidatePaths, subtrees);
+      if (offending.length) throw duplicateOriginCheckoutError(repo, top, primary, { subtrees, offendingPaths: offending, context: 'paths' });
+    };
+    const assertAllowedCommits = (target: string, trackingRef: string, remote: string): void => {
+      const checked = unpushedCommitsTouchingSubtrees(repo, target, trackingRef, remote, subtrees);
+      if (!checked.ok) throw duplicateOriginCheckoutError(repo, top, primary, { subtrees, failClosedReason: checked.reason });
+      if (checked.offending.length) throw duplicateOriginCheckoutError(repo, top, primary, { subtrees, offendingPaths: checked.offending, context: 'commits' });
+    };
+    const preflightHeadCommits = (): void => {
+      const head = git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']).stdout.trim();
+      if (!head) return;
+      const branch = git(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
+      if (!branch) return;
+      const remote = git(repo, ['config', '--get', `branch.${branch}.remote`]).stdout.trim() || 'origin';
+      const mergeRef = git(repo, ['config', '--get', `branch.${branch}.merge`]).stdout.trim() || `refs/heads/${branch}`;
+      const short = (opts.branch ?? mergeRef).replace(/^refs\/heads\//, '');
+      assertAllowedCommits(head, `refs/remotes/${remote}/${short}`, remote);
+    };
+    if (opts.pushOnly && !opts.pull && !opts.untrack && !paths.length && !opts.message) {
+      preflightHeadCommits();
+      return { assertAllowedPaths, assertAllowedCommits };
+    }
+    if (!paths.length) throw duplicateOriginCheckoutError(repo, top, primary, { subtrees });
+    assertAllowedPaths(scopePaths(repo, paths, opts.cwd ?? process.cwd()));
+    preflightHeadCommits();
+    return { assertAllowedPaths, assertAllowedCommits };
+  }
+  const marker = managedRootMarkerFor(repo);
+  if (marker && !staleEnclosingMarker({ root: marker.root, evidence: marker.marker })) return undefined;
+  if (opts.explicitPath) return undefined;
+  if (existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return undefined;
   try {
     execFileSync('git', ['-C', repo, 'config', '--local', '--get-regexp', `^(${SOURCE_ROOT_CONFIG}|gbrain.clipath)$`.replace(/\./g, '\\.').toLowerCase()], { env: gitChildEnv({ ...GIT_ENV }), stdio: ['ignore', 'pipe', 'ignore'] });
-    return;
+    return undefined;
   } catch { /* no marker */ }
   const first = registered[0]!.root;
   const listed = registered.slice(0, 5).map(record => `${record.root}${record.source_id ? ` (${record.source_id})` : ''}`).join(', ') + (registered.length > 5 ? ` and ${registered.length - 5} more` : '');
@@ -278,23 +418,70 @@ async function untrackPagesFor(repo: string, paths: string[]): Promise<UntrackPa
 }
 
 /** Opens this machine's brain with no migration or startup step for `fn`, then closes it; null when there is no brain or it cannot be opened in time. */
-async function withLocalBrain<T>(fn: (engine: BrainEngine) => Promise<T>, timeoutMs = 30_000): Promise<T | null> {
-  const { isThinClient, loadConfig, toEngineConfig } = await import('../core/config.ts');
+async function installExistingDatastoreGuard(dir: string): Promise<() => void> {
+  const [{ installPgliteCreateGuard }, { pgliteLockDirFor }] = await Promise.all([
+    import('../core/pglite-create-guard.ts'),
+    import('../core/pglite-lock.ts'),
+  ]);
+  const ours = pgliteLockDirFor(dir);
+  return installPgliteCreateGuard(lockedDir => {
+    if (join(lockedDir, '.gbrain-lock') === ours && !existsSync(join(lockedDir, 'PG_VERSION'))) {
+      throw new Error('missing_pglite_datastore');
+    }
+  });
+}
+
+async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) => Promise<T>, timeoutMs = 30_000, opts?: { suppressRootRefresh?: boolean }): Promise<T | null> {
+  const { gbrainPath, isThinClient, loadConfig, toEngineConfig } = await import('../core/config.ts');
   const { createEngine } = await import('../core/engine-factory.ts');
   const config = loadConfig();
   if (!config || (isThinClient(config) && !config.database_url)) return null;
+  const isSingleOwnerSql = isSqlEngineKind(config.engine) && capabilitiesForEngineKind(config.engine).has('single_owner');
+  let pgliteGuardDir: string | undefined;
+  if (opts?.suppressRootRefresh) {
+    if (!isSqlEngineKind(config.engine)) return null;
+    if (isSingleOwnerSql) {
+      const dir = config.database_path ?? gbrainPath('brain.pglite');
+      if (!existsSync(join(dir, 'PG_VERSION'))) return null;
+      pgliteGuardDir = dir;
+    }
+  }
   let engine: BrainEngine | null = null, timer: ReturnType<typeof setTimeout> | undefined;
+  const ac = new AbortController();
   const work = (async () => {
-    const engineConfig = isSqlEngineKind(config.engine) && capabilitiesForEngineKind(config.engine).has('single_owner') ? { ...toEngineConfig(config), pglite_shared_buffers: '32MB' } : { ...toEngineConfig(config), pool_max: 1 };
-    engine = await createEngine(engineConfig);
-    await engine.connect(engineConfig);
-    return fn(engine);
+    const releaseCreateGuard = pgliteGuardDir ? await installExistingDatastoreGuard(pgliteGuardDir) : undefined;
+    try {
+      const engineConfig = isSingleOwnerSql ? { ...toEngineConfig(config), pglite_shared_buffers: '32MB' } : { ...toEngineConfig(config), pool_max: 1 };
+      engine = await createEngine(engineConfig);
+      if (opts?.suppressRootRefresh) suppressConnectRootRefresh(engine);
+      await engine.connect(engineConfig);
+    } finally {
+      releaseCreateGuard?.();
+    }
+    if (ac.signal.aborted) return null;
+    return fn(engine, ac.signal);
   })();
+  let settled = false;
+  void work.finally(() => { settled = true; }).catch(() => {});
   try {
-    return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(() => done(null), timeoutMs); })]);
+    return await Promise.race([
+      work.catch(() => null),
+      new Promise<null>(done => { timer = setTimeout(() => { ac.abort(); done(null); }, timeoutMs); }),
+    ]);
   } finally {
     clearTimeout(timer);
-    void work.catch(() => {}).finally(() => (engine as BrainEngine | null)?.disconnect().catch(() => {}));
+    const close = async () => {
+      const target = engine as BrainEngine | null;
+      if (!target) return;
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          target.disconnect().catch(() => {}),
+          new Promise<void>(done => { closeTimer = setTimeout(done, 2_000); }),
+        ]);
+      } finally { clearTimeout(closeTimer); }
+    };
+    if (settled) await close(); else void work.catch(() => {}).finally(() => { void close(); });
   }
 }
 
@@ -350,15 +537,15 @@ export async function runGit(args: string[]): Promise<number> {
     if (p.sub === 'redact-unpushed') return await runRedactUnpushed(p);
     if (p.sub !== 'commit-push') throw opError('commit_paths_invalid', `Unknown subcommand: gbrain git ${p.sub}.`, HELP.split('\n')[0]);
     if (p.install || p.uninstall) throw opError('commit_paths_invalid', '--install and --uninstall belong to gbrain git guard.', 'Run gbrain git guard --install.');
-    const repo = checkoutRoot(p.path ?? process.cwd());
-    if (!p.path) assertSourceCheckout(repo);
-    const cwd = p.path ? realpathSync(p.path) : process.cwd();
     if ((p.pull && p.pushOnly) || (p.pull && (p.message || p.paths.length || p.resolve.length || p.branch)) || (p.untrack && (p.pull || p.pushOnly || p.pending))
       || (p.pushOnly && (p.message || p.paths.length)) || ((p.resolve.length || p.branch || p.expectRemote || p.keepCheckout) && !p.pushOnly) || (p.scanTimeout !== undefined && p.pull)
       || (p.pending && (p.pull || p.pushOnly || p.paths.length)) || (p.allowOutside && p.pull) || (p.base.length && (p.pull || p.pushOnly || p.pending))) {
       throw opError('commit_paths_invalid', 'These flags do not combine.',
         'Use one mode: -m <msg> -- <paths> (commit + push), --untrack -m <msg> -- <paths>, --pending [-m <msg>], --push-only [--keep-checkout] [--branch <b>] [--expect-remote <sha> --resolve ...], or --pull [--require-clean].');
     }
+    const repo = checkoutRoot(p.path ?? process.cwd());
+    const cwd = p.path ? realpathSync(p.path) : process.cwd();
+    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message, dryRun: p.dryRun });
     const bases = new Map(p.base.map(spec => {
       const eq = spec.lastIndexOf('=');
       const [path, blob] = [spec.slice(0, eq), spec.slice(eq + 1)];
@@ -380,7 +567,7 @@ export async function runGit(args: string[]): Promise<number> {
       const paths = p.pull || p.pushOnly || !p.paths.length ? [] : scopePaths(repo, p.paths, cwd);
       const managed = managedFilesystemRootFor(repo);
       const untracked = p.untrack && paths.length ? previewUntrack(repo, paths, { allowOutsideSourceRoot: p.allowOutside, untrackPages: await untrackPagesFor(repo, paths) }) : undefined;
-      if (!p.untrack && paths.length) previewPaths(repo, paths, { allowOutsideSourceRoot: p.allowOutside, bases, cwd });
+      if (!p.untrack && paths.length) previewPaths(repo, paths, { allowOutsideSourceRoot: p.allowOutside, bases, cwd, ...(siblingGuard ? { assertAllowedPaths: siblingGuard.assertAllowedPaths } : {}) });
       emit(json, { dry_run: true, repo, branch, lock, paths, mode: p.pull ? 'pull' : p.pushOnly ? 'push-only' : p.untrack ? 'untrack' : 'commit-push', managed, ...(untracked ? { untracked } : {}) },
         `dry run: ${p.pull ? 'pull' : p.pushOnly ? 'push-only' : `${p.untrack ? 'untrack' : 'commit'} ${paths.join(' ')}`} on ${branch} in ${repo} (lock ${lock}); ${managed ? `managed canonical worktree (${managed.evidence})` : 'not a managed worktree'}; nothing written`);
       return 0;
@@ -407,6 +594,7 @@ export async function runGit(args: string[]): Promise<number> {
       ...(p.resolve.length ? { resolutions: parseResolutions(p.resolve) } : {}),
       ...(p.expectRemote ? { expectRemote: p.expectRemote } : {}),
       ...(bases.size ? { bases } : {}),
+      ...(siblingGuard ? { assertAllowedPaths: siblingGuard.assertAllowedPaths, assertAllowedCommits: siblingGuard.assertAllowedCommits } : {}),
     });
     if (result.outcome === 'push_deferred') {
       emit(json, { ...result, repo }, `push deferred: another push is running in ${repo} and will publish HEAD too`);

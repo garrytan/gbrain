@@ -22,7 +22,9 @@ export async function engineSchemaInput(
   const perSourceDb = new Map<string, string>();
   const value = sourceValue?.trim();
   if (options.sourceId && value) perSourceDb.set(options.sourceId, value);
-  return { ...options, cfg: loadConfigFileOnly(), dbConfig, perSourceDb };
+  let cfg: ReturnType<typeof loadConfigFileOnly> = null;
+  try { cfg = loadConfigFileOnly(); } catch { /* silent-read-ok: schema pack resolves from DB/env on mounted brains when host config.json is unreadable */ }
+  return { ...options, cfg, dbConfig, perSourceDb };
 }
 
 export async function loadActivePackForEngine(

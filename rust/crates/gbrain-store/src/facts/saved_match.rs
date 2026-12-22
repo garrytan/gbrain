@@ -197,6 +197,7 @@ impl Store {
         let sources: BTreeSet<&str> = q.sources.iter().map(String::as_str).collect();
         let mut found: Vec<Candidate> = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for source in &sources {
             for row in source_rows(&*read, source)? {
                 if !row.active(now)
@@ -206,6 +207,7 @@ impl Store {
                     || hidden_by_deleted_page(&*read, &row)?
                     || hidden_by_quarantine(&*read, &row)?
                     || super::hidden_by_rederive(&*read, &row)?
+                    || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     || !trust.admits(&*read, "facts", row.id, row.tier())?
                 {
                     continue;
@@ -279,6 +281,7 @@ impl Store {
         let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*read)?;
         let mut found = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             if !row
                 .entity_slug
@@ -291,6 +294,7 @@ impl Store {
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
                 || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;

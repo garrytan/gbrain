@@ -18,6 +18,10 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 
 export const LOCAL_CLIENT_SENTINEL = 'local';
 
@@ -102,36 +106,58 @@ function toStringArray(v: unknown): string[] {
   return [];
 }
 
-/** Read the session cursor. Returns null when absent or on any error (fail-open). */
+async function readSessionStateRow(
+  engine: BrainEngine,
+  sourceId: string,
+  clientId: string | null | undefined,
+  sessionId: string,
+  includeManifest: boolean,
+): Promise<{
+  standing_entities: unknown;
+  surfaced_slugs: unknown;
+  last_wake_at: string | null;
+  checkpoint_manifest?: unknown;
+} | null> {
+  // ISO UTC at the column's microsecond precision (not ::text — PGLite
+  // renders local-tz text, and a JS Date round-trip would re-round the
+  // keyset cursor to milliseconds, re-delivering same-millisecond pages).
+  const sql = includeManifest
+    ? `SELECT standing_entities, surfaced_slugs,
+              to_char(last_wake_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_wake_at,
+              checkpoint_manifest
+       FROM session_context_state
+       WHERE source_id = $1 AND client_id = $2 AND session_id = $3`
+    : `SELECT standing_entities, surfaced_slugs,
+              to_char(last_wake_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_wake_at
+       FROM session_context_state
+       WHERE source_id = $1 AND client_id = $2 AND session_id = $3`;
+  const rows = await engine.executeRaw<{
+    standing_entities: unknown;
+    surfaced_slugs: unknown;
+    last_wake_at: string | null;
+    checkpoint_manifest?: unknown;
+  }>(sql, [sourceId, resolveClientId(clientId), normSession(sessionId)]);
+  return rows.length ? rows[0] : null;
+}
+
+/** Read the session cursor. Returns null when absent or on read errors (fail-open; engine capability refusals propagate). */
 export async function getSessionContextState(
   engine: BrainEngine,
   sourceId: string,
   clientId: string | null | undefined,
   sessionId: string,
 ): Promise<SessionContextState | null> {
+  if (lacksRawSql(engine)) return null;
   try {
-    const rows = await engine.executeRaw<{
-      standing_entities: unknown;
-      surfaced_slugs: unknown;
-      last_wake_at: string | null;
-    }>(
-      // ISO UTC at the column's microsecond precision (not ::text — PGLite
-      // renders local-tz text, and a JS Date round-trip would re-round the
-      // keyset cursor to milliseconds, re-delivering same-millisecond pages).
-      `SELECT standing_entities, surfaced_slugs,
-              to_char(last_wake_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_wake_at
-       FROM session_context_state
-       WHERE source_id = $1 AND client_id = $2 AND session_id = $3`,
-      [sourceId, resolveClientId(clientId), normSession(sessionId)],
-    );
-    if (!rows.length) return null;
-    const r = rows[0];
+    const r = await readSessionStateRow(engine, sourceId, clientId, sessionId, false);
+    if (!r) return null;
     return {
       standing_entities: toStringArray(r.standing_entities),
       surfaced_slugs: toStringArray(r.surfaced_slugs),
       last_wake_at: r.last_wake_at ?? null,
     };
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return null;
   }
 }
@@ -195,6 +221,7 @@ export async function upsertSessionContextState(
   sessionId: string,
   patch: SessionContextPatch,
 ): Promise<{ ok: true; degradedWakes: number } | { ok: false; error: string }> {
+  if (isReadOnlyEngine(engine)) return { ok: false, error: 'read_only' };
   try {
     const replaceStanding = Array.isArray(patch.standingEntities);
     const replaceCursorSlug = typeof patch.cursorSlug === 'string';
@@ -280,6 +307,47 @@ function toCheckpointLinks(v: unknown): CheckpointLink[] {
   );
 }
 
+export interface SessionContextStateWithManifest {
+  state: SessionContextState | null;
+  /** Confirmed manifest (`[]` when absent/empty), or `null` on read error / pre-v132 schema lacking `checkpoint_manifest`. */
+  checkpointLinks: CheckpointLink[] | null;
+}
+
+/**
+ * Read the session cursor and checkpoint manifest in one round-trip.
+ * Preserves exact fail-open semantics: absent row returns `{ state: null, checkpointLinks: [] }`;
+ * a pre-v132 schema lacking `checkpoint_manifest` falls back to `getSessionContextState` and
+ * returns `checkpointLinks: null`; any other error returns `{ state: null, checkpointLinks: null }`
+ * (engine capability refusals propagate).
+ */
+export async function getSessionContextStateWithManifest(
+  engine: BrainEngine,
+  sourceId: string,
+  clientId: string | null | undefined,
+  sessionId: string,
+): Promise<SessionContextStateWithManifest> {
+  if (lacksRawSql(engine)) return { state: null, checkpointLinks: [] };
+  try {
+    const r = await readSessionStateRow(engine, sourceId, clientId, sessionId, true);
+    if (!r) return { state: null, checkpointLinks: [] };
+    return {
+      state: {
+        standing_entities: toStringArray(r.standing_entities),
+        surfaced_slugs: toStringArray(r.surfaced_slugs),
+        last_wake_at: r.last_wake_at ?? null,
+      },
+      checkpointLinks: toCheckpointLinks(r.checkpoint_manifest),
+    };
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'column', ['checkpoint_manifest'])) {
+      const state = await getSessionContextState(engine, sourceId, clientId, sessionId);
+      return { state, checkpointLinks: null };
+    }
+    return { state: null, checkpointLinks: null };
+  }
+}
+
 /**
  * Read the session's checkpoint manifest. Distinguishes a CONFIRMED answer
  * from a failed read (adversarial review): `[]` means the row/manifest is
@@ -337,16 +405,23 @@ export async function appendCheckpointManifest(
     const existing = await getCheckpointManifest(engine, sourceId, clientId, sessionId);
     if (existing === null) return false;
     const at = meta.at ?? new Date().toISOString();
-    const fresh: CheckpointLink[] = links.map((l) => ({
-      slug: l.slug.slice(0, ID_MAX_LEN),
-      // Collapse whitespace: titles render as single lines in the pack /
-      // assemble block — an embedded newline from ingested content must not
-      // inject extra lines into model context.
-      title: l.title.replace(/\s+/g, ' ').trim().slice(0, 300),
-      at,
-      n: meta.n,
-      seg: meta.seg.slice(0, ID_MAX_LEN),
-    }));
+    const fresh: CheckpointLink[] = [];
+    for (const l of links) {
+      if (!l || typeof l !== 'object' || typeof l.slug !== 'string') continue;
+      const slug = l.slug.replace(/[\n\r\t\x00-\x1F\x7F]+/g, ' ').trim().slice(0, ID_MAX_LEN);
+      if (!slug) continue;
+      fresh.push({
+        slug,
+        // Collapse whitespace: titles render as single lines in the pack /
+        // assemble block — an embedded newline from ingested content must not
+        // inject extra lines into model context.
+        title: (typeof l.title === 'string' ? l.title : '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        at,
+        n: meta.n,
+        seg: meta.seg.slice(0, ID_MAX_LEN),
+      });
+    }
+    if (!fresh.length) return true;
     const freshSlugs = new Set(fresh.map((l) => l.slug));
     const merged = [...fresh, ...existing.filter((l) => !freshSlugs.has(l.slug))].slice(
       0,
@@ -385,6 +460,7 @@ export async function gcSessionContextState(
   olderThanDays = 7,
   maxRowsPerClient = MAX_ROWS_PER_CLIENT,
 ): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   try {
     await engine.executeRaw(
       `DELETE FROM session_context_state WHERE updated_at < now() - ($1 || ' days')::interval`,

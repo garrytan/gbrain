@@ -8,13 +8,14 @@
 import type { BrainEngine } from '../../core/engine.ts';
 import { finishCliTeardown } from '../../core/cli-force-exit.ts';
 import type { CliDispatchContext } from '../command-table.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 
 export async function run(args: string[], ctx: CliDispatchContext): Promise<void> {
   const { runWaiting } = await import('../../commands/loops.ts');
   let engine: BrainEngine | null = null;
   try {
-    const { loadConfig, isThinClient } = await import('../../core/config.ts');
-    const cfg = loadConfig();
+    const { isThinClient } = await import('../../core/config.ts');
+    const cfg = tryLoadConfig();
     const thinClient = isThinClient(cfg);
     await runWaiting(
       async (params, sourceId) => {

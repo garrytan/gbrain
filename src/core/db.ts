@@ -1,17 +1,21 @@
 import postgres from '#postgres'
 import { claimOwner, isOneShotCommand } from './persistence/claim-phase.ts';
 import { traceSqlOptions } from './sql-trace.ts';
+import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
 import { SCHEMA_SQL } from './schema-embedded.generated.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
+import { stripCanonicalChunkEmbeddingIndexIfHalfvecOnly } from './vector-halfvec-lifecycle.ts';
 import type { BrainEngine } from './engine.ts';
 import { verifySchema } from './schema-verify.ts';
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
 import { classifyPgAccessError } from './pg-access-classify.ts';
+import { isMissingSchemaObject } from './utils.ts';
+import { redactDisplayDatabasePath } from './url-redact.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
@@ -215,15 +219,23 @@ export function clearSharedTypes(...pools: unknown[]): void {
  */
 /** `persisted: false` (an engine opened from settings) keeps the shared descriptions in this process and reads no file under the home. */
 export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgres>, url: string, opts: { persisted?: boolean } = {}): Promise<void> {
-  let rows: Array<{ server: string; schema: string | null; database: string | null }>;
+  let rows: Array<Record<string, unknown> & { server: string; schema: string | null; database: string | null }>;
   try {
     rows = await pool.unsafe(`SELECT current_setting('server_version_num') AS server, (SELECT value FROM config WHERE key='version') AS schema,
-      current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database`) as unknown as typeof rows;
+      current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database,${CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL}`) as unknown as typeof rows;
   } catch (err) {
-    if ((err as { code?: string }).code !== '42P01') throw err;
+    // Missing config table (42P01) or foreign config table lacking key/value or with incompatible types/keys:
+    // verify the connection with SELECT 1 so startup guards (e.g. foreign-database refusal) can report the real cause.
+    const code = (err as { code?: string }).code;
+    if (
+      code !== '42P01' &&
+      !isMissingSchemaObject(err, 'column', ['key', 'value']) &&
+      code !== '42883' && code !== '22P02' && code !== '21000'
+    ) throw err;
     await pool`SELECT 1`;
     return;
   }
+  seedChunkFtsReadinessFromPool(pool, rows[0]);
   if (opts.persisted !== false) loadSharedParameterTypes(url, String(rows[0]?.server ?? ''), rows[0]?.schema ?? null, rows[0]?.database ?? null);
 }
 
@@ -544,6 +556,10 @@ export function getConnection(): ReturnType<typeof postgres> {
   return sql;
 }
 
+function redactMismatchUrl(url: string): string {
+  return /^postgres(?:ql)?:\/\//i.test(url) ? redactDisplayDatabasePath(url) : '<redacted-url>';
+}
+
 /**
  * Connect the module-level singleton. Returns `true` iff THIS call created the
  * singleton, `false` if it joined an existing one.
@@ -560,9 +576,14 @@ export function getConnection(): ReturnType<typeof postgres> {
  */
 export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}): Promise<boolean> {
   if (sql) {
-    // Warn if a different URL is passed — the old connection is still in use
     if (config.database_url && connectedUrl && config.database_url !== connectedUrl) {
-      console.warn('[gbrain] connect() called with a different database_url but a connection already exists. Using existing connection.');
+      throw new GBrainError(
+        'Database connection URL mismatch',
+        `module singleton is already connected to ${redactMismatchUrl(connectedUrl)}, refusing to reuse it for ${redactMismatchUrl(config.database_url)}`,
+        'Pass poolSize to PostgresEngine.connect() for an isolated pool, or call db.disconnect() before connecting to a different database',
+        undefined,
+        'database_url_mismatch',
+      );
     }
     return false; // joined an existing singleton — caller is a borrower
   }
@@ -610,6 +631,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     connectOpts = opts;
     created = postgres(url, traceSqlOptions(withPgTls(url, opts), 'module'));
     sql = created;
+    connectedUrl = url;
 
     // GBRA-156: a one-shot command's startup reads its retired-marker state beside its persistence row, which opened the
     // pool's second connection on the critical path (about three round trips behind a pooler); it opens beside the first.
@@ -619,7 +641,6 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     if (sql !== created) {
       throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
     }
-    connectedUrl = url;
 
     await setSessionDefaults(created);
     return true; // we created the singleton — caller is the owner
@@ -690,7 +711,8 @@ export async function initSchema(): Promise<void> {
     // on the blob's CREATE INDEX. Idempotent single-probe no-op on fresh
     // installs and modern brains.
     await applyPostgresForwardReferenceBootstrap(conn);
-    await conn.unsafe(SCHEMA_SQL);
+    const replaySql = await stripCanonicalChunkEmbeddingIndexIfHalfvecOnly(conn, SCHEMA_SQL);
+    await conn.unsafe(replaySql);
   } finally {
     await conn`SELECT pg_advisory_unlock(42)`;
   }

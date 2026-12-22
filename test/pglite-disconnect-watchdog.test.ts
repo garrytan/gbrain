@@ -99,17 +99,23 @@ async function runFixture(
   };
 }
 
-/** The harness prints SINKS=<n>; the expected floor derives from it. */
-function expectedFloor(stdout: string): number {
+/** The harness prints SINKS=<n>; parse it directly so even a 1-sink cold-import leak fails. */
+function parseSinks(stdout: string): number {
   const m = stdout.match(/SINKS=(\d+)/);
   expect(m).not.toBeNull();
-  const sinks = Number(m![1]);
+  return Number(m![1]);
+}
+
+/** The harness prints SINKS=<n>; the expected floor derives from it. */
+function expectedFloor(stdout: string): number {
+  const sinks = parseSinks(stdout);
   return Math.max(5000, sinks * 2000 + CLOSE_TIMEOUT_MS + 2000);
 }
 
 describe('pglite disconnect watchdog vs a wedged event loop (#4284, Bun-pinned)', () => {
   test('wedge-watchdog: the out-of-band watchdog SIGKILLs a loop-starved close at deadline+grace', async () => {
     const r = await runFixture('wedge-watchdog', {
+      GBRAIN_PGLITE_SNAPSHOT: undefined, // prove cold connect() does not import unrelated registry sinks
       GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: String(CLOSE_TIMEOUT_MS),
       GBRAIN_PGLITE_CLOSE_WATCHDOG_MS: String(WATCHDOG_DEADLINE_MS),
       GBRAIN_PGLITE_CLOSE_WATCHDOG_GRACE_MS: String(WATCHDOG_GRACE_MS),
@@ -123,6 +129,12 @@ describe('pglite disconnect watchdog vs a wedged event loop (#4284, Bun-pinned)'
     expect(r.exitCode === 0).toBe(false);
     expect(r.signalCode).toBe('SIGKILL');
     expect(r.stdout).not.toContain('DISCONNECTED'); // the wedge never resolves
+
+    // Cold PGLite connect() must register zero background-work sinks: checking
+    // SINKS directly catches even a 1-sink import leak immediately, whereas
+    // expectedFloor() clamps max(5000, 1*2000 + 1000 + 2000) == 5000 until
+    // two leaks stack (SINKS >= 2).
+    expect(parseSinks(r.stdout)).toBe(0);
 
     // Death lands near deadline+grace, measured from the child's ARMED marker
     // (the floor for this env is exactly the deadline we armed — sinks=0).
@@ -145,6 +157,7 @@ describe('pglite disconnect watchdog vs a wedged event loop (#4284, Bun-pinned)'
 
   test('wedge-control: WITHOUT the watchdog, nothing in-process fires — the #4284 regression pin', async () => {
     const r = await runFixture('wedge-control', {
+      GBRAIN_PGLITE_SNAPSHOT: undefined, // prove cold connect() does not import unrelated registry sinks
       GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: String(CLOSE_TIMEOUT_MS),
       GBRAIN_PGLITE_CLOSE_WATCHDOG_MS: undefined,
       GBRAIN_PGLITE_CLOSE_WATCHDOG_GRACE_MS: undefined,
@@ -155,6 +168,7 @@ describe('pglite disconnect watchdog vs a wedged event loop (#4284, Bun-pinned)'
     // below against near-empty output and the regression pin would pass
     // vacuously (testing-specialist finding).
     expect(r.stdout).toContain('ARMED');
+    expect(parseSinks(r.stdout)).toBe(0);
     // Only the test's cap ends it: the wedge holds past 5x the in-loop bound.
     expect(r.killedByTest).toBe(true);
     expect(r.stdout).not.toContain('DISCONNECTED');

@@ -8,6 +8,7 @@
 import { finishCliTeardown, setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 
 export async function run(args: string[], ctx: CliDispatchContext): Promise<void> {
   const decide = await import('../../commands/decide.ts');
@@ -24,8 +25,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   }
   if (args[0] === 'probe' && !args.includes('--query')) {
     let eng: BrainEngine | null = null;
-    const { loadConfig } = await import('../../core/config.ts');
-    if (loadConfig()) {
+    if (tryLoadConfig()) {
       try { eng = await ctx.connectEngine(); } catch { /* key-only probe: no brain needed */ }
     }
     try {

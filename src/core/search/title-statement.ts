@@ -13,6 +13,7 @@ import { chunkGenerationFilter, requiresSafeChunks } from './safe-chunks.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { titleNameVariants } from './title-match.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
+import { timelineStaleAtCutoffSql } from './read-policy-sql.ts';
 import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
 import {
   boundWebsearchQuery,
@@ -115,9 +116,11 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
     params.push(opts.afterDate);
     filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
   }
+  let beforeDateParam: string | undefined;
   if (opts?.beforeDate) {
     params.push(opts.beforeDate);
-    filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+    beforeDateParam = `$${params.length}::text::timestamptz`;
+    filters += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
   }
   if (opts?.sourceIds && opts.sourceIds.length > 0) {
     params.push(opts.sourceIds);
@@ -135,8 +138,7 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
   // chunkless row dedups on empty chunk_text (fusion's compiledTruthBoost
   // skips it since #3695); detail='low' filters only the representative.
   const staleSql = dialect.staleProbe
-    ? `CASE WHEN tp.updated_at < (SELECT MAX(te.created_at) FROM timeline_entries te
-         WHERE te.page_id = tp.page_id) THEN true ELSE false END`
+    ? timelineStaleAtCutoffSql('tp.page_id', 'tp.updated_at', beforeDateParam, opts?.beforeDateInclusive)
     : 'false';
   const pageFilters = `${filters}
         ${hardExcludeClause}

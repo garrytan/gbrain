@@ -119,7 +119,7 @@ const search_exact: Operation = {
     const scope = federatedSearchScope(ctx, sourceIdParam);
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     await assertExplicitSourceLive(ctx, sourceIdParam);
-    const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
+    const { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { resolveHardExcludes } = await import('../search/source-boost.ts');
     const excludeSlugPrefixes = resolveHardExcludes();
@@ -131,7 +131,7 @@ const search_exact: Operation = {
       ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
       excludeSlugPrefixes,
       excludePrivate,
-      remote: ctx.remote !== false,
+      remote: appliesRemoteReadPolicy(ctx.remote),
       ...(floor ? { minTrust: floor } : {}),
       limit: params.limit,
       ...(params.after !== undefined ? { afterPageId: params.after } : {}),
@@ -161,8 +161,8 @@ const search_exact: Operation = {
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');
     // GST-4961: a verified operator-authored meeting whose snippets still read as notes is quoted by its tier alone.
     const { isOperatorMeetingRow, loadOperatorMeetings } = await import('../search/operator-meetings.ts');
-    const operatorMeetings = ctx.remote === false ? undefined : await loadOperatorMeetings(ctx.engine, matches);
-    const quoted = <M extends Omit<(typeof matches)[number], 'chunk_text'>>(m: M, own: boolean) => ctx.remote !== false && quotesStored(m.type, (m as { trust_tier?: unknown }).trust_tier, own)
+    const operatorMeetings = !appliesRemoteReadPolicy(ctx.remote) ? undefined : await loadOperatorMeetings(ctx.engine, matches);
+    const quoted = <M extends Omit<(typeof matches)[number], 'chunk_text'>>(m: M, own: boolean) => appliesRemoteReadPolicy(ctx.remote) && quotesStored(m.type, (m as { trust_tier?: unknown }).trust_tier, own)
       ? { ...m, snippets: m.snippets.map(s => ({ ...s, text: quotePageText(s.text, m.slug, m.type, own) })), quoted: 'transcript' as const } : m;
     return {
       phrase: params.phrase,

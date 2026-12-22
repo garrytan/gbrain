@@ -2,10 +2,12 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { execFileSync } from '../core/spawn.ts';
-import { hardenedGitSync } from '../core/hardened-git.ts';
+import { GIT_READ_ENV, gitChildEnv } from '../core/git-env.ts';
+import { HARDENED_GIT_ARGS, hardenedGitSync, noLazyFetchEnv } from '../core/hardened-git.ts';
 import { getWorktreeBinding } from '../core/persistence/ownership.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 import { sanitizePathForDisplay } from '../core/sync.ts';
 import type { OperationError } from '../core/ops/contract.ts';
 
@@ -105,10 +107,22 @@ export function reportMalformedExcluded(excluded: readonly string[]): void {
   );
 }
 
-/** Whether the git work tree around `dir` ignores `dir` itself (`git check-ignore` exits 0). */
+/** Whether an enclosing git work tree ignores `dir` itself (false at a repo root or when only `dir/.gitignore` matches inside `dir`). */
 export function gitIgnoresDir(dir: string): boolean {
+  const env = gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C' });
   try {
-    execFileSync('git', ['-C', dir, 'check-ignore', '-q', '.'], { stdio: 'ignore' });
+    const out = execFileSync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', dir, 'rev-parse', '--show-toplevel', '--show-prefix'], {
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const [toplevel, rawPrefix = ''] = out.split(/\r?\n/);
+    const prefix = rawPrefix.replace(/\/+$/, '');
+    if (!toplevel || !prefix) return false;
+    execFileSync('git', [...HARDENED_GIT_ARGS, '-C', toplevel, 'check-ignore', '-q', '--', prefix], {
+      env,
+      stdio: 'ignore',
+    });
     return true;
   } catch {
     return false;
@@ -116,14 +130,20 @@ export function gitIgnoresDir(dir: string): boolean {
 }
 
 /** Memoized check for whether any folder between `dir` and `relDir` is a symlink (or unreadable). */
-export function createSymlinkAncestorGuard(dir: string): (relDir: string) => boolean {
+export function createSymlinkAncestorGuard(dir: string, onUnreadable?: (entry: UncheckablePath) => void): (relDir: string) => boolean {
   const linkedDirs = new Map<string, boolean>();
   const throughSymlink = (relDir: string): boolean => {
     if (relDir === '.' || relDir === '') return false;
     let linked = linkedDirs.get(relDir);
     if (linked !== undefined) return linked;
     linked = throughSymlink(dirname(relDir));
-    if (!linked) try { linked = lstatSync(join(dir, relDir)).isSymbolicLink(); } catch { linked = true; }
+    if (!linked) {
+      try { linked = lstatSync(join(dir, relDir)).isSymbolicLink(); }
+      catch (err) {
+        if (!isConfirmedMissingError(err)) onUnreadable?.({ path: relDir, code: errnoCodeOf(err), message: errorMessageOf(err), isDir: true });
+        linked = true;
+      }
+    }
     linkedDirs.set(relDir, linked);
     return linked;
   };

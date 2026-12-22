@@ -87,6 +87,8 @@ export interface FenceGenerationRequest {
   originGone?: boolean;
   /** Which writer published (projection, extract_facts, extract_takes, deleted_page, restore). */
   writer: string;
+  /** Optional page revision pinned onto held_context so deleted-page holds bind to the revision observed. */
+  pageRevision?: string | null;
   runId?: string;
 }
 
@@ -137,7 +139,8 @@ export async function publishFenceGeneration(tx: BrainEngine, request: FenceGene
   const hold = async (reason: HeldReason): Promise<FenceGenerationOutcome> => {
     const proposal = request.items.map(item => ({ key: item.key, content: '', identityHash: item.identityHash }));
     const outcome = await recordHeld(tx, key, await readGenerationsConfig(tx), { key, items: proposal, input, runId: request.runId }, setHash, reason,
-      { slug: request.slug, fence: fenceName(request.kind), writer: request.writer, read: request.read.state, rows: request.retire.length });
+      { slug: request.slug, fence: fenceName(request.kind), writer: request.writer, read: request.read.state, rows: request.retire.length,
+        ...(request.pageRevision ? { page_revision: request.pageRevision } : {}) });
     return outcome.state === 'held' ? { state: 'held', reason: outcome.reason, holdId: outcome.holdId } : { state: 'unchanged' };
   };
   let proof: string | null = null;

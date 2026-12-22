@@ -50,7 +50,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { deriveDateContext } from '../conversation-parser/parse.ts';
-import { loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
+import { BudgetExhausted, loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
+import { recordBudgetCutPage, type BudgetCutPage } from './conversation-page-progress.ts';
 import { providerItemRefusal } from '../ai/errors.ts';
 import { thinkingOffOutputCap } from '../ai/gateway.ts';
 import { writeDerivedFacts } from '../persistence/derived-facts.ts';
@@ -105,6 +106,8 @@ export interface SegmentedConversationCounters {
   windows_noise_skipped?: number;
   windows_would_noise_skip?: number;
   shadow_stripped_bytes?: number;
+  pages_partial?: number;
+  budget_cut_pages?: BudgetCutPage[];
 }
 
 /** What a run under the operator's format (null: none) would do on one page: its messages and windows, the windows it would extract, and the facts its settled collection would remove. */
@@ -209,6 +212,29 @@ function isStaleNoiseRecord(w: WindowRecord, scrubberMode: 'on' | 'off' | 'shado
   if (w.noise_skipped) return scrubberMode !== 'on' || w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION;
   if (w.noise_scrubbed) return scrubberMode === 'off' || (scrubberMode === 'on' && w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION);
   return false;
+}
+
+function recordSegmentedInterruption(
+  result: SegmentedConversationCounters,
+  slug: string,
+  windows: readonly StreamWindow[],
+  priorIntactWindows: number,
+  unstreamedOccurrences: number,
+  extracted: number,
+  saved: boolean,
+  error: unknown,
+  signal: AbortSignal | undefined,
+): void {
+  if (!(error instanceof BudgetExhausted) && !(signal?.aborted === true && extracted > 0)) return;
+  if (saved) result.pages_partial = (result.pages_partial ?? 0) + 1;
+  const streamedDone = windows.filter(w => w.state !== 'todo').length;
+  recordBudgetCutPage(result, {
+    slug,
+    segments_completed: priorIntactWindows + streamedDone,
+    segments_total: priorIntactWindows + windows.length + Math.max(0, unstreamedOccurrences),
+    segments_this_run: extracted,
+    progress_saved: saved,
+  });
 }
 
 /** Pick a matching reusable record respecting split-turn quiet_sha and verifying split noise_skipped hits still project as noise. */
@@ -486,7 +512,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   };
 
   const maxTokens = await getFactsExtractionMaxTokens(engine);
-  let paid: { pricingOverrides: PricingOverrides | undefined; entityHints: ExtractInput['entityHints'] } | null = null;
+  let paid: { pricingOverrides: PricingOverrides | undefined; entityHints: ExtractInput['entityHints'] } | null = null; let persistedAny = false;
   try {
     // Newest runs first, and newest windows first inside each, so a cap or a limit spends on the newest messages.
     for (let end = liveIds.length; pattern && end > from && !stop;) {
@@ -532,15 +558,14 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
         for (const row of out.rows) { batch.rows.push(row); batch.windows.push(w.window); }
         batch.keys.push(sourceWindowKey(w.window));
         if (!newestEnd || w.seg.endIso > newestEnd) newestEnd = w.seg.endIso;
-        if (batch.keys.length >= CONVERSATION_FACTS_CHECKPOINT_WINDOWS) await publish(false);
+        if (batch.keys.length >= CONVERSATION_FACTS_CHECKPOINT_WINDOWS && (await publish(false)).unchanged) persistedAny = true;
         if (run.sleepMs > 0) await new Promise(resolve => setTimeout(resolve, run.sleepMs));
       }
     }
   } catch (error) {
     stop = 'interrupted';
-    await publish(false).catch(publishError => {
-      process.stderr.write(`[extract-conversation-facts] ${page.slug}: could not publish the finished windows: ${publishError instanceof Error ? publishError.message : String(publishError)}\n`);
-    });
+    const saved = await publish(false).then(r => (r.unchanged && extracted > 0) || persistedAny, e => { process.stderr.write(`[extract-conversation-facts] ${page.slug}: could not publish the finished windows: ${e instanceof Error ? e.message : String(e)}\n`); return persistedAny; });
+    recordSegmentedInterruption(result, page.slug, windows, liveIds.slice(0, from).reduce((n, id) => n + rowOutput(priorRow.get(id)).windows.length, 0), Math.max(0, streamedFrom - from), extracted, saved, error, run.signal);
     throw error;
   } finally {
     result.fallback_slugify_count += resolution.fallback_slugify_count; if (resolution.unbacked_key_count) result.unbacked_keys = (result.unbacked_keys ?? 0) + resolution.unbacked_key_count;

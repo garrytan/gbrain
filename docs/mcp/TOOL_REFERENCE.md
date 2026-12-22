@@ -18,16 +18,16 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
 | `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 35 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 199 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `full` | 202 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
-Load any of the 3 domain packs (21 tools total) into a stdio `starter` session with `request_tools { pack: "<name>" }` when `mcp.allow_session_widen` is enabled (HTTP clients receive read-only schemas and persist `surface: "full"` to widen):
+Load any of the 3 domain packs (23 tools total) into a stdio `starter` session with `request_tools { pack: "<name>" }` when `mcp.allow_session_widen` is enabled (HTTP clients receive read-only schemas and persist `surface: "full"` to widen):
 
 | Pack | Tools | Summary | Operations |
 | --- | ---: | --- | --- |
 | `household` | 4 | Household obligations, due items, and weekly at-risk tracking. | `at_risk`, `household_add`, `household_due`, `household_mark` |
-| `action-policy` | 8 | Agent action policy checks, spend holds, and outside-action ledger. | `agent_policy`, `get_action`, `ledger`, `ledger_entries`, `log_action`, `policy_check`, `policy_reserve`, `policy_snapshot` |
+| `action-policy` | 10 | Agent action policy checks, spend holds, outside-action ledger, and task continuity. | `action_propose`, `agent_policy`, `get_action`, `ledger`, `ledger_entries`, `log_action`, `policy_check`, `policy_reserve`, `policy_snapshot`, `task_context` |
 | `skills` | 9 | Brain-published skills, skillpacks, shared-skill membership, and editing. | `delete_skill`, `get_skill`, `get_skill_asset`, `join_brain`, `leave_brain`, `list_brain_skillpack`, `list_skills`, `put_skill`, `sync_brain_skills` |
 
 ## `add_timeline_entry`
@@ -116,6 +116,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `profile` | boolean | starter (callable) | true: add your own profile (facets, constraints, relationships, preferences). |
 | `include_rules` | boolean | full only | true: add your confirmed standing rules (rules field). |
 | `at_risk` | boolean | full only | true: add what needs you this week at home and on your teams (at_risk field). |
+| `project` | string | full only | Authorized project scope for project-scoped bounded memory items. |
 
 ## `correct`
 
@@ -172,7 +173,7 @@ Change part of an existing page without resending it: prefer this over put_page 
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
-| `refuse_lowering` | boolean | full only | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
+| `refuse_lowering` | boolean | starter (callable) | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 
 ## `entity`
 
@@ -421,7 +422,7 @@ Replace a complete canonical Markdown page. Read get_page with include_content:t
 | `allow_empty` | boolean | full only | Allow overwriting an existing non-empty page with empty/whitespace-only content (default: false). Without it, put_page rejects the empty overwrite — the empty-stdin failure class. |
 | `allow_shrink` | boolean | full only | Allow content under half a >256 KB page. To add text use append_page, not a re-put; a page over one request goes by begin_page_upload. |
 | `drop_timeline` | boolean | starter (callable) | No Timeline in content: delete its entries. |
-| `refuse_lowering` | boolean | full only | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
+| `refuse_lowering` | boolean | starter (callable) | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 | `wait_ms` | number | starter | How long the reply waits for the commit, counted from arrival: 0-30000 ms, default 5000. Not part of the write's identity, so a replay with a different wait is still the same write. Out of range refuses with `invalid_write_wait` before anything is admitted. |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
 | `source_kind` | string | full only | Ingestion channel taxonomy (capture-cli \| put_page \| webhook \| …). Remote callers: SERVER-STAMPED, client value ignored. |
@@ -585,6 +586,8 @@ On a large Postgres brain a broad keyword statement can hit the keyword time lim
 | `token_budget` | number | full only | Token budget for delivered evidence when return_unit is not 'chunk' (default search.return_budget_default = 6000; auto: search.return_budget_conversation = 24000). Ignored in chunk mode. |
 | `salience` | string (`off`, `on`, `strong`) | full only | Salience boost (emotional_weight + take_count, no time component): 'off' \| 'on' \| 'strong'. Omit and gbrain auto-detects from query text. Independent of `recency`. |
 | `recency` | string (`off`, `on`, `strong`) | full only | Recency boost (per-prefix age decay, no mattering signal): 'off' \| 'on' \| 'strong'. Omit and gbrain auto-detects. Independent of `salience`. Ignored on the keyword-only opt-out path. |
+| `since` | string | starter (callable) | On/after: YYYY-MM-DD or 7d/2w/1y. |
+| `until` | string | starter (callable) | On/before. |
 | `fields` | string (`lean`, `full`) | starter (callable) | lean (remote default) or full. |
 | `include_meta` | boolean | starter | Restore full `_meta.retrieval` diagnostics (`timings`, counts, `rows`, `delivery`, full `freshness`, zero-call `cost`) and `_meta.access` on remote MCP (does not enable `_meta.brain_hot_memory`). |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |

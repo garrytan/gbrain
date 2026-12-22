@@ -32,6 +32,22 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Exact synthetic nonfunctional credentials used by mount/init redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/mount-init-safety-wave(-part[23])?\.serial\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(s3cr3t-pw-99182|pg-secret-44109|synthetic_unquoted_mount_secret_98765|SYNTHETIC_EQ_SECRET_8899)$''']
+
+[[allowlists]]
+description = "Exact synthetic nonfunctional credentials used by Hermes compression redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/hermes-compression-dedup-12878\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(widget-secret-9911-xyz|clarify-secret-7744-abc|dangling-next-5522-qrs)$''']
+
+[[allowlists]]
 description = "SQL column and prose identifiers misclassified as API keys"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -183,3 +199,36 @@ condition = "AND"
 paths = ['''^src/relay-session/drivers/acp-stdio\.ts$''']
 regexTarget = "secret"
 regexes = ['''^GBRAIN_RELAY_V2_(ANTIGRAVITY|HERMES)_BIN$''']
+
+[[allowlists]]
+description = "Synthetic private-exclusion canary literal in PG16 search-outcome baseline harness (not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^scripts/bench/search-outcome-baseline\.ts$''']
+regexTarget = "secret"
+regexes = ['''^synth_private_canary_9901$''']
+
+[[allowlists]]
+description = "Synthetic private-exclusion canary literal in pooled-PG topology E2E regression suite (not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/e2e/pooled-pg-topology-regression\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^synth_private_canary_7711$''']
+
+[[allowlists]]
+description = "Prose comment language list following 'keyless limit:' in opening-demo.test.ts (not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/memory-moment/opening-demo\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^Spanish/Japanese/French$''']
+
+[[allowlists]]
+description = "Exact synthetic nonfunctional credentials used in connections v1 probe/redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/serve-http-connections-v1\.test\.ts$''']
+regexTarget = "secret"
+# Character classes break the synthetic strings so this exact pin does not itself resemble a credential.
+regexes = ['''^(ff-bad-replacemen[t]-9999|exa-secre[t]-never-return-1234)$''']

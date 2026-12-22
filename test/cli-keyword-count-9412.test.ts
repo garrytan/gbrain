@@ -72,8 +72,10 @@ describe('query op: the same strict keyword count as search', () => {
     expect((await callQuery({ query: 'brindlewort', where: { status: 'archived' } })).retrieval.keyword_total).toBe(1);
   });
 
-  test('a date or language filter the search listing cannot take is named in the meta', async () => {
-    expect((await callQuery({ query: 'brindlewort', since: '2026-01-01' })).retrieval.keyword_unlisted_filters).toEqual(['since']);
+  test('a language or symbol filter the search listing cannot take is named in the meta (since, until and where are now supported)', async () => {
+    expect((await callQuery({ query: 'brindlewort', lang: 'typescript' })).retrieval.keyword_unlisted_filters).toEqual(['lang']);
+    expect((await callQuery({ query: 'brindlewort', since: '2026-01-01' })).retrieval.keyword_unlisted_filters).toBeUndefined();
+    expect((await callQuery({ query: 'brindlewort', until: '2021-01-01' })).retrieval.keyword_unlisted_filters).toBeUndefined();
     expect((await callQuery({ query: 'brindlewort', where: { status: 'archived' } })).retrieval.keyword_unlisted_filters).toBeUndefined();
   });
 

@@ -152,4 +152,9 @@ describe('.gstack/ship-policy.json stamp_files coverage', () => {
     };
     expect(unitScope([verFile, rootFile, slimMultiHunk], 3, policy).unit).toBe('run');
   });
+
+  test('history is no-rewrite so PR branches never rewrite while landings squash cleanly (GST-6963)', () => {
+    const raw = JSON.parse(readFileSync(join(REPO, '.gstack/ship-policy.json'), 'utf8')) as { history?: string };
+    expect(raw.history).toBe('no-rewrite');
+  });
 });

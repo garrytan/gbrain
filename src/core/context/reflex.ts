@@ -53,7 +53,7 @@ import {
   VOLUNTEER_DEFAULT_MAX_PAGES,
   type VolunteeredPage,
 } from './volunteer.ts';
-import { resolveViaIpc, resolveSocketPath, IPC_UNAVAILABLE } from './resolve-ipc.ts';
+import { resolveViaIpc, resolveSocketPathForConfig, IPC_UNAVAILABLE } from './resolve-ipc.ts';
 import { loadContextModule } from './load-warning.ts';
 
 /** Per-turn resolver options shared by every rung of the ladder. */
@@ -346,7 +346,8 @@ async function resolveWithStatus(
     return { block: await params.resolveEntities(candidates, opts), degraded: false };
   }
   if (cfg?.engine === 'pglite' && cfg.database_path) {
-    const sock = resolveSocketPath(cfg.database_path);
+    const sock = resolveSocketPathForConfig(cfg);
+    if (!sock) return { block: null, degraded: true };
     const r = await resolveViaIpc(sock, { candidates, ...opts });
     return r === IPC_UNAVAILABLE ? { block: null, degraded: true } : { block: r, degraded: false };
   }

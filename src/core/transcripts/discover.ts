@@ -25,6 +25,7 @@ import { isOpenclawArchivedFile, isOpenclawCheckpointFile, isOpenclawSkippedArti
 import { isGrokChatHistoryFile } from './grok.ts';
 import { isGeminiCliSessionFile } from './gemini-cli.ts';
 import { isClaudeCodeSubagentFile, isClaudeCodeWorkflowArtifactFile } from './claude-code.ts';
+import { isCodexGuardianRolloutFile } from './codex.ts';
 import { isClaudeCliSelfTranscriptPath } from '../ai/providers/claude-cli-scratch.ts';
 
 export interface DiscoveredFile {
@@ -51,6 +52,12 @@ export interface DiscoverOpts {
    * session, asks for them; ingest keeps one file per session.
    */
   includeArchived?: boolean;
+  /**
+   * #12830: include Codex `guardian_review` approval rollouts in discovery and
+   * status counts. Off by default to match `codexAdapter.parse()` so skipped
+   * guardian rollouts never appear as permanent phantom gaps in `transcripts status`.
+   */
+  includeGuardian?: boolean;
 }
 
 /** Recursively list regular files under root (lstat: symlinks are skipped). */
@@ -120,6 +127,9 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       // adapter format). Discoverable, it errored every ingest and froze the
       // shared --since watermark via cleanScan.
       if (format === 'claude-code' && isClaudeCodeWorkflowArtifactFile(p)) continue;
+      // #12830: skip Codex guardian_review approval rollouts unless opted in,
+      // matching codexAdapter.parse() so status gap counts stay truthful.
+      if (format === 'codex' && !opts.includeGuardian && isCodexGuardianRolloutFile(p)) continue;
       // #4472: skip gbrain's own claude-cli subprocess sessions (see
       // DiscoverOpts.includeSelf) — the scratch-cwd fingerprint survives
       // Claude Code's project-dir slugification.

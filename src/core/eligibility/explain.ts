@@ -11,6 +11,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { getWriteGateHold, parseHoldRef } from '../write-gate-store.ts';
+import { hasReceiptAckColumns } from '../trust/acknowledgments.ts';
 import { admitsTrust, compareTrust, storedTrustTier, trustLabel, type TrustTier } from '../trust/tier.ts';
 import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, rederiveHiddenSql, type EligibilityTable } from './sql.ts';
 import { FILTER_POLICY_FLOOR, loadTrustReadConfig, type TrustReadConfig } from './policy.ts';
@@ -41,6 +42,7 @@ export type SurfaceDecision = 'eligible' | 'suppressed' | 'below_floor' | 'quara
 
 export interface TrustReceiptView {
   id: number; verdict: string; reason_families: string[]; detector_version: number; tier: string; created_at: string; last_seen_at: string;
+  acknowledged_at?: string | null; acknowledged_by?: string | null; acknowledged_revision?: string | null;
 }
 
 export interface TrustExplanation {
@@ -69,10 +71,18 @@ export interface TrustExplanation {
 const ISO = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 
 async function receiptsFor(engine: Exec, table: string, id: number): Promise<TrustReceiptView[]> {
+  const ackCols = await hasReceiptAckColumns(engine)
+    ? `, ${ISO('acknowledged_at')} AS acknowledged_at, acknowledged_by, acknowledged_revision`
+    : ', NULL::text AS acknowledged_at, NULL::text AS acknowledged_by, NULL::text AS acknowledged_revision';
   const rows = await engine.executeRaw<TrustReceiptView & { id: string | number }>(
-    `SELECT id, verdict, reason_families, detector_version, tier, ${ISO('created_at')} AS created_at, ${ISO('last_seen_at')} AS last_seen_at
+    `SELECT id, verdict, reason_families, detector_version, tier, ${ISO('created_at')} AS created_at, ${ISO('last_seen_at')} AS last_seen_at${ackCols}
        FROM write_gate_receipts WHERE target_table = $1 AND target_id = $2 ORDER BY last_seen_at DESC, id DESC LIMIT 20`, [table, String(id)]);
-  return rows.map(r => ({ ...r, id: Number(r.id), detector_version: Number(r.detector_version) }));
+  return rows.map(r => ({
+    ...r,
+    id: Number(r.id),
+    detector_version: Number(r.detector_version),
+    ...(r.acknowledged_at ? { acknowledged_at: r.acknowledged_at, acknowledged_by: r.acknowledged_by ?? null, acknowledged_revision: r.acknowledged_revision ?? null } : {}),
+  }));
 }
 
 const ROW_SQL: Readonly<Record<Exclude<EligibilityTable, 'pages'>, string>> = {

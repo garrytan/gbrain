@@ -29,6 +29,8 @@ import { generationAdapter } from './adapters/index.ts';
 import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from './contract.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
+import { CHRONICLE_EXTRACTOR_VERSION } from '../chronicle/contract.ts';
+import { heldGenerationStillActive, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { activateGeneration, bumpValve, exhaustedHold, generationKeyLock, generationFenced, liveConflict, planPublication, publishOperationId,
   readLiveGeneration, recordHeld, requestSetHash, type LedgerItem, type PublishOutcome, type PublishRequest } from './publish.ts';
 
@@ -64,6 +66,8 @@ export interface ActivationPlanIntent {
   /** The adapter context the activation reads the input and items with (atoms: the transcript file). */
   context: unknown;
   locator: string | null;
+  /** Held generation id being released by this activation, if any. */
+  releaseHoldId?: string;
   /** Completeness evidence the producer adds (PublishRequest.note). */
   note?: Record<string, unknown>;
 }
@@ -93,36 +97,42 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   const config = await readGenerationsConfig(engine);
   const live = await readLiveGeneration(engine, request.key);
   const planned: PublishRequest<C> = { ...request, expectedGeneration: request.expectedGeneration ?? live?.generation ?? 0 };
-  const setHash = requestSetHash(planned);
-  const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, setHash);
+  const initialSetHash = requestSetHash(planned);
+  const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, initialSetHash);
   if (stopped?.state === 'held') return { kind: 'held', outcome: stopped };
-  const { input, rows, plan } = await planPublication(engine, adapter, planned, config, live);
+  const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live, [], { managed: true });
+  const effectivePlanned = proposal === planned.items ? planned : { ...planned, items: proposal };
+  const setHash = proposal === planned.items ? initialSetHash : requestSetHash(effectivePlanned);
+  if (setHash !== initialSetHash) {
+    const preparedStopped = await exhaustedHold(engine, effectivePlanned as PublishRequest<unknown>, config, setHash);
+    if (preparedStopped?.state === 'held') return { kind: 'held', outcome: preparedStopped };
+  }
   if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', request.key, 'its input changed after the producer read it');
   if (plan.kind === 'held') {
-    const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, planned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
+    const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
-  if (plan.kind === 'unchanged' && (!request.items.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
+  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
   const retires = plan.kind === 'publish' ? plan.retires : [];
   // A kind whose producer already wrote its items (publishesInPlace) keeps each one live at its identity without a member.
-  const inPlace = adapter.publishesInPlace === true ? request.items.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
-  if (adapter.publishesInPlace && inPlace.length !== request.items.length) {
-    throw liveConflict(request.key, request.items.filter(item => !inPlace.includes(item)).map(item => item.key));
+  const inPlace = adapter.publishesInPlace === true ? proposal.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
+  if (adapter.publishesInPlace && inPlace.length !== proposal.length) {
+    throw liveConflict(request.key, proposal.filter(item => !inPlace.includes(item)).map(item => item.key));
   }
   const members: Array<ActivationMember & { item?: ProposedItem }> = [
-    ...request.items.filter(item => !inPlace.includes(item)).map(item => { const row = rows.get(item.key);
+    ...proposal.filter(item => !inPlace.includes(item)).map(item => { const row = rows.get(item.key);
       return row?.live ? { slug: item.key, action: 'overwrite' as const, identity: item.identityHash, before: row.identityHash, item,
           ...(adapter.databaseOnly && item.identityHash !== row.identityHash ? { preimage: row.preimage().json } : {}) }
         : { slug: item.key, action: 'create' as const, identity: item.identityHash, before: null, item }; }),
     ...retires.map(slug => ({ slug, action: 'retire' as const, identity: rows.get(slug)!.identityHash, before: rows.get(slug)!.identityHash })),
   ];
-  const operationId = publishOperationId(planned as PublishRequest<unknown>, setHash);
+  const operationId = publishOperationId(effectivePlanned as PublishRequest<unknown>, setHash);
   const kept = request.approved && plan.kind === 'publish' ? plan.kept : inPlace.map(item => item.key);
   return { kind: 'publish', members, intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
     expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
     proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
     members: members.map(({ item: _item, ...member }) => member), kept, carried: plan.kind === 'publish' ? plan.carried : [],
-    context: request.context ?? null, locator: opts.locator ?? null, ...(request.note ? { note: request.note } : {}) } };
+    context: request.context ?? null, locator: opts.locator ?? null, ...(request.release ? { releaseHoldId: request.release.holdId } : {}), ...(request.note || request.release ? { note: { ...request.note, ...(request.release ? { released: request.release.reason } : {}) } } : {}) } };
 }
 
 /** Records an admitted activation and its members, in the admission transaction (before any member runs). */
@@ -146,13 +156,22 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
       { fix: readFix('Shows the source owner and any write in flight, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'] }) });
   }
   const memberKeys = [...new Set([...p.members.map(member => member.slug), ...p.kept])];
+  const lockSlugs = [...new Set([...memberKeys, ...(p.carried ?? [])])];
   // A database-only kind journals its activation on the input page, bound to the revision it planned against.
-  return { observedRevision: typeof p.expected_revision === 'string' ? p.expected_revision : null, noop: true, additionalPageKeys: adapter.lockKeys(p.key, memberKeys),
+  return { observedRevision: typeof p.expected_revision === 'string' ? p.expected_revision : null, noop: true, additionalPageKeys: adapter.lockKeys(p.key, lockSlugs),
     validate: async tx => { await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(p.key)]); },
     apply: async tx => {
       const live = await readLiveGeneration(tx, p.key);
       if ((live?.generation ?? 0) !== p.expectedGeneration) {
         throw generationFenced('stale_generation', p.key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${p.expectedGeneration} (activation ${p.activationId})`);
+      }
+      const releaseHoldId = typeof p.releaseHoldId === 'string' && p.releaseHoldId
+        ? p.releaseHoldId
+        : (typeof p.note?.released === 'string' && typeof p.runId === 'string' && p.runId.startsWith('release:') ? p.runId.slice('release:'.length) : null);
+      if (releaseHoldId) {
+        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId)) {
+          throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held (activation ${p.activationId})`);
+        }
       }
       const input = await adapter.readInput(tx, p.key, p.context);
       const proven = p.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(tx, p.key, p.proof) === true && (!p.input || input?.pin === p.input.pin)
@@ -183,6 +202,39 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
         completeness: { complete: !p.partial, proof: p.proof?.kind ?? null, managed: true, ...(p.approved ? { approved: p.retiredBy } : {}), ...p.note },
         activationId: p.activationId, locator: p.locator }, items);
       await tx.executeRaw(`UPDATE derived_generation_activations SET state='activated', generation_id=$2, updated_at=now() WHERE id=$1`, [p.activationId, activated.id]);
+      if (p.key.kind === 'chronicle_event' && p.key.ownerKey.startsWith('depth:') && typeof p.note?.released === 'string') {
+        const raw = tx.executeRaw.bind(tx);
+        const depth = await readLiveDepthPageForChronicleSync(raw, p.key.sourceId, p.key.ownerKey.slice('depth:'.length));
+        if (depth) {
+          const carriedSet = new Set(p.carried);
+          const memberLiveSlugs = items
+            .filter(item => item.action !== 'retired' && !carriedSet.has(item.key))
+            .map(item => item.key);
+          const carriedRows = p.carried.length ? await adapter.readItems(tx, p.key, p.carried, p.context) : new Map();
+          const carriedVerifiedSlugs = p.carried.filter(slug => {
+            const liveId = live?.items.get(slug);
+            const cur = carriedRows.get(slug);
+            return Boolean(liveId && cur?.live && cur.identityHash === liveId);
+          });
+          const verifiedSlugs = [...new Set([...carriedVerifiedSlugs, ...memberLiveSlugs])];
+          const hashMap = await readLivePageContentHashes(raw, p.key.sourceId, verifiedSlugs);
+          const eventSlugs: string[] = [];
+          const eventHashes: string[] = [];
+          for (const slug of verifiedSlugs) {
+            const h = hashMap.get(slug);
+            if (h) { eventSlugs.push(slug); eventHashes.push(h); }
+          }
+          await syncChroniclePageStateEvents(raw, {
+            sourceId: p.key.sourceId,
+            pageId: depth.id,
+            slug: depth.slug,
+            contentHash: depth.content_hash,
+            extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
+            eventSlugs,
+            eventHashes,
+          });
+        }
+      }
       const retires = p.members.filter(member => member.action === 'retire').length;
       if (retires) await bumpValve(tx, p.key, p.runId ?? undefined, retires);
       return { activation_id: p.activationId, generation: activated.generation, members: p.members.length, pending: items.filter(item => item.pending).length };

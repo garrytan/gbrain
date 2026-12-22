@@ -27,11 +27,12 @@ let home: string;
 beforeAll(async () => {
   __setMaintenanceWriteWaitForTests(5_000);
   dataDir = mkdtempSync(join(tmpdir(), 'gbrain-synth-rotation-db-'));
+  const dbDir = join(dataDir, 'db');
   home = join(dataDir, 'brain-default');
   mkdirSync(home);
   configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
   engine = new PGLiteEngine();
-  await engine.connect({ database_path: dataDir });
+  await engine.connect({ database_path: dbDir });
   await engine.initSchema();
 }, 120_000);
 afterAll(async () => {

@@ -59,6 +59,10 @@ fi
 
 receipt_begin primary "$tag" "" "" "$arm" "${files[@]}"
 rc=0
-bun $bun_flag test ${RECEIPT_ARGS[@]+"${RECEIPT_ARGS[@]}"} "$@" || rc=$?  # "$@" carries --timeout (refused above otherwise)
+if [ -n "${TEST_RECEIPT_DIR:-}" ]; then
+  GBRAIN_TEST_PERF_RECEIPT_DIR="$TEST_RECEIPT_DIR" bun $bun_flag test ${RECEIPT_ARGS[@]+"${RECEIPT_ARGS[@]}"} "$@" || rc=$?  # "$@" carries --timeout (refused above otherwise)
+else
+  bun $bun_flag test ${RECEIPT_ARGS[@]+"${RECEIPT_ARGS[@]}"} "$@" || rc=$?  # "$@" carries --timeout (refused above otherwise)
+fi
 receipt_end "$rc"
 exit "$rc"

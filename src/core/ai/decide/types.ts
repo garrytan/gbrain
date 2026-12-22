@@ -27,8 +27,14 @@ export interface EvidenceItem {
   source_id?: string;
   /** Page provenance (class `candidates`). */
   slug?: string;
+  /** Additional page slugs whose text is embedded in `text` (e.g. superseded ancestor header); all must pass private egress checks. */
+  extra_slugs?: string[];
   /** Fact provenance (class `facts`). */
   fact_id?: number;
+  /** Permits a known withdrawn fact anchor (review-lane `withdraw` kind) through egress verification while still enforcing origin/privacy/suppression checks. */
+  allowWithdrawn?: boolean;
+  /** Marks synthetic benchmark/calibration dataset items (`source_id: 'dataset'`) that have no backing `facts` table row. */
+  synthetic?: boolean;
   /** Transcript provenance (class `conversation`). */
   transcript_ref?: string;
   /** Caller-known visibility (facts carry their own; pages are resolved by the gate). */

@@ -28,7 +28,7 @@ import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
+import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
 import {
   classifyAutopilotLockHolder,
   type AutopilotLockProbeDeps,
@@ -351,7 +351,7 @@ export function decideLockAcquisition(
  */
 export function reconcileSelfUpgradeAtBoot(): void {
   try {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (!cfg) return;
     const attempted = cfg.self_upgrade?.attempting_version;
     const { state, transition } = reconcileBreadcrumb(cfg.self_upgrade, VERSION);
@@ -437,7 +437,7 @@ export async function attemptAutopilotSelfUpgrade(
   relaunchDeps: RelaunchDeps = defaultRelaunchDeps(resolveGbrainCliPath),
 ): Promise<void> {
   try {
-    const cfg = loadConfig();
+    const cfg = loadConfigFileOnly();
     if (!cfg) return;
     if (resolveSelfUpgradeMode(cfg) !== 'auto') return;
 
@@ -520,7 +520,7 @@ export async function attemptAutopilotSelfUpgrade(
     // supervisor (or the relauncher, #8840) starts the NEW binary, which reconciles the breadcrumb.
     const relaunch = await relaunchAfterSwap(relaunchDeps);
     if (relaunch.by === 'stay') {
-      const held = loadConfig();
+      const held = loadConfigFileOnly();
       if (held) { held.self_upgrade = { ...(held.self_upgrade ?? {}), last_check_ts: Date.now() }; saveConfig(held); }
       console.error(`[autopilot] self-upgrade swapped to ${swap.installed}, but nothing would start this daemon again (${relaunch.reason}), so it keeps running v${VERSION}; restart it to load the new build.`);
       return;

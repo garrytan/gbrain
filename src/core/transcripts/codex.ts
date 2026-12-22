@@ -23,6 +23,8 @@
 
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
+import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type {
   FileDiagnostics,
@@ -104,8 +106,90 @@ export function isRepeatedCodexUserTurn(previous: { role: string; text: string }
  * them, so there is no honest `result.ok` to join — calls ship without
  * result rather than with an inferred one.
  */
+/** Config key opting into Codex guardian_review approval rollouts (default false). */
+export const CODEX_INCLUDE_GUARDIAN_KEY = 'transcripts.codex.include_guardian';
+
+/** Whether Codex guardian_review approval rollouts are enabled by config (default false). */
+export async function isCodexGuardianIncluded(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
+  try {
+    const value = await engine.getConfig(CODEX_INCLUDE_GUARDIAN_KEY);
+    return value != null && ['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase());
+  } catch (err) { // silent-read-ok: opt-in guardian flag defaults off on transient config read error
+    rethrowCapabilityRefusal(err);
+    return false;
+  }
+}
+
+/**
+ * Lightweight first-line header peek for discovery/status: returns true only
+ * when the rollout's first JSONL record is a positively identified Codex
+ * `guardian_review` `session_meta`. Fails closed to `false` on unreadable or
+ * non-JSON lines so discovery never drops an unknown or drifted rollout.
+ */
+export function isCodexGuardianRolloutFile(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, 'r');
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const step = 8192;
+    let firstLine = '';
+    while (total < CODEX_HEAD_WINDOW_BYTES) {
+      const want = Math.min(step, CODEX_HEAD_WINDOW_BYTES - total);
+      const chunk = Buffer.allocUnsafe(want);
+      const n = readSync(fd, chunk, 0, want, total);
+      if (n <= 0) break;
+      const slice = n === want ? chunk : chunk.subarray(0, n);
+      chunks.push(slice);
+      total += n;
+      const text = Buffer.concat(chunks, total).toString('utf8');
+      const nl = text.indexOf('\n');
+      if (nl !== -1) {
+        const candidate = text.slice(0, nl).trim();
+        if (candidate) { firstLine = candidate; break; }
+      }
+      if (n < want) break;
+    }
+    if (!firstLine && total > 0) {
+      for (const rawLine of Buffer.concat(chunks, total).toString('utf8').split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (trimmed) { firstLine = trimmed; break; }
+      }
+    }
+    if (!firstLine) return false;
+    const entry = JSON.parse(firstLine) as Record<string, unknown>;
+    if (entry?.type !== 'session_meta' || typeof entry.payload !== 'object' || entry.payload === null) return false;
+    return isCodexGuardianReviewPayload(entry.payload as Record<string, unknown>);
+  } catch { // silent-read-ok: unreadable or non-JSON rollout fails closed to false so discovery never hides drift
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * Narrowly identifies Codex guardian_review approval rollouts from session_meta
+ * payload (`thread_source === 'guardian_review'` or `source.subagent.other === 'guardian'`).
+ * Non-guardian subagents (e.g. `thread_spawn`, `review`, other roles) return false.
+ */
+export function isCodexGuardianReviewPayload(payload: Record<string, unknown>): boolean {
+  if (payload.thread_source === 'guardian_review' || payload.source === 'guardian_review') return true;
+  if (typeof payload.source === 'object' && payload.source !== null) {
+    const src = payload.source as Record<string, unknown>;
+    if (src.thread_source === 'guardian_review') return true;
+    if (src.subagent === 'guardian' || src.subagent === 'guardian_review') return true;
+    if (typeof src.subagent === 'object' && src.subagent !== null) {
+      const sub = src.subagent as Record<string, unknown>;
+      if (sub.other === 'guardian' || sub.other === 'guardian_review' || sub.thread_source === 'guardian_review') return true;
+    }
+  }
+  return false;
+}
+
 export type CodexLineResult =
-  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; source?: string }
+  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; guardianReview?: true; source?: string }
   | { kind: 'user'; message: TranscriptMessage }
   | { kind: 'assistant'; message: TranscriptMessage }
   | { kind: 'tool_call'; name: string; input: unknown }
@@ -149,6 +233,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
       cliVersion: typeof payload.cli_version === 'string' ? payload.cli_version : undefined,
       modelProvider: typeof payload.model_provider === 'string' ? payload.model_provider : undefined,
       ...(typeof payload.source === 'object' && payload.source !== null && 'subagent' in payload.source ? { subagent: true as const } : {}),
+      ...(isCodexGuardianReviewPayload(payload) ? { guardianReview: true as const } : {}),
       ...(typeof payload.source === 'string' ? { source: payload.source } : {}),
     };
   }
@@ -247,6 +332,7 @@ export const codexAdapter: TranscriptAdapter = {
     let cwd: string | undefined;
     let startedAt = '';
     let subagent = false;
+    let guardianReview = false;
     let interactive = false;
     const messages: TranscriptMessage[] = [];
     let rawMeta: Record<string, unknown> | undefined;
@@ -270,7 +356,19 @@ export const codexAdapter: TranscriptAdapter = {
         if (mapped.cwd) cwd = mapped.cwd;
         if (mapped.startedAt) startedAt = mapped.startedAt;
         subagent = mapped.subagent === true;
-        interactive = !subagent && CODEX_INTERACTIVE_SOURCES.includes(mapped.source ?? '');
+        guardianReview = mapped.guardianReview === true;
+        if (guardianReview && !opts.includeGuardian) {
+          return {
+            bytesRead,
+            skippedLines: 0,
+            truncated: false,
+            sessions: 0,
+            expectedEmpty: true,
+            guardianReviewSkipped: true,
+            zeroSessionsReason: 'codex guardian_review rollout skipped by default (pass --include-guardian or set transcripts.codex.include_guardian true to import)',
+          };
+        }
+        interactive = !subagent && !guardianReview && CODEX_INTERACTIVE_SOURCES.includes(mapped.source ?? '');
         rawMeta = {
           session_id: sessionId,
           cwd: cwd ?? null,
@@ -314,8 +412,8 @@ export const codexAdapter: TranscriptAdapter = {
       sessions,
       zeroSessionsReason:
         sessions === 0 ? 'no user turns (user_message or item_completed UserMessage) or assistant message items in rollout' : undefined,
-      userTurnsMissing: userless && !subagent ? true : undefined,
-      subagentRollout: userless && subagent ? true : undefined,
+      userTurnsMissing: userless && !subagent && !guardianReview ? true : undefined,
+      subagentRollout: userless && (subagent || guardianReview) ? true : undefined,
     };
   },
 };

@@ -22,7 +22,10 @@ export const isBooleanLiteral = (tok: string | undefined): boolean =>
 export function hasDryRunFlag(args: readonly string[]): boolean {
   return args.some((arg, i) => {
     const flag = /^--dry[-_]?run(?:=(.*))?$/is.exec(arg);
-    return flag !== null && (flag[1] ?? args[i + 1]) !== 'false';
+    if (flag === null) return false;
+    const explicit = flag[1];
+    if (explicit !== undefined) return explicit.toLowerCase() !== 'false' && explicit !== '0';
+    return args[i + 1]?.toLowerCase() !== 'false';
   });
 }
 

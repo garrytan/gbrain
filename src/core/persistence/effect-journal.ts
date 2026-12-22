@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { readFreshGitHeadPins } from '../facts/derived-page-purge.ts';
 import { ENGINE_ROOT } from '../engine-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError } from '../ops/contract.ts';
@@ -10,9 +11,14 @@ import { fileContentHash } from './large-file.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type EffectKind, type GitHeadPin, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { recordChronicleDecision } from '../chronicle/ledger.ts';
-import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { loadConfig } from '../config.ts';
-import { resolveDefaultVisibility } from '../facts/visibility.ts';
+import { FACTS_DEFAULT_VISIBILITY_KEY, type FactVisibility } from '../facts/visibility.ts';
+import { PAGE_WRITE_NOTABILITY_FILTER_DEFAULT, PAGE_WRITE_NOTABILITY_FILTER_KEY, parseNotabilityFilter } from '../facts/notability-filter.ts';
+import { isConnectorIntentKind } from './connector-identity.ts';
+import { connectorFactsSession } from '../facts/retire.ts';
+import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkipSql } from '../engine-sql/derived-coverage.ts';
+import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
@@ -21,6 +27,16 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+
+const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
+  'add_tag', 'remove_tag',
+  'add_link', 'remove_link',
+  'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove',
+  'remember', 'forget', 'forget_fact',
+  'loops_close', 'decide_proposal', 'trust_owner_page', 'trust_release',
+  'relink_facts', 'retire_connector_facts', 'extract_facts',
+  'restore_page', 'revert_version',
+]);
 
 /**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
@@ -109,9 +125,106 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   if (snapshot && !snapshot.page.deleted_at) {
     if (!prepared?.deferEmbedding && !prepared?.embeddingCurrent) queue('embedding', opts.pageTargets ? { version: 2, targets: opts.pageTargets } : {});
     outcome.embedding_state = await embeddingDisabled(tx) ? 'disabled' : prepared?.deferEmbedding ? 'deferred' : prepared?.embeddingCurrent ? 'current' : 'queued';
+    const lockedPage = { id: Number(snapshot.page.id), knowledgeRevision: snapshot.revision, deletedAt: null };
     if ((outcome.facts_backstop as { queued?: boolean } | undefined)?.queued) {
-      if (!(await isFactsExtractionEnabled(tx))) outcome.facts_backstop = { skipped: 'extraction_disabled' };
-      else queue('facts-backstop', { visibility: await resolveDefaultVisibility(tx) });
+      const connector = isConnectorIntentKind(row.intent?.kind);
+      const cfgKeys = connector
+        ? ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY]
+        : ['facts.extraction_enabled', FACTS_DEFAULT_VISIBILITY_KEY, PAGE_WRITE_NOTABILITY_FILTER_KEY];
+      const cfgRows = await tx.getConfigValues(cfgKeys);
+      const cfgMap = new Map(cfgRows.map(entry => [entry.key, entry.value]));
+      const enabledRaw = cfgMap.get('facts.extraction_enabled');
+      const extractionEnabled = enabledRaw == null || !['false', '0', 'no', 'off'].includes(enabledRaw.trim().toLowerCase());
+      if (!extractionEnabled) {
+        outcome.facts_backstop = { skipped: 'extraction_disabled' };
+        if (prepared?.observedRevision !== null) {
+          await clearStaleFactsAuthorityOnSkipSql(tx, {
+            pageId: Number(snapshot.page.id),
+            revision: snapshot.revision,
+            reason: 'extraction_disabled',
+            inTransaction: true,
+            lockedPage,
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+        }
+      } else {
+        const visRaw = cfgMap.get(FACTS_DEFAULT_VISIBILITY_KEY);
+        const visibility: FactVisibility = visRaw != null && visRaw.trim().toLowerCase() === 'world' ? 'world' : 'private';
+        const nfRaw = cfgMap.get(PAGE_WRITE_NOTABILITY_FILTER_KEY);
+        const notabilityFilter = connector
+          ? 'high-only'
+          : ((nfRaw == null ? null : parseNotabilityFilter(nfRaw)) ?? PAGE_WRITE_NOTABILITY_FILTER_DEFAULT);
+        const originKind = connector ? 'sync:import' : 'mcp:put_page';
+        const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind });
+        const segmented = isSegmentedPage(snapshot.page);
+        const marked = await markFactsPending(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          compiledTruth: segmented ? null : snapshot.page.compiled_truth,
+          segmented,
+          bodyGeneration: segmented ? (snapshot.bodyGeneration ?? null) : null,
+          policyHash,
+          authorityRequestId: row.id,
+          inTransaction: true,
+          lockedPage,
+          writePolicy: {
+            origin_kind: originKind,
+            authority_revision: snapshot.revision,
+            notability_filter: notabilityFilter,
+            visibility,
+            remote_write: row.authority?.remote !== false,
+            session_key: connector ? connectorFactsSession(row.source_id, snapshot.page.slug) : `put_page:${snapshot.page.slug}`,
+            ...(row.principal_kind ? { principal_kind: row.principal_kind } : {}),
+            ...(row.principal_id ? { principal_id: row.principal_id } : {}),
+          },
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          return { noopAdvanced: false, held: false };
+        });
+        if (marked.noopAdvanced) {
+          outcome.facts_backstop = { skipped: 'body_unchanged' };
+        } else if (marked.held) {
+          outcome.facts_backstop = { skipped: 'held' };
+        } else {
+          queue('facts-backstop', { visibility });
+        }
+      }
+    } else if (prepared?.observedRevision !== null) {
+      const skipReason = typeof (outcome.facts_backstop as { skipped?: unknown } | undefined)?.skipped === 'string'
+        ? String((outcome.facts_backstop as { skipped: string }).skipped)
+        : undefined;
+      if (skipReason === undefined) {
+        const isNonBodyOp =
+          NON_BODY_COVERAGE_ADVANCE_OPERATIONS.has(row.operation ?? '')
+          || (row.operation === 'submit_job' && String(row.intent?.kind ?? '').startsWith('managed_maintenance_'));
+        if (isNonBodyOp) {
+          const seg = isSegmentedPage(snapshot.page);
+          await advanceCoveredRevisionOnNonBodyWriteSql(tx, {
+            pageId: Number(snapshot.page.id),
+            readRevision: snapshot.revision,
+            extractableHash: seg ? null : computeExtractableContentHash(snapshot.page.compiled_truth),
+            bodyGeneration: seg ? (snapshot.bodyGeneration ?? null) : null,
+            inTransaction: true,
+            lockedPage,
+          }).catch(err => {
+            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+          });
+        }
+      } else if (skipReason !== 'backstop_error') {
+        const segSkip = isSegmentedPage(snapshot.page);
+        await clearStaleFactsAuthorityOnSkipSql(tx, {
+          pageId: Number(snapshot.page.id),
+          revision: snapshot.revision,
+          reason: skipReason,
+          preserveCovered: skipReason === 'body_unchanged',
+          ...(skipReason === 'body_unchanged' && !segSkip ? { extractableHash: computeExtractableContentHash(snapshot.page.compiled_truth) } : {}),
+          inTransaction: true,
+          lockedPage,
+        }).catch(err => {
+          if (!isMissingDerivedCoverageSchemaError(err)) throw err;
+        });
+      }
     }
     // The links effect is inserted with the others, gated in SQL on auto_link and mcp.remote_auto_links.
     if (queuesMentionLinks(row, prepared)) queued.push({ kind: 'links', data: { ...data, ...(prepared?.mentionRange ? { range: prepared.mentionRange } : {}) }, gated: true });
@@ -171,7 +284,9 @@ export async function queueLinksReconcile(tx: Pick<BrainEngine, 'rearmLinksEffec
  * never arrive.
  */
 async function embeddingDisabled(tx: BrainEngine): Promise<boolean> {
-  if (loadConfig()?.embedding_disabled === true) return true;
+  let fileDisabled = false;
+  try { fileDisabled = loadConfig()?.embedding_disabled === true; } catch { /* silent-read-ok: mounted brain checks DB embedding_disabled when host config.json is unreadable */ }
+  if (fileDisabled) return true;
   return (await tx.getConfig('embedding_disabled')) === 'true';
 }
 
@@ -415,12 +530,34 @@ export async function retryBusyEffect(engine: Pick<BrainEngine, 'retryBusyEffect
   const busy = { busy_retries: streak, busy_since: streak > 1 && effect.data.busy_since ? effect.data.busy_since : new Date(now).toISOString(), busy_at: new Date(now).toISOString() };
   await engine.retryBusyEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(busy), delayMs: Math.min(BUSY_RETRY_MAX_MS, 250 * 2 ** Math.min(streak - 1, 8)) });
 }
-/** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
-export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
-  await engine.requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data), reason, delayMs });
+/** Merge any DB-side `head_pins` stamped concurrently by `withdrawal-mirror` under a row lock so full-data requeue/park never clobbers them. */
+async function withFreshGitHeadPins(
+  engine: Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>,
+  effect: PersistenceEffect,
+  data: PersistenceEffect['data'],
+  write: (target: Partial<BrainEngine>, mergedData: PersistenceEffect['data']) => Promise<void>,
+): Promise<void> {
+  if (effect.kind === 'git' && effect.data.targets?.length && typeof engine.transaction === 'function' && typeof engine.executeRaw === 'function') {
+    await engine.transaction(async tx => {
+      const dbPins = await readFreshGitHeadPins(tx, effect.id, true);
+      const merged = dbPins ? { ...data, head_pins: { ...(data.head_pins ?? {}), ...dbPins } } : data;
+      await write(tx, merged);
+    });
+    return;
+  }
+  await write(engine, data);
 }
-export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
-  await engine.parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data) });
+
+/** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
+export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'> & Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
+  await withFreshGitHeadPins(engine, effect, data, async (target, merged) => {
+    await (target as Pick<BrainEngine, 'requeueEffectRow'>).requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(merged), reason, delayMs });
+  });
+}
+export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'> & Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
+  await withFreshGitHeadPins(engine, effect, data, async (target, merged) => {
+    await (target as Pick<BrainEngine, 'parkEffectRow'>).parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(merged) });
+  });
 }
 export async function failEffect(engine: Pick<BrainEngine, 'failEffectRow'>, effect: PersistenceEffect, reason: string): Promise<void> {
   await engine.failEffectRow({ id: effect.id, token: effect.execution_token, reason });
@@ -441,6 +578,19 @@ export async function findOldestUnresolvedGitEffectPin(
   slug: string,
   pageId: number | null,
 ): Promise<{ status: 'none' } | { status: 'pinned'; pin: GitHeadPin } | { status: 'unproven' }> {
+  const deletedTargetLiveSql = `(
+    e.data ? 'deleted_target'
+    AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
+    AND (
+      COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
+      OR (e.data ? 'retry_slugs' AND jsonb_typeof(e.data->'retry_slugs') = 'array'
+          AND e.data->'retry_slugs' @> to_jsonb(COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')))
+      OR (e.data ? 'parked' AND jsonb_typeof(e.data->'parked') = 'array' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(e.data->'parked') p
+          WHERE COALESCE(p->>'slug', '') = '' OR p->>'slug' = COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')
+      ))
+    )
+  )`;
   const rows = await engine.executeRaw<{ data: PersistenceEffect['data'] }>(
     `SELECT e.data FROM persistence_effects e
      JOIN persistence_requests r ON r.id = e.request_id
@@ -450,9 +600,27 @@ export async function findOldestUnresolvedGitEffectPin(
        AND COALESCE(e.data->>'push_only', 'false') <> 'true'
        AND (
          e.data->>'relative_path' = $4
-         OR (e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4))
-         OR r.slug = $5
-         OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+         OR (
+           NOT (e.data ? 'deleted_target')
+           AND COALESCE(e.data->>'version', '') <> '2'
+           AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
+         )
+         OR (
+           ${deletedTargetLiveSql}
+           AND (
+             e.data->'deleted_target'->>'relative_path' = $4
+             OR r.slug = $5
+             OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+           )
+         )
+         OR (
+           e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4)
+           AND NOT (
+             e.data ? 'deleted_target'
+             AND e.data->'deleted_target'->>'relative_path' = $4
+             AND NOT ${deletedTargetLiveSql}
+           )
+         )
          OR (e.data->>'version' = '2' AND (
            NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
            OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
@@ -465,7 +633,18 @@ export async function findOldestUnresolvedGitEffectPin(
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
   if (data.version === 2) {
-    const pin = data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined;
+    const dt = data.deleted_target;
+    const dtKey = dt ? (dt.slug ?? dt.relative_path) : undefined;
+    const dtRetrying = dtKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(dtKey);
+    const dtParked = dtKey !== undefined && Array.isArray(data.parked)
+      && data.parked.some(entry => !entry?.slug || entry.slug === dtKey);
+    const deletedLive = Boolean(dt) && dt?.push_only !== true
+      && (data.deleted_target_done !== true || dtRetrying || dtParked);
+    const headPin = data.head_pins && typeof data.head_pins === 'object'
+      && !(dt?.relative_path === relPath && !deletedLive)
+      ? data.head_pins[relPath]
+      : undefined;
+    const pin = headPin ?? (deletedLive && dt?.relative_path === relPath ? dt.head_pin : undefined);
     return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
   }
   return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };

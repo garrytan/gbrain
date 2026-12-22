@@ -7,7 +7,8 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
-import { hnswIndexExpected, hnswMaxDimsForType } from '../../../core/vector-index.ts';
+import { hnswIndexExpected, hnswMaxDimsForType, parseHalfvecChunkIndexDef } from '../../../core/vector-index.ts';
+import { isFullCorpusHalfvecWhere } from '../../../core/search/vector-halfvec-index.ts';
 import { checkEmbeddingEnvOverride, checkEmbeddingMigrationState } from './search-eval.ts';
 import type { GBrainConfig } from '../../../core/config.ts';
 import { DEFAULT_EMBEDDING_MODEL } from '../../../core/ai/defaults.ts';
@@ -70,8 +71,8 @@ async function runEmbeddingProvider(ctx: DoctorContext): Promise<Check[]> {
     // The bug-reporter's `rm -rf ~/.gbrain` recovery is never the right answer.
     let surfacedUnconfiguredDrift = false;
     try {
-      const { loadConfig } = await import('../../../core/config.ts');
-      const cfg = loadConfig();
+      const { tryLoadConfig } = await import('../../../cli/safe-config.ts');
+      const cfg = tryLoadConfig();
       const fileEmbeddingSet = !!cfg?.embedding_model;
       const deferredSetup = cfg?.embedding_disabled === true;
       if (!fileEmbeddingSet && !deferredSetup) {
@@ -311,9 +312,9 @@ async function runEmbeddingColumnRegistry(ctx: DoctorContext): Promise<Check[]> 
   try {
     const { getEmbeddingColumnRegistry, resolveEmbeddingColumn, quoteIdentifier } =
       await import('../../../core/search/embedding-column.ts');
-    const { loadConfig: _loadConfig } = await import('../../../core/config.ts');
-    const fileCfg = _loadConfig();
-    const mergedCfg = fileCfg ? await (await import('../../../core/config.ts')).loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg) : null;
+    const { tryLoadConfig: _tryLoadConfig } = await import('../../../cli/safe-config.ts');
+    const fileCfg = _tryLoadConfig();
+    const mergedCfg = await (await import('../../../core/config.ts')).loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg);
     if (!mergedCfg) {
       checks.push({
         name: 'embedding_column_registry',
@@ -348,13 +349,26 @@ async function runEmbeddingColumnRegistry(ctx: DoctorContext): Promise<Check[]> 
       // works without an HNSW index, just slow.
       const haveIndex = new Map<string, boolean>();
       if (engine.kind === 'postgres') {
-        const indexRows = await engine.executeRaw<{ indexdef: string }>(
-          `SELECT indexdef FROM pg_indexes
-            WHERE tablename = 'content_chunks'
-              AND schemaname = 'public'`,
+        const indexRows = await engine.executeRaw<{ indexdef: string; valid?: boolean }>(
+          `SELECT pg_get_indexdef(i.indexrelid) AS indexdef, i.indisvalid AS valid
+             FROM pg_index i
+             JOIN pg_class c ON c.oid = i.indrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relname = 'content_chunks'
+              AND n.nspname = 'public'`,
         );
+        const embFmt = actualByName.get('embedding');
+        const embDims = embFmt ? parseInt(embFmt.match(/^(?:vector|halfvec)\((\d+)\)/i)?.[1] ?? '', 10) : NaN;
         for (const col of declaredColumns) {
-          const found = indexRows.some(r => /USING\s+hnsw/i.test(r.indexdef) && r.indexdef.includes(`(${col} `));
+          const found = indexRows.some(r => {
+            if (r.valid === false || !/USING\s+hnsw/i.test(r.indexdef)) return false;
+            if (r.indexdef.includes(`(${col} `)) return true;
+            if (col === 'embedding') {
+              const hv = parseHalfvecChunkIndexDef(r.indexdef);
+              return !!hv && isFullCorpusHalfvecWhere(hv.whereClause) && (!Number.isFinite(embDims) || hv.dims === embDims);
+            }
+            return false;
+          });
           haveIndex.set(col, found);
         }
       }

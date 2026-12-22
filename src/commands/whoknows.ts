@@ -41,7 +41,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { HybridSearchMeta, PageType, SearchResult } from '../core/types.ts';
 import { hybridSearch } from '../core/search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../core/search/internal-breadth.ts';
-import { loadConfig, loadConfigWithEngine, isThinClient, MERGED_CONFIG_BY_ENGINE, type GBrainConfig } from '../core/config.ts';
+import { loadConfigWithEngine, isThinClient, MERGED_CONFIG_BY_ENGINE, type GBrainConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { OperationContext } from '../core/ops/contract.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
@@ -345,7 +346,7 @@ export async function runWhoknows(
   // Thin-client routing (v0.31.1): route through the remote `find_experts`
   // MCP op when this install has no local brain.
   let results: WhoknowsResult[];
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (isThinClient(cfg)) {
     const raw = await callRemoteTool(cfg!, 'find_experts', {
       topic: parsed.topic,
@@ -407,7 +408,7 @@ export async function resolveLocalExpertOpts(
     import('../core/ops/context.ts'),
     import('../core/schema-pack/index.ts'),
   ]);
-  const baseCfg = loadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
+  const baseCfg = tryLoadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
   const config = MERGED_CONFIG_BY_ENGINE.get(engine)
     ?? (await loadConfigWithEngine(engine, baseCfg).catch(() => baseCfg))
     ?? baseCfg;

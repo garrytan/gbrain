@@ -1,5 +1,7 @@
 import type {BrainEngine} from '../../engine.ts';
+import {withoutCallerAccess} from '../../search/private-visibility.ts';
 import {storeCall,type StoreMember} from './common.ts';
+import {refuseUnmodelledLineage,storeFloorPolicy} from './private-provenance.ts';
 type Member<K extends keyof BrainEngine>=BrainEngine[K] extends (...args:infer A)=>Promise<infer R>?StoreMember<A,R>:never;
 export const listQuotedTakeRows: Member<'listQuotedTakeRows'> = async (brain, pageId, rowNums) => {
   const rows: Array<{ row_num: number; claim: string }> = await storeCall({ member: 'listQuotedTakeRows' }, () => brain.listQuotedTakeRows(pageId, [...rowNums]));
@@ -28,8 +30,10 @@ export const listOccupiedFenceRowNums: Member<'listOccupiedFenceRowNums'> = asyn
   nums(await storeCall({ member: 'listOccupiedFenceRowNums', slug, sourceId }, () => brain.listOccupiedFenceRowNums(sourceId, slug)));
 
 export const listTrustedPrivateCopies: Member<'listTrustedPrivateCopies'> = async (brain, sourceId, slug, restated) => {
+  const policy = withoutCallerAccess(() => storeFloorPolicy('listTrustedPrivateCopies'));
+  await refuseUnmodelledLineage(brain, 'listTrustedPrivateCopies', policy);
   const rows: Array<{ row_num: number; id: number; visibility: string; trust_tier: string }> = await storeCall({ member: 'listTrustedPrivateCopies', slug, sourceId },
-    () => brain.listTrustedPrivateCopies(sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })))));
+    () => brain.listTrustedPrivateCopies(sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null }))), policy));
   return rows.map(r => ({ row_num: Number(r.row_num), id: Number(r.id), visibility: r.visibility, trust_tier: r.trust_tier }));
 };
 

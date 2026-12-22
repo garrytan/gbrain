@@ -1,5 +1,5 @@
 /** `gbrain jobs cancel` (dispatched by runJobs in src/commands/jobs.ts). */
-import { paidJobNames, parseFlag, reportJobsError, selectionSummaryLines, type JobsCommandContext } from './shared.ts';
+import { paidJobNames, parseFlag, reportJobsError, requireJobId, selectionSummaryLines, type JobsCommandContext } from './shared.ts';
 import { applyLegacyCancel, previewLegacyCancel } from '../../core/minions/legacy-cancel.ts';
 import { parseLegacyJobSelection } from '../../core/minions/legacy-selection.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
@@ -42,8 +42,7 @@ export async function runJobsCancel(ctx: JobsCommandContext): Promise<void> {
   if (args.includes('--select')) return runLegacyCancel(ctx);
   const groupId = parseFlag(args, '--group');
   if (groupId !== undefined) return cancelSpendGroup(ctx, groupId);
-  const id = parseInt(args[1], 10);
-  if (isNaN(id)) { console.error('Error: job ID required.'); process.exit(1); }
+  const id = requireJobId(args, 'cancel');
 
   try { await queue.ensureSchema(); }
   catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1); }

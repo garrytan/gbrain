@@ -150,7 +150,13 @@ export async function recordUpstreamBeforeFetch(engine: BrainEngine, sourceId: s
  * records the new baseline and clears the observation; a failed pull whose
  * HEAD and upstream diverged is classified and stored. Best effort; never throws.
  */
-export async function settleUpstreamAfterPull(engine: BrainEngine, sourceId: string, root: string, pulled: boolean): Promise<UpstreamDivergenceReport | null> {
+export async function settleUpstreamAfterPull(
+  engine: BrainEngine,
+  sourceId: string,
+  root: string,
+  pulled: boolean,
+  preFetchBaseline?: CheckoutUpstream | null,
+): Promise<UpstreamDivergenceReport | null> {
   try {
     if (pulled) {
       const state = readCheckoutUpstream(root);
@@ -158,6 +164,7 @@ export async function settleUpstreamAfterPull(engine: BrainEngine, sourceId: str
       await clearUpstreamDivergence(engine, sourceId);
       return null;
     }
+    if (preFetchBaseline) await writeUpstreamBaseline(engine, sourceId, root, preFetchBaseline);
     if (gitOperationInProgress(root)) return null;
     const state = readCheckoutUpstream(root);
     if (!state || isAncestor(root, state.upstream, state.head) !== false || isAncestor(root, state.head, state.upstream) !== false) return null;

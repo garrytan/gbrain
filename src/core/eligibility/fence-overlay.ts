@@ -31,9 +31,9 @@ import { dropFactFenceRowsByNumber } from '../facts/purge-overlay.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { compareTrust, isTrustTier, minTrust, TRUST_TIERS, type TrustTier } from '../trust/tier.ts';
 import { compactTrustLabel } from './labels.ts';
-import { activationSuppressedSql } from './sql.ts';
+import { activationSuppressedSql, projectionEligibleSql } from './sql.ts';
 import { holdFingerprint } from '../write-gate-store.ts';
-import { grantedPrivateFactSql, memberFactAdmitSql } from '../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, grantedPrivateFactSql, memberFactAdmitSql } from '../access/member-facts.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { MANAGED_LINK_SOURCES, maskLinksFence } from '../links-fence.ts';
@@ -222,13 +222,30 @@ export function fenceRowHoldTexts(row: Pick<ParsedFact, 'claim' | 'context'>): H
  * caller that reads private facts (worldOnlyFacts false) nothing is held: callers skip the check. `partial` (an SQL
  * boolean) marks a claim cut by a chunk boundary: it then matches a fact that contains it rather than one equal to it.
  */
+const heldPageSql = (a: string, sourceId: string, slug: string) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`;
+const heldNarrowerSql = (a: string, sourceId: string, slug: string) => `${heldPageSql(a, sourceId, slug)} AND ${heldNarrowerAdmitExclusionSql(a)}`;
+const heldStatesSql = (a: string, claim: string, partial = 'false') => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`;
+
+export function heldNarrowerAdmitExclusionSql(alias: string): string {
+  return `${alias}.visibility <> 'world' AND NOT ${memberFactAdmitSql(alias)} AND NOT ${grantedPrivateFactSql(alias)}`;
+}
+
+export function heldNarrowerByRowSql(sourceId: string, slug: string, rowNum: string): string {
+  return `EXISTS (SELECT 1 FROM facts hr WHERE ${heldNarrowerSql('hr', sourceId, slug)} AND hr.row_num = ${rowNum})`;
+}
+
+export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
+  return `EXISTS (SELECT 1 FROM facts hc WHERE ${heldNarrowerSql('hc', sourceId, slug)} AND ${heldStatesSql('hc', claim, partial)})`;
+}
+
+export function heldWorldEligibleClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
+  return `EXISTS (SELECT 1 FROM facts hw WHERE ${heldPageSql('hw', sourceId, slug)} AND hw.visibility = 'world' AND (hw.valid_until IS NULL OR hw.valid_until > now()) AND ${projectionEligibleSql('facts', 'hw', undefined)} AND ${factOriginAllowedInSourceSql('hw', { requireUnrestrictedEntity: true })} AND ${heldStatesSql('hw', claim, partial)})`;
+}
+
 export function heldRowSql(sourceId: string, slug: string, rowNum: string, claim: string, partial = 'false'): string {
-  const page = (a: string) => `${a}.source_id = ${sourceId} AND ${a}.source_markdown_slug = ${slug} AND ${a}.expired_at IS NULL`;
-  const narrower = (a: string) => `${page(a)} AND ${a}.visibility <> 'world' AND NOT ${memberFactAdmitSql(a)} AND NOT ${grantedPrivateFactSql(a)}`;
-  const states = (a: string) => `(CASE WHEN ${partial} THEN strpos(${a}.fact, ${claim}) > 0 ELSE ${a}.fact = ${claim} END)`;
-  return `(EXISTS (SELECT 1 FROM facts hr WHERE ${narrower('hr')} AND hr.row_num = ${rowNum})
-    OR (EXISTS (SELECT 1 FROM facts hc WHERE ${narrower('hc')} AND ${states('hc')})
-      AND NOT EXISTS (SELECT 1 FROM facts hw WHERE ${page('hw')} AND hw.visibility = 'world' AND ${states('hw')})))`;
+  return `(${heldNarrowerByRowSql(sourceId, slug, rowNum)}
+    OR (${heldNarrowerByClaimSql(sourceId, slug, claim, partial)}
+      AND NOT ${heldWorldEligibleClaimSql(sourceId, slug, claim, partial)}))`;
 }
 
 const OVERLAY_SQL = (held: boolean, hideHeld = false) => `WITH incoming AS MATERIALIZED (

@@ -12,7 +12,8 @@
  */
 export type SqlWrite = { kind: 'relation'; relation: string } | { kind: 'invalid'; reason: string };
 
-interface Token { text: string; quoted: boolean }
+export interface SqlToken { text: string; quoted: boolean; literal?: string }
+type Token = SqlToken;
 
 const NO_WRITE_LEAD = new Set([
   'SELECT', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN', 'SET', 'RESET', 'BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'SAVEPOINT',
@@ -31,7 +32,7 @@ const LITERAL: Token = { text: "'", quoted: false };
  * that is not a name; comments vanish; `;` ends a statement. Anything left open (a string, a quoted name, a comment or a
  * dollar quote with no end) throws, which the caller reports as unparsable.
  */
-function tokenize(sql: string): Token[][] {
+export function tokenizeSql(sql: string): SqlToken[][] {
   const statements: Token[][] = [[]];
   const push = (t: Token): void => { statements[statements.length - 1]!.push(t); };
   const end = (index: number): number => { if (index < 0) throw new Error('unterminated'); return index; };
@@ -55,7 +56,7 @@ function tokenize(sql: string): Token[][] {
         if (open >= 0 && open < close) { depth++; at = open + 2; } else { depth--; at = close + 2; }
         i = at;
       }
-    } else if (c === "'") { i = closing(i + 1, "'", false); push(LITERAL); }
+    } else if (c === "'") { const stop = closing(i + 1, "'", false); push({ text: "'", quoted: false, literal: sql.slice(i + 1, stop - 1).replace(/''/g, "'") }); i = stop; }
     else if (c === '"') { const stop = closing(i + 1, '"', false); push({ text: sql.slice(i + 1, stop - 1).replace(/""/g, '"'), quoted: true }); i = stop; }
     else if (c === '$' && /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i, i + 130))) {
       const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 130))![0];
@@ -133,7 +134,7 @@ function scanStatement(toks: Token[], out: SqlWrite[]): void {
 export function sqlWrites(sql: string): SqlWrite[] {
   const out: SqlWrite[] = [];
   try {
-    for (const statement of tokenize(sql)) scanStatement(statement, out);
+    for (const statement of tokenizeSql(sql)) scanStatement(statement, out);
   } catch {
     return [{ kind: 'invalid', reason: 'unparsable:error' }];
   }

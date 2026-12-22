@@ -131,7 +131,7 @@ calls nor crowds real correspondence out of the sweep:
 
 | shape | eligible |
 |---|---|
-| `SPAM` / `TRASH` | no — whoever wrote them |
+| `SPAM` / `TRASH` / unsent `DRAFT` | no — unsent drafts, trash, and spam messages are excluded before rendering and loop detection |
 | a substantive message the account owner wrote (`SENT` label or a known owner address; a calendar RSVP or other noise does not count) | **yes, overriding every rule below** |
 | pure noise senders / pure calendar notices | no |
 | `CATEGORY_PROMOTIONS` / `CATEGORY_SOCIAL` / `CATEGORY_FORUMS` (one shared list, `gmail-categories.ts`, applied by both lanes) | no, unless the owner joined in |

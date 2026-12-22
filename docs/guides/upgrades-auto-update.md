@@ -399,6 +399,71 @@ another brain on the same OS user (its wrapper is under another
 doctor's `runtime_build_skew` fails while two builds run, and `gbrain upgrade --restart-only` is its fix.
 Use that command to hand off an external worker declared with `self_upgrade.worker_launcher external`.
 
+<a id="macos-launchagent-removable-volumes"></a>
+### macOS LaunchAgent with sources on a removable volume (`/Volumes/...`)
+
+Running `gbrain serve --http` under a macOS user LaunchAgent while one or more
+sources live on an external SSD or other removable volume (`/Volumes/<name>/...`)
+has one macOS-specific privacy interaction to account for during upgrades:
+
+- **Why stock standalone binary upgrades reset Removable Volumes TCC:** the
+  official `gbrain-darwin-arm64` standalone executable is compiled with
+  `bun build --compile` and currently carries Bun's **ad-hoc Mach-O signature**
+  rather than an Apple Developer ID signature with a stable designated
+  requirement. Because macOS binds `Removable Volumes` TCC grants for ad-hoc
+  executables to the binary's `cdhash`, replacing `gbrain-darwin-arm64` in place
+  changes its `cdhash` and revokes prior Removable Volumes access. Background
+  sync, watch, and import under the LaunchAgent then receive `EPERM` or
+  `EACCES` until the new binary is authorized again. *(Apple Developer ID
+  signing and notarization for release binaries are evaluated separately.)*
+- **Recommended setup today to avoid per-release TCC churn (Bun package install):**
+  install GBrain on the stable channel through Bun instead of the standalone
+  compiled binary:
+  ```bash
+  bun install -g github:garrytan/gbrain#stable
+  ```
+  When `gbrain upgrade --channel stable` runs on a Bun package install, it
+  verifies `stable-record/stable.json` and the release tag commit and replaces
+  only the JavaScript/TypeScript package files — the underlying `bun`
+  executable stays unchanged across GBrain releases (it only changes when you
+  explicitly run `bun upgrade`), so your macOS Removable Volumes grant does
+  not churn on every GBrain release.
+- **Built-in LaunchAgent vs declared external launcher across `gbrain upgrade`:**
+  - **Built-in LaunchAgent (`com.gbrain.serve`):** installed by
+    `gbrain mcp expose`. `gbrain upgrade` restarts it directly with
+    `launchctl kickstart -k gui/<uid>/com.gbrain.serve` and verifies the new
+    build came up.
+  - **Declared external LaunchAgent:** if you supervise `gbrain serve --http`
+    with your own LaunchAgent plist, declare it once so `gbrain upgrade` does
+    not stop with `restart_refused`:
+    ```bash
+    gbrain config set self_upgrade.serve_launcher external
+    gbrain upgrade --restart-only --dry-run --json   # read-only preflight check
+    ```
+    During an upgrade, GBrain stops the running `serve` via SIGTERM, waits for
+    your LaunchAgent (`KeepAlive: true`) to respawn it on the new build, and
+    verifies the restarted build and warm CLI socket. You can also split the
+    swap and restart into `gbrain upgrade --no-restart` followed by
+    `gbrain upgrade --restart-only`.
+  - When `gbrain upgrade` (including `--dry-run` and `--restart-only --dry-run`)
+    or `gbrain doctor` detects a macOS LaunchAgent serving sources under
+    `/Volumes/<name>/...` on a standalone binary, it prints an explicit warning
+    before and after the swap so `cdhash` invalidation is never silent.
+- **Diagnosing and re-establishing scoped Removable Volumes access:**
+  GBrain never silently treats a removable-volume `EPERM`/`EACCES` as an empty
+  folder or drops pages: background watch, sync, import, and `gbrain doctor`
+  surface the exact path, errno, and remediation steps. After replacing a
+  standalone binary, re-authorize the upgraded executable strictly for
+  **Removable Volumes** in **System Settings -> Privacy & Security -> Files &
+  Folders** (do **not** grant broad **Full Disk Access** when scoped Removable
+  Volumes authorization suffices), then verify:
+  ```bash
+  gbrain doctor --only default_source_local_path --json
+  gbrain doctor --only commit_notifier --json
+  gbrain sources writer movement
+  ```
+  Full symptom runbook: [macOS removable volume blocked by TCC](troubleshooting.md#macos-removable-volume-tcc).
+
 <a id="restart-and-verify"></a>
 ### Restart and verify: a deploy ends with data movement
 

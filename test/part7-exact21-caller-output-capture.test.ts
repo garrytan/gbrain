@@ -142,6 +142,7 @@ test('expireSuperseded reaches linkSupersededFact with the master argument vecto
     readTransactionSettings: async () => ['', '', '', '', ''],
     applyTransactionSettings: async () => {},
     // the expiry's RETURNING row: the stored valid_until and the expired_at token
+    // expiry-clock-ok: mocked SQL RETURNING row, never compared to wall clock
     executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5', valid_until: '2026-12-14T00:00:00.000Z', token: '2026-12-14T00:00:00.000000' }] : []),
     linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never,
   };

@@ -17,6 +17,16 @@ import { parseMarkdown } from '../../src/core/markdown.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { TRUST_BACKFILL_COMPLETED_KEY } from '../../src/core/trust/schema.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../../src/core/write-gate-schema.ts';
+import {
+  CHUNK_FTS_INDEX_MODE_KEY,
+  CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_DIRTY_KEY,
+  CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
+  CHUNK_FTS_RECONCILE_PASS_KEY,
+  CHUNK_FTS_SCHEMA_VERSION,
+  CHUNK_FTS_STATE_KEY,
+  CHUNK_FTS_VERSION_KEY,
+} from '../../src/core/search/chunk-fts-config.ts';
 import { configureGateway } from '../../src/core/ai/gateway.ts';
 import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
 import { buildDeferredAnnIndexes } from '../../src/core/embedding-ann-build.ts';
@@ -42,49 +52,47 @@ const FIXTURES_DIR = resolve(import.meta.dir, 'fixtures');
 
 let engine: PostgresEngine | null = null;
 
-const ALL_TABLES = [
-  // Per-member read access (members, groups, folder rules): a member left behind makes every later file's brain restricted.
-  'access_group_members',
-  'access_groups',
-  'access_members',
-  'access_pending_coverage',
-  'access_rules',
-  'access_policy_revisions',
-  'access_policy_migrations',
-  'access_policy_state',
-  // C4 pinned questions: no FKs (pointers only); cleared so pins never leak across files.
-  'question_evidence',
-  'pinned_questions',
-  'fact_withdrawals',
-  // v0.31: facts must come BEFORE pages too (FK to sources, but tests
-  // seed via direct SQL so the row stays referenced until truncated).
-  'facts',
-  // v0.28: takes + synthesis_evidence MUST come BEFORE pages because they FK pages.id
-  'synthesis_evidence',
-  'takes',
-  'content_chunks',
-  'links',
-  'tags',
-  'raw_data',
-  'timeline_entries',
-  'page_versions',
-  'ingest_log',
-  'files',
-  // v0.43 (#2095): volunteered-context feedback log — no FK to pages (slug
-  // join), but stale rows poison stats/count assertions across runs.
-  'context_volunteer_events',
-  'pages',       // last because of foreign keys
-  'minion_attachments',
-  'minion_inbox',
-  'minion_jobs',
-  // A fresh-database `gbrain init` commits a protocol-2 shared-skill request;
-  // the request guard refuses to delete it (cascading from a source delete)
-  // in any later protocol-1 session. TRUNCATE fires no row guard.
-  'persistence_requests',
-  'owner_only_marks',
-  // Pages/facts marked needs_rederive on 'default' have no FK to pages and survive DELETE FROM sources WHERE id <> 'default'.
-  'needs_rederive',
-];
+/**
+ * Public-schema tables intentionally excluded from dynamic TRUNCATE in setupDB():
+ * - Migration metadata ledgers (`schema_migrations`, `_migrations`, `schema_version`)
+ * - Migration-seeded metadata and singleton tables (`config`, `sources`, `persistence_brain`,
+ *   `shared_skill_state`, `page_generation_clock`, `git_canonical_brain`, `trust_policy_state`,
+ *   `op_checkpoints`), which are preserved across warm resets or selectively cleared below.
+ */
+export const PRESERVED_PUBLIC_TABLES: ReadonlySet<string> = new Set([
+  'schema_migrations',
+  '_migrations',
+  'schema_version',
+  'config',
+  'sources',
+  'persistence_brain',
+  'shared_skill_state',
+  'page_generation_clock',
+  'git_canonical_brain',
+  'trust_policy_state',
+  'op_checkpoints',
+]);
+
+const quoteIdent = (ident: string): string => `"${ident.replace(/"/g, '""')}"`;
+
+/**
+ * Dynamically discover and truncate every non-preserved base table in `public`
+ * via `pg_tables`, preserving schema, sequences, and excluded metadata/singleton tables.
+ */
+export async function truncatePublicDataTables(
+  conn: ReturnType<typeof db.getConnection>,
+): Promise<string[]> {
+  const rows = await conn.unsafe<Array<{ tablename: string }>>(
+    `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`,
+  );
+  const targets = rows
+    .map(r => r.tablename)
+    .filter(name => !PRESERVED_PUBLIC_TABLES.has(name));
+  if (targets.length === 0) return [];
+  const targetList = targets.map(name => `public.${quoteIdent(name)}`).join(', ');
+  await conn.unsafe(`TRUNCATE ${targetList} CASCADE`);
+  return targets;
+}
 
 /**
  * Check if a real database is available for E2E tests.
@@ -118,26 +126,57 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
   await db.connect({ database_url: DATABASE_URL });
   await db.initSchema();
 
-  // Truncate all data tables (preserves schema + extensions).
-  // Some tables (e.g. v0.28 takes/synthesis_evidence) only exist after
-  // migrations run via engine.connect() below, so skip non-existent tables.
+  // Dynamically discover and truncate all non-preserved public data tables
+  // (preserves schema, extensions, sequences, and excluded metadata/singleton tables).
   const conn = db.getConnection();
   const embeddingIdentity = await conn.unsafe<Array<{ key: string; value: string }>>(
     `SELECT key, value FROM config WHERE key IN ('embedding_model', 'embedding_dimensions')`,
   );
-  for (const table of ALL_TABLES) {
-    try {
-      await conn.unsafe(`TRUNCATE ${table} CASCADE`);
-    } catch (e: unknown) {
-      const code = (e as { code?: string })?.code;
-      if (code !== '42P01') throw e; // 42P01 = undefined_table; ignore those
-    }
-  }
+  await truncatePublicDataTables(conn);
 
-  // A warm reset keeps what the migrations seeded on the empty brain: the version and the trust bookkeeping
-  // (v226 backfill completion, v227 scan baseline), both still true of the emptied tables.
-  if (options.replayMigrations) await conn.unsafe('TRUNCATE config');
-  else await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]]);
+  // A warm reset keeps what the migrations seeded on the empty brain: the version, trust bookkeeping
+  // (v226 backfill completion, v227 scan baseline), the v176 managed-connector cutoff checkpoint, and
+  // the v354 chunk_fts projection defaults, all still true of the emptied tables.
+  if (options.replayMigrations) {
+    await conn.unsafe('TRUNCATE config');
+  } else {
+    await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]]);
+    // Restore the exact v354 empty-brain seeded defaults so mutated chunk_fts state/cursors from a prior test never leak.
+    await conn.unsafe(
+      `INSERT INTO config (key, value)
+       SELECT v.k, v.val
+         FROM (VALUES
+           ($1::text, $2::text),
+           ($3::text, 'ready'),
+           ($4::text, CASE WHEN COALESCE((SELECT i.indnatts >= 3 FROM pg_catalog.pg_index i
+                                           WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false)
+                           THEN 'btree_gin' ELSE 'gin_only' END),
+           ($5::text, '1'),
+           ($6::text, '0'),
+           ($7::text, '0'),
+           ($8::text, '0')
+         ) AS v(k, val)
+        WHERE pg_catalog.to_regclass('chunk_fts') IS NOT NULL
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [
+        CHUNK_FTS_VERSION_KEY,
+        CHUNK_FTS_SCHEMA_VERSION,
+        CHUNK_FTS_STATE_KEY,
+        CHUNK_FTS_INDEX_MODE_KEY,
+        CHUNK_FTS_RECONCILE_PASS_KEY,
+        CHUNK_FTS_RECONCILE_CURSOR_KEY,
+        CHUNK_FTS_RECONCILE_DIRTY_KEY,
+        CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
+      ],
+    );
+  }
+  try {
+    if (options.replayMigrations) await conn.unsafe('TRUNCATE op_checkpoints CASCADE');
+    else await conn.unsafe(`DELETE FROM op_checkpoints WHERE NOT (op = 'managed-connector-migration' AND fingerprint = 'v2-cutoff')`);
+  } catch (e: unknown) {
+    const code = (e as { code?: string })?.code;
+    if (code !== '42P01') throw e;
+  }
 
   // Re-seed config (initSchema inserts default config rows)
   await conn.unsafe(`
@@ -148,12 +187,12 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
     await conn.unsafe('INSERT INTO config (key, value) VALUES ($1, $2)', [row.key, row.value]);
   }
 
-  // Reset leaked brain identity: `sources` is not in ALL_TABLES (the default
-  // row must survive), but rows/columns written by earlier files or runs
+  // Reset leaked brain identity: `sources` is in PRESERVED_PUBLIC_TABLES (the
+  // default row must survive), but rows/columns written by earlier files or runs
   // persist. writeSyncAnchor's ownership guard (#3735) keys on
   // sources.default.local_path — a stale value from another test makes every
   // legacy-path performSync classify as first_sync forever. 42P01-tolerant
-  // like the TRUNCATE loop above.
+  // for older schemas.
   try {
     // A file that activated managed persistence and exited without
     // deactivating leaves the writer guard armed, and its sources trigger
@@ -172,7 +211,7 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
     // classification. chunker_version is deliberately left alone — NULLing
     // it flips extraction-staleness semantics for unrelated suites.
     await conn.unsafe(
-      `UPDATE sources SET local_path = NULL, last_commit = NULL, last_sync_at = NULL WHERE id = 'default'`,
+      `UPDATE sources SET local_path = NULL, last_commit = NULL, last_sync_at = NULL, config = COALESCE(config, '{}'::jsonb) - 'owner_only' WHERE id = 'default'`,
     );
   } catch (e: unknown) {
     const code = (e as { code?: string })?.code;

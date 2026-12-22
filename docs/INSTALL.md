@@ -124,13 +124,22 @@ Per-client guides in [`docs/mcp/`](mcp/): [Claude Code](mcp/CLAUDE_CODE.md), [Co
 
 ## Thin-client mode
 
-Connect to someone else's brain without running a local engine (see [`docs/architecture/topologies.md`](architecture/topologies.md)):
+Connect to someone else's brain without running a local engine (see [`docs/architecture/topologies.md`](architecture/topologies.md#storing-the-oauth-secret)):
 
 ```bash
-gbrain init --mcp-only            # configures remote MCP, skips local DB
-# requires: --issuer-url --mcp-url --oauth-client-id --oauth-client-secret
-# (or GBRAIN_REMOTE_ISSUER_URL / GBRAIN_REMOTE_MCP_URL / ... env vars)
+# Put GBRAIN_REMOTE_CLIENT_SECRET=<client_secret> in chmod 600 ~/.gbrain/.env
+# (plain KEY=VALUE, no `export` prefix) or your service/harness environment so
+# the secret stays out of command-line arguments and shell history, then run:
+gbrain init --mcp-only \
+  --issuer-url https://brain-host.example:3001 \
+  --mcp-url https://brain-host.example:3001/mcp \
+  --oauth-client-id <client_id>
+# Accepts flags --issuer-url / --mcp-url / --oauth-client-id / --oauth-client-secret
+# or env vars GBRAIN_REMOTE_ISSUER_URL / GBRAIN_REMOTE_MCP_URL /
+# GBRAIN_REMOTE_CLIENT_ID / GBRAIN_REMOTE_CLIENT_SECRET.
 ```
+
+`init --mcp-only` does not save a matching `GBRAIN_REMOTE_CLIENT_SECRET` to `~/.gbrain/config.json` and does not write `~/.gbrain/.env`, so keep the variable in `chmod 600 ~/.gbrain/.env` (or `$GBRAIN_HOME/.gbrain/.env`) or in each later process's environment.
 
 ## Verifying the install
 

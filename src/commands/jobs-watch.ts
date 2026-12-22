@@ -240,8 +240,20 @@ export function resolveWatchMode(opts: WatchOptions, isTTY: boolean): WatchMode 
  * format (`--json`) × loop (`--follow`) matrix. The data printed never depends
  * on isTTY; only the loop cadence and the ANSI cursor management do.
  */
+export const MIN_WATCH_REFRESH_MS = 100;
+export const MAX_WATCH_REFRESH_MS = 2_147_483_647;
+
+export function validateWatchRefreshMs(refreshMs: number): number {
+  if (!Number.isSafeInteger(refreshMs) || refreshMs < MIN_WATCH_REFRESH_MS || refreshMs > MAX_WATCH_REFRESH_MS) {
+    throw new RangeError(
+      `refreshMs must be an integer between ${MIN_WATCH_REFRESH_MS} and ${MAX_WATCH_REFRESH_MS} (got ${refreshMs})`,
+    );
+  }
+  return refreshMs;
+}
+
 export async function runWatch(engine: BrainEngine, opts: WatchOptions = {}): Promise<void> {
-  const refreshMs = opts.refreshMs ?? 1000;
+  const refreshMs = validateWatchRefreshMs(opts.refreshMs ?? 1000);
   const { json, follow, useAnsiDashboard } = resolveWatchMode(opts, process.stdout.isTTY === true);
 
   let stopped = false;

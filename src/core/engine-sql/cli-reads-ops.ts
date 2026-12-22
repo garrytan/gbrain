@@ -1,16 +1,18 @@
 import { buildExactBatchStatement, type ExactBatchRow, type ExactScanOpts } from '../search/exact-scan.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
-import { deletedPageProjectionHiddenSql } from '../eligibility/sql.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 
 import { activationSuppressedSql } from '../eligibility/sql.ts';
-import { heldRowSql } from '../eligibility/fence-overlay.ts';
+import { heldNarrowerAdmitExclusionSql, heldWorldEligibleClaimSql } from '../eligibility/fence-overlay.ts';
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
+import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
 export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
@@ -25,12 +27,57 @@ export interface HeldFenceCellRow { source_id: string; slug: string; row_num: nu
  * (fence-overlay.ts `heldRowSql`, rendered for the caller in context: its member page and its private-facts grant). One
  * row per distinct held (source, slug, row number, claim); the order is not defined.
  */
+export async function withHeldFenceScope<T>(engine: BrainEngine, active: boolean, run: () => Promise<T>): Promise<T> {
+  if (!active) return run();
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withEngineScope(engine, run);
+}
+
 export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]> {
   if (!keys.length) return [];
-  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim FROM unnest(${keys.map(k => k.sourceId)}::text[], ${keys.map(k => k.slug)}::text[], ${keys.map(k => k.rowNum)}::int[], ${keys.map(k => k.claim)}::text[], ${keys.map(k => (k.partial ? 't' : 'f'))}::text[]) AS k(source_id, slug, row_num, claim, partial)
-        WHERE ${trustedSql(heldRowSql('k.source_id', 'k.slug', 'k.row_num', 'k.claim', "k.partial = 't'"))}`);
-  const rows = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string }>(text, params);
-  return rows.map(r => ({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), claim: r.claim }));
+  const pre = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim, k.partial
+      FROM unnest(${keys.map(k => k.sourceId)}::text[], ${keys.map(k => k.slug)}::text[], ${keys.map(k => k.rowNum)}::int[], ${keys.map(k => k.claim)}::text[], ${keys.map(k => (k.partial ? 't' : 'f'))}::text[]) AS k(source_id, slug, row_num, claim, partial)
+      WHERE EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = k.source_id AND hn.source_markdown_slug = k.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world'
+        AND (hn.row_num = k.row_num OR (CASE WHEN k.partial = 't' THEN strpos(hn.fact, k.claim) > 0 ELSE hn.fact = k.claim END)))`);
+  const cands = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string }>(pre.text, pre.params);
+  if (!cands.length) return [];
+  const narrowed = renderFragment(sqlFragment`WITH cands AS MATERIALIZED (
+        SELECT k.source_id, k.slug, k.row_num, k.claim, k.partial
+        FROM unnest(${cands.map(k => k.source_id)}::text[], ${cands.map(k => k.slug)}::text[], ${cands.map(k => Number(k.row_num))}::int[], ${cands.map(k => k.claim)}::text[], ${cands.map(k => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
+      ),
+      narrower_facts AS MATERIALIZED (
+        SELECT f.source_id, f.source_markdown_slug AS slug, f.row_num, f.fact
+        FROM facts f
+        WHERE (f.source_id, f.source_markdown_slug) IN (SELECT DISTINCT source_id, slug FROM cands)
+          AND f.expired_at IS NULL AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
+      )
+      SELECT c.source_id, c.slug, c.row_num, c.claim, c.partial,
+        EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND nf.row_num = c.row_num) AS by_row,
+        EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.source_id = c.source_id AND nf.slug = c.slug AND (CASE WHEN c.partial = 't' THEN strpos(nf.fact, c.claim) > 0 ELSE nf.fact = c.claim END)) AS by_claim
+      FROM cands c`);
+  const rows = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string; partial: string; by_row: boolean; by_claim: boolean }>(narrowed.text, narrowed.params, { jitOff: true });
+  const out: HeldFenceCellRow[] = [];
+  const seen = new Set<string>();
+  const add = (r: { source_id: string; slug: string; row_num: number | string; claim: string }) => {
+    const rowNum = Number(r.row_num);
+    const key = `${r.source_id}\0${r.slug}\0${rowNum}\0${r.claim}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ source_id: r.source_id, slug: r.slug, row_num: rowNum, claim: r.claim });
+  };
+  const needWorld: Array<{ source_id: string; slug: string; row_num: number; claim: string; partial: string }> = [];
+  for (const r of rows) {
+    if (r.by_row === true) add(r);
+    else if (r.by_claim === true) needWorld.push({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), claim: r.claim, partial: r.partial });
+  }
+  if (needWorld.length) {
+    const world = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim
+      FROM unnest(${needWorld.map(k => k.source_id)}::text[], ${needWorld.map(k => k.slug)}::text[], ${needWorld.map(k => k.row_num)}::int[], ${needWorld.map(k => k.claim)}::text[], ${needWorld.map(k => k.partial)}::text[]) AS k(source_id, slug, row_num, claim, partial)
+      WHERE NOT ${trustedSql(heldWorldEligibleClaimSql('k.source_id', 'k.slug', 'k.claim', "k.partial = 't'"))}`);
+    const held = await raw<{ source_id: string; slug: string; row_num: number | string; claim: string }>(world.text, world.params, { jitOff: true });
+    for (const r of held) add(r);
+  }
+  return out;
 }
 
 /** One world fence row of a page body, as the fence overlay asks about it: its row number, claim, visibility and hold fingerprint (null: no hold check). */
@@ -50,7 +97,9 @@ export interface FenceOverlayRow { row_num: number; page_tier: string | null; ro
  */
 export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId: string; slug: string }, incoming: readonly FenceOverlayIncomingRow[], opts: { hideHeld: boolean }): Promise<FenceOverlayRow[]> {
   if (!incoming.length) return [];
-  const narrower = trustedSql(opts.hideHeld ? heldRowSql('v.source_id', 'v.slug', 'i.row_num', 'i.claim') : 'false');
+  const narrowerCand = trustedSql(opts.hideHeld
+    ? "EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world' AND (hn.row_num = i.row_num OR hn.fact = i.claim))"
+    : 'false');
   const flagged = trustedSql(activationSuppressedSql('facts', 'f'));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
   SELECT i.row_num,
@@ -64,12 +113,50 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
     EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind = 'fact' AND h.source_id = v.source_id
       AND h.status = 'held' AND h.fingerprint = i.fp
       AND ${trustedSql(holdAppliesToPageSql('h', '(SELECT p.id FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug)', 'v.slug'))}) AS held,
-    ${narrower} AS narrower
+    ${narrowerCand} AS narrower_cand
   FROM ROWS FROM (jsonb_to_recordset(${JSON.stringify(incoming)}::text::jsonb) AS (row_num integer, claim text, visibility text, fp text)) WITH ORDINALITY AS i(row_num, claim, visibility, fp, ord)
   CROSS JOIN v
   ORDER BY i.ord`);
-  const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower: boolean }>(text, params);
-  return rows.map(r => ({ row_num: Number(r.row_num), page_tier: r.page_tier, row_tier: r.row_tier, row_flagged: r.row_flagged, purged: r.purged === true, held: r.held === true, narrower: r.narrower === true }));
+  const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower_cand: boolean }>(text, params);
+  const candIdxs = opts.hideHeld ? rows.flatMap((r, idx) => (r.narrower_cand === true ? [idx] : [])) : [];
+  const narrowerByRow = new Set<number>();
+  const narrowerByClaim = new Set<number>();
+  if (candIdxs.length) {
+    const narrowed = renderFragment(sqlFragment`WITH narrower_facts AS MATERIALIZED (
+        SELECT f.row_num, f.fact FROM facts f
+        WHERE f.source_id = ${page.sourceId}::text AND f.source_markdown_slug = ${page.slug}::text
+          AND f.expired_at IS NULL AND ${trustedSql(heldNarrowerAdmitExclusionSql('f'))}
+      )
+      SELECT c.idx,
+        EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.row_num = c.row_num) AS by_row,
+        EXISTS (SELECT 1 FROM narrower_facts nf WHERE nf.fact = c.claim) AS by_claim
+      FROM unnest(${candIdxs}::int[], ${candIdxs.map(idx => incoming[idx]!.row_num)}::int[], ${candIdxs.map(idx => incoming[idx]!.claim)}::text[]) AS c(idx, row_num, claim)`);
+    const narrowedRows = await raw<{ idx: number | string; by_row: boolean; by_claim: boolean }>(narrowed.text, narrowed.params, { jitOff: true });
+    for (const r of narrowedRows) {
+      const idx = Number(r.idx);
+      if (r.by_row === true) narrowerByRow.add(idx);
+      else if (r.by_claim === true) narrowerByClaim.add(idx);
+    }
+  }
+  let worldClaims = new Set<string>();
+  if (narrowerByClaim.size) {
+    const needWorldClaims = [...new Set([...narrowerByClaim].map(idx => incoming[idx]!.claim))];
+    const world = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
+      SELECT c.claim FROM unnest(${needWorldClaims}::text[]) AS c(claim)
+      CROSS JOIN v
+      WHERE ${trustedSql(heldWorldEligibleClaimSql('v.source_id', 'v.slug', 'c.claim'))}`);
+    const worldRows = await raw<{ claim: string }>(world.text, world.params, { jitOff: true });
+    worldClaims = new Set(worldRows.map(r => r.claim));
+  }
+  return rows.map((r, idx) => ({
+    row_num: Number(r.row_num),
+    page_tier: r.page_tier,
+    row_tier: r.row_tier,
+    row_flagged: r.row_flagged,
+    purged: r.purged === true,
+    held: r.held === true,
+    narrower: narrowerByRow.has(idx) || (narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx]!.claim)),
+  }));
 }
 
 /** One unverified auto-extracted page waiting for review (the `extraction_pending` op's `pending` list). */
@@ -119,7 +206,7 @@ export async function listUnattributedFacts(raw: EngineRawRead, opts: { sourceId
       WHERE source_id = ANY(${opts.sourceIds}::text[]) AND entity_slug IS NULL AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND (${opts.worldOnly}::boolean = false OR visibility = 'world')${provenance}
-        AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}
+        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
       ORDER BY id DESC LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<UnattributedFactRow>(text, params);
 }

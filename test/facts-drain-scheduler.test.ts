@@ -107,6 +107,16 @@ describe('startFactsDrainScheduler', () => {
     expect(await s.tick()).toBeNull();
     expect(ran).toBe(false);
   });
+
+  test('#12057: GBRAIN_SWEEP=0 registers no timer and never runs on PGLite', async () => {
+    const timers = intervalStub();
+    let ran = false;
+    const s = startFactsDrainScheduler({ kind: 'pglite' } as BrainEngine, { owner: 'serve_http', env: { GBRAIN_SWEEP: '0' }, ...timers, run: async () => { ran = true; return fakeResult('serve_http'); } });
+    expect(timers.registered).toEqual([]);
+    expect(await s.tick()).toBeNull();
+    await s.stop();
+    expect(ran).toBe(false);
+  });
 });
 
 describe('stdio serve wiring', () => {
@@ -152,6 +162,20 @@ describe('stdio serve wiring', () => {
     _resetStdoutRedirectForTests();
     expect(off.timers.registered).toEqual([]);
     off.stdin.emit('end'); await off.exited;
+  });
+
+  test('#12057: stdio serve honors GBRAIN_SWEEP=0 and installs no facts drain timer', async () => {
+    let calls = 0;
+    const engine = { kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine;
+    const h = harness(engine, { run: async () => { calls++; return fakeResult('serve'); } });
+    await withEnv({ GBRAIN_SWEEP: '0' }, async () => {
+      await runServe(engine, [], h.opts);
+      _resetStdoutRedirectForTests();
+      expect(h.timers.registered).toEqual([]);
+      h.stdin.emit('end');
+      expect(await h.exited).toBe(0);
+    });
+    expect(calls).toBe(0);
   });
 });
 

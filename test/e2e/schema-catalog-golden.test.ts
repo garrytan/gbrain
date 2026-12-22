@@ -70,7 +70,7 @@ if (skip) console.log('Skipping E2E schema catalog goldens (DATABASE_URL not set
 
 const CAPTURE_TIMEOUT = 240_000;
 /** Same allowlist as test/e2e/schema-drift.test.ts (Postgres-only by design). */
-const PG_ONLY_TABLES = ['file_migration_ledger'];
+const PG_ONLY_TABLES = ['file_migration_ledger', 'chunk_fts'];
 /** F4b planner-stats accounting: PGLite-only by design (Postgres has autovacuum). */
 const PGLITE_ONLY_TABLES = ['planner_stats_deltas', 'planner_stats_state'];
 

@@ -110,13 +110,29 @@ including with `--force`. Repeat the same put with `--source-id <holder>`
 to target the existing page, or name the intended target explicitly to
 create a separate copy. `gbrain put-pages` applies the same check to each
 page (a refused page is reported in the receipt and the other pages are
-still written), and `begin_page_upload` with mode `create` and
-`commit_page_upload` apply it to a new page. `commit_page_upload` takes no
+still written). Unsourced local `edit_page`, `append_page`, and
+`begin_page_upload` (mode `create`, plus `replace` or `append` when the
+target page is absent live in the implicit source) and `commit_page_upload`
+apply the same check; for `edit_page`, `append_page`, and non-create
+`begin_page_upload`, it also refuses when multiple other readable sources hold
+the slug live so you can name the canonical target (`--source-id` for
+`edit`, `--source` for `append`). `commit_page_upload` takes no
 source of its own, so to commit a deliberate separate copy name the source
 again with the global `--source <id>` flag. A commit writes to the source
 fixed when the upload began, so running it from inside a source's checkout
 does not count as naming a source; only the flag, `GBRAIN_SOURCE` or a
 `.gbrain-source` file does.
+
+In addition, an unsourced local mutating CLI command (`put`, `edit`,
+`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+shares a normalized Git `origin` with a registered canonical source—and
+explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
+`repo` targeting such a clone or linked worktree—refuses before writing with
+`invalid_params` (`noncanonical_sparse_checkout` or
+`noncanonical_duplicate_checkout`). Ordinary non-sparse linked code-repo Git
+worktrees and read-only, code, or storage-manifest mirror sources stay
+unblocked when resolving from the ambient working directory; `gbrain import
+--allow-noncanonical-root` overrides the check deliberately.
 
 ## Federation flag
 
@@ -472,22 +488,27 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
                                Clone + register a remote repo in one step; auto-hardens
                                for durability when a PAT is provided (see "Durability" below).
 gbrain sources list [--json]   List all sources with page counts + federation state.
-gbrain sources archive <id>    Soft-delete: hide from search and from every read
+gbrain sources archive <id> [--dry-run|--preview] [--json]
+                               Soft-delete: hide from search and from every read
                                (API tokens included), keep data for a TTL
                                grace window. Prefer this over `remove`.
 gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
-                               `gbrain sources purge` permanently deletes expired archives —
+                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
+                               permanently deletes a specific archived source or all expired archives
+                               (and tears down local durability hooks/cron) —
                                except sources still referenced by a registered OAuth client
                                (reported as `Blocked:`, sweep continues); revoke or rescope
                                the client (`gbrain auth revoke-client <id>`) and re-run.
-gbrain sources remove <id> [--confirm-destructive] [--dry-run]
+gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview]
                                Permanently cascade-delete a source (pages, chunks,
                                timeline). Shows an impact preview first.
 gbrain sources rename <id> <new-name>
                                Change display name only; id is immutable.
 gbrain sources default <id>    Set the brain-level default.
-gbrain sources attach <id>     Write .gbrain-source in CWD (like kubectl context).
-gbrain sources detach          Remove .gbrain-source from CWD.
+gbrain sources attach <id> [--dry-run|--preview] [--json]
+                               Write .gbrain-source in CWD (like kubectl context).
+gbrain sources detach [--dry-run|--preview] [--json]
+                               Remove .gbrain-source from CWD.
 gbrain sources federate <id>
 gbrain sources unfederate <id>
 gbrain sources mirror-readonly <id>
@@ -798,7 +819,7 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
 gbrain sources unharden wiki
 ```
 
@@ -841,8 +862,10 @@ What hardening guarantees:
   PGLite single-writer lock.
 
 Flags: `--no-cron` skips the scheduled pull, `--no-verify` skips the push
-probe, `--dry-run` reports what would change, `--json` emits a machine
-report, `--all` hardens every source with a remote (same-account only).
+probe, `--dry-run` (or `--preview`, also supported on `sources pull` and
+`sources unharden`) reports what would change without mutating disk, hooks, or
+cron, `--json` emits a machine report, `--all` hardens every source with a
+remote (same-account only).
 `--no-harden` on `sources add` opts out of auto-harden.
 
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine

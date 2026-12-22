@@ -56,6 +56,8 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readReflexPages: (e) => e.readReflexPages({ sourceIds: ['default'], privacy: 'none' }, { kind: 'slugs', slugs: ['people/a'] }),
   readSiblingGroupRows: (e) => e.readSiblingGroupRows('default', ['people/a']),
   readRetirementHop: (e) => e.readRetirementHop('default', 'people/a', 'none'),
+  resolveSlugWithAlias: (e) => e.resolveSlugWithAlias('people/a', 'default'),
+  resolveSlugWithAliasDetailed: (e) => e.resolveSlugWithAliasDetailed('people/a', 'default'),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {

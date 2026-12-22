@@ -22,6 +22,7 @@ import type { MinionJobInput, SubagentHandlerData, AggregatorHandlerData } from 
 import { resolveSourceId, isResolverUserError, ALL_SOURCES } from '../core/source-resolver.ts';
 import { fetchSource } from '../core/sources-load.ts';
 import { runAgentLogs } from './agent-logs.ts';
+import { parseJobId } from './jobs/job-id.ts';
 import { TIMEOUT_EXIT_CODE } from '../core/exit-codes.ts';
 
 // ── arg parsing helpers ────────────────────────────────────
@@ -506,13 +507,24 @@ async function followJob(engine: BrainEngine, queue: MinionQueue, jobId: number,
 // ── `gbrain agent logs` ────────────────────────────────────
 
 async function runAgentLogsCmd(engine: BrainEngine, args: string[]): Promise<void> {
-  const jobIdStr = args.find(a => !isKnownFlag(a));
-  if (!jobIdStr) {
+  const positionals: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === '--since') { i++; continue; }
+    if (isKnownFlag(token)) continue;
+    positionals.push(token);
+  }
+  if (positionals.length === 0) {
     console.error('gbrain agent logs: <job_id> is required');
     process.exit(2);
   }
-  const jobId = parseInt(jobIdStr, 10);
-  if (!Number.isFinite(jobId) || jobId <= 0) {
+  if (positionals.length > 1) {
+    console.error(`gbrain agent logs: expected one <job_id>, got: ${positionals.join(' ')}`);
+    process.exit(2);
+  }
+  const jobIdStr = positionals[0]!;
+  const jobId = parseJobId(jobIdStr);
+  if (jobId === null) {
     console.error(`gbrain agent logs: "${jobIdStr}" is not a valid job id`);
     process.exit(2);
   }

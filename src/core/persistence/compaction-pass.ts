@@ -12,6 +12,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { compactReceipt, compactWriteReceiptsDetailed, NEWEST_SYNC_RECEIPT_EXCLUSION, OPEN_SYNC_CURSOR_EXCLUSION, yieldToEventLoop, type ReceiptCompactionResult } from './journal.ts';
+import { UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL } from '../engine-sql/derived-authority-guard.ts';
 import { getCode } from '../retry-matcher.ts';
 import type { WriteRequest } from './model.ts';
 import { HOUSEKEEPING_FLOOR_DAYS, readCompactableReceiptBytes, readReceiptTargetBytes, RECEIPT_RETENTION_KEY } from './limits.ts';
@@ -84,6 +85,7 @@ export async function housekeepReceipts(engine: BrainEngine): Promise<ReceiptCom
     WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted AND completed_at < $1::timestamptz
     AND ${EARLY_SQL('r')}
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
+    ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
     ORDER BY completed_at, sequence LIMIT 100`, [state.cutoff]);

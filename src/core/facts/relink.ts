@@ -20,6 +20,11 @@ import { RELINK_REASONS, type RelinkReason } from './relink-reasons.ts';
 import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict, type RelinkModelDiagnostic } from './relink-model.ts';
 import { relinkFactHash, submitRelinkGroup, type RelinkIntentFact } from './relink-publish.ts';
 import { segmentedOverCeiling } from '../persistence/segmented-apply.ts';
+import { factOriginAllowedInSourceSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 
 export const RELINK_DEFAULT_LIMIT = 1000;
 export const RELINK_DEFAULT_MAX_USD = 1;
@@ -95,15 +100,19 @@ function emptyReport(opts: RelinkOptions, runId: string): RelinkReport {
 
 export async function loadRelinkCandidates(engine: BrainEngine, opts: RelinkOptions): Promise<{ rows: Candidate[]; hasMore: boolean }> {
   const limit = opts.limit ?? RELINK_DEFAULT_LIMIT;
-  const rows = await engine.executeRaw<Candidate & { id: number | string }>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const rows = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<Candidate & { id: number | string }>(
     `SELECT id, fact, visibility, context, source, attributed_to FROM facts
       WHERE source_id = $1 AND entity_slug IS NULL AND expired_at IS NULL
         AND row_num IS NULL AND source_markdown_slug IS NULL
         AND (valid_until IS NULL OR valid_until > now())
+        AND ${projectionEligibleSql('facts', 'facts', undefined)}
+        AND NOT ${readersSourcedFactSql('facts')}
+        AND ${factOriginAllowedInSourceSql('facts')}
         AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
       ORDER BY id LIMIT $4`,
     [opts.sourceId, opts.afterId ?? 0, opts.since ? opts.since.toISOString() : null, limit + 1],
-  );
+  )));
   return { rows: rows.slice(0, limit).map(r => ({ ...r, id: Number(r.id) })), hasMore: rows.length > limit };
 }
 

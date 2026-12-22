@@ -161,8 +161,11 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^express\.static\(/, 'serveStatic'],
   [/^cors\(/, 'corsMiddleware'],
   [/^requireAdmin$/, 'requireAdmin'],
+  [/^requireRelayAdmin$/, 'requireRelayAdmin'],
   [/^requireLoopback$/, 'requireLoopback'],
-  [/^(ccRateLimiter|adminLimits\.(total|failures|consent)|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
+  [/^guardMutation$/, 'guardMutation'],
+  [/^guardContinuityMutation$/, 'guardContinuityMutation'],
+  [/^(ccRateLimiter|adminLimits\.(total|failures|consent|connections|continuity|oauthCallback)|connectionsLimit|continuityLimit|oauthCallbackLimit|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
   [/^authRouter$/, 'router'],
   [/^mcpForegroundMiddleware$/, 'mcpForegroundMiddleware'],
   [/^bearerOrScoped$/, 'bearerOrScoped'],
@@ -224,7 +227,7 @@ describe('serve-http route golden (runtime)', () => {
         runtimeToIdentity.set(rt, astId);
       });
     });
-    for (const shared of ['requireAdmin', 'ccRateLimiter', 'adminLimits.total', 'adminLimits.failures', 'adminLimits.consent']) {
+    for (const shared of ['requireAdmin', 'requireRelayAdmin', 'ccRateLimiter', 'adminLimits.total', 'adminLimits.failures', 'adminLimits.consent']) {
       expect(identityToRuntime.has(shared), `${shared} must be one object shared across its routes`).toBe(true);
     }
   });

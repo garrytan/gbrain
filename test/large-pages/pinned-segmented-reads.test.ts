@@ -203,7 +203,8 @@ for (const kind of testBackends()) {
       expect(outcome.text.includes(SECRET)).toBe(false);
       const [block] = JSON.parse(outcome.text).results as Array<{ chunk_text: string; delivered: { unit: string; fallback_reason?: string } }>;
       expect({ unit: block!.delivered.unit, reason: block!.delivered.fallback_reason }).toEqual({ unit: 'chunk', reason: 'segment_read_failed' });
-      expect(block!.chunk_text).toBe(hit.chunk_text);
+      expect(block!.chunk_text).toMatch(/^\[observed [^\]]+\]\n/);
+      expect(block!.chunk_text.replace(/^\[observed [^\]]+\]\n/, '')).toBe(hit.chunk_text);
     }, 240_000);
 
     test('entity card excerpt: a raced lead read shows nothing of the new body', async () => {

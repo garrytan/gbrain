@@ -39,7 +39,7 @@
  * only a plan with no work left is a completed conversion; otherwise the source stays strict (Git wins) and the
  * remaining categories are reported. `--to mixed` removes the flag and changes nothing else.
  */
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -49,6 +49,7 @@ import { syncOutcome } from './sync-drain.ts';
 import { loadConfig } from '../config.ts';
 import { resolveSourceId } from '../source-resolver.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { assertRemovableVolumeReadable, classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { inlineExportMarkdown, readExportPage, readExportPages, readExportWithdrawals, type ExportSnapshot } from '../export-snapshot.ts';
@@ -319,12 +320,13 @@ const ROOT_STATE: Record<UnreadableRootReason, string> = { missing: 'does not ex
   permission_denied: 'cannot be read by the account that runs gbrain', symlink_loop: 'is a symlink loop', unreadable: 'cannot be read' };
 
 /** #7956: why the registered root cannot be listed as a directory, or null when it can. */
-function unreadableRoot(root: string): UnreadableRootReason | null {
+function unreadableRoot(root: string): { reason: UnreadableRootReason; error: unknown } | null {
   try {
-    if (!statSync(root).isDirectory()) return 'not_directory';
+    if (!statSync(root).isDirectory()) return { reason: 'not_directory', error: null };
     accessSync(root, constants.R_OK | constants.X_OK);
+    readdirSync(root);
     return null;
-  } catch (error) { return ROOT_ERRNO[(error as NodeJS.ErrnoException).code ?? ''] ?? 'unreadable'; }
+  } catch (error) { return { reason: ROOT_ERRNO[(error as NodeJS.ErrnoException).code ?? ''] ?? 'unreadable', error }; }
 }
 
 /**
@@ -334,11 +336,16 @@ function unreadableRoot(root: string): UnreadableRootReason | null {
  * filesystem or Git error and never a checkout refusal whose fix would create a repository there.
  */
 async function assertConversionCheckout(sourceId: string, root: string, worktreeRoot: string): Promise<void> {
+  assertRemovableVolumeReadable(root, { sourceId, operation: 'git conversion', probe: { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync } });
   const unreadable = unreadableRoot(root);
   if (unreadable) {
-    throw opError('source_root_unreadable', `Source ${sourceId}'s registered root ${root} ${ROOT_STATE[unreadable]}, so nothing was read or written.`,
+    if (unreadable.reason === 'permission_denied') {
+      const tcc = classifyRemovableVolumeTccFailure(root, unreadable.error, { lstatSync, readlinkSync });
+      if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'git conversion' });
+    }
+    throw opError('source_root_unreadable', `Source ${sourceId}'s registered root ${root} ${ROOT_STATE[unreadable.reason]}, so nothing was read or written.`,
       `Restore or remount the directory on the brain host (or make it readable to the account that runs gbrain), compare it with the root gbrain sources writer status --source ${sourceId} --json names, then preview again.`,
-      { reason: unreadable, docs: DOCS, retryable: false, fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      { reason: unreadable.reason, docs: DOCS, retryable: false, fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows the root the owner registered, to compare with the directory on disk; read-only.', verify: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] } } });
   }
   if (classifyGitCheckout(root) === 'unknown') return;

@@ -22,6 +22,7 @@
  */
 import type { SearchOpts } from '../types.ts';
 import { frontmatterWhereSql } from './frontmatter-where.ts';
+import { timelineStaleAtCutoffSql } from './read-policy-sql.ts';
 import { escapeLikePattern, cjkMatchAlternatives, cjkMatchTerms } from '../cjk.ts';
 
 /** Query-shape context shared by both engines' CJK fallback call sites. */
@@ -106,7 +107,7 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   params.push(offset);
   const offsetIndex = params.length;
 
-  const extraFilter = shapeFilters(opts, params);
+  const { extraFilter, beforeDateParam } = shapeFilters(opts, params);
   let fromClause = 'content_chunks cc';
   if (variant.candidateIds) {
     params.push(variant.candidateIds);
@@ -146,7 +147,8 @@ export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: C
   // part held below one tier, so callers that re-sort by score (keyless hybrid search) keep the tier order.
   const tierExpr = any || (terms.length > 1 && groups.length > 1) ? `(${matchedExpr})` : undefined;
   const scoreOf = tierExpr ? `(${MATCHED_TERM_WEIGHT} * match_tier + LEAST(tf_rank, ${MATCHED_TERM_WEIGHT - 1}))` : 'tf_rank';
-  return assemble({ dedup, fromClause, tierExpr, tfExpr: tfScoreExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, limitIndex, offsetIndex, params });
+  const staleColumn = `${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale`;
+  return assemble({ dedup, fromClause, tierExpr, tfExpr: tfScoreExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, staleColumn, limitIndex, offsetIndex, params });
 }
 
 /**
@@ -168,7 +170,7 @@ export function buildCJKCandidateSql(
   if (query.length === 0 || terms.length === 0) return null;
   const params: unknown[] = [];
   const likeParamIndices = terms.map(term => { params.push(`%${escapeLikePattern(term)}%`); return params.length; });
-  let extraFilter = shapeFilters(ctx.opts, params);
+  let { extraFilter } = shapeFilters(ctx.opts, params);
   if (stage.excludeIds?.length) {
     params.push(stage.excludeIds);
     extraFilter += ` AND cc.id != ALL($${params.length}::bigint[])`;
@@ -222,8 +224,9 @@ function likeClauses(terms: string[], likeParamIndices: number[], any: boolean, 
   };
 }
 
-function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
+function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): { extraFilter: string; beforeDateParam?: string } {
   let extraFilter = '';
+  let beforeDateParam: string | undefined;
   // #4480: the CJK arm must honor the SAME shape filters as the main
   // keyword arm. type/types/exclude_slugs were silently dropped here, so a
   // typed query (`gbrain whoknows` → types:['person','company']) or an
@@ -256,7 +259,8 @@ function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
   }
   if (opts?.beforeDate) {
     params.push(opts.beforeDate);
-    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+    beforeDateParam = `$${params.length}::text::timestamptz`;
+    extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
   }
   // v0.34.1 (#861 — P0 leak seal): source-isolation on the CJK fallback path.
   if (opts?.sourceIds && opts.sourceIds.length > 0) {
@@ -266,7 +270,7 @@ function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
     params.push(opts.sourceId);
     extraFilter += ` AND p.source_id = $${params.length}`;
   }
-  return extraFilter;
+  return { extraFilter, beforeDateParam };
 }
 
 const DISPLAY_COLUMNS = `p.slug, p.id as page_id, p.title, p.type, p.source_id,
@@ -276,10 +280,6 @@ const DISPLAY_COLUMNS = `p.slug, p.id as page_id, p.title, p.type, p.source_id,
            CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
            cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source`;
-const STALE_COLUMN = `CASE WHEN p.updated_at < (
-             SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-           ) THEN true ELSE false END AS stale`;
-
 /**
  * Page grain (GST-4037): every matching chunk is scored with ids only, the best chunk per page is kept, and LIMIT/OFFSET
  * cut that page list, so the window is a slice of one fixed page order: a long page with many matching chunks can no
@@ -288,10 +288,10 @@ const STALE_COLUMN = `CASE WHEN p.updated_at < (
  */
 function assemble(a: {
   dedup: boolean; fromClause: string; tierExpr: string | undefined; tfExpr: string; scoreOf: string; whereLikeClause: string; detailFilter: string;
-  extraFilter: string; hardExcludeClause: string; visibilityClause: string; limitIndex: number; offsetIndex: number; params: unknown[];
+  extraFilter: string; hardExcludeClause: string; visibilityClause: string; staleColumn: string; limitIndex: number; offsetIndex: number; params: unknown[];
 }): CjkKeywordSql {
-  const { dedup, fromClause, tierExpr, tfExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, limitIndex, offsetIndex, params } = a;
-  const scored = `SELECT ${dedup ? 'p.slug, p.source_id, p.id AS page_id, cc.id AS chunk_id' : `${DISPLAY_COLUMNS}, ${STALE_COLUMN}`},
+  const { dedup, fromClause, tierExpr, tfExpr, scoreOf, whereLikeClause, detailFilter, extraFilter, hardExcludeClause, visibilityClause, staleColumn, limitIndex, offsetIndex, params } = a;
+  const scored = `SELECT ${dedup ? 'p.slug, p.source_id, p.id AS page_id, cc.id AS chunk_id' : `${DISPLAY_COLUMNS}, ${staleColumn}`},
              ${tierExpr ?? '0'} AS match_tier, ${tfExpr} AS tf_rank
            FROM ${fromClause}
            JOIN pages p ON p.id = cc.page_id
@@ -314,7 +314,7 @@ function assemble(a: {
            ORDER BY ${order}
            LIMIT $${limitIndex} OFFSET $${offsetIndex}
          )
-         SELECT ${DISPLAY_COLUMNS}, w.score, w.match_tier, ${STALE_COLUMN}
+         SELECT ${DISPLAY_COLUMNS}, w.score, w.match_tier, ${staleColumn}
          FROM page_window w
          JOIN content_chunks cc ON cc.id = w.chunk_id
          JOIN pages p ON p.id = w.page_id

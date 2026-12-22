@@ -5,11 +5,17 @@
  * in ../operations.ts. Never import from '../operations.ts' here (cycle).
  */
 
-import type { Operation } from './contract.ts';
+import { opError, type Operation } from './contract.ts';
 import { readPolicyOpts, requireWritablePage } from './context.ts';
 import { enforceClientSlugFence } from './context.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { VOICE_REF_RAW_SOURCE } from '../voice-ref/identity.ts';
+
+function isReservedVoiceRefRawSource(source: unknown): boolean {
+  return typeof source === 'string' && (source === VOICE_REF_RAW_SOURCE || source.startsWith('voice-ref:'));
+}
 
 // --- Raw Data ---
 
@@ -26,6 +32,13 @@ const put_raw_data: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
+    if (ctx.remote !== false && isReservedVoiceRefRawSource(p.source)) {
+      throw opError(
+        'permission_denied',
+        'voice-ref raw_data is owner-local and cannot be modified over remote MCP',
+        'Use owner-local gbrain commands to manage voice-ref linkage.',
+      );
+    }
     enforceClientSlugFence(ctx, p.slug as string, 'put_raw_data');
     if (ctx.dryRun) return { dry_run: true, action: 'put_raw_data', slug: p.slug, source: p.source };
     // v0.31.8 (D7 + D21): thread ctx.sourceId.
@@ -49,11 +62,16 @@ const get_raw_data: Operation = {
     source: { type: 'string', description: 'Filter by source' },
   },
   handler: async (ctx, p) => {
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    if (remoteRead && isReservedVoiceRefRawSource(p.source)) {
+      return [];
+    }
     const scope = await readPolicyOpts(ctx);
     // #4352 remediation: a `visibility: private` page's raw data reads
     // exactly like a missing page's ([]) for untrusted callers — no
     // existence oracle.
-    return ctx.engine.getRawData(p.slug as string, p.source as string | undefined, scope);
+    const rows = await ctx.engine.getRawData(p.slug as string, p.source as string | undefined, scope);
+    return remoteRead ? rows.filter((row) => !isReservedVoiceRefRawSource(row.source)) : rows;
   },
   scope: 'read',
 };

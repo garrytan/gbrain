@@ -17,7 +17,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import { invalidParam, readFix, rejectDryRun } from './op-fix.ts';
 import { parseSourceIdParam, validatePageSlug } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
-import { callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { assertRemoteReadersValid, pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { admitChangeReason } from '../persistence/change-reason.ts';
@@ -83,8 +83,8 @@ function timezoneNotice(configured: string | null): Notice {
 
 /** Remote callers read only inside their grant, and only with a resolved scope (the open_loops fences). */
 function assertRemoteScope(ctx: OperationContext, requested: string | undefined, scope: { sourceId?: string; sourceIds?: string[] }): void {
-  if (ctx.remote === false) return;
-  const allowed = ctx.auth?.allowedSources;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return;
+  const allowed = ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
   const granted = allowed && allowed.length > 0 ? [...allowed] : ctx.sourceId ? [ctx.sourceId] : [];
   const sourcesFix = readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } });
   if (requested !== undefined && requested !== '__all__' && !granted.includes(requested)) {
@@ -106,9 +106,9 @@ function parseAboutSubjects(
   ctx: OperationContext,
   tool: 'household_replace' | 'household_add',
   raw: unknown,
-  opts: { allowEmptyArray: boolean },
+  opts: { allowEmptyArray: boolean; rejectNull?: boolean },
 ): string[] | undefined {
-  if (raw === undefined || raw === null) return undefined;
+  if (raw === undefined || (raw === null && opts.rejectNull !== true)) return undefined;
   const items = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : null;
   if (!items) {
     throw invalidParam(ctx, tool, 'about', `${tool}: about must be a list of subject page slugs.`, { example: ['people/alice-example'] });
@@ -230,7 +230,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     if (!keep(read.record)) continue;
     records.push(read.record);
   }
-  const stale = ctx.remote === false ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
+  const stale = !appliesRemoteReadPolicy(ctx.remote) ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
   const assessed: HouseholdAssessment[] = [];
   for (const r of records) {
     if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
@@ -657,9 +657,9 @@ const household_replace: Operation = {
   outputRedaction: 'no_stored_text',
   description: "Recompute every household record's audience and readers from the placement table (when the brain starts serving several people). With about: narrow the records about those subjects to adults, set their household_role when role is given, then re-place them. Trusted local CLI only.",
   params: {
-    source_id: { type: 'string', description: 'Source (default: the current one).' },
-    about: { type: 'array', items: { type: 'string' }, description: 'Subject page slugs to reclassify; only the records about them are re-placed.' },
-    role: { type: 'string', enum: ROLE_ENUM, description: 'The household_role to give each about subject (needs about).' },
+    source_id: { type: 'string', strictOptional: true, description: 'Source (default: the current one).' },
+    about: { type: 'array', items: { type: 'string' }, strictOptional: true, description: 'Subject page slugs to reclassify; only the records about them are re-placed.' },
+    role: { type: 'string', enum: ROLE_ENUM, strictOptional: true, description: 'The household_role to give each about subject (needs about).' },
   },
   scope: 'write',
   localOnly: true,
@@ -667,8 +667,8 @@ const household_replace: Operation = {
   handler: async (ctx, p) => {
     if (ctx.remote !== false) throw opError('permission_denied', 'household_replace runs only on the brain host.', 'Ask the brain\'s owner to run gbrain household replace.');
     rejectDryRun(ctx, p, 'household_replace', 'Run gbrain household list to inspect the current records.');
-    const sourceId = pageMutationSource(ctx, p, 'household_replace');
-    const about = parseAboutSubjects(ctx, 'household_replace', p.about, { allowEmptyArray: false });
+    const sourceId = pageMutationSource(ctx, p, 'household_replace', { rejectNull: true });
+    const about = parseAboutSubjects(ctx, 'household_replace', p.about, { allowEmptyArray: false, rejectNull: true });
     const role = p.role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_replace', 'role', 'household_replace: unknown role.', { choices: ROLE_ENUM });
     if (role !== undefined && !about) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });

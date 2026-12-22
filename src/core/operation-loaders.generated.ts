@@ -16,9 +16,11 @@ const load_chunks = () => import('./ops/chunks.ts') as Promise<Record<string, un
 const load_claims = () => import('./ops/claims.ts') as Promise<Record<string, unknown>>;
 const load_code_intel = () => import('./ops/code-intel.ts') as Promise<Record<string, unknown>>;
 const load_connectors = () => import('./ops/connectors.ts') as Promise<Record<string, unknown>>;
+const load_continuity = () => import('./ops/continuity.ts') as Promise<Record<string, unknown>>;
 const load_correct = () => import('./ops/correct.ts') as Promise<Record<string, unknown>>;
 const load_embedding_migration = () => import('./ops/embedding-migration.ts') as Promise<Record<string, unknown>>;
 const load_entity_identity = () => import('./ops/entity-identity.ts') as Promise<Record<string, unknown>>;
+const load_episodes = () => import('./ops/episodes.ts') as Promise<Record<string, unknown>>;
 const load_extraction = () => import('./ops/extraction.ts') as Promise<Record<string, unknown>>;
 const load_facts = () => import('./ops/facts.ts') as Promise<Record<string, unknown>>;
 const load_feedback = () => import('./ops/feedback.ts') as Promise<Record<string, unknown>>;
@@ -174,6 +176,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "reveal_secret": [load_secrets, "secretsOperations"],
   "check_claims": [load_claims, "claimsOperations"],
   "correct": [load_correct, "correctOperations"],
+  "correct_explain": [load_correct, "correctOperations"],
   "policy_check": [load_policy, "policyOperations"],
   "agent_policy": [load_policy, "policyOperations"],
   "policy_snapshot": [load_policy, "policyOperations"],
@@ -228,6 +231,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "get_recent_salience": [load_salience, "salienceOperations"],
   "find_anomalies": [load_salience, "salienceOperations"],
   "get_recent_transcripts": [load_transcripts, "transcriptsOperations"],
+  "episode_query": [load_episodes, "episodesOperations"],
   "connectors_status": [load_connectors, "connectorsOperations"],
   "connector_sync": [load_connectors, "connectorsOperations"],
   "chronicle_day": [load_chronicle, "chronicleOperations"],
@@ -305,4 +309,6 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "onboarding_off": [load_onboarding, "onboardingOperations"],
   "propose_jobs": [load_propose, "proposeOperations"],
   "propose_decide": [load_propose, "proposeOperations"],
+  "task_context": [load_continuity, "continuityOperations"],
+  "action_propose": [load_continuity, "continuityOperations"],
 };

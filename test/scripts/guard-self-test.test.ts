@@ -4,8 +4,8 @@
  * with a stub guard and check its verdicts, their manifest order, and that a pair with no recorded exit code fails.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -82,5 +82,83 @@ describe('scripts/guard-self-test.sh', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('FAIL  check-noop.sh: did NOT flag the known-bad fixture bad');
     expect(result.stdout).toContain('FAIL  check-loud.sh: flagged the known-good fixture');
+  });
+
+  test('scripts/check-skill-brain-first.sh flags its bad fixture and passes its good fixture', () => {
+    const script = join(root, 'scripts/check-skill-brain-first.sh');
+    const bad = spawnSync('bash', [script], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, GBRAIN_GUARD_ROOT: join(root, 'test/fixtures/guards/check-skill-brain-first.sh/bad') },
+    });
+    expect(bad.status, bad.stdout + bad.stderr).not.toBe(0);
+    const good = spawnSync('bash', [script], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, GBRAIN_GUARD_ROOT: join(root, 'test/fixtures/guards/check-skill-brain-first.sh/good') },
+    });
+    expect(good.status, good.stdout + good.stderr).toBe(0);
+  });
+
+  test('a guard that reads stdin does not drain other queued cases in the same worker', () => {
+    const dir = repo({
+      'check-reads-stdin.sh': { script: '#!/usr/bin/env bash\ncat >/dev/null\n[ ! -e "$GBRAIN_GUARD_ROOT/BAD" ]\n', trees: { bad: true, good: false } },
+      'check-after.sh': { script: FLAGS_BAD, trees: { bad: true, good: false } },
+    });
+    const result = spawnSync('bash', ['scripts/guard-self-test.sh'], { cwd: dir, encoding: 'utf8', env: { ...process.env, GUARD_SELF_TEST_JOBS: '1' } });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain('2 guard(s) self-tested');
+  });
+
+  test('leading-zero GUARD_SELF_TEST_JOBS values fall back to default safely', () => {
+    const dir = repo({
+      'check-alpha.sh': { script: FLAGS_BAD, trees: { bad: true, good: false } },
+    });
+    for (const jobs of ['00', '08']) {
+      const result = spawnSync('bash', ['scripts/guard-self-test.sh'], { cwd: dir, encoding: 'utf8', env: { ...process.env, GUARD_SELF_TEST_JOBS: jobs } });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    }
+  });
+
+  test('SIGTERM exits 143 and terminates in-flight worker guard children without leaving orphans', async () => {
+    const dir = repo({
+      'check-slow.sh': {
+        script: '#!/usr/bin/env bash\nprintf "%s\n" "$$" > "$GBRAIN_GUARD_ROOT/child.pid"\nexec sleep 30\n',
+        trees: { bad: true, good: false },
+      },
+    });
+    const pidFile = join(dir, 'test/fixtures/guards/check-slow.sh/bad/child.pid');
+    const proc = spawn('bash', ['scripts/guard-self-test.sh'], {
+      cwd: dir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GUARD_SELF_TEST_JOBS: '1' },
+    });
+    let stderr = '';
+    proc.stderr.on('data', (c) => { stderr += String(c); });
+    const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      proc.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    let childPid = 0;
+    try {
+      const deadline = Date.now() + 5_000;
+      while ((!existsSync(pidFile) || !readFileSync(pidFile, 'utf8').includes('\n')) && Date.now() < deadline) {
+        await Bun.sleep(20);
+      }
+      childPid = Number(readFileSync(pidFile, 'utf8').trim());
+      expect(childPid).toBeGreaterThan(0);
+      proc.kill('SIGTERM');
+      const exited = await exitPromise;
+      expect(exited.code).toBe(143);
+      expect(stderr.trim()).toBe('');
+      const reapDeadline = Date.now() + 2_000;
+      let alive = true;
+      while (alive && Date.now() < reapDeadline) {
+        try { process.kill(childPid, 0); await Bun.sleep(20); } catch { alive = false; }
+      }
+      expect(alive).toBe(false);
+    } finally {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+      if (childPid > 0) try { process.kill(childPid, 'SIGKILL'); } catch {}
+    }
   });
 });

@@ -20,6 +20,7 @@ import { invalidParam, paramUse } from './op-fix.ts';
 import { federatedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { currentReadMode } from '../access/scope-read.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import {
   FIND_EXPERTS_DESCRIPTION,
   FIND_CONTRADICTIONS_DESCRIPTION,
@@ -245,9 +246,10 @@ const find_contradictions: Operation = {
     const sourceFiltered = scope.sourceIds !== undefined
       || (scope.sourceId !== undefined && ctx.localSourceImplicit !== true);
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
-    const scoped = ctx.remote !== false || sourceFiltered || floor !== undefined;
-    const readScope = ctx.remote === false && !sourceFiltered ? {} : federatedSearchScope(ctx);
-    if (scoped && ctx.remote !== false && readScope.sourceId === undefined && readScope.sourceIds === undefined) {
+    const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
+    const scoped = remotePolicy || sourceFiltered || floor !== undefined;
+    const readScope = !remotePolicy && !sourceFiltered ? {} : federatedSearchScope(ctx);
+    if (scoped && remotePolicy && readScope.sourceId === undefined && readScope.sourceIds === undefined) {
       return { contradictions: [], note: 'This connection names no readable source, so no stored contradiction findings are returned.' };
     }
 

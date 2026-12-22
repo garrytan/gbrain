@@ -6,7 +6,12 @@ import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
-type Workflow = { env?: Record<string, string>; jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
+type Workflow = {
+  on?: { pull_request?: { branches?: string[]; paths?: string[]; 'paths-ignore'?: string[] } };
+  permissions?: Record<string, string>;
+  env?: Record<string, string>;
+  jobs: { keyless: { if?: string; 'runs-on': string; steps: Step[] } };
+};
 
 const REPO = join(import.meta.dir, '../..');
 const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
@@ -14,15 +19,23 @@ const wf = load(text) as Workflow;
 const steps = wf.jobs.keyless.steps;
 
 describe('harness-check workflow public base-image cache safety invariants', () => {
-  test('runs on ubuntu-latest and refuses fork heads before any checkout, cache, or Docker step', () => {
+  test('never sets workflow-level paths/paths-ignore on required keyless check, grants pull-requests: read, and gates all heavy steps on gate + scope', () => {
+    expect(wf.on?.pull_request?.['paths-ignore']).toBeUndefined();
+    expect(wf.on?.pull_request?.paths).toBeUndefined();
+    expect(wf.permissions?.contents).toBe('read');
+    expect(wf.permissions?.['pull-requests']).toBe('read');
+    expect(wf.jobs.keyless.if).toBe("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository");
     expect(wf.jobs.keyless['runs-on']).toBe('ubuntu-latest');
     const gateIdx = steps.findIndex(s => s.id === 'gate');
+    const scopeIdx = steps.findIndex(s => s.id === 'scope');
     expect(gateIdx).toBe(0);
+    expect(scopeIdx).toBe(1);
     expect(steps[0]!.run).toContain('if [ "$HEAD_REPO" != "$REPO" ]');
-    for (let i = 1; i < steps.length; i++) {
+    expect(steps[1]!.if).toBe("steps.gate.outputs.run == 'true'");
+    for (let i = 2; i < steps.length; i++) {
       const cond = steps[i]!.if ?? '';
-      const isCheckoutRetry = steps[i]!.uses?.startsWith('actions/checkout@') && cond === "steps.checkout.outcome == 'failure'";
-      expect(cond.includes("steps.gate.outputs.run == 'true'") || isCheckoutRetry, steps[i]!.name ?? String(i)).toBe(true);
+      expect(cond.includes("steps.gate.outputs.run == 'true'"), steps[i]!.name ?? String(i)).toBe(true);
+      expect(cond.includes("steps.scope.outputs.run == 'true'"), steps[i]!.name ?? String(i)).toBe(true);
     }
   });
 
@@ -219,6 +232,194 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     test('rejects malformed or missing FROM lines', () => {
       const res = runResolve('RUN echo no-from\n', 'FROM debian:bookworm-slim\n');
       expect(res.status).not.toBe(0);
+    });
+  });
+
+  describe('in-job scope step skips non-runtime PRs quickly and fails open on runtime changes or API errors', () => {
+    const scopeStep = steps.find(s => s.id === 'scope')!;
+    const HEAD = 'a'.repeat(40);
+    const BASE = 'b'.repeat(40);
+
+    const runScope = (opts: {
+      event?: string;
+      changedFiles?: number;
+      baseRef?: string;
+      baseSha?: string;
+      files?: Array<{ filename: string; previous_filename?: string }>;
+      prAfter?: { headSha?: string; baseSha?: string; baseRef?: string; changedFiles?: number };
+      ghFail?: boolean;
+    }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-scope-'));
+      try {
+        const binDir = join(dir, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        const ghOut = join(dir, 'github-output.txt');
+        const ghSummary = join(dir, 'github-summary.md');
+        const counter = join(dir, 'pr-calls.txt');
+        const filesJson = join(dir, 'files.json');
+        const prBeforeJson = join(dir, 'pr-before.json');
+        const prAfterJson = join(dir, 'pr-after.json');
+        const changedFiles = opts.changedFiles ?? (opts.files ?? []).length;
+        const prBeforeObj = {
+          head: { sha: HEAD },
+          base: { sha: opts.baseSha ?? BASE, ref: opts.baseRef ?? 'master' },
+          changed_files: changedFiles,
+        };
+        const prAfterObj = {
+          head: { sha: opts.prAfter?.headSha ?? prBeforeObj.head.sha },
+          base: { sha: opts.prAfter?.baseSha ?? prBeforeObj.base.sha, ref: opts.prAfter?.baseRef ?? prBeforeObj.base.ref },
+          changed_files: opts.prAfter?.changedFiles ?? prBeforeObj.changed_files,
+        };
+        writeFileSync(ghOut, '');
+        writeFileSync(ghSummary, '');
+        writeFileSync(counter, '0');
+        writeFileSync(filesJson, JSON.stringify(opts.files ?? []));
+        writeFileSync(prBeforeJson, JSON.stringify(prBeforeObj));
+        writeFileSync(prAfterJson, JSON.stringify(prAfterObj));
+
+        // Forward the workflow step's actual --jq filter to jq -r so any drift in the workflow filter is caught.
+        const ghStub = join(binDir, 'gh');
+        writeFileSync(
+          ghStub,
+          [
+            '#!/usr/bin/env bash',
+            'set -euo pipefail',
+            opts.ghFail ? 'echo "simulated gh failure" >&2; exit 1' : '',
+            'jq_filter=""',
+            'endpoint=""',
+            'shift # drop "api"',
+            'while [ "$#" -gt 0 ]; do',
+            '  case "$1" in',
+            '    --jq) jq_filter="$2"; shift 2 ;;',
+            '    --paginate) shift ;;',
+            '    *) endpoint="$1"; shift ;;',
+            '  esac',
+            'done',
+            'if [[ "$endpoint" == *"/files?"* ]]; then',
+            `  jq -r "$jq_filter" "${filesJson}"`,
+            'else',
+            `  n=$(cat "${counter}")`,
+            '  n=$((n + 1))',
+            `  printf "%s" "$n" > "${counter}"`,
+            `  if [ "$n" -eq 1 ]; then jq -r "$jq_filter" "${prBeforeJson}"; else jq -r "$jq_filter" "${prAfterJson}"; fi`,
+            'fi',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+
+        const res = spawnSync('bash', ['-e', '-c', scopeStep.run!], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            PATH: `${binDir}:${process.env.PATH!}`,
+            GH_TOKEN: 'stub-token',
+            EVENT: opts.event ?? 'pull_request',
+            REPO: 'garrytan/gbrain',
+            PR: '12920',
+            HEAD_SHA: HEAD,
+            GITHUB_OUTPUT: ghOut,
+            GITHUB_STEP_SUMMARY: ghSummary,
+          },
+        });
+        const outputs = Object.fromEntries(
+          readFileSync(ghOut, 'utf8')
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map(line => {
+              const eq = line.indexOf('=');
+              return [line.slice(0, eq), line.slice(eq + 1)];
+            }),
+        );
+        return {
+          status: res.status,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          outputs,
+          summary: readFileSync(ghSummary, 'utf8'),
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    test('skips heavy build with zero stderr and literal keyless summary when PR only touches non-runtime paths', () => {
+      const res = runScope({
+        files: [
+          { filename: 'changelog.d/sample-entry.md' },
+          { filename: 'docs/ci-event-parity.md' },
+          { filename: 'rust/Cargo.toml' },
+          { filename: 'rust-next/src/lib.rs' },
+          { filename: 'internal/notes.txt' },
+          { filename: 'behavior-changes.d/item.md' },
+          { filename: 'test/unit.test.ts' },
+          { filename: 'tests/extra.ts' },
+          { filename: 'spec/a.tla' },
+          { filename: 'benchmarks/run.ts' },
+          { filename: 'recipes/demo.md' },
+          { filename: 'README.md' },
+          { filename: 'llms.txt' },
+          { filename: 'llms-full.txt' },
+        ],
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stderr).toBe('');
+      expect(res.outputs.run).toBe('false');
+      expect(res.stdout).toContain('::notice::harness-check skipped');
+      expect(res.summary).toContain('skipped (non-runtime paths only)');
+      expect(res.summary).toContain('required `keyless` check satisfied.');
+    });
+
+    test('runs full build on runtime files, nested skill/template markdown, and workflow self-edits', () => {
+      for (const path of [
+        'src/core/ops/search.ts',
+        'skills/conventions/brain-first.md',
+        'templates/brain.md',
+        '.github/workflows/harness-check.yml',
+      ]) {
+        const res = runScope({ files: [{ filename: path }] });
+        expect(res.status, `${path}: ${res.stderr}`).toBe(0);
+        expect(res.stderr, path).toBe('');
+        expect(res.outputs.run, path).toBe('true');
+        expect(res.summary, path).toBe('');
+      }
+    });
+
+    test('runs full build when a runtime file is renamed into an ignored directory', () => {
+      const res = runScope({
+        files: [{ filename: 'docs/moved.md', previous_filename: 'src/core/moved.ts' }],
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stderr).toBe('');
+      expect(res.outputs.run).toBe('true');
+    });
+
+    test('fails open (run=true) on gh API error, truncated count, concurrent push, non-master base, capped PR, or non-PR event', () => {
+      const apiErr = runScope({ files: [{ filename: 'docs/a.md' }], ghFail: true });
+      expect(apiErr.status).toBe(0);
+      expect(apiErr.outputs.run).toBe('true');
+
+      const truncated = runScope({ files: [{ filename: 'docs/a.md' }], changedFiles: 2 });
+      expect(truncated.status).toBe(0);
+      expect(truncated.outputs.run).toBe('true');
+
+      const capped = runScope({ files: [{ filename: 'docs/a.md' }], changedFiles: 3000 });
+      expect(capped.status).toBe(0);
+      expect(capped.outputs.run).toBe('true');
+
+      const raced = runScope({
+        files: [{ filename: 'docs/a.md' }],
+        prAfter: { headSha: 'c'.repeat(40) },
+      });
+      expect(raced.status).toBe(0);
+      expect(raced.outputs.run).toBe('true');
+
+      const nonMaster = runScope({ files: [{ filename: 'docs/a.md' }], baseRef: 'release/v1' });
+      expect(nonMaster.status).toBe(0);
+      expect(nonMaster.outputs.run).toBe('true');
+
+      const nonPr = runScope({ event: 'workflow_dispatch', files: [{ filename: 'docs/a.md' }] });
+      expect(nonPr.status).toBe(0);
+      expect(nonPr.outputs.run).toBe('true');
     });
   });
 });

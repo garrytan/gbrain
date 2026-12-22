@@ -1,5 +1,6 @@
 import { OperationError, opError } from '../ops/contract.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { slugUnderBoundPrefixes } from '../ops/context.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -10,7 +11,7 @@ import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
+import { authorizedSlug, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
@@ -119,6 +120,39 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
   const owner = (ownerOnlyPresent ?? await ownerOnlySourcesPresent(engine)) && await storedOwnerSpeaksForItself(engine, authority);
   const labelledOnly = restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
   return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly };
+}
+
+/**
+ * World-floor read policy and slug-fence filter for persisted remote
+ * `similar_pages` advisories. Returns null for remote writers lacking
+ * `read`/`get_page` authority, delegated/restricted-namespace writers, or
+ * `labelled_only` members. Otherwise returns an empty-identity non-owner
+ * `WriterReadPolicy` so `readable_by`-restricted, folder-ruled, and
+ * `owner_only` slugs are never widened into durable
+ * `persistence_requests.outcome.similar_pages`, while live privacy policy,
+ * `visibility.honor_aliases`, `folderCoverage`, and stored + live prefix
+ * fences remain enforced.
+ */
+export async function remoteSimilarPagesFloor(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+): Promise<{ excludePrivate: boolean; writerPolicy: WriterReadPolicy; allowSlug: (slug: string) => boolean } | null> {
+  if (!hasScope(authority.scopes, 'read') || (authority.operations != null && !authority.operations.includes('get_page'))
+    || authority.delegated || authority.restrictedNamespace) return null;
+  const policy = await writerReadPolicy(engine, authority);
+  if (policy.labelledOnly) return null;
+  const excludePrivate = (authority.excludePrivate ?? true) || await excludesPrivateWrites(engine, true);
+  if (excludePrivate) await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
+  const liveFence = await engine.readWriterSlugFence(authority.principal, { delegated: false });
+  const livePrefixes = liveFence == null ? null : Array.isArray(liveFence) && liveFence.every(v => typeof v === 'string') ? liveFence : [];
+  const allowSlug = (slug: string): boolean =>
+    (authority.slugPrefixes == null || slugUnderBoundPrefixes(authority.slugPrefixes, slug))
+    && (livePrefixes == null || slugUnderBoundPrefixes(livePrefixes, slug));
+  return {
+    excludePrivate,
+    writerPolicy: { identities: [[]], satisfiedRuleIds: [], folderCoverage: policy.folderCoverage, owner: false, labelledOnly: false },
+    allowSlug,
+  };
 }
 
 /**
@@ -352,6 +386,40 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
 }
 
+const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
+  'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
+  'add_timeline_entry', 'add_link', 'remove_link',
+]);
+
+export async function remoteFactsPreservationOptions(
+  engine: MemberEngine,
+  row: Pick<WriteRequest, 'operation' | 'authority'>,
+  isSegmented: boolean,
+  keepHiddenRows: boolean,
+): Promise<{
+  restoreHeldRows: boolean;
+  ownerRemoteWriter: boolean;
+  preserveStoredFactsVerbatim: boolean;
+  householdOwner: () => Promise<boolean>;
+}> {
+  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
+  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
+    || (row.authority.ownerRawFenceReads === 'inline_only' && !isSegmented);
+  return {
+    restoreHeldRows: keepHiddenRows || !writerReadsHeld,
+    ownerRemoteWriter: writerReadsHeld
+      && ownerSawRawFacts
+      && row.authority.principal.kind !== 'local_stdio'
+      && !row.authority.actingFor
+      && !row.authority.restrictedNamespace
+      && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
+      && !keepHiddenRows,
+    preserveStoredFactsVerbatim: row.operation.startsWith('takes_')
+      || PRESERVE_STORED_FACTS_VERBATIM_OPS.has(row.operation),
+    householdOwner: async () => writerReadsHeld,
+  };
+}
+
 /**
  * GST-2091: whether a stored page write is the brain owner's own (WriteAuthority.ownerWrite), judged live: it still holds
  * write scope and storedOwnerSpeaksForItself still names the same owner member. Such a write reaches a private page the
@@ -359,6 +427,36 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
  */
 export async function storedOwnerWrite(engine: FenceEngine, authority: WriteAuthority): Promise<boolean> {
   return !!authority.ownerWrite && hasScope(authority.scopes, 'write') && await storedOwnerSpeaksForItself(engine, authority, authority.ownerWrite);
+}
+
+/**
+ * Live CallerAccess re-resolved from a stored remote write's authority for own-member-page target checks
+ * (forget preparation/validation and remember preparation/validation). Honors live member identity, groups,
+ * folder rules, pending coverage, and owner status while failing closed on revoked or unreadable credentials
+ * and keeping privateReadableSources empty (matching dispatch.ts mutating-op stripping).
+ */
+export async function storedMemberCallerAccess(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+  excludePrivate: boolean,
+): Promise<Partial<CallerAccess>> {
+  const [policy, owner] = await Promise.all([
+    writerReadPolicy(engine, authority, true),
+    storedOwnerSpeaksForItself(engine, authority),
+  ]);
+  const singleOrNoAudience = !authority.actingFor
+    || (Array.isArray(authority.actingFor) && authority.actingFor.length === 1 && authority.actingFor[0]!.startsWith('member:'));
+  return {
+    identity: policy.identities.length === 1 ? policy.identities[0]! : [],
+    audienceIdentities: policy.identities.length > 1 ? policy.identities : [],
+    satisfiedRuleIds: policy.satisfiedRuleIds,
+    folderCoverage: policy.folderCoverage,
+    owner,
+    hidePrivate: (excludePrivate || authority.excludePrivate === true || !singleOrNoAudience) && !owner,
+    privateReadableSources: [],
+    restricted: true,
+    labelledOnly: policy.labelledOnly,
+  };
 }
 
 /**

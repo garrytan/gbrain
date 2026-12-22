@@ -14,6 +14,7 @@
  * Everything is database state, so a repo-less brain gets it unchanged.
  */
 import type { BrainEngine } from '../engine.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { WriteAuthority } from '../persistence/model.ts';
@@ -192,7 +193,7 @@ export async function applyAttestSources(db: Db, self: CredentialRef, next: read
 
 /** A remote memory_recall that names no source reads no scope source: a scope is read only by naming it. */
 export async function withoutScopeSources(ctx: Pick<OperationContext, 'remote' | 'engine'>, sources: string[]): Promise<string[]> {
-  if (ctx.remote === false) return sources;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return sources;
   const marked = await markedScopeSources(ctx.engine, sources);
   return marked.size ? sources.filter(s => !marked.has(s)) : sources;
 }
