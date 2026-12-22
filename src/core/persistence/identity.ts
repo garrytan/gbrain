@@ -112,6 +112,13 @@ function readHostIdentity(path: string, create: boolean): HostIdentityFile | nul
 export function localHostId(): string {
   return readHostIdentity(join(persistenceHome(), 'host.json'), true)!.id;
 }
+/** Gives a machine whose persistence home was copied from another one its own host id; the copied file is kept beside it. */
+export function replaceCopiedHostIdentity(): string {
+  const path = join(persistenceHome(), 'host.json');
+  renameSync(path, `${path}.copied-${randomUUID()}`);
+  cachedHostIdentity = undefined;
+  return localHostId();
+}
 /** This process's host identity with its file path and mint metadata (minting the file when absent, as `localHostId` does). */
 export function localHostIdentity(): LocalHostIdentity {
   const home = persistenceHome();

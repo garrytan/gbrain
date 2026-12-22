@@ -106,7 +106,7 @@ export function holdCarryBlocked(carry: HoldCarry): boolean {
   return carry.items > 0 && (!carry.state_file || !!carry.unreadable || !!carry.owner_host);
 }
 
-async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostId: string | null): Promise<{ holds: unknown; carry: HoldCarry } | null> {
+async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostId: string | null, lost: string[]): Promise<{ holds: unknown; carry: HoldCarry } | null> {
   const holds = (await readConnectorCursorState(engine, source, true))?.item_holds;
   const items = heldItems(holds).length;
   if (usesDbCursor(source.config.kind as ConnectorKind)) {
@@ -123,9 +123,9 @@ async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostI
   }
   // Nothing to carry and no copy left behind by an earlier, aborted deactivation.
   if (!items && !(classic && 'item_holds' in classic)) return null;
-  const [owner] = await engine.executeRaw<{ owner: string | null }>(`SELECT w.owner_host_id::text AS owner FROM persistence_source_bindings b
+  const [owner] = await engine.executeRaw<{ owner: string | null; worktree: string }>(`SELECT w.owner_host_id::text AS owner, w.id::text AS worktree FROM persistence_source_bindings b
     JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 LIMIT 1`, [source.id]);
-  const foreign = owner?.owner && owner.owner !== hostId ? owner.owner : undefined;
+  const foreign = owner?.owner && owner.owner !== hostId && !lost.includes(owner.worktree) ? owner.owner : undefined;
   return { holds, carry: { source_id: source.id, items, state_file: file, ...(unreadable ? { unreadable } : {}), ...(foreign ? { owner_host: foreign } : {}) } };
 }
 
@@ -135,12 +135,12 @@ async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostI
  * `.github-source.json`) on the host that owns the source. A source with no
  * state directory, an existing classic state file that does not parse, or a
  * worktree owned by another host cannot take its holds from here
- * (holdCarryBlocked). Read-only.
+ * (holdCarryBlocked), except on a `lost` worktree, whose owner is being retired. Read-only.
  */
-export async function planHoldCarry(engine: Exec, hostId: string | null): Promise<HoldCarry[]> {
+export async function planHoldCarry(engine: Exec, hostId: string | null, lost: string[] = []): Promise<HoldCarry[]> {
   const out: HoldCarry[] = [];
   for (const source of await engine.executeRaw<ConnectorSourceRow>(CONNECTOR_SOURCES_SQL)) {
-    const evaluated = await evaluateHoldCarry(engine, source, hostId);
+    const evaluated = await evaluateHoldCarry(engine, source, hostId, lost);
     if (evaluated) out.push(evaluated.carry);
   }
   return out;
@@ -153,10 +153,10 @@ export async function planHoldCarry(engine: Exec, hostId: string | null): Promis
  * that then aborted (and was resolved in managed mode since) is cleared.
  * Throws for a blocked carry; deactivation refuses those first.
  */
-export async function carryHoldsToClassicState(engine: Exec, hostId: string | null): Promise<HoldCarry[]> {
+export async function carryHoldsToClassicState(engine: Exec, hostId: string | null, lost: string[] = []): Promise<HoldCarry[]> {
   const carried: HoldCarry[] = [];
   for (const source of await engine.executeRaw<ConnectorSourceRow>(CONNECTOR_SOURCES_SQL)) {
-    const evaluated = await evaluateHoldCarry(engine, source, hostId);
+    const evaluated = await evaluateHoldCarry(engine, source, hostId, lost);
     if (!evaluated) continue;
     const { holds, carry } = evaluated;
     if (holdCarryBlocked(carry)) throw new Error(`connector source ${carry.source_id} cannot take its held items on this host`);

@@ -666,6 +666,7 @@ export function renderRepairResult(result: RepairResult, opts: { diff: boolean }
   fixLine('  ', result.stopped?.fix);
   for (const entry of result.listing ?? []) {
     lines.push(`  ${entry.class}: ${entry.item}${entry.detail ? ` (${entry.detail})` : ''}`);
+    if (entry.write) lines.push(`    kept: ${JSON.stringify(entry.write)}`);
     fixLine('    ', entry.fix);
   }
   const render = repairSpec(result.kind).handler.render;

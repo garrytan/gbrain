@@ -403,17 +403,25 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     if (params.source_id !== undefined) throw invalid('Deactivate is brain-wide: it converts every source of this brain back to classic mode. Omit the <source> argument.',
       'Run gbrain sources writer deactivate with no source; --dry-run first lists every source it converts and each blocker.',
       readFix('Previews the brain-wide deactivation and its blockers; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', '--dry-run', '--json'] }));
-    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id']);
+    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'request_id', 'retire_lost_owner', 'confirm_owner_stopped', 'copied_identity']);
     const { deactivatePersistence } = await import('./deactivation.ts');
+    const retire = params.retire_lost_owner === true;
+    const retireLostOwner = retire ? { copiedIdentity: params.copied_identity === true } : undefined;
+    const retireFlags = retire ? ` --retire-lost-owner${params.copied_identity === true ? ' --copied-identity' : ''}` : '';
+    if (!retire && (params.confirm_owner_stopped === true || params.copied_identity === true)) throw invalid('--confirm-owner-stopped and --copied-identity apply only with --retire-lost-owner.',
+      'Add --retire-lost-owner to retire the machine a moved brain left behind, or drop the flag for an ordinary deactivation.');
     if (params.dry_run === true) {
       // DX-O13: a clean preview prints the state-bound command that applies exactly what it reviewed, so the
       // state is read before the preview and the command is printed only when nothing moved while it ran.
       const state = await writerAdminState(engine);
-      const report = await deactivatePersistence(engine, { dryRun: true });
+      const report = await deactivatePersistence(engine, { dryRun: true, retireLostOwner });
       const unchanged = state === await writerAdminState(engine);
-      return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length) && report.blockers.length === 0 && unchanged
-        ? { apply_command: `gbrain sources writer deactivate --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
+      return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length || retire) && report.blockers.length === 0 && unchanged
+        ? { apply_command: `gbrain sources writer deactivate${retireFlags}${retire ? ' --confirm-owner-stopped' : ''} --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
     }
+    if (retire && params.confirm_owner_stopped !== true) throw invalid('Retiring the lost owner needs --confirm-owner-stopped: the user says the old machine no longer runs gbrain on its copy of this brain.',
+      `Show the user the preview (gbrain sources writer deactivate${retireFlags} --dry-run): it names the old owner and when it was last active. Once they confirm that machine is stopped, run its apply_command.`,
+      readFix('Previews the retirement, with the old owner\'s last activity; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', ...retireFlags.trim().split(' '), '--dry-run', '--json'] }));
     let expectedState: string | undefined;
     try { expectedState = await requireWriterAdminIntent(engine, operation, params); }
     catch (error) {
@@ -421,7 +429,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       error.suggestion = `The current admin_state is ${await writerAdminState(engine)}. Review gbrain sources writer status --json, then rerun with --expected-state <that admin_state>.`;
       throw error;
     }
-    return { ...await deactivatePersistence(engine, { expectedState, requestId: params.request_id === undefined ? undefined
+    return { ...await deactivatePersistence(engine, { expectedState, retireLostOwner, requestId: params.request_id === undefined ? undefined
       : uuid(params.request_id, 'A valid deactivation request UUID is required.', 'Pass --request-id as a UUID, or omit it and gbrain generates one.') }) };
   }
   if (operation === 'writer_transfer_prepare' || operation === 'writer_transfer_accept' || operation === 'writer_transfer_cancel') return (await import('./transfer-administration.ts')).runWriterTransferAdministration(engine, operation, params);

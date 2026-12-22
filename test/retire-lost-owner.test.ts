@@ -1,0 +1,227 @@
+/**
+ * #12976 in process: what `deactivate --retire-lost-owner` does with the work a lost owner left (many writes of several
+ * callers, a half-finished publication, unfinished follow-up work), how the database fences the old machine's id, and
+ * that a kept write survives receipt cleanup. The CLI journey is test/retire-lost-owner-cli.test.ts.
+ */
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
+import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
+import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { carryLegacyFailCounts } from '../src/core/connectors/item-holds.ts';
+import { connectorCheckpointKey, connectorIdentity } from '../src/core/persistence/connector-identity.ts';
+import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
+import { AFTER, PRIOR, stuckRecoveryFixture } from './helpers/stuck-recovery-fixture.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const logger = { info() {}, warn() {}, error() {} };
+const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\n---\n\n${body}\n`;
+const temporary: string[] = [];
+const temp = (name: string) => { const dir = mkdtempSync(join(tmpdir(), `gb-retire-${name}-`)); temporary.push(dir); return dir; };
+let engine: PGLiteEngine;
+let oldHome: string, newHome: string;
+beforeEach(async () => {
+  engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+  oldHome = temp('old'); newHome = temp('new');
+}, 120_000);
+afterEach(async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); });
+afterAll(() => { for (const dir of temporary) rmSync(dir, { recursive: true, force: true }); });
+
+const on = <T>(home: string, fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, GBRAIN_ACCEPT_PENDING: undefined }, fn);
+const ctxFor = (sourceId: string, remote = false) => ({ engine, sourceId, remote, config: { engine: 'pglite', embedding_disabled: true }, dryRun: false, logger, writeWaitMs: 0 }) as unknown as OperationContext;
+const write = (sourceId: string, operation: string, params: Record<string, unknown>, remote = false) =>
+  submitPageMutation({ ...ctxFor(sourceId, remote), writeWaitMs: 5000 } as OperationContext, { operation, params: { ...params, request_id: randomUUID() } });
+const queue = (sourceId: string, operation: string, params: Record<string, unknown>, remote = false) => {
+  const ctx = ctxFor(sourceId, remote), body = { ...params, request_id: randomUUID() };
+  const sent: Promise<unknown> = operation === 'remember' ? submitRememberMutation(ctx, body, 0)
+    : operation === 'forget' ? submitForgetMutation(ctx, 'forget', body, 0) : submitPageMutation(ctx, { operation, params: body, waitMs: 0 });
+  return sent.catch(error => { if (error?.code !== 'write_pending') throw error; });
+};
+const count = async (sql: string, params: unknown[] = []) => Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM ${sql}`, params))[0].n);
+const retire = (opts: Parameters<typeof deactivatePersistence>[1] = {}) => deactivatePersistence(engine, { retireLostOwner: { copiedIdentity: false }, ...opts });
+async function repair(sourceId: string, apply?: RepairResult): Promise<RepairResult> {
+  return (await repairRunner(engine, { apply: !!apply, logger })).run('failed-writes', await resolveRepairScope(engine, sourceId),
+    { explicit: true, sourceFlag: sourceId, ...(apply ? { expect: apply.preview_hash } : {}) });
+}
+const classes = (result: RepairResult) => Object.fromEntries((result.listing ?? []).map(entry => [entry.item.split(' ').slice(0, 2).join(' ').split(':').slice(1).join(':'), entry.class]));
+
+describe('#12976 the work a lost owner left', () => {
+  test('every waiting write of every caller is ended once, resubmitted as its author or listed with its content', async () => {
+    const fixture = stuckRecoveryFixture(engine, temporary);
+    const half = await on(oldHome, async () => {
+      const at = await fixture.source();
+      await write(at.sourceId, 'put_page', { slug: 'people/bob-example', content: page('Bob Example', 'Bob.') });
+      await write(at.sourceId, 'put_page', { slug: 'notes/doomed', content: page('Doomed', 'Still here.') });
+      await write(at.sourceId, 'put_page', { slug: 'notes/edited', content: page('Edited', 'Original line.') });
+      await disposePersistenceConsumer(engine);
+      const stuck = await fixture.stuck({ prior: PRIOR, after: AFTER, disk: AFTER.slice(0, -4), slug: 'half', at });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      return stuck;
+    });
+    const source = half.sourceId;
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      for (let i = 0; i < 30; i++) await queue(source, 'put_page', { slug: `notes/w${i}`, content: page(`W${i}`, `Waiting ${i}.`) }, i % 2 === 1);
+      await queue(source, 'add_timeline_entry', { slug: 'people/bob-example', date: '2026-12-01', summary: 'Waiting event' });
+      const edited = await engine.readPageSnapshot('notes/edited', { sourceId: source });
+      await queue(source, 'edit_page', { slug: 'notes/edited', expected_revision: edited!.revision, edits: [{ old_text: 'Original line.', new_text: 'Edited line.' }] });
+      await queue(source, 'add_tag', { slug: 'people/bob-example', tag: 'waiting' });
+      await queue(source, 'delete_page', { slug: 'notes/doomed' });
+      const waiting = await count("persistence_requests WHERE state IN ('queued','recovering')");
+      expect(waiting).toBe(35);
+
+      const preview = await retire({ dryRun: true });
+      expect(preview.blockers).toEqual([]);
+      expect(preview.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
+      expect(preview.retirement!.effects.map(entry => entry.kind).length).toBeGreaterThan(0);
+
+      await expect(retire({ hooks: { afterLocks: async () => { throw new Error('crash'); } } })).rejects.toThrow('crash');
+      expect(await count("persistence_requests WHERE state IN ('queued','recovering')")).toBe(35);
+      expect(await count("persistence_brain WHERE retired_hosts<>'{}'")).toBe(0);
+
+      const done = await retire();
+      expect(done.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
+      expect(await count("persistence_requests WHERE state='failed' AND error_code='owner_retired' AND intent IS NOT NULL")).toBe(35);
+      expect(await count("persistence_effects WHERE state IN ('queued','running') OR recovery IS NOT NULL")).toBe(0);
+      const [totals] = await engine.executeRaw<{ outstanding: string; recovery: string; intent: string }>('SELECT max(outstanding_count)::text AS outstanding, max(recovery_bytes)::text AS recovery, max(intent_bytes)::text AS intent FROM persistence_counters');
+      expect(totals).toEqual({ outstanding: '0', recovery: '0', intent: '0' });
+
+      await compactWriteReceipts(engine, 0);
+      const listed = await repair(source);
+      const seen = classes(listed);
+      expect(Object.keys(seen)).toHaveLength(35);
+      expect(seen).toMatchObject({ 'half put_page': 'review', 'notes/edited edit_page': 'review', 'people/bob-example add_tag': 'review', 'notes/doomed delete_page': 'review',
+        'people/bob-example add_timeline_entry': 'replay', 'notes/w0 put_page': 'replay', 'notes/w29 put_page': 'replay' });
+      const kept = listed.listing!.find(entry => entry.item.includes(':half '))!.write as any;
+      expect(kept.content.content).toBe(AFTER);
+      expect(kept.files).toEqual([expect.objectContaining({ path: half.path, before_hash: expect.any(String), after_hash: expect.any(String) })]);
+
+      const applied = await repair(source, listed);
+      expect(applied.outcomes).toEqual({ replayed: 31 });
+      expect(await count("pages WHERE source_id=$1 AND slug LIKE 'notes/w%' AND deleted_at IS NULL", [source])).toBe(30);
+      expect(readFileSync(half.path, 'utf8')).toBe(AFTER.slice(0, -4));
+      expect(readFileSync(join(half.root, 'notes', 'doomed.md'), 'utf8')).toContain('Still here.');
+      expect(readFileSync(join(half.root, 'notes', 'edited.md'), 'utf8')).toContain('Original line.');
+      const authors = await engine.executeRaw<{ principal_kind: string; n: number }>(`SELECT principal_kind, count(*)::int AS n FROM persistence_requests
+        WHERE source_id=$1 AND state='committed' AND slug LIKE 'notes/w%' GROUP BY 1 ORDER BY 1`, [source]);
+      expect(authors.map(row => row.n)).toEqual([15, 15]);
+
+      const again = await repair(source);
+      expect(again.items ?? again.affected).toEqual(again.items ? [] : 0);
+      expect(await engine.getTimeline('people/bob-example', { sourceId: source })).toHaveLength(1);
+      expect(await count("persistence_requests WHERE state='committed' AND slug='notes/w0'")).toBe(1);
+    });
+  }, 180_000);
+
+  test('a fact and a forget: the fact is saved once, the forget is only listed', async () => {
+    const root = temp('facts');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    let fact = '';
+    await on(oldHome, async () => {
+      await claimWorktree(engine, 'default', root);
+      await write('default', 'put_page', { slug: 'people/alice-example', content: page('Alice Example', 'Alice.') });
+      await submitRememberMutation({ ...ctxFor('default'), writeWaitMs: 5000 } as OperationContext, { fact: 'Alice likes tea.', entity: 'people/alice-example', provenance: 'chat', request_id: randomUUID() });
+      [{ id: fact }] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM facts LIMIT 1');
+      await disposePersistenceConsumer(engine);
+    });
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await queue('default', 'remember', { fact: 'Alice moved to Lisbon.', entity: 'people/alice-example', provenance: 'chat' });
+      await queue('default', 'forget', { fact_id: Number(fact), id: Number(fact), reason: 'asked' });
+      await retire();
+      const listed = await repair('default');
+      expect(classes(listed)).toMatchObject({ 'people/alice-example remember': 'replay', 'people/alice-example forget': 'review' });
+      await repair('default', listed);
+      expect(await count("facts WHERE fact='Alice moved to Lisbon.'")).toBe(1);
+      expect(await count("facts WHERE fact='Alice likes tea.' AND expired_at IS NULL")).toBe(1);
+    });
+  }, 120_000);
+
+  test('held connector items of a lost owner are carried to this machine', async () => {
+    const dir = temp('holds');
+    const config = { kind: 'google', g_account: 'reader@example.com', g_services: 'gmail', g_access: 'env', g_token_env: 'CONNECTOR_TEST_TOKEN' };
+    await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)', ['gmail-a', dir, JSON.stringify(config)]);
+    await on(oldHome, () => claimWorktree(engine, 'gmail-a', dir));
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='gmail-a'");
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector',$1,$2::text::jsonb)`,
+      [connectorCheckpointKey('gmail-a', incarnation, connectorIdentity('google', config, dir)), JSON.stringify([{ state: { item_holds: carryLegacyFailCounts(undefined, { 'thread-1': 3 }, id => id, '2026-10-01T00:00:00.000Z') } }])]);
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      expect((await deactivatePersistence(engine, { dryRun: true })).blockers.map(blocker => blocker.kind)).toEqual(['connector_holds']);
+      expect((await retire()).carried_holds).toMatchObject([{ source_id: 'gmail-a', items: 1 }]);
+      expect(JSON.parse(readFileSync(join(dir, '.google-source.json'), 'utf8')).item_holds).toBeDefined();
+    });
+  });
+});
+
+describe('#12976 the fence', () => {
+  async function movedAway(): Promise<{ root: string; old: string }> {
+    const root = temp('root');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    await on(oldHome, () => claimWorktree(engine, 'default', root));
+    await on(newHome, async () => { await registerLocalWriter(engine, 'cli'); await retire(); });
+    return { root, old: await on(oldHome, async () => localHostId()) };
+  }
+
+  test('the old id cannot claim, save to a source without a folder, or write after the new claim; a transfer readmits it', async () => {
+    const { root, old } = await movedAway();
+    await on(oldHome, async () => {
+      await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' });
+      await expect(engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id,owner_epoch) VALUES(gen_random_uuid(),$1::uuid,1)', [old])).rejects.toThrow('owner_retired');
+      await engine.executeRaw("INSERT INTO sources(id,name) VALUES('no-folder','no-folder')");
+      const refused = await write('no-folder', 'put_page', { slug: 'notes/x', content: page('X', 'X.') }).then(() => null, error => error);
+      expect(`${refused?.code} ${refused?.message}`).toContain('owner_retired');
+      expect(await count("pages WHERE source_id='no-folder'")).toBe(0);
+      await disposePersistenceConsumer(engine);
+    });
+    await on(newHome, async () => {
+      await claimWorktree(engine, 'default', root);
+      await write('default', 'put_page', { slug: 'notes/new-owner', content: page('New', 'New.') });
+      await disposePersistenceConsumer(engine);
+    });
+    await expect(engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid WHERE state='active'", [old])).rejects.toThrow('owner_retired');
+    await on(oldHome, async () => { await expect(claimWorktree(engine, 'default', root)).rejects.toMatchObject({ code: 'owner_retired' }); });
+    await engine.executeRaw("UPDATE persistence_worktrees SET state='draining' WHERE state='active'");
+    await engine.executeRaw("UPDATE persistence_worktrees SET owner_host_id=$1::uuid,state='active' WHERE state='draining'", [old]);
+    await on(oldHome, async () => {
+      await write('no-folder', 'put_page', { slug: 'notes/readmitted', content: page('Back', 'Back.') });
+      expect(await count("pages WHERE source_id='no-folder' AND slug='notes/readmitted'")).toBe(1);
+    });
+  }, 120_000);
+
+  test('the command refuses without the confirmation, without a lost owner, and with stray flags', async () => {
+    const root = temp('own');
+    await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+    const admin = (params: Record<string, unknown>) => runPersistenceAdministration(engine, 'writer_deactivate' as never, params);
+    await on(newHome, async () => {
+      await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('nothing to retire');
+      await claimWorktree(engine, 'default', root);
+      await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('same gbrain id');
+      await expect(admin({ retire_lost_owner: true })).rejects.toThrow('--confirm-owner-stopped');
+      await expect(admin({ confirm_owner_stopped: true })).rejects.toThrow('only with --retire-lost-owner');
+    });
+  });
+
+  test('a transaction that names the old id as the publisher is refused by the database', async () => {
+    const { old } = await movedAway();
+    await on(newHome, () => write('default', 'put_page', { slug: 'notes/a', content: page('A', 'A.') }));
+    await expect(engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw("UPDATE persistence_requests SET state='failed' WHERE slug='notes/a'");
+      await tx.executeRaw("UPDATE persistence_requests SET state='committed',consumer_host_id=$1::uuid WHERE slug='notes/a'", [old]);
+    })).rejects.toThrow('owner_retired');
+  });
+});

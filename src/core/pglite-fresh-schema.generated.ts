@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 359;
+export const PGLITE_FRESH_SCHEMA_VERSION = 360;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -891,6 +891,27 @@ AS \$function\$
     END IF;
     RETURN NEW;
   END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_guard_retired_owner()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+    DECLARE
+      host uuid;
+    BEGIN
+      IF TG_TABLE_NAME='persistence_requests' THEN
+        host := NEW.consumer_host_id;
+      ELSE
+        host := NEW.owner_host_id;
+        IF TG_OP='UPDATE' AND OLD.state='draining' THEN RETURN NEW; END IF;
+      END IF;
+      IF EXISTS (SELECT 1 FROM persistence_brain b WHERE host=ANY(b.retired_hosts))
+        AND NOT EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.owner_host_id=host AND w.state<>'retired') THEN
+        RAISE EXCEPTION 'owner_retired: this host no longer owns this brain' USING ERRCODE='42501';
+      END IF;
+      RETURN NEW;
+    END \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_guard_skill_publication()
  RETURNS trigger
@@ -4255,7 +4276,8 @@ CREATE TABLE public."persistence_brain" (
   writer_protocol_floor integer DEFAULT 1 NOT NULL,
   skill_bundles_enabled boolean DEFAULT false NOT NULL,
   writer_version_cutoff timestamp with time zone,
-  mode_epoch bigint DEFAULT 1 NOT NULL
+  mode_epoch bigint DEFAULT 1 NOT NULL,
+  retired_hosts uuid[] DEFAULT '{}'::uuid[] NOT NULL
 );
 
 CREATE TABLE public."persistence_consumers" (
@@ -5517,7 +5539,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '359');
+INSERT INTO public.config (key, value) VALUES ('version', '360');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -7730,7 +7752,11 @@ CREATE TRIGGER gbrain_request_deferred BEFORE UPDATE OF state ON public.persiste
 
 CREATE TRIGGER gbrain_request_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_requests FOR EACH ROW EXECUTE FUNCTION gbrain_guard_request_protocol();
 
+CREATE TRIGGER gbrain_request_retired_owner BEFORE UPDATE OF state ON public.persistence_requests FOR EACH ROW WHEN (((new.state = 'committed'::text) AND (old.state <> 'committed'::text) AND (new.consumer_host_id IS NOT NULL))) EXECUTE FUNCTION gbrain_guard_retired_owner();
+
 CREATE TRIGGER gbrain_refresh_release BEFORE UPDATE OF state ON public.persistence_worktree_refreshes FOR EACH ROW WHEN (((new.state = ANY (ARRAY['completed'::text, 'aborted'::text])) AND (old.state <> ALL (ARRAY['completed'::text, 'aborted'::text])))) EXECUTE FUNCTION gbrain_release_refresh_barrier();
+
+CREATE TRIGGER gbrain_worktree_retired_owner BEFORE INSERT OR UPDATE OF owner_host_id ON public.persistence_worktrees FOR EACH ROW WHEN ((new.owner_host_id IS NOT NULL)) EXECUTE FUNCTION gbrain_guard_retired_owner();
 
 CREATE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON public.shared_skill_delivery_batches FOR EACH ROW EXECUTE FUNCTION gbrain_lease_shared_skill_delivery();
 

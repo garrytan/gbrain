@@ -324,6 +324,10 @@ function route(input: TerminalInput): Partial_ {
         why: 'The page changed after the caller read it. Read the current revision and resubmit against it with a new request id.',
         verify: { argv: failuresArgv(source) } } };
   }
+  if (code === 'owner_retired') return { category: 'caller_refusal', code, origin, class: 'page', safe_actions: ['none'], needs_human: true,
+    human_reason: 'The machine that owned this write was retired before the write finished. gbrain repair failed-writes lists it with its content and resubmits it when that is safe.', escalate: 'never: the write is kept',
+    action: { argv: ['gbrain', 'repair', 'failed-writes', '--source', source, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'Previews which writes of the retired machine can be resubmitted and lists the rest with their content.', verify: { argv: failuresArgv(source) }, docs: 'docs/guides/repair.md#failed-writes' } };
   if (code === 'owner_marker_missing') return fromTable('sync_fault', code, origin, ownerMarkerRestoreFix(source));
   if (FAULT_CODES.has(code)) {
     const verdict = fromTable('sync_fault', code, origin, faultAction(code, input), null, input.error_message);
@@ -453,6 +457,8 @@ export const GUARD_REFUSAL_SQL = (r: string) => `(${r}.state='failed' AND (${r}.
   OR (${r}.error_code='storage_error' AND ${r}.error_message LIKE 'Publication failed (P0001)%')))`;
 /** #6429: a refusal from prepareFileTarget (page-prepare.ts); the receipt keeps the code, not the refusal's detail. */
 export const DRIFT_REFUSAL_SQL = (r: string) => `(${r}.state='conflict' AND ${r}.error_code='source_changed')`;
+/** #12976: an open write of a retired owner (owner-retirement.ts), which keeps its content until its intent commits later or an operator drops it. */
+export const RETIRED_REFUSAL_SQL = (r: string) => `(${r}.state='failed' AND ${r}.error_code='owner_retired')`;
 /**
  * GBRA-108: a caller's refused write that `gbrain repair failed-writes` could still replay: no later request wrote, removed or
  * repeated it (`supersessionSql`). The retention pass keeps its intent until then; `gbrain repair receipt-compaction
@@ -460,7 +466,9 @@ export const DRIFT_REFUSAL_SQL = (r: string) => `(${r}.state='conflict' AND ${r}
  */
 export const UNRESOLVED_CALLER_REFUSAL_SQL = (r: string) => `((${GUARD_REFUSAL_SQL(r)} OR ${DRIFT_REFUSAL_SQL(r)})
   AND ${r}.operation IN (${CALLER_REPLAYABLE_OPERATIONS.map(op => `'${op}'`).join(',')}) AND NOT (${r}.operation='put_page' AND ${r}.intent ? 'kind')
-  AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql(r, 'c')}))`;
+  AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql(r, 'c')})
+  OR ${RETIRED_REFUSAL_SQL(r)} AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE c.source_id=${r}.source_id AND c.slug=${r}.slug
+    AND c.digest=${r}.digest AND c.state='committed' AND c.sequence>${r}.sequence))`;
 
 /**
  * The supersession rule of `gbrain repair failed-writes`, as a predicate over a candidate later request `c` of the

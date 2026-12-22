@@ -97,6 +97,7 @@ export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<B
 /** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it. */
 export async function claimWorktree(engine: BrainEngine, sourceId: string, path: string, hostId = hostIdFor(engine), expectedAdminState?: string,
   options: { automatic?: boolean } = {}): Promise<WorktreeBinding> {
+  await (await import('./owner-retirement.ts')).assertHostNotRetired(engine);
   if(await managedPersistenceEnabled(engine)) {
     if(hostId!==hostIdFor(engine)) throw opError('permission_denied','A source can be claimed only by the local registered host.',
       `Source ${sourceId} can only be claimed from the host that will own its checkout; nothing was claimed. Run the claim in a terminal on that host after reviewing writer status there.`,

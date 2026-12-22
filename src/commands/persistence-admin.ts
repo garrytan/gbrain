@@ -27,6 +27,7 @@ export const WRITER_HELP = `Usage:
   gbrain sources writer claim <source> --path <directory> [administration options] [--dry-run] [--json]
   gbrain sources writer activate --confirm-quiesced [--cleanup-dead-local-locks] [--shared-skills] [administration options] [--dry-run] [--json]
   gbrain sources writer deactivate [--admin-intent writer_deactivate --expected-state <admin_state>] [--dry-run] [--json]
+  gbrain sources writer deactivate --retire-lost-owner [--copied-identity] [--confirm-owner-stopped] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer prepare <source> [--self-transfer [--confirm-relocated-root]] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer accept <source> --path <worktree-root> --expected-epoch <n> --manifest <sha256> [--self-transfer [--confirm-relocated-root]] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer cancel <source> --expected-epoch <n> [administration options] [--dry-run] [--json]
@@ -84,6 +85,14 @@ mode (classic) separately from this host's local_markers (cleared, or pending
 with each path). Older binaries honor local markers: run a command from this
 release (for example gbrain sources writer status) once on every other host
 before an older binary writes there. Runbook: docs/architecture/topologies.md.
+deactivate --retire-lost-owner is for a PGLite brain that moved to this machine and still names the old
+machine as its owner. --dry-run shows the old owner, when it was last active and what waits for it. Applying
+needs --confirm-owner-stopped (the user says that machine no longer runs gbrain on its copy) and no running
+gbrain serve here. It ends the waiting writes with their content kept, makes this database refuse the old
+machine, and leaves the brain in classic mode. Then: gbrain sources set-path <source> <folder> if the folder
+moved, and gbrain repair failed-writes, which resubmits the safe writes and lists the rest. The database
+cannot stop the old machine from changing its own separate copy. --copied-identity: this machine was cloned
+with the old machine's id (host.json); it gets a new id first, so only the old one is retired.
 retry-effects handles parked Git/withdrawal effects and failed embedding effects.
 A Git or withdrawal target parks after five consecutive failures; the command
 previews parked targets with --dry-run and otherwise authorizes one more attempt
@@ -155,7 +164,7 @@ export function adminHostConfig<T extends GBrainConfig>(config: T | null | undef
 
 type Group = 'writer' | 'local-writer';
 const GROUP_ARGV: Record<Group, string[]> = { writer: ['gbrain', 'sources', 'writer'], 'local-writer': ['gbrain', 'auth', 'local-writer'] };
-const BARE_FLAGS = ['--json', '--dry-run', '--replace', '--probe', '--confirm-quiesced', '--self-transfer', '--confirm-relocated-root', '--cleanup-dead-local-locks', '--shared-skills', '--enable', '--disable', '--parked-pushes', '--apply', '--unsettle', '--retire'];
+const BARE_FLAGS = ['--json', '--dry-run', '--replace', '--probe', '--confirm-quiesced', '--self-transfer', '--confirm-relocated-root', '--retire-lost-owner', '--confirm-owner-stopped', '--copied-identity', '--cleanup-dead-local-locks', '--shared-skills', '--enable', '--disable', '--parked-pushes', '--apply', '--unsettle', '--retire'];
 /** A CLI usage refusal: the exact usage in the suggestion, the group's help as the read-only fix. */
 function invalid(group: Group, message: string, suggestion: string) {
   return opError('invalid_params', message, suggestion, {
@@ -255,7 +264,9 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
     const brainId = resolveBrainId(parsed.brain ?? getCliOptions().brain);
     const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
       'Writer administration', GROUP_ARGV[group].slice(1).join(' '));
-    const delegated = connected ? { handled: false as const } : await maybeDelegateLocalAdministration(parsed.operation, parsed.params, config,
+    // #12976: retiring a lost owner needs the database to itself, and its preview must leave a fresh home untouched.
+    const retiring = parsed.operation === 'writer_deactivate' && parsed.params.retire_lost_owner === true;
+    const delegated = connected || retiring ? { handled: false as const } : await maybeDelegateLocalAdministration(parsed.operation, parsed.params, config,
       { timeoutMs: getCliOptions().timeoutMs ?? undefined });
     let result: unknown;
     if (delegated.handled) result = delegated.result;
@@ -270,7 +281,9 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
           const { createEngine } = await import('../core/engine-factory.ts');
           owned = await createEngine(toEngineConfig(config));
         }
+        if (retiring || isReadOnlyAdmin && ['writer_deactivate', 'writer_status'].includes(parsed.operation)) (await import('../core/persistence/filesystem-guard.ts')).suppressConnectRootRefresh(owned);
         await owned.connect(toEngineConfig(config));
+        if (retiring && !isReadOnlyAdmin) await owned.initSchema();
       }
       const targetEngine = isReadOnlyAdmin
         ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'persistence-admin:' + parsed.operation)
