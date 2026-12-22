@@ -614,6 +614,9 @@ export async function runMcpExpose(args: string[], deps: McpExposeDeps = {}): Pr
 // Publish (the default path)
 // ---------------------------------------------------------------------------
 
+/** The serve settings for the receipt. A kept service still runs its own wrapper, so its receipt's settings stay. */
+const servedSettings = (from: { surface: Surface; advertise?: Surface | null; enable_dcr: boolean }) => ({ surface: from.surface, ...(from.advertise ? { advertise: from.advertise } : {}), enable_dcr: from.enable_dcr });
+
 async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise<number> {
   // 1. plan ------------------------------------------------------------------
   let cfg: GBrainConfig | null = null;
@@ -897,8 +900,6 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
   const tokenPath = adminTokenPathFor(d.serveDir);
   const wrapper = wrapperPathFor(d.serveDir);
   let serviceReceipt: ExposeReceipt['service'] = { target, unit_path: null, plist_path: null, wrapper_path: wrapper, state: 'skipped' };
-  // A kept service still runs its own wrapper, so the receipt keeps describing that one.
-  const served = keptService && existing ? existing : { surface: opts.surface, advertise, enable_dcr: opts.enableDcr };
   const buildReceipt = (): ExposeReceipt => {
     const nowIso = d.now().toISOString();
     return {
@@ -910,9 +911,7 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
       mcp_url: `${publicUrl}/mcp`,
       admin_url: `${publicUrl}/admin`,
       mode,
-      surface: served.surface,
-      ...(served.advertise ? { advertise: served.advertise } : {}),
-      enable_dcr: served.enable_dcr,
+      ...servedSettings(keptService && existing ? existing : { surface: opts.surface, advertise, enable_dcr: opts.enableDcr }),
       tailscale: { binary, dns_name: tsStatus?.dnsName ?? null, tailscale_version: tsStatus?.version ?? null },
       service: serviceReceipt,
       admin_token_file: tokenPath,
@@ -1140,7 +1139,7 @@ async function runStatus(d: Resolved, s: Session, opts: ExposeOptions): Promise<
   }
   s.say(`GBrain MCP server (${receipt.mode}) — ${receipt.mcp_url}`);
   for (const c of s.checks) s.say(`  ${c.status.padEnd(8)} ${c.name.padEnd(18)} ${c.detail}`);
-  const liveFunnel = serveRead?.view ? findProxiedHandler(serveRead.view, receipt.port)?.funnel ?? null : null;
+  const liveFunnel = serveRead?.view ? findProxiedHandler(serveRead.view, receipt.port)?.funnel ?? 'absent' : 'unknown';
   const repair = exposeRepair(receipt, { defaultPort: DEFAULT_EXPOSE_PORT, wrapperPath: wrapperPathFor(d.serveDir), liveFunnel });
   if (!allOk && repair.command) s.nextActions.push(repair.command);
   if (!allOk) return s.finish('error', 1, { receipt, reason: 'status_unhealthy', message: repair.message });

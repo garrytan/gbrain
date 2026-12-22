@@ -1062,9 +1062,42 @@ describe('--status repair command', () => {
     test(`a receipt whose ${name} differs from the installed wrapper prints no publish command`, async () => {
       const { doc } = await unhealthyAfter(flags, edit);
       expect(publishes(doc)).toEqual([]);
-      expect(doc.message).toContain(`does not match what is installed for ${differs}`);
+      expect(doc.message).toContain(`says about ${differs} does not match what is installed`);
     });
   }
+  test('an older receipt that recorded defaults over a kept service prints no publish command, also when the wrapper is gone', async () => {
+    for (const wrapperGone of [false, true]) {
+      const { f } = await unhealthyAfter(['--surface', 'verbs'], (r) => { r.surface = 'full'; });
+      if (wrapperGone) rmSync(wrapperPath(f.serveDir));
+      expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+      const doc = jsonDoc(f);
+      expect(publishes(doc)).toEqual([]);
+      expect(doc.message).toContain('--surface');
+    }
+  });
+  test('a --no-service publish of another port over an installed service prints no command that moves the service there', async () => {
+    const f = fakeTailnet({ funnelCapable: true });
+    expect(await runMcpExpose(['--no-tailscale', '--surface', 'full', '--enable-dcr', '--yes'], f.deps)).toBe(0);
+    await runMcpExpose(['--port', '4000', '--surface', 'verbs', '--funnel', '--no-service', '--yes'], f.deps);
+    expect(readExposeReceipt(receiptPath(f.serveDir))).toMatchObject({ port: 4000, mode: 'funnel' });
+    f.stopService();
+    f.stdout.length = 0;
+    expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+    const doc = jsonDoc(f);
+    expect(publishes(doc)).toEqual([]);
+    expect(doc.message).toContain('--port');
+  });
+  test('a Funnel receipt prints no public command while the live handler cannot be read; a tailnet receipt still repairs', async () => {
+    for (const funnel of [true, false]) {
+      const f = fakeTailnet({ funnelCapable: true });
+      expect(await runMcpExpose([...(funnel ? ['--funnel'] : []), '--yes'], f.deps)).toBe(0);
+      const run = f.deps.run!;
+      f.deps.run = async (argv, o) => (argv.join(' ') === `${TS} serve status --json` ? { status: 1, stdout: '', stderr: 'boom' } : run(argv, o));
+      f.stdout.length = 0;
+      expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
+      expect(publishes(jsonDoc(f))).toEqual(funnel ? [] : ['gbrain mcp expose --yes']);
+    }
+  });
   test('a wrapper gbrain cannot read a surface from prints no publish command', async () => {
     const f = fakeTailnet();
     expect(await runMcpExpose(['--yes'], f.deps)).toBe(0);
@@ -1082,7 +1115,7 @@ describe('--status repair command', () => {
     expect(await runMcpExpose(['--status', '--json'], f.deps)).toBe(1);
     const doc = jsonDoc(f);
     expect(publishes(doc)).toEqual([]);
-    expect(doc.message).toContain('does not match what is installed for --funnel');
+    expect(doc.message).toContain('says about --funnel does not match what is installed');
   });
   test('the human output prints the same command', async () => {
     const f = fakeTailnet();
