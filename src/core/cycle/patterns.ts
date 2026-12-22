@@ -59,7 +59,7 @@ import { dedupePatternClaimSources, withClaimSources } from './pattern-claim-sou
 import { publicationHold, publishOrHold } from '../persistence/accepted-pending.ts';
 import { derivedMaintenanceTransaction, isExternalTier, type DerivationDeclaration } from '../trust/taint.ts';
 import { storedTrustTier, type TaintInput } from '../trust/tier.ts';
-import { patternsDerivation, patternsPageDerivation, type Derivation } from './dream-taint.ts';
+import { patternsDerivation, type Derivation } from './dream-taint.ts';
 import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
@@ -860,12 +860,11 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
     .filter(ref => ref.source_id !== sourceId || !grounding.failedSlugs.has(ref.slug));
   const stamped = new Set(maintenance ? written.filter(ref => ref.source_id === sourceId && run.grounded.has(ref.slug)).map(ref => ref.slug) : []);
   await stampProvenance(engine, maintenance, outputs.filter(ref => ref.slug.startsWith(`${config.outputSlugPrefix}/`) && !(ref.source_id === sourceId && stamped.has(ref.slug))),
-    cycleDate, stamp, signal, heldSlugs, derivation, staged, reflections);
+    cycleDate, stamp, signal, heldSlugs, derivation, staged);
   // A staged page outside the output prefix is neither grounded nor stamped: it publishes as the child wrote it.
   const elsewhere = maintenance ? [...staged].filter(([slug]) => !slug.startsWith(`${config.outputSlugPrefix}/`)) : [];
   if (elsewhere.length) {
-    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content,
-      derivation: patternsPageDerivation(reflections, content).declaration,
+    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content, derivation: derivation.declaration,
       expectedRevision: (await engine.readPageSnapshot(slug, { sourceId }))?.revision ?? null })));
     (await publishMaintenancePages(engine, maintenance!, pages)).forEach((outcome, i) => {
       if (!('error' in outcome)) return;
@@ -955,17 +954,8 @@ function stagedSnapshot(content: string, slug: string, current: { page: Page; re
 
 async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuthority | null,
   refs: Array<{ slug: string; source_id: string }>, cycleDate: string, stamp: PatternStamp, signal: AbortSignal | undefined,
-  heldSlugs: Set<string>, derivation: Derivation & { declaration: DerivationDeclaration }, staged: ReadonlyMap<string, string>,
-  reflections: ReflectionRef[] = []): Promise<void> {
-  if (!maintenance) {
-    const stampedRefs = await Promise.all(refs.map(async ref => {
-      if (!reflections.length) return { ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, derivation };
-      const snap = await engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
-      const text = snap ? serializePageToMarkdown(snap.page, snap.tags) : '';
-      return { ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, derivation: patternsPageDerivation(reflections, text) };
-    }));
-    return stampDreamProvenance(engine, stampedRefs, cycleDate, signal);
-  }
+  heldSlugs: Set<string>, derivation: Derivation & { declaration: DerivationDeclaration }, staged: ReadonlyMap<string, string>): Promise<void> {
+  if (!maintenance) return stampDreamProvenance(engine, refs.map(ref => ({ ...ref, raw_trace_exempt_reason: stamp.reason, seat: stamp.seat, derivation })), cycleDate, signal);
   // A page whose grounding publish is held must not be stamped over the pending revision.
   const due = refs.filter(ref => !heldSlugs.has(ref.slug));
   if (!due.length) return;
@@ -977,9 +967,7 @@ async function stampProvenance(engine: BrainEngine, maintenance: MaintenanceAuth
       ? stagedSnapshot(staging, ref.slug, await engine.readPageSnapshot(ref.slug, { sourceId: maintenance.writer.sourceId }))
       : await stampTarget(engine, maintenance, ref.slug);
     const page = { ...snapshot.page, frontmatter: maintenanceStampFrontmatter(snapshot.page.frontmatter, cycleDate, undefined, stamp.reason, stamp.seat) };
-    const content = serializePageToMarkdown(page, snapshot.tags);
-    const pageDeriv = reflections.length ? patternsPageDerivation(reflections, content) : derivation;
-    pages.push({ slug: ref.slug, content, expectedRevision: snapshot.revision, derivation: pageDeriv.declaration });
+    pages.push({ slug: ref.slug, content: serializePageToMarkdown(page, snapshot.tags), expectedRevision: snapshot.revision, derivation: derivation.declaration });
   }
   // G6: the run's stamps are one maintenance batch (one publication group on Postgres).
   const published = await publishMaintenancePages(engine, maintenance, pages);
@@ -1031,15 +1019,12 @@ export async function groundPatternPages(engine: BrainEngine, maintenance: Maint
     throwIfAborted(signal, '[dream] patterns quote verify');
     let contentHash: string | null = null;
     try {
-      const isWrittenRef = Boolean(derivation && refs.some(r => r.slug === slug));
+      const derived = derivation && refs.some(r => r.slug === slug) ? derivation : undefined;
       const current = await engine.readPageSnapshot(slug, { sourceId });
       // GBRA-60: a page the child staged is grounded from its staged markdown, at the page's current revision.
       const staging = staged?.get(slug);
       const snapshot = staging !== undefined ? stagedSnapshot(staging, slug, current) : current;
       if (!snapshot) continue;
-      const derived = isWrittenRef
-        ? (reflections.length ? patternsPageDerivation(reflections, `${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`) : derivation)
-        : undefined;
       contentHash = current?.page.content_hash ?? null;
       const ct = verifyBody(snapshot.page.compiled_truth, sources, { checks: 'quotes' });
       const tl = verifyBody(snapshot.page.timeline ?? '', sources, { checks: 'quotes' });
@@ -1198,11 +1183,8 @@ export async function groundTimelineAppends(engine: BrainEngine, maintenance: Ma
       const frontmatter = quarantined.length
         ? withClaimSources(snapshot.page.frontmatter as Record<string, unknown>, quarantined, sources.map(x => x.path)).frontmatter
         : snapshot.page.frontmatter;
-      const appendDeriv = derivation && reflections.length
-        ? patternsPageDerivation(reflections, `${snapshot.page.compiled_truth ?? ''}\n${timeline}`)
-        : derivation;
       await writeGroundedPage(engine, maintenance, snapshot, serializePageToMarkdown({ ...snapshot.page, timeline, frontmatter }, snapshot.tags),
-        sourceId, heldSlugs, appendDeriv, removed);
+        sourceId, heldSlugs, derivation, removed);
       run?.succeed();
       resolve();
     } catch (error) {

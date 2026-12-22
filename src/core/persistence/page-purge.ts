@@ -51,7 +51,7 @@ import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SW
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
-import { createExplicitDerivedPageFilter } from '../engine-sql/derived-purge-filter.ts';
+import { createExplicitDerivedPageFilter, readSparedPageSlugs } from '../engine-sql/derived-purge-filter.ts';
 import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { continueDerivationPurges } from '../page-body/segment-derive.ts';
@@ -587,7 +587,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
-  const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: retention ? 'retention purge' : 'page purge' });
+  const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: retention ? 'retention purge' : 'explicit page purge' });
   const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
     sourceId,
     excludeSlugs: new Set([slug]),
@@ -675,8 +675,12 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (derivedScrub.versionsRedacted) removed.derived_page_versions = derivedScrub.versionsRedacted;
   if (derivedScrub.chunksRemoved) removed.derived_content_chunks = derivedScrub.chunksRemoved;
   if (derivedScrub.tombstonedFacts.length) removed.derived_fact_tombstones = derivedScrub.tombstonedFacts.length;
+  const sparedSlugs = !retention && derivedFrom.sparedPageIds?.length
+    ? await readSparedPageSlugs(tx, derivedFrom.sparedPageIds)
+    : [];
   const outcome: Record<string, unknown> = { status: 'purged', slug, source_id: sourceId, residuals: PURGE_RESIDUALS, journal_sweep: journalSweep, ...(retention ? { retention: true } : {}),
     purge: { content_hash8: storedHash?.slice(0, 8) ?? null, tombstoned: hashes.size > 0, content_hashes_tombstoned: hashes.size, removed,
+      ...(derivedFrom.sparedPageIds?.length ? { derived_pages_spared: { count: derivedFrom.sparedPageIds.length, slugs: sparedSlugs } } : {}),
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },

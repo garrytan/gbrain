@@ -78,12 +78,14 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
         );
       }
       const ownFactsRestorable = scan.restorable.reduce((sum, p) => sum + p.own_facts_restorable, 0);
+      const inactiveTakesKept = scan.restorable.reduce((sum, p) => sum + p.inactive_takes_kept, 0);
       return {
         items: scan.restorable.map((page, index) => item(page, hash, index === scan.restorable.length - 1)),
         preview_hash: hash,
         residuals: {
           restorable: scan.restorable.length,
           own_facts_restorable: ownFactsRestorable,
+          inactive_takes_kept: inactiveTakesKept,
           explicit_purge_held: scan.kept.explicit_purge_held,
           synthesized_concept: scan.kept.synthesized_concept,
           restatement: scan.kept.restatement,
@@ -91,7 +93,7 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
         listing: scan.restorable.map(page => ({
           item: `${page.source_id}:${page.slug}`,
           class: page.deleted_at ? 'hidden' : 'stale_rederive',
-          detail: `type ${page.type}, live_inputs=${page.live_inputs}, own_facts=${page.own_facts_restorable}, mark=${page.mark_reason}`,
+          detail: `type ${page.type}, live_inputs=${page.live_inputs}, own_facts=${page.own_facts_restorable}, inactive_takes_kept=${page.inactive_takes_kept}, mark=${page.mark_reason}`,
         })),
       };
     }

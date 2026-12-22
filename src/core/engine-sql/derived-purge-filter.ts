@@ -8,14 +8,15 @@
  *   walked through during retention expiry.
  * - Explicit privacy purge (`delete_page --purge`) hides a derived page
  *   whenever it is single-input, a `synthesize_concepts` concept, unreadable,
- *   uncited, or carries any link, slug/alias/title reference, claim, quote,
- *   or content shingle from a purged/cascaded page. Only a multi-input page
- *   that cites other live inputs and carries none of the purged page's
- *   references or content stays live.
+ *   uncited, or carries (in its current body, metadata, or retained
+ *   `page_versions`) any link, slug/alias/title reference, claim, quote,
+ *   clause, or word/character shingle from any purged/cascaded page (including
+ *   the purged page's retained `page_versions`). Only a multi-input page that
+ *   cites other live inputs and carries none of the purged references or
+ *   content across current and historical versions stays live.
  */
 import type { BrainEngine } from '../engine.ts';
 import { extractCitedSlugs } from '../cycle/dream-taint.ts';
-import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 
 /** Pure single-note restatement pages that expire on normal retention schedules. */
@@ -33,8 +34,10 @@ export const RETENTION_CASCADE_PAGE_SQL = (alias: string): string =>
 /**
  * #9653 + #13501: pages hidden solely by an input purge (`needs_rederive.marked_at = pages.deleted_at`)
  * that automatic 72h retention expiry keeps rather than hard-deleting permanently.
- * Atoms and chronicle events still expire on schedule; concepts (synthesized or dream patterns)
- * and entity/note/answer pages stay held until rebuilt, restored via repair, or explicitly deleted/purged.
+ * - Synthesized concepts (`synthesize_concepts%`) are held regardless of mark reason (#9653).
+ * - Other non-restatement pages are held when marked by retention or pre-fix ambiguous `page purge`
+ *   marks so wrongly-hidden pages survive past 72h until repaired; pages hidden by a new
+ *   `explicit page purge` (proven to carry explicitly purged content) expire on normal 72h schedule.
  */
 export async function readRederiveHeldPages(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number[]> {
   const rows = await engine.executeRaw<{ id: number | string }>(
@@ -46,6 +49,10 @@ export async function readRederiveHeldPages(engine: Pick<BrainEngine, 'executeRa
            WHERE n.derived_table = 'pages'
              AND n.derived_id = p.id::text
              AND n.marked_at = p.deleted_at
+             AND (
+               (p.type = 'concept' AND COALESCE(p.frontmatter->>'synthesized_by', '') LIKE 'synthesize_concepts%')
+               OR n.reason NOT LIKE 'explicit page purge%'
+             )
         )`,
   );
   return rows.map(row => Number(row.id));
@@ -66,23 +73,30 @@ const STOPWORDS = new Set([
   'your', 'yours', 'yourself', 'yourselves',
 ]);
 
+const WIKILINK_TARGET_RE = /\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]/g;
+const UNICODE_WORD_RE = /[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu;
+const SPACELESS_SCRIPT_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Khmer}]{5,}/gu;
+
 function normalizeText(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+function stripWikilinksAndMarkdown(text: string): string {
+  return text
+    .replace(WIKILINK_TARGET_RE, (_, slug: string, label?: string) => ` ${label || slug} `)
+    .replace(/[#*_~>`()\[\]{}|]/g, ' ');
+}
+
 function tokenizeWords(text: string): string[] {
-  const cleaned = text
-    .replace(/\[\[([^\[\]|#]+)(?:[|#]([^\[\]]*))?\]\]/g, (_, slug: string, label?: string) => ` ${label || slug} `)
-    .replace(/[#*_~>`()\[\]{}|]/g, ' ')
-    .toLowerCase();
-  return cleaned.match(/[a-z0-9][a-z0-9'-]*/g) ?? [];
+  const cleaned = stripWikilinksAndMarkdown(text).toLowerCase();
+  return cleaned.match(UNICODE_WORD_RE) ?? [];
 }
 
 function isContentWord(word: string): boolean {
   return word.length >= 4 && !STOPWORDS.has(word) && !/^\d+$/.test(word);
 }
 
-function extractShingles(text: string): Set<string> {
+function extractWordShingles(text: string): Set<string> {
   const shingles = new Set<string>();
   const words = tokenizeWords(text);
   for (let i = 0; i + 5 <= words.length; i++) {
@@ -96,24 +110,42 @@ function extractShingles(text: string): Set<string> {
   return shingles;
 }
 
+/** Extract 5-character sliding shingles over spaceless scripts (CJK, Hiragana, Katakana, Hangul, Thai, etc.). */
+function extractCharShingles(text: string): Set<string> {
+  const shingles = new Set<string>();
+  const cleaned = stripWikilinksAndMarkdown(text).toLowerCase();
+  for (const run of cleaned.match(SPACELESS_SCRIPT_RUN_RE) ?? []) {
+    const chars = [...run];
+    for (let i = 0; i + 5 <= chars.length; i++) {
+      shingles.add(chars.slice(i, i + 5).join(''));
+    }
+  }
+  return shingles;
+}
+
 function extractQuotedSpans(text: string): string[] {
   const quotes: string[] = [];
-  for (const m of text.matchAll(/["\u201c]([^"\u201c\u201d\n]{10,240})["\u201d]/g)) {
+  for (const m of text.matchAll(/["\u201c\u300c\u300e\u00ab]([^"\u201c\u201d\u300c\u300d\u300e\u300f\u00ab\u00bb\n]{6,240})["\u201d\u300d\u300f\u00bb]/g)) {
     const norm = normalizeText(m[1] ?? '');
-    if (norm.length >= 10) quotes.push(norm);
+    if (norm.length >= 6) quotes.push(norm);
   }
   return quotes;
 }
 
-function extractShortClauses(text: string): string[] {
+/**
+ * Extract normalized lines/clauses that did not already emit a word or char shingle
+ * (handles short English lines, stopword-heavy lines, and short non-Latin lines).
+ */
+function extractFallbackClauses(text: string): string[] {
   const clauses: string[] = [];
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith('---') || line.startsWith('|')) continue;
     const stripped = line.replace(/^[-*+]\s+/, '').trim();
-    const words = tokenizeWords(stripped);
     const norm = normalizeText(stripped);
-    if (norm.length >= 12 && words.length > 0 && words.length < 5) {
+    const compactLen = norm.replace(/\s+/g, '').length;
+    if (compactLen < 10) continue;
+    if (extractWordShingles(stripped).size === 0 && extractCharShingles(stripped).size === 0) {
       clauses.push(norm);
     }
   }
@@ -126,15 +158,13 @@ function hasBoundaryMatch(haystackLower: string, needleLower: string): boolean {
   while (idx >= 0) {
     const before = idx > 0 ? haystackLower[idx - 1]! : '';
     const after = idx + needleLower.length < haystackLower.length ? haystackLower[idx + needleLower.length]! : '';
-    const okBefore = !before || !/[a-z0-9_/-]/.test(before);
-    const okAfter = !after || !/[a-z0-9_/-]/.test(after);
+    const okBefore = !before || !/[\p{L}\p{N}_/-]/u.test(before);
+    const okAfter = !after || !/[\p{L}\p{N}_/-]/u.test(after);
     if (okBefore && okAfter) return true;
     idx = haystackLower.indexOf(needleLower, idx + 1);
   }
   return false;
 }
-
-const WIKILINK_TARGET_RE = /\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]/g;
 
 interface PurgedSignature {
   unreadable: boolean;
@@ -145,7 +175,8 @@ interface PurgedSignature {
   claimsLower: Set<string>;
   quotesLower: Set<string>;
   clausesLower: Set<string>;
-  shingles: Set<string>;
+  wordShingles: Set<string>;
+  charShingles: Set<string>;
 }
 
 interface PageRow {
@@ -162,9 +193,19 @@ interface PageRow {
   body_bytes: number | string | null;
 }
 
+interface VersionRow {
+  page_id: number | string;
+  title: string | null;
+  frontmatter: Record<string, unknown> | null;
+  compiled_truth: string | null;
+  timeline: string | null;
+  body_storage: string | null;
+}
+
 async function readPageText(engine: BrainEngine, row: PageRow): Promise<{ unreadable: boolean; body: string }> {
   if (row.body_storage === 'segmented') {
     if (Number(row.body_bytes ?? 0) > PAGE_MAX_BYTES) return { unreadable: true, body: '' };
+    const { materializeSegmentedBody } = await import('../page-body/ingest.ts');
     const body = await materializeSegmentedBody(engine, Number(row.id), row.source_id);
     return { unreadable: false, body: `${body.compiled_truth ?? ''}\n${body.timeline ?? ''}` };
   }
@@ -176,6 +217,18 @@ function isSynthesizedConceptRow(row: Pick<PageRow, 'type' | 'frontmatter'>): bo
     ? row.frontmatter.synthesized_by
     : '';
   return row.type === 'concept' && synthBy.startsWith('synthesize_concepts');
+}
+
+function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
+  const nonWsLen = body.replace(/\s+/g, '').length;
+  if (nonWsLen < 6) return;
+  let added = 0;
+  for (const q of extractQuotedSpans(body)) { sig.quotesLower.add(q); added++; }
+  for (const c of extractFallbackClauses(body)) { sig.clausesLower.add(c); added++; }
+  for (const s of extractWordShingles(body)) { sig.wordShingles.add(s); added++; }
+  for (const cs of extractCharShingles(body)) { sig.charShingles.add(cs); added++; }
+  // Fail closed: if a substantive body produced zero searchable signatures, mark unreadable so candidates hide.
+  if (added === 0) sig.unreadable = true;
 }
 
 function matchesSignature(sig: PurgedSignature, textRaw: string): boolean {
@@ -201,13 +254,32 @@ function matchesSignature(sig: PurgedSignature, textRaw: string): boolean {
   for (const clause of sig.clausesLower) {
     if (norm.includes(clause)) return true;
   }
-  if (sig.shingles.size > 0) {
-    const candidateShingles = extractShingles(textRaw);
+  if (sig.wordShingles.size > 0) {
+    const candidateShingles = extractWordShingles(textRaw);
     for (const shingle of candidateShingles) {
-      if (sig.shingles.has(shingle)) return true;
+      if (sig.wordShingles.has(shingle)) return true;
+    }
+  }
+  if (sig.charShingles.size > 0) {
+    const candidateCharShingles = extractCharShingles(textRaw);
+    for (const cs of candidateCharShingles) {
+      if (sig.charShingles.has(cs)) return true;
     }
   }
   return false;
+}
+
+/** Resolve up to 50 spared derived page slugs for explicit-purge review receipts (#13501). */
+export async function readSparedPageSlugs(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  pageIds: readonly number[],
+): Promise<string[]> {
+  if (!pageIds.length) return [];
+  const rows = await engine.executeRaw<{ slug: string }>(
+    'SELECT slug FROM pages WHERE id = ANY($1::int[]) ORDER BY slug LIMIT 50',
+    [[...pageIds]],
+  );
+  return rows.map(r => r.slug);
 }
 
 /**
@@ -228,7 +300,8 @@ export function createExplicitDerivedPageFilter(
     claimsLower: new Set<string>(),
     quotesLower: new Set<string>(),
     clausesLower: new Set<string>(),
-    shingles: new Set<string>(),
+    wordShingles: new Set<string>(),
+    charShingles: new Set<string>(),
   };
   for (const n of opts.needles ?? []) {
     const norm = normalizeText(n);
@@ -268,9 +341,22 @@ export function createExplicitDerivedPageFilter(
         sig.unreadable = true;
         continue;
       }
-      for (const q of extractQuotedSpans(body)) sig.quotesLower.add(q);
-      for (const c of extractShortClauses(body)) sig.clausesLower.add(c);
-      for (const s of extractShingles(body)) sig.shingles.add(s);
+      ingestBodyTextIntoSignature(sig, body);
+    }
+    // Include retained historical versions of purged/cascaded pages so earlier-version quotes are also caught (#13501).
+    const purgedVersions = await engine.executeRaw<VersionRow>(
+      `SELECT page_id, title, frontmatter, compiled_truth, timeline, body_storage
+         FROM page_versions WHERE page_id = ANY($1::int[])`,
+      [fresh],
+    );
+    for (const v of purgedVersions) {
+      if (v.body_storage === 'segmented') {
+        sig.unreadable = true;
+        continue;
+      }
+      const vTitle = normalizeText(v.title ?? '');
+      if (vTitle.length >= 6) sig.titlesLower.add(vTitle);
+      ingestBodyTextIntoSignature(sig, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`);
     }
     // Also record aliases and historical renames for purged/cascaded pages.
     for (const [src, slugs] of bySource) {
@@ -374,7 +460,7 @@ export function createExplicitDerivedPageFilter(
       }
     }
 
-    // Check candidate-owned facts, takes, and timeline entries for purged text/slug references.
+    // Check candidate-owned facts, takes, timeline entries, and retained page_versions for purged text/slug references.
     const candidateSlugsBySource = new Map<string, string[]>();
     for (const p of pages) {
       const list = candidateSlugsBySource.get(p.source_id) ?? [];
@@ -382,19 +468,25 @@ export function createExplicitDerivedPageFilter(
       candidateSlugsBySource.set(p.source_id, list);
     }
     const candidateExtraTexts = new Map<number, string[]>();
+    const candidateUnreadableVersion = new Set<number>();
     const appendExtra = (pid: number, text: string | null | undefined) => {
       if (!text) return;
       const list = candidateExtraTexts.get(pid) ?? [];
       list.push(text);
       candidateExtraTexts.set(pid, list);
     };
-    const [takesRows, timelineRows] = await Promise.all([
+    const [takesRows, timelineRows, candVersions] = await Promise.all([
       engine.executeRaw<{ page_id: number | string; claim: string; source: string | null }>(
         `SELECT page_id, claim, source FROM takes WHERE page_id = ANY($1::int[])`,
         [[...candidatePageIds]],
       ),
       engine.executeRaw<{ page_id: number | string; source: string | null; summary: string | null }>(
         `SELECT page_id, source, summary FROM timeline_entries WHERE page_id = ANY($1::int[])`,
+        [[...candidatePageIds]],
+      ),
+      engine.executeRaw<VersionRow>(
+        `SELECT page_id, title, frontmatter, compiled_truth, timeline, body_storage
+           FROM page_versions WHERE page_id = ANY($1::int[])`,
         [[...candidatePageIds]],
       ),
     ]);
@@ -405,6 +497,17 @@ export function createExplicitDerivedPageFilter(
     for (const te of timelineRows) {
       appendExtra(Number(te.page_id), te.source);
       appendExtra(Number(te.page_id), te.summary);
+    }
+    for (const v of candVersions) {
+      const pid = Number(v.page_id);
+      if (v.body_storage === 'segmented') {
+        candidateUnreadableVersion.add(pid);
+        continue;
+      }
+      appendExtra(pid, v.title);
+      appendExtra(pid, v.compiled_truth);
+      appendExtra(pid, v.timeline);
+      if (v.frontmatter) appendExtra(pid, JSON.stringify(v.frontmatter));
     }
     const idBySourceSlug = new Map<string, number>();
     for (const p of pages) idBySourceSlug.set(`${p.source_id}\u0000${p.slug}`, Number(p.id));
@@ -426,8 +529,8 @@ export function createExplicitDerivedPageFilter(
 
     for (const cid of candidatePageIds) {
       const page = pageById.get(cid);
-      // Fail-closed: missing row, synthesized concept, direct link to purged page, or no other live inputs.
-      if (!page || isSynthesizedConceptRow(page) || linkedToPurged.has(cid)) {
+      // Fail-closed: missing row, synthesized concept, direct link to purged page, unreadable version, or no other live inputs.
+      if (!page || isSynthesizedConceptRow(page) || linkedToPurged.has(cid) || candidateUnreadableVersion.has(cid)) {
         hide.add(cid);
         continue;
       }
@@ -442,18 +545,19 @@ export function createExplicitDerivedPageFilter(
         continue;
       }
       const fmJson = page.frontmatter ? JSON.stringify(page.frontmatter) : '';
-      const combined = [page.title ?? '', body, fmJson, ...(candidateExtraTexts.get(cid) ?? [])].join('\n');
+      const currentText = [page.title ?? '', body, fmJson].join('\n');
 
-      // Fail-closed: candidate must explicitly cite or link to at least one OTHER live input page.
+      // Fail-closed: candidate must explicitly cite or link to at least one OTHER live input page in its current content.
       const linkedOtherIds = linkedToOtherLive.get(cid);
       const hasLinkedOther = linkedOtherIds ? otherLive.some(o => linkedOtherIds.has(o.id)) : false;
-      const citedOthers = hasLinkedOther ? new Set(['_linked']) : extractCitedSlugs(combined, otherLive.map(o => o.slug));
+      const citedOthers = hasLinkedOther ? new Set(['_linked']) : extractCitedSlugs(currentText, otherLive.map(o => o.slug));
       if (citedOthers.size === 0) {
         hide.add(cid);
         continue;
       }
 
-      // Hide if any purged slug, alias, title, claim, quote, short clause, or content shingle appears.
+      // Hide if any purged slug, alias, title, claim, quote, clause, or word/char shingle appears in current OR retained versions/facts/takes/timeline.
+      const combined = [currentText, ...(candidateExtraTexts.get(cid) ?? [])].join('\n');
       if (matchesSignature(sig, combined)) {
         hide.add(cid);
       }

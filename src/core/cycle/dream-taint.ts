@@ -115,22 +115,4 @@ export function extractCitedSlugs(text: string, candidates: readonly string[]): 
   return cited;
 }
 
-/**
- * #13501: Per-page derivation for a pattern page written during a patterns pass.
- * Trust tier stays conservative over every reflection placed in the prompt (ENG-3),
- * while recorded `derivation_inputs` narrow to the reflections the page actually cites
- * (falling back fail-closed to all submitted reflections if the page cites none).
- */
-export function patternsPageDerivation(
-  submitted: Array<{ slug: string; taint?: TaintInput }>,
-  pageText: string,
-): Derivation & { declaration: DerivationDeclaration } {
-  const allInputs = submitted.flatMap(r => (r.taint ? [r.taint] : []));
-  const trust = derivedWriteTrust({ channel: 'derive:patterns', inputs: allInputs, lowerTo: allInputs.length < submitted.length ? ['unknown'] : [] });
-  const citedSlugs = extractCitedSlugs(pageText, submitted.map(r => r.slug));
-  const citedInputs = citedSlugs.size
-    ? submitted.filter(r => citedSlugs.has(r.slug)).flatMap(r => (r.taint ? [r.taint] : []))
-    : [];
-  const inputs = citedInputs.length ? citedInputs : allInputs;
-  return { trust, inputs, declaration: declareDerivation(trust, inputs) };
-}
+

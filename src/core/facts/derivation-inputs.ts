@@ -64,8 +64,9 @@ export interface DerivedWalkOpts {
 }
 
 export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly DerivationRef[],
-  opts: DerivedWalkOpts = {}): Promise<{ rows: DerivedRow[]; truncated: boolean }> {
+  opts: DerivedWalkOpts = {}): Promise<{ rows: DerivedRow[]; truncated: boolean; sparedPageIds?: number[] }> {
   const limit = opts.limit ?? 1_000, maxDepth = opts.maxDepth ?? 8;
+  const maxExamined = Math.max(limit * 10, 10_000);
   const seen = new Set(inputs.map(i => `${i.table}:${i.id}`));
   const ownSource = opts.excludeOwnOf && (opts.excludeOwnOf.slugs.length > 0 || (opts.excludeOwnOf.pageIds?.length ?? 0) > 0)
     ? opts.excludeOwnOf.sourceId : null;
@@ -83,79 +84,153 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
   for (const i of inputs) {
     if (i.table === 'pages' && /^\d+$/.test(String(i.id))) cascadedPageIds.add(Number(i.id));
   }
-  const sparedAtCascadeSize = new Map<string, number>();
+  const sparedPages = new Map<number, { depth: number; evaluatedAtSize: number }>();
   const rows: DerivedRow[] = [];
+  let examined = 0;
   let frontier = inputs.map(refKey);
-  for (let depth = 1; frontier.length && depth <= maxDepth; depth++) {
-    const fetchLimit = (limit - rows.length) + seen.size + sparedAtCascadeSize.size + 1;
-    const frontierJson = JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id })));
-    const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
-      ownSource
-        ? `SELECT DISTINCT d.derived_table,d.derived_id
-      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
-        ON d.input_table=f.input_table AND d.input_id=f.input_id
-      WHERE NOT (
-        (d.derived_table='facts' AND EXISTS (
-          SELECT 1 FROM facts own
-           WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
-             AND own.source_id=$3
-             AND (own.source_markdown_slug=ANY($4::text[])
-                  OR ($6::boolean AND own.source_markdown_slug IS NULL AND own.entity_slug=ANY($4::text[]))
-                  OR EXISTS (SELECT 1 FROM unnest($4::text[]) AS ex(slug) WHERE ${extractedFromPageSql('own', 'ex.slug')}))
-        ))
-        OR (d.derived_table='takes' AND EXISTS (
-          SELECT 1 FROM takes own
-           WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
-             AND own.page_id=ANY($5::int[])
-        ))
-        OR (d.derived_table='timeline_entries' AND EXISTS (
-          SELECT 1 FROM timeline_entries own
-           WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
-             AND own.page_id=ANY($5::int[])
-        ))
-      )${retentionPageClause ? ` AND ${retentionPageClause}` : ''}
-      ORDER BY d.derived_table,d.derived_id LIMIT $2`
-        : `SELECT DISTINCT d.derived_table,d.derived_id
-      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
-        ON d.input_table=f.input_table AND d.input_id=f.input_id
-      ${retentionPageClause ? `WHERE ${retentionPageClause}` : ''}
-      ORDER BY d.derived_table,d.derived_id LIMIT $2`,
-      ownSource ? [frontierJson, fetchLimit, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout] : [frontierJson, fetchLimit],
-    );
-    let keepPageIds: Set<number> | null = null;
-    if (opts.filterPageIds) {
-      const candidateIds: number[] = [];
-      for (const r of next) {
-        if (r.derived_table !== 'pages' || !/^\d+$/.test(r.derived_id)) continue;
-        const key = `pages:${r.derived_id}`;
-        if (seen.has(key)) continue;
-        if (sparedAtCascadeSize.get(key) === cascadedPageIds.size) continue;
-        candidateIds.push(Number(r.derived_id));
+
+  const recheckSpared = async (nextFrontier: Array<{ table: string; id: string }>, currentDepth: number): Promise<boolean> => {
+    if (!opts.filterPageIds) return false;
+    while (sparedPages.size > 0) {
+      const cascadeSnapshot = [...cascadedPageIds];
+      const staleIds: number[] = [];
+      for (const [pid, meta] of sparedPages) {
+        if (meta.evaluatedAtSize !== cascadeSnapshot.length) staleIds.push(pid);
       }
-      keepPageIds = candidateIds.length ? await opts.filterPageIds(candidateIds, [...cascadedPageIds]) : new Set<number>();
-    }
-    frontier = [];
-    for (const r of next) {
-      const key = `${r.derived_table}:${r.derived_id}`;
-      if (seen.has(key)) continue;
-      if (opts.filterPageIds && r.derived_table === 'pages' && /^\d+$/.test(r.derived_id)) {
-        const pid = Number(r.derived_id);
-        if (sparedAtCascadeSize.get(key) === cascadedPageIds.size) continue;
-        if (!keepPageIds!.has(pid)) {
-          sparedAtCascadeSize.set(key, cascadedPageIds.size);
-          continue;
+      if (!staleIds.length) break;
+      const nowHidden = await opts.filterPageIds(staleIds, cascadeSnapshot);
+      let newlyHidden = 0;
+      for (const pid of staleIds) {
+        if (nowHidden.has(pid)) {
+          const meta = sparedPages.get(pid)!;
+          sparedPages.delete(pid);
+          const key = `pages:${pid}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          cascadedPageIds.add(pid);
+          if (rows.length >= limit) return true;
+          rows.push({ table: 'pages', id: String(pid), depth: Math.min(meta.depth, currentDepth) });
+          nextFrontier.push({ table: 'pages', id: String(pid) });
+          newlyHidden++;
+        } else {
+          const meta = sparedPages.get(pid)!;
+          meta.evaluatedAtSize = cascadeSnapshot.length;
         }
-        sparedAtCascadeSize.delete(key);
-        cascadedPageIds.add(pid);
       }
-      seen.add(key);
-      if (rows.length >= limit) return { rows, truncated: true };
-      rows.push({ table: r.derived_table, id: r.derived_id, depth });
-      frontier.push({ table: r.derived_table, id: r.derived_id });
+      if (newlyHidden === 0) break;
     }
-    if (depth === maxDepth && frontier.length) return { rows, truncated: true };
+    return false;
+  };
+
+  for (let depth = 1; frontier.length && depth <= maxDepth; depth++) {
+    const frontierJson = JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id })));
+    const nextFrontier: Array<{ table: string; id: string }> = [];
+    const batchSize = limit + 1;
+    let cursorTable: string | null = null;
+    let cursorId: string | null = null;
+
+    // Keyset-paginate the frontier so spared pages never hide an unexamined tail.
+    while (true) {
+      const hasCursor = cursorTable !== null && cursorId !== null;
+      const cursorClause: string = hasCursor
+        ? (ownSource ? ' AND (d.derived_table, d.derived_id) > ($7::text, $8::text)' : ' AND (d.derived_table, d.derived_id) > ($3::text, $4::text)')
+        : '';
+      const baseWhere: string = ownSource
+        ? `WHERE NOT (
+          (d.derived_table='facts' AND EXISTS (
+            SELECT 1 FROM facts own
+             WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+               AND own.source_id=$3
+               AND (own.source_markdown_slug=ANY($4::text[])
+                    OR ($6::boolean AND own.source_markdown_slug IS NULL AND own.entity_slug=ANY($4::text[]))
+                    OR EXISTS (SELECT 1 FROM unnest($4::text[]) AS ex(slug) WHERE ${extractedFromPageSql('own', 'ex.slug')}))
+          ))
+          OR (d.derived_table='takes' AND EXISTS (
+            SELECT 1 FROM takes own
+             WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+               AND own.page_id=ANY($5::int[])
+          ))
+          OR (d.derived_table='timeline_entries' AND EXISTS (
+            SELECT 1 FROM timeline_entries own
+             WHERE own.id=(CASE WHEN d.derived_id ~ '^[0-9]{1,18}$' THEN d.derived_id::bigint END)
+               AND own.page_id=ANY($5::int[])
+          ))
+        )${retentionPageClause ? ` AND ${retentionPageClause}` : ''}${cursorClause}`
+        : (retentionPageClause
+          ? `WHERE ${retentionPageClause}${cursorClause}`
+          : (hasCursor ? 'WHERE (d.derived_table, d.derived_id) > ($3::text, $4::text)' : ''));
+      const params: unknown[] = ownSource
+        ? (hasCursor
+          ? [frontierJson, batchSize, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout, cursorTable, cursorId]
+          : [frontierJson, batchSize, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout])
+        : (hasCursor ? [frontierJson, batchSize, cursorTable, cursorId] : [frontierJson, batchSize]);
+      const batch: Array<{ derived_table: string; derived_id: string }> = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
+        `SELECT DISTINCT d.derived_table,d.derived_id
+           FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
+             ON d.input_table=f.input_table AND d.input_id=f.input_id
+           ${baseWhere}
+           ORDER BY d.derived_table,d.derived_id LIMIT $2`,
+        params,
+      );
+      if (!batch.length) break;
+      examined += batch.length;
+      const last = batch[batch.length - 1]!;
+      cursorTable = last.derived_table;
+      cursorId = last.derived_id;
+
+      const cascadeSnapshot = [...cascadedPageIds];
+      let keepPageIds: Set<number> | null = null;
+      if (opts.filterPageIds) {
+        const candidateIds: number[] = [];
+        for (const r of batch) {
+          if (r.derived_table !== 'pages' || !/^\d+$/.test(r.derived_id)) continue;
+          const key = `pages:${r.derived_id}`;
+          if (seen.has(key)) continue;
+          const pid = Number(r.derived_id);
+          if (sparedPages.get(pid)?.evaluatedAtSize === cascadeSnapshot.length) continue;
+          candidateIds.push(pid);
+        }
+        keepPageIds = candidateIds.length ? await opts.filterPageIds(candidateIds, cascadeSnapshot) : new Set<number>();
+      }
+
+      for (const r of batch) {
+        const key = `${r.derived_table}:${r.derived_id}`;
+        if (seen.has(key)) continue;
+        if (opts.filterPageIds && r.derived_table === 'pages' && /^\d+$/.test(r.derived_id)) {
+          const pid = Number(r.derived_id);
+          if (sparedPages.get(pid)?.evaluatedAtSize === cascadeSnapshot.length) continue;
+          if (!keepPageIds!.has(pid)) {
+            sparedPages.set(pid, { depth, evaluatedAtSize: cascadeSnapshot.length });
+            continue;
+          }
+          sparedPages.delete(pid);
+          cascadedPageIds.add(pid);
+        }
+        seen.add(key);
+        if (rows.length >= limit) {
+          return { rows, truncated: true, ...(opts.filterPageIds ? { sparedPageIds: [...sparedPages.keys()] } : {}) };
+        }
+        rows.push({ table: r.derived_table, id: r.derived_id, depth });
+        nextFrontier.push({ table: r.derived_table, id: r.derived_id });
+      }
+
+      if (batch.length < batchSize) break;
+      if (examined >= maxExamined) {
+        return { rows, truncated: true, ...(opts.filterPageIds ? { sparedPageIds: [...sparedPages.keys()] } : {}) };
+      }
+    }
+
+    // Re-evaluate all previously spared pages to a fixed point whenever cascadedPageIds grew (order-independent same-depth cascades).
+    const overflowed = await recheckSpared(nextFrontier, depth);
+    if (overflowed) {
+      return { rows, truncated: true, ...(opts.filterPageIds ? { sparedPageIds: [...sparedPages.keys()] } : {}) };
+    }
+    frontier = nextFrontier;
+    if (depth === maxDepth && frontier.length) {
+      return { rows, truncated: true, ...(opts.filterPageIds ? { sparedPageIds: [...sparedPages.keys()] } : {}) };
+    }
   }
-  return { rows, truncated: false };
+  return { rows, truncated: false, ...(opts.filterPageIds ? { sparedPageIds: [...sparedPages.keys()] } : {}) };
 }
 
 /**

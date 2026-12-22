@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { derivedRowsFrom, recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { patternsPageDerivation } from '../src/core/cycle/dream-taint.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { hiddenDerivedPagesRepair } from '../src/core/repair/hidden-derived-pages.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -367,13 +367,27 @@ for (const backend of testBackends()) {
         await disposePersistenceConsumer(engine);
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         try {
+          // Create and run a real retention delete_page request so persistence_requests holds an authentic
+          // intent.retention=true row (matching live brains that ran pre-fix automatic retention purges before #13501).
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+          await put(ctx, 'wiki/personal/reflections/expired-old', 'Old reflection to expire via retention.', { title: 'Expired Old' });
+          await softDelete(engine, ctx, 'wiki/personal/reflections/expired-old');
+          await ageTombstone(engine, 'wiki/personal/reflections/expired-old');
+          expect(await runAutomaticPurge(engine)).toEqual(['wiki/personal/reflections/expired-old']);
+          const [retReq] = await engine.executeRaw<{ id: string }>(
+            `SELECT id::text AS id FROM persistence_requests WHERE slug = 'wiki/personal/reflections/expired-old' AND operation = 'delete_page' AND intent->>'retention' = 'true' ORDER BY created_at DESC LIMIT 1`,
+          );
+          expect(retReq).toBeDefined();
+          const retentionReqUuid = retReq!.id;
+          await disposePersistenceConsumer(engine);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
           for (const pid of [wrongPatId, wrongPersonId, explicitPatId, synthId, atomId]) {
             await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1`, [pid]);
             await engine.executeRaw(
-              `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
-               SELECT 'pages', id::text, source_id, 'page purge', deleted_at FROM pages WHERE id=$1
-               ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
-              [pid],
+              `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+               SELECT 'pages', id::text, source_id, $2::uuid, 'page purge', deleted_at FROM pages WHERE id=$1
+               ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+              [pid, retentionReqUuid],
             );
           }
           await engine.executeRaw(
@@ -381,16 +395,16 @@ for (const backend of testBackends()) {
             [wrongPersonId, claireFactId],
           );
           await engine.executeRaw(
-            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
-             SELECT 'facts', $2::text, 'default', 'page purge', deleted_at FROM pages WHERE id=$1
-             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
-            [wrongPersonId, String(claireFactId)],
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+             SELECT 'facts', $2::text, 'default', $3::uuid, 'page purge', deleted_at FROM pages WHERE id=$1
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [wrongPersonId, String(claireFactId), retentionReqUuid],
           );
           await engine.executeRaw(
-            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
-             VALUES ('pages', $1::text, 'default', 'page purge', now() - interval '100 hours')
-             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
-            [String(stuckId)],
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+             VALUES ('pages', $1::text, 'default', $2::uuid, 'page purge', now() - interval '100 hours')
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [String(stuckId), retentionReqUuid],
           );
         } finally {
           await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -476,25 +490,278 @@ for (const backend of testBackends()) {
   });
 }
 
-describe('#13501 patternsPageDerivation narrows derivation_inputs to cited reflections while keeping conservative prompt trust', () => {
-  test('records only cited reflections when present and falls back fail-closed to all submitted inputs when uncited', () => {
-    const submitted = Array.from({ length: 20 }, (_, i) => ({
-      slug: `wiki/personal/reflections/r${String(i + 1).padStart(2, '0')}`,
-      taint: {
-        table: 'pages' as const,
-        id: i + 1,
-        tier: (i === 19 ? 'external_untrusted' : 'agent_written') as 'external_untrusted' | 'agent_written',
-      },
-    }));
 
-    const citedText = 'Recurring pattern backed by [[wiki/personal/reflections/r03]] and [[wiki/personal/reflections/r07|reflection 7]].';
-    const narrowed = patternsPageDerivation(submitted, citedText);
-    expect(narrowed.inputs.map(i => i.id)).toEqual([3, 7]);
-    // Prompt-level trust remains conservatively lowered by submitted[19] (external_untrusted).
-    expect(narrowed.trust.tier).toBe('external_untrusted');
+describe('#13501 Pass 2 regression tests for all blocking review findings (pglite + postgres)', () => {
+  for (const backend of testBackends()) {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
-    const uncited = patternsPageDerivation(submitted, 'A pattern page without any reflection links.');
-    expect(uncited.inputs).toHaveLength(20);
-    expect(uncited.trust.tier).toBe('external_untrusted');
-  });
+    test(`[${backend}] explicit-purge hidden pages (prose-quoting and compacted-intent legacy) are NEVER restored by repair, and superseded facts/takes stay inactive`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'wiki/personal/reflections/s1', 'Private note: the crimson falcon shipment leaves Friday night.', { title: 'Crimson Falcon' });
+        await put(ctx, 'wiki/personal/reflections/s2', 'Live reflection two about woodworking.', { title: 'Woodworking' });
+        await put(ctx, 'wiki/personal/reflections/s3', 'Live reflection three about cycling.', { title: 'Cycling' });
+        const s1Id = await pageIdOf(engine, 'wiki/personal/reflections/s1');
+        const s2Id = await pageIdOf(engine, 'wiki/personal/reflections/s2');
+        const s3Id = await pageIdOf(engine, 'wiki/personal/reflections/s3');
+
+        // P_quote: cites s2+s3, copies prose from s1 without naming s1 -> hidden by explicit --purge, MUST NEVER be restored by repair!
+        await put(
+          ctx,
+          'wiki/personal/patterns/p-quote-s1',
+          'Grounded in [[wiki/personal/reflections/s2]] and [[wiki/personal/reflections/s3]]: the crimson falcon shipment leaves Friday night.',
+          { type: 'concept', title: 'P Quote S1', extraFrontmatter: 'dream_generated: true' },
+        );
+        const pQuoteId = await pageIdOf(engine, 'wiki/personal/patterns/p-quote-s1');
+        await recordDerivationInputs(engine, { table: 'pages', id: pQuoteId, sourceId: 'default' }, [
+          { table: 'pages', id: s1Id },
+          { table: 'pages', id: s2Id },
+          { table: 'pages', id: s3Id },
+        ]);
+
+        // P_compacted: legacy explicit-purge hidden page whose persistence_requests.intent was compacted to NULL -> MUST stay explicit_purge_held!
+        await put(ctx, 'people/compacted-explicit', 'Single-input contact from crimson falcon.', { type: 'person', title: 'Compacted Explicit' });
+        const pCompactedId = await pageIdOf(engine, 'people/compacted-explicit');
+        await recordDerivationInputs(engine, { table: 'pages', id: pCompactedId, sourceId: 'default' }, [{ table: 'pages', id: s1Id }]);
+
+        // P_retention: wrongly hidden by a real retention-intent request, with:
+        //   - one own fact expired at exact marked_at (MUST restore)
+        //   - one previously-expired/superseded fact with earlier expired_at (MUST stay expired)
+        //   - one previously-superseded take (active=false, superseded_by=999) (MUST stay inactive)
+        await put(ctx, 'people/retention-victim', 'Jordan designs compilers.', { type: 'person', title: 'Jordan Example' });
+        const victimId = await pageIdOf(engine, 'people/retention-victim');
+        const liveOwnFactId = await seedFact(engine, 'people/retention-victim', 'Jordan designs compilers in Rust', []);
+        const oldSupFactId = await seedFact(engine, 'people/retention-victim', 'Jordan worked at OldCo', []);
+        await settleManagedGitEffects(engine);
+
+        // Explicitly purge s1 -> hides p-quote-s1 and compacted-explicit.
+        const s1Snap = await engine.readPageSnapshot('wiki/personal/reflections/s1', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'wiki/personal/reflections/s1', expected_revision: s1Snap!.revision, purge: true, request_id: randomUUID() },
+        });
+        await settleManagedGitEffects(engine);
+
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-quote-s1')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'people/compacted-explicit')).toBe(false);
+
+        // Simulate receipt compaction on s1's explicit purge request (intent=NULL) AND legacy 'page purge' reason on compacted-explicit,
+        // plus retention-marked victim with old superseded fact + superseded take.
+        let supTakeId = 0;
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.transaction(async tx => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw(`UPDATE persistence_requests SET intent = NULL, compacted = true WHERE slug = 'wiki/personal/reflections/s1'`);
+          });
+          await engine.executeRaw(
+            `UPDATE needs_rederive SET reason = 'page purge' WHERE derived_table = 'pages' AND derived_id = $1::text`,
+            [String(pCompactedId)],
+          );
+
+          // Seed retention-hidden victim (reason='retention purge', matching marked_at=deleted_at)
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1`, [victimId]);
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'pages', id::text, source_id, 'retention purge', deleted_at FROM pages WHERE id = $1
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [victimId],
+          );
+          await engine.executeRaw(
+            `UPDATE facts SET expired_at = (SELECT deleted_at FROM pages WHERE id = $1) WHERE id = $2`,
+            [victimId, liveOwnFactId],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'facts', $2::text, 'default', 'retention purge', deleted_at FROM pages WHERE id = $1
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [victimId, String(liveOwnFactId)],
+          );
+          // Previously superseded fact (expired 500h ago, superseded_by = liveOwnFactId, stamped with same marked_at in needs_rederive)
+          await engine.executeRaw(
+            `UPDATE facts SET expired_at = now() - interval '500 hours', superseded_by = $2 WHERE id = $1`,
+            [oldSupFactId, liveOwnFactId],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'facts', $2::text, 'default', 'retention purge', deleted_at FROM pages WHERE id = $1
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [victimId, String(oldSupFactId)],
+          );
+          // Previously superseded take (active=false, superseded_by=999, marked at same marked_at)
+          const [tRow] = await engine.executeRaw<{ id: number | string }>(
+            `INSERT INTO takes(page_id, row_num, claim, kind, holder, active, superseded_by)
+             VALUES ($1, 1, 'Old superseded take on Jordan', 'belief', 'self', false, 999) RETURNING id`,
+            [victimId],
+          );
+          supTakeId = Number(tRow!.id);
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'takes', $2::text, 'default', 'retention purge', deleted_at FROM pages WHERE id = $1
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [victimId, String(supTakeId)],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const scope = await resolveRepairScope(engine, 'default');
+        const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        // ONLY retention-victim is restorable; BOTH p-quote-s1 and compacted-explicit MUST be explicit_purge_held!
+        expect(preview.residuals?.restorable).toBe(1);
+        expect(preview.residuals?.explicit_purge_held).toBe(2);
+        expect(preview.residuals?.own_facts_restorable).toBe(1);
+
+        const applied = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: true, explicit: true, expect: preview.preview_hash,
+        });
+        expect(applied.applied).toBe(1);
+
+        // Victim + its own purge-expired fact come back; superseded fact + superseded take stay inactive!
+        expect(await isVisibleViaGetPage(ctx, 'people/retention-victim')).toBe(true);
+        const [fLive] = await engine.executeRaw<{ expired_at: string | null }>('SELECT expired_at::text AS expired_at FROM facts WHERE id=$1', [liveOwnFactId]);
+        const [fOld] = await engine.executeRaw<{ expired_at: string | null }>('SELECT expired_at::text AS expired_at FROM facts WHERE id=$1', [oldSupFactId]);
+        const [tSup] = await engine.executeRaw<{ active: boolean }>('SELECT active FROM takes WHERE id=$1', [supTakeId]);
+        expect(fLive?.expired_at).toBeNull();
+        expect(fOld?.expired_at).not.toBeNull();
+        expect(tSup?.active).toBe(false);
+
+        // Explicitly purged pages MUST remain hidden!
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-quote-s1')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'people/compacted-explicit')).toBe(false);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] explicit --purge catches non-Latin (CJK) copies, historical source page_versions, and historical candidate page_versions`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'wiki/personal/reflections/v-live-1', 'Live reflection one about ocean sailing.', { title: 'Sailing Live 1' });
+        await put(ctx, 'wiki/personal/reflections/v-live-2', 'Live reflection two about mountain hiking.', { title: 'Hiking Live 2' });
+        const l1 = await pageIdOf(engine, 'wiki/personal/reflections/v-live-1');
+        const l2 = await pageIdOf(engine, 'wiki/personal/reflections/v-live-2');
+
+        // Source page with CJK text AND an earlier version containing a phrase later edited out.
+        await put(
+          ctx,
+          'wiki/personal/reflections/v-secret',
+          'Initial draft: the vintage obsidian blueprint was archived quietly. 机密项目蓝宝石迁移将于周二完成并移交客户团队。',
+          { title: 'Draft Note' },
+        );
+        const secId = await pageIdOf(engine, 'wiki/personal/reflections/v-secret');
+        // Edit v-secret so the vintage obsidian phrase lives ONLY in page_versions!
+        const secSnap1 = await engine.readPageSnapshot('wiki/personal/reflections/v-secret', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: 'wiki/personal/reflections/v-secret',
+            expected_revision: secSnap1!.revision,
+            request_id: randomUUID(),
+            content: '---\ntitle: Draft Note\ntype: note\nvisibility: world\n---\nUpdated body: 机密项目蓝宝石迁移将于周二完成并移交客户团队。\n',
+          },
+        });
+
+        // 1. CJK copy citing only v-live-1 and v-live-2 -> MUST be hidden!
+        await put(
+          ctx,
+          'wiki/personal/patterns/p-cjk-copy',
+          '结合 [[wiki/personal/reflections/v-live-1]] 与 [[wiki/personal/reflections/v-live-2]]：机密项目蓝宝石迁移将于周二完成并移交客户团队。',
+          { type: 'concept', title: 'CJK Copy', extraFrontmatter: 'dream_generated: true' },
+        );
+        // 2. Copy of historical source version citing only v-live-1 and v-live-2 -> MUST be hidden!
+        await put(
+          ctx,
+          'wiki/personal/patterns/p-hist-src',
+          'Notes from [[wiki/personal/reflections/v-live-1]] and [[wiki/personal/reflections/v-live-2]]: the vintage obsidian blueprint was archived quietly.',
+          { type: 'concept', title: 'Hist Src', extraFrontmatter: 'dream_generated: true' },
+        );
+        // 3. Candidate whose OLDER version cited v-secret, later edited to cite only v-live-1/v-live-2 -> MUST be hidden!
+        await put(
+          ctx,
+          'wiki/personal/patterns/p-hist-cand',
+          'Earlier pattern citing [[wiki/personal/reflections/v-secret]] and [[wiki/personal/reflections/v-live-1]].',
+          { type: 'concept', title: 'Hist Cand', extraFrontmatter: 'dream_generated: true' },
+        );
+        const hcSnap1 = await engine.readPageSnapshot('wiki/personal/patterns/p-hist-cand', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: 'wiki/personal/patterns/p-hist-cand',
+            expected_revision: hcSnap1!.revision,
+            request_id: randomUUID(),
+            content: '---\ntitle: Hist Cand\ntype: concept\nvisibility: world\ndream_generated: true\n---\nRewritten pattern citing only [[wiki/personal/reflections/v-live-1]] and [[wiki/personal/reflections/v-live-2]].\n',
+          },
+        });
+        // 4. Clean unrelated pattern citing only v-live-1 and v-live-2 -> MUST stay live!
+        await put(
+          ctx,
+          'wiki/personal/patterns/p-clean-live',
+          'Outdoor endurance habits backed by [[wiki/personal/reflections/v-live-1]] and [[wiki/personal/reflections/v-live-2]].',
+          { type: 'concept', title: 'Clean Live', extraFrontmatter: 'dream_generated: true' },
+        );
+
+        const inputs = [{ table: 'pages', id: secId }, { table: 'pages', id: l1 }, { table: 'pages', id: l2 }];
+        for (const slug of [
+          'wiki/personal/patterns/p-cjk-copy',
+          'wiki/personal/patterns/p-hist-src',
+          'wiki/personal/patterns/p-hist-cand',
+          'wiki/personal/patterns/p-clean-live',
+        ]) {
+          await recordDerivationInputs(engine, { table: 'pages', id: await pageIdOf(engine, slug), sourceId: 'default' }, inputs);
+        }
+        await settleManagedGitEffects(engine);
+
+        const secSnap2 = await engine.readPageSnapshot('wiki/personal/reflections/v-secret', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'wiki/personal/reflections/v-secret', expected_revision: secSnap2!.revision, purge: true, request_id: randomUUID() },
+        });
+        await settleManagedGitEffects(engine);
+
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-cjk-copy')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-hist-src')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-hist-cand')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-clean-live')).toBe(true);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] derivedRowsFrom paginates past spared pages without silently dropping tail rows and re-evaluates same-depth sibling cascades`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/w-root', 'Root note for walk test.', { title: 'W Root' });
+        const rootId = await pageIdOf(engine, 'notes/w-root');
+        const childIds: number[] = [];
+        for (let i = 1; i <= 5; i++) {
+          await put(ctx, `notes/w-child-${i}`, `Child ${i}`, { title: `W Child ${i}` });
+          const cid = await pageIdOf(engine, `notes/w-child-${i}`);
+          childIds.push(cid);
+          await recordDerivationInputs(engine, { table: 'pages', id: cid, sourceId: 'default' }, [{ table: 'pages', id: rootId }]);
+        }
+        await settleManagedGitEffects(engine);
+
+        // 1. Truncation/pagination test: limit=2, first 4 children spared, 5th child MUST be found!
+        const targetId = childIds[4]!;
+        const walk1 = await derivedRowsFrom(engine, [{ table: 'pages', id: rootId }], {
+          limit: 2,
+          filterPageIds: async (cands) => new Set(cands.filter(id => id === targetId)),
+        });
+        expect(walk1.truncated).toBe(false);
+        expect(walk1.rows.map(r => Number(r.id))).toEqual([targetId]);
+
+        // 2. Same-depth sibling cascade: child[0] hides immediately; child[1] hides ONLY once child[0] is in cascadedPageIds!
+        const aId = childIds[0]!;
+        const bId = childIds[1]!;
+        const walk2 = await derivedRowsFrom(engine, [{ table: 'pages', id: rootId }], {
+          limit: 10,
+          filterPageIds: async (cands, cascaded) => {
+            const out = new Set<number>();
+            for (const id of cands) {
+              if (id === aId) out.add(id);
+              if (id === bId && cascaded.includes(aId)) out.add(id);
+            }
+            return out;
+          },
+        });
+        expect(walk2.truncated).toBe(false);
+        expect(walk2.rows.map(r => Number(r.id)).sort((x, y) => x - y)).toEqual([aId, bId].sort((x, y) => x - y));
+      }, { databaseUrl });
+    }, 300_000);
+  }
 });
