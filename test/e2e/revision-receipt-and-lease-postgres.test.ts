@@ -103,7 +103,7 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
       embedding_enabled: false,
       caller: { principals: ['owner:pg-test'], role: 'owner', remote: false },
     });
-    expect(cleared.verdict).toBe('pass');
+    expect([cleared.verdict, cleared.paths[0]!.reason_code]).toEqual(['incomplete', 'deleted_not_verified']);
     expect(cleared.paths[0]!.deletion_proof!.derived_views_cleared.raw_data).toBe(true);
 
     // Dry-run replay on already complete path yields zero planned actions

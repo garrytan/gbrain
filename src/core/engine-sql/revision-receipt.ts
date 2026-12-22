@@ -8,9 +8,11 @@
 import type { BrainEngine } from '../engine.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import type { DerivedViewsCleared } from '../receipts/types.ts';
+import { quoteIdentifier } from '../search/embedding-column.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { normalizeSlug } from '../utils.ts';
 import { holdReachCte } from '../write-gate-binding.ts';
+import { currentSpaceChunkFragment } from './chunks.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { WorkLeaseSqlExec } from './work-lease.ts';
 
@@ -40,22 +42,16 @@ export interface PageReceiptRow {
 }
 
 export interface ChunkEvidenceRow {
-  page_id: number;
   total_chunks: number;
   indexed_chunks: number;
+  /** Chunks with a vector in the active embedding column, or an image vector. */
   embedded_chunks: number;
+  /** Those whose vector came from other text. */
   stale_embedded_chunks: number;
+  /** Those whose vector is not shown to come from the current model; an image vector records no model, so it is always one. */
+  other_model_chunks: number;
   latest_model: string | null;
-  latest_embedded_at: string | null;
-  latest_chunk_at: string | null;
   stale_embed_hash: string | null;
-}
-
-export interface PagePurgeRow {
-  slug: string;
-  content_hash: string;
-  request_id: string | null;
-  purged_at: string;
 }
 
 export interface WriteRequestReceiptRow {
@@ -237,24 +233,25 @@ export async function readSourcePagesForReceiptSql(
   return { rows, totalMatching };
 }
 
+/** `space` is the embedding column searches read and the model and width that fill it now; null when no model is configured. */
 export async function readChunkEvidenceByPageIdsSql(
   engine: BrainEngine,
   pageIds: number[],
+  space: { column: string; model: string; dims: number | null } | null,
 ): Promise<Map<number, ChunkEvidenceRow>> {
-  const out = new Map<number, ChunkEvidenceRow>();
-  if (pageIds.length === 0) return out;
+  if (pageIds.length === 0) return new Map();
+  const vector = trustedSql(`cc.${quoteIdentifier(space?.column ?? 'embedding')}`);
+  const image = trustedSql(`(cc.modality = 'image' AND (cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL))`);
+  const current = space ? currentSpaceChunkFragment(space.column, space.model, space.dims) : sqlFragment`false`;
   const q = renderFragment(sqlFragment`SELECT cc.page_id,
             count(*)::text AS total_chunks,
             count(*) FILTER (WHERE cc.search_vector IS NOT NULL)::text AS indexed_chunks,
-            count(*) FILTER (WHERE cc.embedding IS NOT NULL OR cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL)::text AS embedded_chunks,
-            count(*) FILTER (
-              WHERE (cc.embedding IS NOT NULL OR cc.embedding_image IS NOT NULL OR cc.embedding_multimodal IS NOT NULL)
-                AND (cc.embedded_text_hash <> md5(cc.chunk_text)
-                  OR (cc.embedded_text_hash IS NULL AND cc.modality <> 'image'))
-            )::text AS stale_embedded_chunks,
+            count(*) FILTER (WHERE ${vector} IS NOT NULL OR ${image})::text AS embedded_chunks,
+            count(*) FILTER (WHERE (${vector} IS NOT NULL OR ${image})
+              AND (cc.embedded_text_hash <> md5(cc.chunk_text) OR (cc.embedded_text_hash IS NULL AND cc.modality <> 'image')))::text AS stale_embedded_chunks,
+            count(*) FILTER (WHERE (${vector} IS NOT NULL OR ${image})
+              AND NOT (cc.modality <> 'image' AND ${current}))::text AS other_model_chunks,
             max(cc.model) AS latest_model,
-            max(cc.embedded_at)::text AS latest_embedded_at,
-            max(cc.created_at)::text AS latest_chunk_at,
             min(cc.embedded_text_hash) FILTER (
               WHERE cc.embedded_text_hash IS NOT NULL AND cc.embedded_text_hash <> md5(cc.chunk_text)
             ) AS stale_embed_hash
@@ -263,31 +260,21 @@ export async function readChunkEvidenceByPageIdsSql(
      WHERE cc.page_id = ANY(${pageIds}::int[])
        AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
      GROUP BY cc.page_id`);
-  const rows = await engine.executeRaw<{
-    page_id: number;
-    total_chunks: string;
-    indexed_chunks: string;
-    embedded_chunks: string;
-    stale_embedded_chunks: string;
-    latest_model: string | null;
-    latest_embedded_at: string | null;
-    latest_chunk_at: string | null;
-    stale_embed_hash: string | null;
-  }>(q.text, q.params);
-  for (const r of rows) {
-    out.set(Number(r.page_id), {
-      page_id: Number(r.page_id),
-      total_chunks: Number(r.total_chunks),
-      indexed_chunks: Number(r.indexed_chunks),
-      embedded_chunks: Number(r.embedded_chunks),
-      stale_embedded_chunks: Number(r.stale_embedded_chunks),
-      latest_model: r.latest_model ?? null,
-      latest_embedded_at: r.latest_embedded_at ?? null,
-      latest_chunk_at: r.latest_chunk_at ?? null,
-      stale_embed_hash: r.stale_embed_hash ?? null,
-    });
-  }
-  return out;
+  const rows = await engine.executeRaw<Record<string, string | null> & { page_id: number }>(q.text, q.params);
+  return new Map(
+    rows.map((r) => [
+      Number(r.page_id),
+      {
+        total_chunks: Number(r.total_chunks),
+        indexed_chunks: Number(r.indexed_chunks),
+        embedded_chunks: Number(r.embedded_chunks),
+        stale_embedded_chunks: Number(r.stale_embedded_chunks),
+        other_model_chunks: Number(r.other_model_chunks),
+        latest_model: r.latest_model ?? null,
+        stale_embed_hash: r.stale_embed_hash ?? null,
+      },
+    ]),
+  );
 }
 
 export async function readNeedsRederivePageIdsSql(
@@ -304,24 +291,72 @@ export async function readNeedsRederivePageIdsSql(
   return out;
 }
 
-export async function readPagePurgesBySlugsSql(
-  engine: BrainEngine,
-  sourceId: string,
-  slugs: string[],
-): Promise<Map<string, PagePurgeRow>> {
-  const out = new Map<string, PagePurgeRow>();
-  if (slugs.length === 0) return out;
-  const rows = await engine.executeRaw<PagePurgeRow>(
-    `SELECT slug, content_hash, request_id::text AS request_id, purged_at::text AS purged_at
-     FROM page_purges
-     WHERE source_id = $1 AND slug = ANY($2::text[])
-     ORDER BY purged_at DESC`,
-    [sourceId, slugs],
+/**
+ * Whether every page removed from the source since it was added left a record. Classic writing removes pages without one,
+ * so the source must be newer than managed writing, and managed writing must never have been turned off since.
+ */
+export async function readRemovalsRecordedSql(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ recorded: boolean | null }>(
+    `SELECT s.created_at > b.activated_at AND b.enabled AND b.mode_epoch <= 2 AS recorded
+     FROM sources s CROSS JOIN persistence_brain b WHERE s.id = $1 AND b.singleton = 1`,
+    [sourceId],
   );
-  for (const r of rows) {
-    if (!out.has(r.slug)) out.set(r.slug, r);
-  }
-  return out;
+  return row?.recorded === true;
+}
+
+/** A page whose row is gone: purged on request, or deleted and then cleaned up. */
+export interface GonePage {
+  slug: string;
+  kind: 'purged' | 'removed';
+  content_hash: string | null;
+  request_id: string | null;
+  removed_at: string;
+  /** Active facts about, filed on or extracted from it are still there. */
+  facts_left: boolean;
+}
+
+/**
+ * The latest page known to be gone at each slug, or at each of `slugs`. Three records show one: a purge, a committed
+ * write to a page id that no longer exists, and a committed write to a slug no page holds that was not renamed away since.
+ * The slug may belong to a newer page by now; then only facts older than the removal and filed on the slug count as left.
+ */
+export async function readGonePagesSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string, slugs: string[] | null): Promise<Map<string, GonePage>> {
+  const q = renderFragment(sqlFragment`WITH held AS (
+       SELECT slug, id FROM pages WHERE source_id = ${sourceId}
+     ), writes AS (
+       SELECT r.slug, r.page_id, r.id, r.sequence, r.created_at, r.outcome FROM persistence_requests r
+       WHERE r.source_id = ${sourceId} AND r.source_incarnation = ${sourceIncarnation}::uuid AND r.state = 'committed'
+         AND r.outcome->>'noop' IS DISTINCT FROM 'true' AND (${slugs}::text[] IS NULL OR r.slug = ANY(${slugs}::text[]))
+     ), renamed AS (
+       SELECT outcome->>'renamed_from' AS slug, max(sequence) AS sequence FROM persistence_requests
+       WHERE source_id = ${sourceId} AND source_incarnation = ${sourceIncarnation}::uuid AND state = 'committed' AND outcome ? 'renamed_from'
+       GROUP BY 1
+     ), removed AS (
+       SELECT DISTINCT ON (w.slug) w.slug, w.id, w.created_at FROM writes w LEFT JOIN renamed n ON n.slug = w.slug
+       WHERE (w.page_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages g WHERE g.id = w.page_id))
+          OR (w.outcome->>'slug' = w.slug AND w.outcome->>'status' IS DISTINCT FROM 'duplicate'
+            AND NOT EXISTS (SELECT 1 FROM held h WHERE h.slug = w.slug)
+            AND COALESCE(n.sequence, 0) < w.sequence)
+       ORDER BY w.slug, w.sequence DESC
+     ), purged AS (
+       SELECT DISTINCT ON (slug) slug, content_hash, request_id, purged_at FROM page_purges
+       WHERE source_id = ${sourceId} AND (${slugs}::text[] IS NULL OR slug = ANY(${slugs}::text[]))
+       ORDER BY slug, purged_at DESC
+     ), gone AS (
+       SELECT COALESCE(p.slug, r.slug) AS slug, p.slug IS NOT NULL AND (r.created_at IS NULL OR r.created_at <= p.purged_at) AS purged,
+              p.content_hash, p.request_id AS purge_request, p.purged_at, r.id AS removal_request, r.created_at
+       FROM removed r FULL JOIN purged p ON p.slug = r.slug
+     ), latest AS (
+       SELECT slug, CASE WHEN purged THEN 'purged' ELSE 'removed' END AS kind, CASE WHEN purged THEN content_hash END AS content_hash,
+              CASE WHEN purged THEN purge_request ELSE removal_request END AS request_id, CASE WHEN purged THEN purged_at ELSE created_at END AS removed_at
+       FROM gone
+     )
+     SELECT l.slug, l.kind, l.content_hash, l.request_id::text AS request_id, l.removed_at::text AS removed_at,
+            EXISTS (SELECT 1 FROM facts f WHERE f.source_id = ${sourceId} AND ${trustedSql(survivingFactSql('f', 'l.slug'))}
+              AND (NOT EXISTS (SELECT 1 FROM held h WHERE h.slug = l.slug)
+                OR (f.created_at <= l.removed_at AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug = l.slug)))) AS facts_left
+     FROM latest l ORDER BY l.slug`);
+  return new Map((await engine.executeRaw<GonePage>(q.text, q.params)).map((row) => [row.slug, row]));
 }
 
 export interface PageFileRow {
@@ -356,23 +391,6 @@ function survivingFactSql(alias: string, slug: string): string {
 }
 
 /**
- * Purged slugs whose facts survived the purge: residue no page entry would report. Where a new page has since taken the
- * slug, only the earlier page's own facts count: filed on or extracted from it, or filed nowhere, and older than the purge.
- */
-export async function readPurgedSlugsWithResidueSql(engine: BrainEngine, sourceId: string): Promise<string[]> {
-  const q = renderFragment(sqlFragment`SELECT DISTINCT pp.slug
-     FROM page_purges pp
-     WHERE pp.source_id = ${sourceId}
-       AND EXISTS (
-         SELECT 1 FROM facts f
-         WHERE f.source_id = pp.source_id AND ${trustedSql(survivingFactSql('f', 'pp.slug'))}
-           AND (NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = pp.source_id AND p.slug = pp.slug)
-             OR (f.created_at <= pp.purged_at AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug = pp.slug))))
-     ORDER BY pp.slug`);
-  return (await engine.executeRaw<{ slug: string }>(q.text, q.params)).map((row) => row.slug);
-}
-
-/**
  * Version token for a source with no commit: changes whenever a page is added, edited, moved, deleted or purged, so a token
  * issued for one set of contents never matches another. Page generations count per page and cannot serve as one.
  */
@@ -386,71 +404,49 @@ export async function readSourceContentVersionSql(engine: BrainEngine, sourceId:
   return row!.version;
 }
 
-/**
- * Probe ALL SIX derived view tables for a deleted/purged page so deletion_proof
- * carries positive clearance evidence (chunks, timeline_entries, links_csr,
- * vectors, takes_and_facts, raw_data).
- */
+/** What is left of a soft-deleted page in each of the six derived view tables. */
 export async function probeDeletedDerivedViewsSql(
   engine: BrainEngine,
-  args: { sourceId: string; slug: string; pageId: number | null },
+  args: { sourceId: string; slug: string; pageId: number },
 ): Promise<DerivedViewsCleared> {
-  let chunks = true;
-  let vectors = true;
-  let timelineEntries = true;
-  let linksCsr = true;
-  let takesClear = true;
-  let factsClear = true;
-  let rawData = true;
-
-  if (args.pageId !== null) {
-    const [chunkRow, tlRow, linkRow, takeRow, rawRow] = await Promise.all([
-      engine.executeRaw<{ total: string; vecs: string }>(
-        `-- chunk-visibility-ok: deletion proof must verify zero surviving rows across every generation (including staged/retired)
-         SELECT count(*)::text AS total,
-                count(*) FILTER (WHERE embedding IS NOT NULL OR embedding_image IS NOT NULL OR embedding_multimodal IS NOT NULL)::text AS vecs
-         FROM content_chunks WHERE page_id = $1`,
-        [args.pageId],
-      ),
-      engine.executeRaw<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM timeline_entries WHERE page_id = $1 OR event_page_id = $1`,
-        [args.pageId],
-      ),
-      engine.executeRaw<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM links WHERE from_page_id = $1 OR to_page_id = $1 OR origin_page_id = $1`,
-        [args.pageId],
-      ),
-      engine.executeRaw<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM takes WHERE page_id = $1`,
-        [args.pageId],
-      ),
-      engine.executeRaw<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM raw_data WHERE page_id = $1`,
-        [args.pageId],
-      ),
-    ]);
-    chunks = Number(chunkRow[0]?.total ?? 0) === 0;
-    vectors = Number(chunkRow[0]?.vecs ?? 0) === 0;
-    timelineEntries = Number(tlRow[0]?.cnt ?? 0) === 0;
-    linksCsr = Number(linkRow[0]?.cnt ?? 0) === 0;
-    takesClear = Number(takeRow[0]?.cnt ?? 0) === 0;
-    rawData = Number(rawRow[0]?.cnt ?? 0) === 0;
-  }
-
-  const [factRow] = await engine.executeRaw<{ cnt: string }>(
-    renderFragment(sqlFragment`SELECT count(*)::text AS cnt FROM facts
-     WHERE source_id = ${trustedSql('$1')} AND ${trustedSql(survivingFactSql('facts', '$2'))}`).text,
-    [args.sourceId, args.slug],
-  );
-  factsClear = Number(factRow?.cnt ?? 0) === 0;
-
+  const [chunkRow, tlRow, linkRow, takeRow, rawRow, factRow] = await Promise.all([
+    engine.executeRaw<{ total: string; vecs: string }>(
+      `-- chunk-visibility-ok: deletion proof must verify zero surviving rows across every generation (including staged/retired)
+       SELECT count(*)::text AS total,
+              count(*) FILTER (WHERE embedding IS NOT NULL OR embedding_image IS NOT NULL OR embedding_multimodal IS NOT NULL)::text AS vecs
+       FROM content_chunks WHERE page_id = $1`,
+      [args.pageId],
+    ),
+    engine.executeRaw<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM timeline_entries WHERE page_id = $1 OR event_page_id = $1`,
+      [args.pageId],
+    ),
+    engine.executeRaw<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM links WHERE from_page_id = $1 OR to_page_id = $1 OR origin_page_id = $1`,
+      [args.pageId],
+    ),
+    engine.executeRaw<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM takes WHERE page_id = $1`,
+      [args.pageId],
+    ),
+    engine.executeRaw<{ cnt: string }>(
+      `SELECT count(*)::text AS cnt FROM raw_data WHERE page_id = $1`,
+      [args.pageId],
+    ),
+    engine.executeRaw<{ cnt: string }>(
+      renderFragment(sqlFragment`SELECT count(*)::text AS cnt FROM facts
+       WHERE source_id = ${trustedSql('$1')} AND ${trustedSql(survivingFactSql('facts', '$2'))}`).text,
+      [args.sourceId, args.slug],
+    ),
+  ]);
+  const none = (row: { cnt: string } | undefined): boolean => Number(row?.cnt ?? 0) === 0;
   return {
-    chunks,
-    timeline_entries: timelineEntries,
-    links_csr: linksCsr,
-    vectors,
-    takes_and_facts: takesClear && factsClear,
-    raw_data: rawData,
+    chunks: Number(chunkRow[0]?.total ?? 0) === 0,
+    timeline_entries: none(tlRow[0]),
+    links_csr: none(linkRow[0]),
+    vectors: Number(chunkRow[0]?.vecs ?? 0) === 0,
+    takes_and_facts: none(takeRow[0]) && none(factRow[0]),
+    raw_data: none(rawRow[0]),
   };
 }
 
@@ -634,6 +630,8 @@ export interface ReplayTarget {
   lastCommit: string | null;
   /** The page row the receipt described, or null for an effect on the whole source. */
   page: PageReceiptRow | null;
+  /** The path the caller asked for, which another page may have taken since. */
+  requestedPath: string | null;
 }
 
 /**
@@ -643,7 +641,7 @@ export interface ReplayTarget {
  */
 export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: ReplayTarget): Promise<boolean> {
   const source = await tx.executeRaw(
-    `SELECT 1 AS ok FROM sources WHERE id = $1 AND incarnation = $2::uuid AND last_commit IS NOT DISTINCT FROM $3::text
+    `SELECT 1 AS ok FROM sources WHERE id = $1 AND incarnation = $2::uuid AND last_commit IS NOT DISTINCT FROM $3::text AND NOT archived
      FOR SHARE SKIP LOCKED`,
     [target.sourceId, target.sourceIncarnation, target.lastCommit],
   );
@@ -654,8 +652,9 @@ export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: Replay
      WHERE id = $1 AND source_id = $2 AND slug = $3 AND source_path IS NOT DISTINCT FROM $4::text
        AND knowledge_revision = $5::uuid AND content_hash IS NOT DISTINCT FROM $6::text
        AND (deleted_at IS NOT NULL) = $7::boolean
+       AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = $2 AND o.source_path = $8::text AND o.id <> $1 AND o.deleted_at IS NULL)
      FOR SHARE SKIP LOCKED`,
-    [target.page.id, target.sourceId, target.page.slug, target.page.source_path, target.page.knowledge_revision, target.page.content_hash, target.page.deleted_at !== null],
+    [target.page.id, target.sourceId, target.page.slug, target.page.source_path, target.page.knowledge_revision, target.page.content_hash, target.page.deleted_at !== null, target.requestedPath],
   );
   return page.length > 0;
 }

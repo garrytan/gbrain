@@ -251,6 +251,7 @@ export async function replayRevisionEffects(
               sourceIncarnation: receipt.source_incarnation,
               lastCommit: receipt.checkpoint_coverage.git_published_rev,
               page,
+              requestedPath: req.paths?.length ? action.path : null,
             });
             if (!current) throw new ReplayTargetChangedError();
             if (opts.executor) await opts.executor(action, tx);

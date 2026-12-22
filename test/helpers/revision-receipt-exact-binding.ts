@@ -5,7 +5,7 @@
 import { expect } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { buildRevisionReceipt, commitSource, replayRevisionEffects } from './committed-source.ts';
+import { buildRevisionReceipt, commitSource, replayRevisionEffects, withRemovalsRecorded } from './committed-source.ts';
 import type { RevisionReceipt, RevisionReceiptRequest } from '../../src/core/receipts/types.ts';
 import { readSourceHoldsSql } from '../../src/core/engine-sql/revision-receipt.ts';
 import { holdAppliesToPageSql } from '../../src/core/write-gate-binding.ts';
@@ -123,7 +123,8 @@ export async function proveExactReceiptBinding(engine: BrainEngine, sourceId: st
   expect(tombstone.reason_code).toBe('raw_data_not_cleared');
   expect(shadowed.paths.find((p) => p.page_id === `pg-${liveId}`)!.path).toBe('notes/exact.md');
   await engine.executeRaw(`DELETE FROM raw_data WHERE page_id = $1`, [shadowedId]);
-  expect((await receipt()).verdict).toBe('pass');
+  const emptied = await receipt();
+  expect([emptied.verdict, emptied.paths.find((p) => p.page_id === `pg-${shadowedId}`)!.reason_code]).toEqual(['incomplete', 'deleted_not_verified']);
 
   await addPage('notes/twin-a', 'notes/twin.md', true);
   const dirtyTwin = await addPage('notes/twin-b', 'notes/twin.md', true);
@@ -132,7 +133,8 @@ export async function proveExactReceiptBinding(engine: BrainEngine, sourceId: st
   expect(twin.verdict).toBe('incomplete');
   expect(twin.paths[0]!.reason_code).toBe('raw_data_not_cleared');
   await engine.executeRaw(`DELETE FROM raw_data WHERE page_id = $1`, [dirtyTwin]);
-  expect((await receipt(['notes/twin.md'])).verdict).toBe('pass');
+  const clearedTwin = await receipt(['notes/twin.md']);
+  expect([clearedTwin.verdict, clearedTwin.paths[0]!.reason_code]).toEqual(['incomplete', 'deleted_not_verified']);
 
   await addPage('notes/collide', 'aaa/first.md', false);
   const exactPathId = await addPage('notes/second', 'notes/collide.md', false);
@@ -263,7 +265,8 @@ export async function proveReceiptEvidenceIdentity(engine: BrainEngine, sourceId
   await engine.executeRaw(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at) VALUES ($1, $1, '/tmp/' || $1, 'rev-wide', now())`, [wideSource]);
   await addPage('notes/kept', 'notes/kept.md', 'live', wideSource);
   await engine.executeRaw(`INSERT INTO page_purges (source_id, slug, content_hash, request_id) VALUES ($1, 'notes/purged', $2, $3::uuid)`, [wideSource, sha('purged'), randomUUID()]);
-  expect((await receipt(undefined, { source_id: wideSource })).verdict).toBe('pass');
+  const purgedOnly = await receipt(undefined, { source_id: wideSource });
+  expect([purgedOnly.verdict, purgedOnly.paths.map((p) => [p.path, p.reason_code])]).toEqual(['incomplete', [['notes/kept.md', null], ['notes/purged.md', 'purged_not_verified']]]);
   await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, source) VALUES ($1, 'notes/purged', 'Synthetic survivor', 'preference', 'test')`, [wideSource]);
   const residue = await receipt(undefined, { source_id: wideSource });
   expect(residue.verdict).toBe('incomplete');
@@ -438,7 +441,7 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   await q(`UPDATE pages SET revision_write_request_id = $1::uuid WHERE id = $2`, [writeB.id, older]);
   const latest = await receipt(twins, ['same.md'], { expected_write_request_id: writeA.requestId });
   expect(latest.paths[0]!.page_id).toBe(`pg-${newer}`);
-  expect(latest.verdict).toBe('pass');
+  expect([latest.verdict, latest.write_request_id]).toEqual(['incomplete', writeA.requestId]);
   const superseded = await receipt(twins, ['same.md'], { expected_write_request_id: writeB.requestId });
   expect(superseded.write_request_id).toBeNull();
   expect(superseded.verdict).toBe('fail_closed');
@@ -473,7 +476,8 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   expect(reborn.verdict).toBe('incomplete');
   expect(reborn.path_set.returned_count).toBe(2);
   await q(`UPDATE facts SET created_at = now() WHERE source_id = $1`, [reuse]);
-  expect((await receipt(reuse)).verdict).toBe('pass');
+  const newerFact = await receipt(reuse);
+  expect([newerFact.verdict, newerFact.paths.map((p) => p.reason_code)]).toEqual(['incomplete', [null, 'purged_not_verified']]);
 
   const paged = await addSource('paged');
   for (const slug of ['a', 'b']) await addPage(paged, slug, `${slug}.md`);
@@ -703,7 +707,8 @@ export async function proveLocalCommandKeepsSourcesApart(engine: BrainEngine, pr
   } as unknown as OperationContext);
   const receipt = async (sourceId: string, params: Record<string, unknown> = {}) => {
     await commitSource(engine, sourceId);
-    return (await operationsByName.get_revision_receipt!.handler(local(sourceId), params)) as RevisionReceipt;
+    const run = async () => (await operationsByName.get_revision_receipt!.handler(local(sourceId), params)) as RevisionReceipt;
+    return params.paths ? run() : withRemovalsRecorded(engine, run);
   };
   const expectClean = async () => {
     for (const params of [{ paths: [path] }, { paths: ['notes/shared'] }, {}]) {

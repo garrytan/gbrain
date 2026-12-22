@@ -7,6 +7,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { splitEmbeddingSignature } from '../embedding-invalidation.ts';
+import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { resolveSlugForPath } from '../sync.ts';
 import { normalizeSlug } from '../utils.ts';
 import {
@@ -15,10 +17,10 @@ import {
   probeDeletedDerivedViewsSql,
   readChunkEvidenceByPageIdsSql,
   readGenerationClockSql,
+  readGonePagesSql,
   readNeedsRederivePageIdsSql,
   readPageClockSql,
-  readPagePurgesBySlugsSql,
-  readPurgedSlugsWithResidueSql,
+  readRemovalsRecordedSql,
   readSkippedGitCommitsSql,
   readSourceContentVersionSql,
   readSourceHoldsSql,
@@ -27,8 +29,8 @@ import {
   readSourceReceiptMetaSql,
   readWriteRequestAndEffectsSql,
   type ChunkEvidenceRow,
+  type GonePage,
   type PageClock,
-  type PagePurgeRow,
   type PageReceiptRow,
   type PersistenceEffectRow,
   type SourceReceiptRow,
@@ -48,7 +50,7 @@ import {
   type RevisionReceiptRequest,
 } from './types.ts';
 import { RevisionFiles, type FileMismatch } from './revision-files.ts';
-import { areAllDerivedViewsCleared, evaluateRevisionReceipt } from './verdict.ts';
+import { evaluateRevisionReceipt } from './verdict.ts';
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+/, '').trim();
@@ -64,7 +66,7 @@ function readContentSha256(page: PageReceiptRow): string | null {
     : null;
 }
 
-function makeUnauthorizedAbsentEntry(path: string): RevisionReceiptPathEntry {
+function makeAbsentEntry(path: string): RevisionReceiptPathEntry {
   return {
     path,
     page_id: null,
@@ -80,14 +82,14 @@ function makeUnauthorizedAbsentEntry(path: string): RevisionReceiptPathEntry {
   };
 }
 
-function firstUnclearedViewReason(cleared: DeletionProof['derived_views_cleared']): string {
+function firstUnclearedViewReason(cleared: DeletionProof['derived_views_cleared']): string | null {
   if (!cleared.raw_data) return 'raw_data_not_cleared';
   if (!cleared.chunks) return 'chunks_not_cleared';
   if (!cleared.vectors) return 'vectors_not_cleared';
   if (!cleared.timeline_entries) return 'timeline_entries_not_cleared';
   if (!cleared.links_csr) return 'links_csr_not_cleared';
   if (!cleared.takes_and_facts) return 'takes_and_facts_not_cleared';
-  return 'derived_views_not_cleared';
+  return null;
 }
 
 function defaultEffect(
@@ -134,7 +136,7 @@ function buildFailClosedRedactedReceipt(args: {
   pathCompleteness: 'exhaustive' | 'unknown';
   degraded: boolean;
 }): RevisionReceipt {
-  const absentPaths = args.requestedPaths.map(makeUnauthorizedAbsentEntry);
+  const absentPaths = args.requestedPaths.map(makeAbsentEntry);
   return finalizeReceipt({
     schema_version: REVISION_RECEIPT_SCHEMA_VERSION,
     contract_revision: REVISION_RECEIPT_CONTRACT_REVISION,
@@ -170,6 +172,7 @@ function buildFailClosedRedactedReceipt(args: {
       as_of_utc: args.nowIso,
     },
     path_set: {
+      covers: args.requestedPaths.length > 0 ? 'named_paths' : 'whole_source',
       completeness: args.pathCompleteness,
       exhaustive: args.pathCompleteness === 'exhaustive',
       requested_count: absentPaths.length,
@@ -194,6 +197,13 @@ function buildFailClosedRedactedReceipt(args: {
 
 /** Why an entry's evidence does not belong to the revision asked for: the revision is not the source's head, or its files disagree. */
 type RevisionMismatch = 'revision_not_head' | FileMismatch;
+
+/** Why a receipt for a whole source cannot be complete although every page it lists may be. */
+export type CoverageGap =
+  /** There is no page to check. */
+  | 'no_pages_to_check'
+  /** Pages may have been removed from the source without a record. */
+  | 'removals_not_recorded';
 
 interface LiveEvalCounters {
   anyIndexPending: boolean;
@@ -269,6 +279,9 @@ function evaluateLivePathEntry(args: {
         model_id: chunks.latest_model ?? null,
         matched: false,
       };
+    } else if (chunks.other_model_chunks > 0) {
+      counters.anyEmbedPending = true;
+      embedState = { state: 'pending', applied_version: null, applied_content_sha256: null, model_id: chunks.latest_model, matched: false };
     } else {
       const modelId = chunks.latest_model ?? 'default-embedding';
       const appliedVersion = `emb-gen-${live.generation}-${modelId}`;
@@ -298,7 +311,7 @@ function evaluateLivePathEntry(args: {
     replayEligible = true;
   } else if (indexState.matched && (embedState.state === 'pending' || embedState.state === 'failed')) {
     status = 'embedding_pending';
-    reasonCode = embedState.state === 'failed' ? 'embed_failed' : 'embed_pending';
+    reasonCode = embedState.state === 'failed' ? 'embed_failed' : chunks && chunks.embedded_chunks === chunks.total_chunks ? 'embed_model_not_current' : 'embed_pending';
     replayEligible = true;
   } else {
     status = 'embedding_pending';
@@ -321,80 +334,53 @@ function evaluateLivePathEntry(args: {
   };
 }
 
-async function evaluateDeletedPathEntry(
-  engine: BrainEngine,
-  args: {
-    path: string;
-    slug: string;
-    sourceId: string;
-    sourceIncarnation: string;
-    resolvedRevision: string;
-    headRevision: string;
-    mismatch: RevisionMismatch | null;
-    deletedRow: PageReceiptRow | undefined;
-    purgeRow: PagePurgeRow | undefined;
-  },
-): Promise<RevisionReceiptPathEntry> {
-  const { deletedRow, purgeRow } = args;
-  const cleared = await probeDeletedDerivedViewsSql(engine, {
-    sourceId: args.sourceId,
-    slug: args.slug,
-    pageId: deletedRow?.id ?? null,
-  });
-  const verifiedAbsent = areAllDerivedViewsCleared(cleared);
-  const kind = purgeRow ? 'physical_purge' : 'tombstone';
-  const deletedAtUtc = purgeRow?.purged_at
-    ? new Date(purgeRow.purged_at).toISOString()
-    : deletedRow?.deleted_at
-      ? new Date(deletedRow.deleted_at).toISOString()
-      : null;
-  const tombstoneId = deletedRow
-    ? `tomb-${deletedRow.id}-${args.resolvedRevision}`
-    : `purge-${args.slug}-${args.resolvedRevision}`;
-  const priorPageId = deletedRow ? `pg-${deletedRow.id}` : null;
-  const priorSha = purgeRow?.content_hash ?? deletedRow?.content_hash ?? null;
-  const proofSha = createHash('sha256')
-    .update(
-      JSON.stringify({
-        kind,
-        source_id: args.sourceId,
-        source_incarnation: args.sourceIncarnation,
-        path: args.path,
-        deleted_at_revision: args.resolvedRevision,
-        tombstone_id: tombstoneId,
-        purge_receipt_id: purgeRow?.request_id ?? null,
-        prior_page_id: priorPageId,
-        prior_content_sha256: priorSha,
-        derived_views_cleared: cleared,
-        verified_absent: verifiedAbsent,
-      }),
-    )
-    .digest('hex');
-
+/**
+ * A deleted page's entry. It never proves the deletion: nothing here shows that every copy of a page is gone, so
+ * `verified_absent` stays false and the entry is incomplete. `kind` and `reason_code` say how the page went and what is left.
+ */
+function buildDeletedPathEntry(args: {
+  path: string;
+  sourceId: string;
+  sourceIncarnation: string;
+  resolvedRevision: string;
+  headRevision: string;
+  mismatch: RevisionMismatch | null;
+  page: { row: PageReceiptRow; cleared: DeletionProof['derived_views_cleared'] } | GonePage;
+}): RevisionReceiptPathEntry {
+  const { page, mismatch } = args;
+  const row = 'row' in page ? page.row : null;
+  const gone = 'row' in page ? null : page;
+  // No row can point at a page id that is gone, except a link, which keeps its text and drops the id of the page it came from.
+  const cleared: DeletionProof['derived_views_cleared'] =
+    'row' in page ? page.cleared : { chunks: true, timeline_entries: true, links_csr: false, vectors: true, takes_and_facts: !page.facts_left, raw_data: true };
+  const left = gone ? (gone.facts_left ? 'takes_and_facts_not_cleared' : null) : firstUnclearedViewReason(cleared);
+  const removedAt = row ? row.deleted_at : gone!.removed_at;
+  const proof: Omit<DeletionProof, 'proof_sha256'> = {
+    kind: gone?.kind === 'purged' ? 'physical_purge' : 'tombstone',
+    deleted_at_revision: args.resolvedRevision,
+    deleted_at_utc: removedAt ? new Date(removedAt).toISOString() : null,
+    tombstone_id: row ? `tomb-${row.id}-${args.resolvedRevision}` : `${gone!.kind === 'purged' ? 'purge' : 'removed'}-${gone!.slug}-${args.resolvedRevision}`,
+    purge_receipt_id: gone?.kind === 'purged' ? gone.request_id : null,
+    prior_page_id: row ? `pg-${row.id}` : null,
+    prior_content_sha256: row ? row.content_hash : gone!.content_hash,
+    derived_views_cleared: cleared,
+    verified_absent: false,
+  };
   return {
     path: args.path,
-    page_id: priorPageId,
+    page_id: proof.prior_page_id,
     bound_revision: args.headRevision,
-    revision_matched: args.mismatch === null,
+    // Only a row says which path the page had, so only then can the revision be said not to hold its file.
+    revision_matched: row !== null && mismatch === null,
     status: 'deleted',
     content_sha256: null,
-    replay_eligible: !verifiedAbsent,
-    reason_code: verifiedAbsent
-      ? (args.mismatch ?? (kind === 'physical_purge' ? 'physical_purge_verified' : 'tombstone_verified'))
-      : firstUnclearedViewReason(cleared),
+    replay_eligible: left !== null,
+    reason_code: left ?? mismatch ?? (row ? 'deleted_not_verified' : gone!.kind === 'purged' ? 'purged_not_verified' : 'removed_not_verified'),
     hold_or_skip: null,
     applied_evidence: null,
     deletion_proof: {
-      kind,
-      deleted_at_revision: args.resolvedRevision,
-      deleted_at_utc: deletedAtUtc,
-      tombstone_id: tombstoneId,
-      purge_receipt_id: purgeRow?.request_id ?? null,
-      prior_page_id: priorPageId,
-      prior_content_sha256: priorSha,
-      proof_sha256: proofSha,
-      derived_views_cleared: cleared,
-      verified_absent: verifiedAbsent,
+      ...proof,
+      proof_sha256: createHash('sha256').update(JSON.stringify({ ...proof, source_id: args.sourceId, source_incarnation: args.sourceIncarnation, path: args.path })).digest('hex'),
     },
   };
 }
@@ -442,6 +428,7 @@ function buildReceiptEffects(args: {
   wreqEffects: PersistenceEffectRow[];
   sourcePendingEffects: PersistenceEffectRow[];
   mismatch: RevisionMismatch | null;
+  coverageGap: CoverageGap | null;
   skippedCommit: { reason: string | null; updated_at: string } | undefined;
 }): RevisionReceiptEffects {
   const { sourceMeta, resolvedRevision, nowIso, counters, wreqRequest } = args;
@@ -476,12 +463,13 @@ function buildReceiptEffects(args: {
               updated_at: args.skippedCommit ? new Date(args.skippedCommit.updated_at).toISOString() : nowIso,
               error_code: args.skippedCommit?.reason ?? args.mismatch,
             }
-          : defaultEffect(
-              gitCommit === null ? 'not_applicable' : 'complete',
-              resolvedRevision,
-              gitCommit,
-              gitRow || sourceMeta.last_sync_at ? new Date((gitRow?.updated_at ?? sourceMeta.last_sync_at)!).toISOString() : nowIso,
-            );
+          : {
+              state: gitCommit === null ? 'not_applicable' : 'complete',
+              applied_version: gitCommit,
+              covered_revision: resolvedRevision,
+              updated_at: gitRow || sourceMeta.last_sync_at ? new Date((gitRow?.updated_at ?? sourceMeta.last_sync_at)!).toISOString() : nowIso,
+              error_code: args.coverageGap,
+            };
 
   const worktree: EffectState = uncommittedReq
     ? {
@@ -679,14 +667,14 @@ function buildHeldPathEntry(args: {
   };
 }
 
-/** What a path entry's evidence came from: a page row, or the purge of a slug no page holds. */
+/** What a path entry's evidence came from: a page row, or the record of a page that is gone. */
 interface DescribedPage {
   row?: PageReceiptRow;
-  purge?: PagePurgeRow;
+  gone?: GonePage;
 }
 
 /**
- * The write request is reported only when it produced a page or purge that one of the returned entries describes. Rows
+ * The write request is reported only when it produced a page or removal that one of the returned entries describes. Rows
  * record the request's internal id; the caller-chosen request_id is unique per principal only and never proves authorship.
  */
 function resolveBoundWriteRequestId(args: {
@@ -700,9 +688,9 @@ function resolveBoundWriteRequestId(args: {
   if (args.ambiguous) return null;
   if (reqRow) {
     if (reqRow.state !== 'committed' || reqRow.source_incarnation !== args.sourceIncarnation) return null;
-    const bound = args.described.some(({ row, purge }) => {
-      const writer = row ? row.revision_write_request_id : purge?.request_id;
-      return (row ?? purge)?.slug === reqRow.slug && writer === reqRow.id;
+    const bound = args.described.some(({ row, gone }) => {
+      const writer = row ? row.revision_write_request_id : gone?.request_id;
+      return (row ?? gone)?.slug === reqRow.slug && writer === reqRow.id;
     });
     if (!bound) return null;
     return (req.write_request_id ?? req.expected_write_request_id) === reqRow.id ? reqRow.id : reqRow.request_id;
@@ -715,10 +703,10 @@ interface ReceiptTarget {
   path: string;
   slug: string;
   live: PageReceiptRow | undefined;
-  /** Tombstones at the path when no live page is there, newest first; all of them must be cleared. */
+  /** Tombstones at the path when no live page is there, newest first. */
   deleted: PageReceiptRow[];
-  /** The slug whose purge answers for the target when it has no page row; null when no purge can be tied to it. */
-  purgeSlug: string | null;
+  /** The slug whose removal answers for the target when it has no page row; null when no removal can be tied to it. */
+  goneSlug: string | null;
 }
 
 /** A last segment ending in an extension with a letter in it, so `v1.2` is still a slug. */
@@ -728,8 +716,8 @@ const FILE_NAME = /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/i;
  * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
  * tombstones. When no page is or was at the path, a request that is not a file name names a slug in any case, and a file
  * name spelled exactly as a slug (less `.md`) names a page with no stored path, so a page elsewhere never stands in for
- * the file that was asked about. A purge records only a slug, so it answers under the same spelling rule, and never while
- * a page row still holds the slug.
+ * the file that was asked about. The record of a page that is gone names only a slug, so it answers under the same spelling
+ * rule, and never while a page row holds the slug.
  */
 function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceiptRow[]): ReceiptTarget[] {
   const byPath = new Map<string, PageReceiptRow[]>();
@@ -747,23 +735,23 @@ function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceipt
     const holder = bySlug.get(name);
     const named = !namesSlug || (isFile && holder?.source_path) ? undefined : holder;
     const rows = byPath.get(path) ?? (named ? [named] : []);
-    const purgeSlug = holder || !namesSlug ? null : name;
+    const goneSlug = holder || !namesSlug ? null : name;
     const live = rows.find((r) => !r.deleted_at);
-    return { path, slug, live, deleted: live ? [] : rows, purgeSlug };
+    return { path, slug, live, deleted: live ? [] : rows, goneSlug };
   });
 }
 
-/** The slugs whose writes, effects and purges bear on a target: its own pages', or its path's when it has none. */
+/** The slugs whose writes, effects and removals bear on a target: its own pages', or its path's when it has none. */
 function targetSlugs(target: ReceiptTarget): string[] {
   const rows = target.live ? [target.live] : target.deleted;
-  return rows.length > 0 ? rows.map((r) => r.slug) : [target.slug, ...(target.purgeSlug === null ? [] : [target.purgeSlug])];
+  return rows.length > 0 ? rows.map((r) => r.slug) : [target.slug, ...(target.goneSlug === null ? [] : [target.goneSlug])];
 }
 
 /**
- * One target per page row, then one per purged slug with surviving facts and one per file no page records. A tombstone
- * whose path was reused is listed under its own slug, so it is never hidden behind the page that replaced it.
+ * One target per page row, then one per page that is gone and one per file no page records. A tombstone or a gone page
+ * whose path was reused is listed under a name of its own, so it is never hidden behind the page that replaced it.
  */
-function listSourceTargets(pageRows: PageReceiptRow[], withoutPage: Array<{ slug: string; path?: string }>): ReceiptTarget[] {
+function listSourceTargets(pageRows: PageReceiptRow[], withoutPage: Array<{ slug: string; path?: string; kind?: GonePage['kind'] }>): ReceiptTarget[] {
   const taken = new Set<string>();
   const claim = (candidates: string[], fallback: string): string => {
     let label = candidates.find((l) => !taken.has(l)) ?? fallback;
@@ -781,10 +769,68 @@ function listSourceTargets(pageRows: PageReceiptRow[], withoutPage: Array<{ slug
       slug: row.slug,
       live: row.deleted_at ? undefined : row,
       deleted: row.deleted_at ? [row] : [],
-      purgeSlug: null,
+      goneSlug: null,
     })),
-    ...withoutPage.map(({ slug, path }) => ({ path: claim([path ?? `${slug}.md`], path ?? `purged-${slug}`), slug, live: undefined, deleted: [], purgeSlug: slug })),
+    ...withoutPage.map(({ slug, path, kind }) => ({ path: claim([path ?? `${slug}.md`], path ?? `${kind}-${slug}`), slug, live: undefined, deleted: [], goneSlug: slug })),
   ];
+}
+
+interface ResolvedTargets {
+  targets: ReceiptTarget[];
+  totalTargets: number;
+  gonePages: Map<string, GonePage>;
+  /** Requested paths that name one file from the repository's root and another from the source's folder. */
+  ambiguous: Set<string>;
+}
+
+async function resolveTargets(
+  engine: BrainEngine,
+  args: { req: RevisionReceiptRequest; sourceIncarnation: string; readable: RevisionFiles | null; holdIndex: HoldIndex; pageRows: PageReceiptRow[]; totalPages: number; offset: number },
+): Promise<ResolvedTargets> {
+  const { req, readable, pageRows, offset } = args;
+  if (req.paths?.length) {
+    const targets = resolveRequestedTargets(req.paths, pageRows);
+    const readings = (await readable?.otherReadings(engine, req.paths.filter((path) => FILE_NAME.test(path)))) ?? new Map<string, string>();
+    const goneSlugs = [...targets.flatMap(({ goneSlug }) => goneSlug ?? []), ...[...readings.values()].map((path) => resolveSlugForPath(path))];
+    const gonePages = await readGonePagesSql(engine, req.source_id, args.sourceIncarnation, [...new Set(goneSlugs)]);
+    const ambiguous = new Set<string>();
+    for (const [path, other] of readings) if ((await readable!.knows(engine, other)) || gonePages.has(resolveSlugForPath(other))) ambiguous.add(path);
+    return { targets, totalTargets: targets.length, gonePages, ambiguous };
+  }
+  const gonePages = await readGonePagesSql(engine, req.source_id, args.sourceIncarnation, null);
+  const files = ((await readable?.withoutPage(engine)) ?? [])
+    .map((path) => ({ path, slug: resolveSlugForPath(path) }))
+    .filter(({ path, slug }) => !findMatchingHold(args.holdIndex, { path, slug, live: undefined, deleted: [], goneSlug: null }));
+  const listedByFile = new Set(files.map(({ slug }) => slug));
+  const withoutPage = [...[...gonePages.values()].filter(({ slug }) => !listedByFile.has(slug)).map(({ slug, kind }) => ({ slug, kind })), ...files];
+  const start = Math.max(0, offset - args.totalPages);
+  const slice = withoutPage.slice(start, typeof req.limit === 'number' ? start + req.limit - pageRows.length : undefined);
+  return { targets: listSourceTargets(pageRows, slice), totalTargets: args.totalPages + withoutPage.length, gonePages, ambiguous: new Set() };
+}
+
+/** The entry for a target no live page answers for: a tombstone with something left before one with nothing, else a page that is gone. */
+async function evaluateDeletedTarget(
+  engine: BrainEngine,
+  args: Omit<Parameters<typeof buildDeletedPathEntry>[0], 'path' | 'mismatch' | 'page'> & {
+    target: ReceiptTarget;
+    gone: GonePage | undefined;
+    unreadable: RevisionMismatch | null;
+    readable: RevisionFiles | null;
+    uncommitted: Map<string, RevisionMismatch>;
+  },
+): Promise<{ entry: RevisionReceiptPathEntry; page: DescribedPage } | undefined> {
+  const { target, gone } = args;
+  const entries: Array<{ entry: RevisionReceiptPathEntry; page: DescribedPage }> = [];
+  const add = async (dropped: { slug: string; source_path: string | null }, page: Parameters<typeof buildDeletedPathEntry>[0]['page'], described: DescribedPage) => {
+    const kept = args.unreadable ?? ((await args.readable?.stillHolds(engine, dropped)) ? 'file_still_in_revision' : null);
+    if (kept) args.uncommitted.set(dropped.slug, kept);
+    entries.push({ entry: buildDeletedPathEntry({ ...args, path: target.path, mismatch: kept, page }), page: described });
+  };
+  for (const row of target.deleted) {
+    await add(row, { row, cleared: await probeDeletedDerivedViewsSql(engine, { sourceId: args.sourceId, slug: row.slug, pageId: row.id }) }, { row });
+  }
+  if (gone && entries.length === 0) await add({ slug: gone.slug, source_path: null }, gone, { gone });
+  return entries.find(({ entry }) => entry.replay_eligible) ?? entries[0];
 }
 
 export async function buildRevisionReceipt(engine: BrainEngine, req: RevisionReceiptRequest): Promise<RevisionReceipt> {
@@ -797,16 +843,17 @@ export interface ReceiptWithPages {
   pages: Map<string, PageReceiptRow>;
 }
 
-/** Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence. */
+/**
+ * Every read shares one snapshot, so a concurrent write can never pair one version's identity with another's evidence, and
+ * the settings that decide which files a source imports are the ones in force for the pages compared with them.
+ */
 export async function buildReceiptWithPages(engine: BrainEngine, req: RevisionReceiptRequest): Promise<ReceiptWithPages> {
   const privileged = isCallerPrivilegedOperator(req);
   const pageClock = privileged ? await readPageClockSql(engine) : { seq: '0', settled: true };
-  const source = privileged ? await readSourceReceiptMetaSql(engine, req.source_id) : null;
-  const files = source?.last_commit && !source.archived ? { commit: source.last_commit, read: await RevisionFiles.open(engine, source, source.last_commit) } : null;
   return engine.transaction(
     async (tx) => {
       await tx.beginSnapshotRead({ readOnly: true });
-      return buildReceiptInSnapshot(tx, req, pageClock, files);
+      return buildReceiptInSnapshot(tx, req, pageClock);
     },
     { readOnly: true },
   );
@@ -816,7 +863,6 @@ async function buildReceiptInSnapshot(
   engine: BrainEngine,
   req: RevisionReceiptRequest,
   pageClock: PageClock,
-  openedFiles: { commit: string; read: RevisionFiles | FileMismatch } | null,
 ): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
   const requestedPaths = req.paths ?? [];
@@ -874,12 +920,11 @@ async function buildReceiptInSnapshot(
   const revisionMatchesHead = headRevision === resolvedRevision;
   const { offset, invalid: invalidCursor } = parseCursorOffset(req.cursor);
 
-  const [genClock, holdsRaw, hasLoops, wreqLookup, purgedWithResidue, pagesQuery] = await Promise.all([
+  const [genClock, holdsRaw, hasLoops, wreqLookup, pagesQuery] = await Promise.all([
     readGenerationClockSql(engine, req.source_id, pageClock.seq),
     readSourceHoldsSql(engine, req.source_id, sourceMeta.incarnation),
     hasSourceOpenLoopsSql(engine, req.source_id),
     readWriteRequestAndEffectsSql(engine, req.source_id, req.write_request_id ?? req.expected_write_request_id ?? null),
-    requestedPaths.length > 0 ? [] : readPurgedSlugsWithResidueSql(engine, req.source_id),
     readSourcePagesForReceiptSql(engine, req.source_id, {
       paths: requestedPaths.length > 0 ? requestedPaths : undefined,
       includeDeleted: true,
@@ -891,36 +936,26 @@ async function buildReceiptInSnapshot(
   const { rows: pageRows } = pagesQuery;
   const sourceWide = requestedPaths.length === 0;
   const holdIndex = buildHoldIndex(holdsRaw);
-  const files =
-    sourceMeta.last_commit === null || !revisionMatchesHead
-      ? null
-      : openedFiles?.commit === sourceMeta.last_commit
-        ? openedFiles.read
-        : await RevisionFiles.open(engine, sourceMeta, sourceMeta.last_commit);
+  const files = sourceMeta.last_commit === null || !revisionMatchesHead ? null : await RevisionFiles.open(engine, sourceMeta, sourceMeta.last_commit);
   const unreadable: RevisionMismatch | null = !revisionMatchesHead ? 'revision_not_head' : typeof files === 'string' ? files : null;
   const readable = files instanceof RevisionFiles ? files : null;
-  const filesWithoutPage = (sourceWide && readable ? await readable.withoutPage(engine) : [])
-    .map((path) => ({ path, slug: resolveSlugForPath(path) }))
-    .filter(({ path, slug }) => !findMatchingHold(holdIndex, { path, slug, live: undefined, deleted: [], purgeSlug: null }));
-  const listedByFile = new Set(filesWithoutPage.map(({ slug }) => slug));
-  const withoutPage = [...purgedWithResidue.filter((slug) => !listedByFile.has(slug)).map((slug) => ({ slug })), ...filesWithoutPage];
-  const extraStart = Math.max(0, offset - pagesQuery.totalMatching);
-  const extraSlice = withoutPage.slice(extraStart, typeof req.limit === 'number' ? extraStart + req.limit - pageRows.length : undefined);
-  const targets = sourceWide ? listSourceTargets(pageRows, extraSlice) : resolveRequestedTargets(requestedPaths, pageRows);
-  const totalTargets = sourceWide ? pagesQuery.totalMatching + withoutPage.length : targets.length;
+  const { targets, totalTargets, gonePages, ambiguous } = await resolveTargets(engine, { req, sourceIncarnation: sourceMeta.incarnation, readable, holdIndex, pageRows, totalPages: pagesQuery.totalMatching, offset });
   const slugs = [...new Set(targets.flatMap(targetSlugs))];
+  const embedEnabled = req.embedding_enabled ?? false;
+  const embeddingSpace =
+    embedEnabled && req.embedding_signature
+      ? { column: (await resolveActiveEmbeddingColumnFromEngine(engine)).name, ...splitEmbeddingSignature(req.embedding_signature) }
+      : null;
 
   const livePageIds = [...new Set(pageRows.filter((r) => !r.deleted_at).map((r) => r.id))];
-  const [chunkEvidenceMap, needsRederiveSet, purgeMap, sourcePendingEffects] = await Promise.all([
-    readChunkEvidenceByPageIdsSql(engine, livePageIds),
+  const [chunkEvidenceMap, needsRederiveSet, sourcePendingEffects] = await Promise.all([
+    readChunkEvidenceByPageIdsSql(engine, livePageIds, embeddingSpace),
     readNeedsRederivePageIdsSql(engine, livePageIds),
-    readPagePurgesBySlugsSql(engine, req.source_id, slugs),
     readSourcePendingOrFailedEffectsSql(engine, req.source_id, sourceMeta.incarnation, sourceWide ? null : slugs),
   ]);
 
   const mismatches = readable ? await readable.compare(engine, targets.flatMap(({ live }) => (live ? [live] : []))) : new Map<number, RevisionMismatch>();
   const uncommitted = new Map<string, RevisionMismatch>();
-  const embedEnabled = req.embedding_enabled ?? false;
   const pathEntries: RevisionReceiptPathEntry[] = [];
   const described: DescribedPage[] = [];
   const emit = (entry: RevisionReceiptPathEntry, page: DescribedPage = {}): void => {
@@ -937,7 +972,11 @@ async function buildReceiptInSnapshot(
   };
 
   for (const target of targets) {
-    const { path: p, slug, live, deleted } = target;
+    const { path: p, live, deleted } = target;
+    if (ambiguous.has(p)) {
+      emit({ ...makeAbsentEntry(p), status: 'unknown', reason_code: 'path_ambiguous_use_slug' });
+      continue;
+    }
     const hold = findMatchingHold(holdIndex, target);
     const mismatch = unreadable ?? (live ? mismatches.get(live.id) : undefined) ?? null;
     if (live && mismatch) uncommitted.set(live.slug, mismatch);
@@ -967,29 +1006,7 @@ async function buildReceiptInSnapshot(
       continue;
     }
 
-    const deletedEntries: Array<{ entry: RevisionReceiptPathEntry; page: DescribedPage }> = [];
-    for (const deletedRow of deleted.length > 0 ? deleted : [undefined]) {
-      // A purge removes the page row, so one recorded beside a tombstone belongs to an earlier page at that slug.
-      const purgeRow = deletedRow || target.purgeSlug === null ? undefined : purgeMap.get(target.purgeSlug);
-      if (!deletedRow && !purgeRow) continue;
-      const droppedSlug = deletedRow?.slug ?? target.purgeSlug ?? slug;
-      const stillHeld = readable && (await readable.stillHolds(engine, { slug: droppedSlug, source_path: deletedRow?.source_path ?? null }));
-      const kept = unreadable ?? (stillHeld ? 'file_still_in_revision' : null);
-      if (kept) uncommitted.set(droppedSlug, kept);
-      const entry = await evaluateDeletedPathEntry(engine, {
-        path: p,
-        slug: droppedSlug,
-        sourceId: req.source_id,
-        sourceIncarnation: sourceMeta.incarnation,
-        resolvedRevision,
-        headRevision,
-        mismatch: kept,
-        deletedRow,
-        purgeRow,
-      });
-      deletedEntries.push({ entry, page: { row: deletedRow, purge: purgeRow } });
-    }
-    const deletedEntry = deletedEntries.find((e) => !e.entry.deletion_proof?.verified_absent) ?? deletedEntries[0];
+    const deletedEntry = await evaluateDeletedTarget(engine, { target, gone: gonePages.get(target.goneSlug ?? ''), sourceId: req.source_id, sourceIncarnation: sourceMeta.incarnation, resolvedRevision, headRevision, unreadable, readable, uncommitted });
     if (deletedEntry) {
       emit(deletedEntry.entry, deletedEntry.page);
       continue;
@@ -1030,6 +1047,7 @@ async function buildReceiptInSnapshot(
   const checkedForSkip = sourceMeta.last_commit === null ? slugs : unreadable ? [] : [...uncommitted.keys()];
   const [skippedCommit] = checkedForSkip.length > 0 ? await readSkippedGitCommitsSql(engine, req.source_id, sourceMeta.incarnation, checkedForSkip) : [];
 
+  const coverageGap: CoverageGap | null = !sourceWide ? null : totalTargets === 0 ? 'no_pages_to_check' : (await readRemovalsRecordedSql(engine, req.source_id)) ? null : 'removals_not_recorded';
   const effects = buildReceiptEffects({
     sourceMeta,
     resolvedRevision,
@@ -1041,6 +1059,7 @@ async function buildReceiptInSnapshot(
     wreqEffects: wreqLookup.effects,
     sourcePendingEffects,
     mismatch: unreadable ?? [...uncommitted.values()][0] ?? null,
+    coverageGap,
     skippedCommit,
   });
 
@@ -1085,6 +1104,7 @@ async function buildReceiptInSnapshot(
       git_published_rev: sourceMeta.last_commit ?? null,
       complete:
         pageClock.settled &&
+        coverageGap === null &&
         revisionMatchesHead &&
         !counters.anyIndexPending &&
         !counters.anyEmbedPending &&
@@ -1095,6 +1115,7 @@ async function buildReceiptInSnapshot(
       as_of_utc: coverageAsOfUtc,
     },
     path_set: {
+      covers: sourceWide ? 'whole_source' : 'named_paths',
       completeness: truncated ? 'sampled' : 'exhaustive',
       exhaustive: !truncated,
       requested_count: totalTargets,

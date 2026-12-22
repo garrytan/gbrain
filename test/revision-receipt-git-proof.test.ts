@@ -1,6 +1,6 @@
 /**
  * A receipt ties a page to a Git revision only when that revision's file carries the page's current text, and a deletion
- * only when the file is gone from it. Pages here are imported by sync and changed by the page writer, on a checkout
+ * never: nothing yet shows that every copy of a deleted page is gone. Pages here are imported by sync and changed by the page writer, on a checkout
  * where gbrain does not commit for the owner.
  */
 import { describe, expect, test } from 'bun:test';
@@ -13,6 +13,7 @@ import type { OperationContext } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import type { RevisionReceiptRequest } from '../src/core/receipts/types.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -33,16 +34,19 @@ const PLAIN = { 'notes/kept.md': note('Kept', 'The kept body.'), 'notes/plan.md'
 
 for (const backend of testBackends()) {
   describe(`[${backend}] a receipt compares the page with the file at the revision`, () => {
-    const brain = (files: Record<string, string | Buffer>, run: (b: { engine: BrainEngine; ctx: OperationContext; root: string }) => Promise<void>, sourceDir?: string) =>
+    const brain = (files: Record<string, string | Buffer>, run: (b: { engine: BrainEngine; ctx: OperationContext; root: string }) => Promise<void>, sourceDir?: string, prepare?: (b: { engine: BrainEngine }) => Promise<void>) =>
       managedBrain(
         async (b) => {
+          // The helper adds the source before it turns managed writing on; one added afterwards is the ordinary case here.
+          await direct(b.engine, `UPDATE sources SET created_at = clock_timestamp() WHERE id = 'default'`);
           await sync(b.engine);
           await run(b);
         },
         {
           databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined,
           sourceDir,
-          setup: ({ root }) => {
+          setup: async ({ engine, root }) => {
+            await prepare?.({ engine });
             git(root, 'init', '-q');
             for (const [path, content] of Object.entries(files)) write(root, path, content);
             commit(root);
@@ -62,7 +66,7 @@ for (const backend of testBackends()) {
     /** A row change no writer makes: the managed brain accepts it only with the coordinator's marker. */
     const direct = (engine: BrainEngine, sql: string, params: unknown[] = []) =>
       engine.transaction(async (tx) => {
-        await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol', '2', true), set_config('gbrain.write_sources', '["default"]', true)`);
+        await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol', '2', true), set_config('gbrain.write_sources', '["default"]', true), set_config('gbrain.topology_change', 'on', true)`);
         await tx.executeRaw(sql, params);
       });
     const settle = async (engine: BrainEngine) => {
@@ -126,16 +130,18 @@ for (const backend of testBackends()) {
           commit(root);
           await sync(engine);
           await settle(engine);
-          expect(await summary(engine, [named])).toEqual({ verdict: 'pass', git: ['complete', null], paths: [[named, 'deleted', true, purge ? 'physical_purge_verified' : 'tombstone_verified']] });
-          expect((await summary(engine)).verdict).toBe('pass');
+          expect(await summary(engine, [named])).toEqual({ verdict: 'incomplete', git: ['complete', null], paths: [[named, 'deleted', !purge, purge ? 'purged_not_verified' : 'deleted_not_verified']] });
+          expect((await receipt(engine, [named])).paths[0]!.deletion_proof).toMatchObject({ kind: purge ? 'physical_purge' : 'tombstone', verified_absent: false });
+          expect((await summary(engine)).verdict).toBe('incomplete');
         }), 120_000);
     }
 
-    test('a purged page is recognised in a file whose name yields no slug, and a deleted page at a path another page took over', () =>
-      brain({ ...PLAIN, '🎉.md': '---\ntitle: Party\nslug: party\n---\n\nThe party plan.\n' }, async (b) => {
+    test('a purged page is recognised in the file it left, and a deleted page at a path another page took over', () =>
+      brain({ ...PLAIN, 'party.md': note('Party', 'The party plan.') }, async (b) => {
         const { engine } = b;
+        await direct(engine, `DELETE FROM pages WHERE slug = 'party'`);
         for (const slug of ['party', 'other']) await direct(engine, `INSERT INTO page_purges (source_id, slug, content_hash) VALUES ('default', $1, $1)`, [slug]);
-        expect((await summary(engine, ['party', 'other'])).paths).toEqual([['party', 'deleted', false, 'file_still_in_revision'], ['other', 'deleted', true, 'physical_purge_verified']]);
+        expect((await summary(engine, ['party', 'other'])).paths).toEqual([['party', 'deleted', false, 'file_still_in_revision'], ['other', 'deleted', false, 'purged_not_verified']]);
         await direct(engine, `DELETE FROM page_purges`);
         await mutate(b, 'notes/plan', { purge: false });
         await direct(engine, `DELETE FROM content_chunks WHERE page_id IN (SELECT id FROM pages WHERE deleted_at IS NOT NULL)`);
@@ -176,7 +182,10 @@ for (const backend of testBackends()) {
         await engine.executeRaw(`DELETE FROM page_purges`);
         const whole = await receipt(engine);
         expect([whole.verdict, whole.path_set.requested_count, whole.path_set.returned_count]).toEqual(['incomplete', 2, 2]);
-        expect(whole.paths.map((p) => [p.path, p.reason_code])).toEqual([['notes/kept.md', null], ['notes/plan.md', 'file_not_imported']]);
+        expect(whole.paths.map((p) => [p.path, p.reason_code])).toEqual([['notes/kept.md', null], ['notes/plan.md', 'file_still_in_revision']]);
+        expect((await receipt(engine, ['notes/plan.md'])).paths[0]!.reason_code).toBe('file_still_in_revision');
+        await direct(engine, `UPDATE persistence_requests SET source_incarnation = gen_random_uuid() WHERE slug = 'notes/plan'`);
+        expect((await receipt(engine)).paths.map((p) => [p.path, p.reason_code])).toEqual([['notes/kept.md', null], ['notes/plan.md', 'file_not_imported']]);
         expect((await receipt(engine, ['notes/plan.md'])).paths[0]!.reason_code).toBe('file_not_imported');
         expect((await receipt(engine, ['notes/never.md'])).paths[0]!.reason_code).toBe('path_not_found');
       }), 120_000);
@@ -259,6 +268,192 @@ for (const backend of testBackends()) {
         expect([await matched('src/tool.ts'), await matched('pic.png')]).toEqual([[false, 'file_not_comparable'], [true, null]]);
         await direct(engine, `UPDATE pages SET content_hash = 'other' WHERE slug = 'pic.png'`);
         expect(await matched('pic.png')).toEqual([false, 'text_not_in_revision']);
+      }), 120_000);
+
+    /** An engine that runs `change` once, just before or just after its next transaction. */
+    const around = (engine: BrainEngine, when: 'before' | 'after', change: () => Promise<void>) => {
+      let pending = true;
+      return new Proxy(engine, {
+        get(target, key) {
+          if (key === 'transaction') {
+            return async (...args: Parameters<BrainEngine['transaction']>) => {
+              const first = pending;
+              pending = false;
+              if (first && when === 'before') await change();
+              const out = await target.transaction(...args);
+              if (first && when === 'after') await change();
+              return out;
+            };
+          }
+          const value = Reflect.get(target, key, target) as unknown;
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    };
+    const removeAndCommit = async (b: { engine: BrainEngine; root: string }, path: string) => {
+      rmSync(join(b.root, path));
+      commit(b.root);
+      await sync(b.engine);
+      await settle(b.engine);
+    };
+    const cleanUp = async (engine: BrainEngine, slug: string) => {
+      expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).toEqual([slug]);
+      await settle(engine);
+    };
+    const outcome = async (engine: BrainEngine, paths?: string[]) => {
+      const r = await receipt(engine, paths);
+      return [r.verdict, r.verified_complete, r.path_set.covers, r.paths.filter((p) => p.status === 'deleted').map((p) => [p.reason_code, p.deletion_proof!.kind, p.deletion_proof!.verified_absent])];
+    };
+
+    for (const [shape, body] of [['with text', PLAIN['notes/plan.md']], ['with no text', '---\ntype: note\ntitle: Plan\n---\n']] as const) {
+      for (const through of ['Git', 'gbrain'] as const) {
+        test(`a page ${shape} deleted through ${through} never passes, before or after it is cleaned up`, () =>
+          brain({ ...PLAIN, 'notes/plan.md': body }, async (b) => {
+            const { engine, root } = b;
+            if (through === 'gbrain') {
+              await mutate(b, 'notes/plan', { purge: false });
+              commit(root);
+              await sync(engine);
+              await settle(engine);
+            } else await removeAndCommit(b, 'notes/plan.md');
+            const left = shape === 'with text' ? 'chunks_not_cleared' : 'deleted_not_verified';
+            const deleted = [[left, 'tombstone', false]];
+            for (const paths of [['notes/plan.md'], ['notes/plan'], ['notes/kept.md', 'notes/plan.md']]) expect(await outcome(engine, paths)).toEqual(['incomplete', false, 'named_paths', deleted]);
+            for (const paths of [undefined, []]) expect(await outcome(engine, paths)).toEqual(['incomplete', false, 'whole_source', deleted]);
+            expect(await outcome(engine, ['notes/kept.md'])).toEqual(['pass', true, 'named_paths', []]);
+
+            await cleanUp(engine, 'notes/plan');
+            const cleaned = [['removed_not_verified', 'tombstone', false]];
+            for (const paths of [['notes/plan.md'], ['notes/plan'], ['notes/kept.md', 'notes/plan.md']]) expect(await outcome(engine, paths)).toEqual(['incomplete', false, 'named_paths', cleaned]);
+            for (const paths of [undefined, []]) expect(await outcome(engine, paths)).toEqual(['incomplete', false, 'whole_source', cleaned]);
+            expect(await outcome(engine, ['notes/kept.md'])).toEqual(['pass', true, 'named_paths', []]);
+          }), 120_000);
+      }
+    }
+
+    test('a source with no pages never passes, whether it never had any or lost them all', async () => {
+      await brain({}, async ({ engine }) => {
+        for (const paths of [undefined, []]) expect(await summary(engine, paths)).toEqual({ verdict: 'incomplete', git: [expect.any(String), 'no_pages_to_check'], paths: [] });
+      });
+      await brain({ 'notes/plan.md': PLAIN['notes/plan.md'] }, async (b) => {
+        await removeAndCommit(b, 'notes/plan.md');
+        expect(await outcome(b.engine)).toEqual(['incomplete', false, 'whole_source', [['chunks_not_cleared', 'tombstone', false]]]);
+        await cleanUp(b.engine, 'notes/plan');
+        expect(await outcome(b.engine)).toEqual(['incomplete', false, 'whole_source', [['removed_not_verified', 'tombstone', false]]]);
+      });
+    }, 180_000);
+
+    test('a page made again where one was purged passes by name but not in the whole source, and is not covered by that purge once deleted', () =>
+      brain(PLAIN, async (b) => {
+        const { engine, root } = b;
+        await mutate(b, 'notes/plan', { purge: true });
+        commit(root);
+        await sync(engine);
+        const purged = ['purged_not_verified', 'physical_purge', false];
+        expect(await outcome(engine)).toEqual(['incomplete', false, 'whole_source', [purged]]);
+        write(root, 'notes/plan.md', note('Plan', 'Another plan at the same name.'));
+        commit(root);
+        await sync(engine);
+        await settle(engine);
+        expect(await outcome(engine, ['notes/plan.md'])).toEqual(['pass', true, 'named_paths', []]);
+        expect(await outcome(engine)).toEqual(['incomplete', false, 'whole_source', [purged]]);
+        expect((await receipt(engine)).paths.map((p) => p.path)).toEqual(['notes/kept.md', 'notes/plan.md', 'purged-notes/plan']);
+        await removeAndCommit(b, 'notes/plan.md');
+        await cleanUp(engine, 'notes/plan');
+        expect(await outcome(engine, ['notes/plan.md'])).toEqual(['incomplete', false, 'named_paths', [['removed_not_verified', 'tombstone', false]]]);
+      }), 120_000);
+
+    test('a renamed page is not a removed one', () =>
+      brain(PLAIN, async ({ engine, root }) => {
+        git(root, 'mv', 'notes/plan.md', 'notes/later.md');
+        commit(root);
+        await sync(engine);
+        await settle(engine);
+        expect(await summary(engine)).toEqual({ verdict: 'pass', git: ['complete', null], paths: [['notes/kept.md', 'indexed', true, null], ['notes/later.md', 'indexed', true, null]] });
+      }), 120_000);
+
+    test('a whole source passes only if every removal since it was added must have been recorded', () =>
+      brain(PLAIN, async ({ engine }) => {
+        expect((await summary(engine)).verdict).toBe('pass');
+        const unrecorded = async () => {
+          expect(await summary(engine)).toMatchObject({ verdict: 'incomplete', git: ['complete', 'removals_not_recorded'] });
+          expect((await receipt(engine)).checkpoint_coverage.complete).toBe(false);
+          expect(await summary(engine, ['notes/kept.md', 'notes/plan.md'])).toMatchObject({ verdict: 'pass', git: ['complete', null] });
+        };
+        const mode = (set: string) => engine.executeRaw(`UPDATE persistence_brain SET ${set}`);
+        await mode('enabled = false, mode_epoch = 3');
+        await unrecorded();
+        await mode('enabled = true, mode_epoch = 4');
+        await unrecorded();
+        await mode('mode_epoch = 2');
+        expect((await summary(engine)).verdict).toBe('pass');
+        await direct(engine, `UPDATE sources SET created_at = (SELECT activated_at - interval '1 second' FROM persistence_brain) WHERE id = 'default'`);
+        await unrecorded();
+      }), 120_000);
+
+    test('a setting changed while the receipt is being built is read with the pages it applies to', () =>
+      brain(PLAIN, async ({ engine }) => {
+        await engine.setConfig('sync.exclude', 'notes/plan.md');
+        await direct(engine, `DELETE FROM pages WHERE slug = 'notes/plan'`);
+        await direct(engine, `UPDATE persistence_requests SET source_incarnation = gen_random_uuid() WHERE slug = 'notes/plan'`);
+        expect((await summary(engine)).verdict).toBe('pass');
+        const changing = around(engine, 'before', async () => void (await engine.unsetConfig('sync.exclude')));
+        expect(await summary(changing)).toMatchObject({ verdict: 'incomplete', paths: [['notes/kept.md', 'indexed', true, null], ['notes/plan.md', 'absent', false, 'file_not_imported']] });
+      }), 120_000);
+
+    test('in a source that is a folder of its repository, a path that could mean two files is refused', () =>
+      brain({ 'docs/plan.md': note('Outer', 'The outer plan.'), 'docs/docs/plan.md': note('Inner', 'The inner plan.') }, async (b) => {
+        const { engine } = b;
+        const refused = { verdict: 'fail_closed' as const, paths: [['docs/plan.md', 'unknown', false, 'path_ambiguous_use_slug']] };
+        expect(await summary(engine, ['docs/plan.md'])).toMatchObject(refused);
+        expect((await summary(engine, ['docs/plan'])).verdict).toBe('pass');
+        expect((await summary(engine, ['docs/docs/plan.md'])).verdict).toBe('pass');
+        await direct(engine, `DELETE FROM content_chunks`);
+        const replay = await replayRevisionEffects(engine, { source_id: 'default', paths: ['docs/plan.md'], dry_run: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+        expect([replay.refused, replay.refusal_reason, await engine.executeRaw(`SELECT slug FROM page_projection_jobs`)]).toEqual([true, 'receipt_fail_closed', []]);
+        await removeAndCommit(b, 'docs/docs/plan.md');
+        await cleanUp(engine, 'docs/docs/plan');
+        expect(await summary(engine, ['docs/plan.md'])).toMatchObject(refused);
+      }, 'docs', async ({ engine }) => void (await engine.executeRaw(`UPDATE sources SET config = config || '{"slug_root_mode":"git-root"}'::jsonb WHERE id = 'default'`))), 120_000);
+
+    test('replay queues nothing once another page has the path or the source is archived', () =>
+      brain(PLAIN, async ({ engine }) => {
+        const replay = (e: BrainEngine) => replayRevisionEffects(e, { source_id: 'default', paths: ['notes/plan.md'], effects: ['index'], dry_run: false, caller: { principals: ['owner:local'], role: 'owner', remote: false } });
+        const jobs = () => engine.executeRaw(`SELECT slug FROM page_projection_jobs`);
+        await direct(engine, `DELETE FROM content_chunks`);
+        await direct(engine, `UPDATE pages SET source_path = NULL WHERE slug = 'notes/plan'`);
+        const taken = await replay(around(engine, 'after', () => direct(engine, `UPDATE pages SET source_path = 'notes/plan.md' WHERE slug = 'notes/kept'`)));
+        expect([taken.refusal_reason, taken.executed_count, await jobs()]).toEqual(['replay_target_changed_or_busy', 0, []]);
+        await direct(engine, `UPDATE pages SET source_path = 'notes/kept.md' WHERE slug = 'notes/kept'`);
+        const archived = await replay(around(engine, 'after', () => direct(engine, `UPDATE sources SET archived = true WHERE id = 'default'`)));
+        expect([archived.refusal_reason, archived.executed_count, await jobs()]).toEqual(['replay_target_changed_or_busy', 0, []]);
+        await direct(engine, `UPDATE sources SET archived = false WHERE id = 'default'`);
+        expect([(await replay(engine)).executed_count, await jobs()]).toEqual([1, [{ slug: 'notes/plan' }]]);
+      }), 120_000);
+
+    test('only a vector from the current model, in the column searches read, counts as an embedding', () =>
+      brain(PLAIN, async ({ engine }) => {
+        const [{ dims }] = (await engine.executeRaw<{ dims: number }>(`SELECT atttypmod AS dims FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`)) as [{ dims: number }];
+        await direct(engine, `UPDATE content_chunks SET embedding = $1::vector, embedded_at = now(), model = 'provider-a:model-a', embedded_text_hash = md5(chunk_text)`, [`[1${',0'.repeat(dims - 1)}]`]);
+        const embed = async (signature: string | null | undefined) => {
+          const r = await receipt(engine, ['notes/plan.md'], { embedding_enabled: true, embedding_signature: signature });
+          return [r.verdict, r.paths[0]!.status, r.paths[0]!.reason_code, r.paths[0]!.applied_evidence!.embed.matched];
+        };
+        const current = ['pass', 'embedding_complete', null, true];
+        const other = ['incomplete', 'embedding_pending', 'embed_model_not_current', false];
+        expect(await embed(`provider-a:model-a:${dims}`)).toEqual(current);
+        for (const signature of [`provider-b:model-b:${dims}`, `provider-a:model-a:${dims + 1}`, null, undefined]) expect(await embed(signature)).toEqual(other);
+        await direct(engine, `UPDATE content_chunks SET modality = 'image', embedding_image = embedding_image`);
+        expect(await embed(`provider-a:model-a:${dims}`)).toEqual(other);
+        await direct(engine, `UPDATE content_chunks SET modality = 'text'`);
+        await engine.executeRaw(`ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_next vector(${dims})`);
+        await engine.setConfig('embedding_columns', JSON.stringify({ embedding_next: { provider: 'provider-a:model-a', dimensions: dims, type: 'vector' } }));
+        await engine.setConfig('search_embedding_column', 'embedding_next');
+        try {
+          expect(await embed(`provider-a:model-a:${dims}`)).toEqual(['incomplete', 'embedding_pending', 'embed_pending', false]);
+        } finally {
+          await engine.executeRaw(`ALTER TABLE content_chunks DROP COLUMN embedding_next`);
+        }
       }), 120_000);
   });
 }

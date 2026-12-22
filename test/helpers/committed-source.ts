@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { inlineExportMarkdown, readExportPages } from '../../src/core/export-snapshot.ts';
+import type { RevisionReceiptRequest } from '../../src/core/receipts/types.ts';
 import * as adapter from '../../src/core/receipts/sql-adapter.ts';
 import * as replay from '../../src/core/receipts/replay-plan.ts';
 
@@ -50,12 +51,44 @@ export async function commitSource(engine: BrainEngine, sourceId: string): Promi
   git(root, 'tag', '-f', source.last_commit);
 }
 
+const recording = new Map<BrainEngine, number>();
+
+/**
+ * Runs `run` as on a brain that has recorded every removal. These fixtures write rows directly, which managed writing
+ * refuses, so it is on only while the receipt is read.
+ */
+export async function withRemovalsRecorded<T>(engine: BrainEngine, run: () => Promise<T>): Promise<T> {
+  recording.set(engine, (recording.get(engine) ?? 0) + 1);
+  await engine.executeRaw(`UPDATE persistence_brain SET enabled = true, activated_at = (SELECT min(created_at) - interval '1 hour' FROM sources)`);
+  try {
+    return await run();
+  } finally {
+    const left = recording.get(engine)! - 1;
+    recording.set(engine, left);
+    if (left === 0) await engine.executeRaw(`UPDATE persistence_brain SET enabled = false, activated_at = NULL`);
+  }
+}
+
+/** The model and width of the vectors the fixture wrote, as the configured ones. */
+async function fixtureSignature(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const [row] = await engine.executeRaw<{ signature: string }>(
+    `SELECT cc.model || ':' || vector_dims(cc.embedding) AS signature FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE p.source_id = $1 AND cc.embedding IS NOT NULL LIMIT 1`,
+    [sourceId],
+  );
+  return row?.signature ?? null;
+}
+
+const configured = async <R extends RevisionReceiptRequest>(engine: BrainEngine, req: R): Promise<R> =>
+  req.embedding_enabled && req.embedding_signature === undefined ? { ...req, embedding_signature: await fixtureSignature(engine, req.source_id) } : req;
+
 export const buildRevisionReceipt: typeof adapter.buildRevisionReceipt = async (engine, req) => {
   await commitSource(engine, req.source_id);
-  return adapter.buildRevisionReceipt(engine, req);
+  const request = await configured(engine, req);
+  const run = () => adapter.buildRevisionReceipt(engine, request);
+  return req.paths?.length ? run() : withRemovalsRecorded(engine, run);
 };
 
 export const replayRevisionEffects: typeof replay.replayRevisionEffects = async (engine, req, opts) => {
   await commitSource(engine, req.source_id);
-  return replay.replayRevisionEffects(engine, req, opts);
+  return replay.replayRevisionEffects(engine, await configured(engine, req), opts);
 };

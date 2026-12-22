@@ -79,6 +79,7 @@ function basePassReceipt(overrides: Partial<RevisionReceipt> = {}): RevisionRece
       as_of_utc: T1,
     },
     path_set: {
+      covers: 'named_paths',
       completeness: 'exhaustive',
       exhaustive: true,
       requested_count: 2,
@@ -152,7 +153,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
 
   test('POS-2: authorized deletion proof with all 6 derived_views_cleared incl. raw_data passes', () => {
     const r = basePassReceipt({
-      path_set: { completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
+      path_set: { covers: 'named_paths', completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
       paths: [{
         path: 'notes/retracted-draft.md',
         page_id: 'pg-retracted-009',
@@ -186,7 +187,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
   test('NEG-1: sampled or truncated path_set forces fail_closed', () => {
     const r = basePassReceipt({
       degraded: true,
-      path_set: { completeness: 'sampled', exhaustive: false, requested_count: 10, returned_count: 2, omitted_count: 8, truncated: true, cursor: 'cur-2' },
+      path_set: { covers: 'named_paths', completeness: 'sampled', exhaustive: false, requested_count: 10, returned_count: 2, omitted_count: 8, truncated: true, cursor: 'cur-2' },
     });
     expect(evaluateRevisionReceipt(r)).toMatchObject({ verdict: 'fail_closed', verified_complete: false });
   });
@@ -296,7 +297,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
         applied_evidence: null,
         deletion_proof: null,
       }],
-      path_set: { completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
+      path_set: { covers: 'named_paths', completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
     });
     expect(validateRevisionReceiptShape(r)).toEqual([]);
     expect(evaluateRevisionReceipt(r)).toMatchObject({ verdict: 'fail_closed', verified_complete: false });
@@ -318,7 +319,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
 
   test('NEG-7: stale embed hash blocks pass, and matched=true with null applied_version fails closed', () => {
     const staleEmbed = basePassReceipt({
-      path_set: { completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
+      path_set: { covers: 'named_paths', completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
       paths: [{
         ...basePassReceipt().paths[0]!,
         reason_code: 'embed_content_sha256_stale',
@@ -333,7 +334,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
 
     // Guardrail: stubbed matched=true with null applied_version MUST fail closed & violate shape.
     const stubbedVersion = basePassReceipt({
-      path_set: { completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
+      path_set: { covers: 'named_paths', completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
       paths: [{
         ...basePassReceipt().paths[0]!,
         applied_evidence: {
@@ -350,7 +351,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
 
   test('NEG-8: deletion proof missing raw_data clearance blocks pass (incomplete)', () => {
     const unclearedRaw = basePassReceipt({
-      path_set: { completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
+      path_set: { covers: 'named_paths', completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
       paths: [{
         path: 'notes/retracted-draft.md',
         page_id: 'pg-retracted-009',
@@ -395,7 +396,7 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
     const reversedDeletion = basePassReceipt({
       observed_at_utc: T0,
       checkpoint_coverage: { ...basePassReceipt().checkpoint_coverage, as_of_utc: T0 },
-      path_set: { completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
+      path_set: { covers: 'named_paths', completeness: 'exhaustive', exhaustive: true, requested_count: 1, returned_count: 1, omitted_count: 0, truncated: false, cursor: null },
       paths: [{
         path: 'notes/retracted-draft.md',
         page_id: 'pg-retracted-009',
@@ -597,7 +598,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     expect(uncleared.paths[0]!.deletion_proof!.derived_views_cleared.raw_data).toBe(false);
     expect(uncleared.paths[0]!.deletion_proof!.verified_absent).toBe(false);
 
-    // Clear raw_data -> all 6 derived_views_cleared true -> verified_absent=true -> pass!
+    // Clear raw_data -> all 6 derived_views_cleared true, and still no proof that every copy is gone.
     await engine.executeRaw(`DELETE FROM raw_data WHERE page_id = $1`, [delPage!.id]);
     const cleared = await buildRevisionReceipt(engine, {
       source_id: 'default',
@@ -606,8 +607,9 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       embedding_enabled: false,
       caller: { principals: ['owner:local'], role: 'owner', remote: false },
     });
-    expect(cleared.verdict).toBe('pass');
-    expect(cleared.verified_complete).toBe(true);
+    expect(cleared.verdict).toBe('incomplete');
+    expect(cleared.verified_complete).toBe(false);
+    expect(cleared.paths[0]!.reason_code).toBe('deleted_not_verified');
     expect(cleared.paths[0]!.deletion_proof!.derived_views_cleared).toEqual({
       chunks: true,
       timeline_entries: true,
@@ -616,7 +618,7 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       takes_and_facts: true,
       raw_data: true,
     });
-    expect(cleared.paths[0]!.deletion_proof!.verified_absent).toBe(true);
+    expect(cleared.paths[0]!.deletion_proof!.verified_absent).toBe(false);
     expect(cleared.paths[0]!.deletion_proof!.proof_sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 
@@ -1173,7 +1175,8 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       embedding_enabled: false,
       caller: { principals: ['owner:local'], role: 'owner', remote: false },
     });
-    expect(purgedReceipt.verdict).toBe('pass');
+    expect(purgedReceipt.verdict).toBe('incomplete');
+    expect(purgedReceipt.paths[0]!.reason_code).toBe('purged_not_verified');
     expect(purgedReceipt.paths[0]!.deletion_proof!.kind).toBe('physical_purge');
     expect(purgedReceipt.paths[0]!.deletion_proof!.purge_receipt_id).toBe(purgeReqId);
 

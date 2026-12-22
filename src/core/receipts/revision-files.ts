@@ -5,7 +5,6 @@
 import { join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
-import { parseMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { compareInlineExportFile, compareSegmentedExportBlob, isGitCheckout, readBlobs, readHeadTree, type HeadTree, type TreeBlob } from '../persistence/git-gap.ts';
 import { existingHostIdFor } from '../persistence/identity.ts';
@@ -13,7 +12,7 @@ import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { SYNC_READ_BOUND } from '../persistence/sync-blobs.ts';
 import { loadSyncEligibility, type SyncEligibility } from '../persistence/sync-discovery.ts';
 import { sameImageBytes } from '../persistence/sync-image.ts';
-import { isImageFilePath, METAFILE_HEAD_BYTES, resolveSlugForPath, slugifyPath } from '../sync.ts';
+import { isImageFilePath, METAFILE_HEAD_BYTES, resolveSlugForPath } from '../sync.ts';
 import { scannerSlugRootMode } from '../write-through.ts';
 import { readNeedsRederivePageIdsSql, readSourcePageFilesSql, type PageFileRow, type PageReceiptRow, type SourceReceiptRow } from '../engine-sql/revision-receipt.ts';
 
@@ -61,7 +60,7 @@ export class RevisionFiles {
     return new RevisionFiles(source.id, root, tree, (await scannerSlugRootMode(engine, source.id, root)) === 'source-root', eligibility);
   }
 
-  /** Paths in the repository by the slug their file name imports to; a name that yields no slug is under the empty one. */
+  /** Paths in the repository by the slug their file name imports to. */
   private pathsBySlug(slug: string): string[] {
     if (!this.slugPaths) {
       this.slugPaths = new Map();
@@ -134,29 +133,19 @@ export class RevisionFiles {
     return state === 'equal' ? null : state === 'differs' ? 'text_not_in_revision' : 'file_not_comparable';
   }
 
-  /** Files whose name yields no slug and whose own text gives this one. */
-  private async namedInside(slug: string): Promise<string[]> {
-    const paths = this.pathsBySlug('').filter((path) => MARKDOWN.test(path) && this.tree.blobs.get(path)!.size <= SYNC_READ_BOUND);
-    const contents = paths.length > 0 ? await readBlobs(this.root, paths.map((path) => this.tree.blobs.get(path)!)) : new Map<string, Buffer>();
-    return paths.filter((path) => {
-      const raw = contents?.get(this.tree.blobs.get(path)!.oid);
-      return !raw || parseMarkdown(raw.toString('utf8'), path).slug === slug;
-    });
-  }
-
   private pages(tx: BrainEngine): Promise<PageFileRow[]> {
     return (this.sourcePages ??= readSourcePageFilesSql(tx, this.sourceId));
   }
 
   /**
-   * Whether the revision still holds the file of a page the brain dropped. A tombstone records its path; a purge records
-   * only a slug, so any file that imports to that slug counts. A file that carries the current text of the page now at its
+   * Whether the revision still holds the file of a page the brain dropped. A tombstone records its path; the record of a
+   * page that is gone has only a slug, so any file that imports to that slug counts, and none found proves nothing. A file that carries the current text of the page now at its
    * path belongs to that page.
    */
   async stillHolds(tx: BrainEngine, dropped: { slug: string; source_path: string | null }): Promise<boolean> {
     const candidates = dropped.source_path
       ? [this.gitPath(dropped)].filter((path) => this.tree.blobs.has(path))
-      : [...[...new Set([dropped.slug, slugifyPath(`${dropped.slug}.md`)])].flatMap((slug) => this.pathsBySlug(slug)), ...(await this.namedInside(dropped.slug))];
+      : this.pathsBySlug(dropped.slug);
     if (candidates.length === 0) return false;
     const owners = new Map((await this.pages(tx)).filter((page) => !page.deleted).map((page) => [this.gitPath(page), page]));
     const owned = candidates.map((path) => owners.get(path));
@@ -170,6 +159,25 @@ export class RevisionFiles {
     const open = [...this.tree.blobs].filter(([path, blob]) => (blob.mode === '100644' || blob.mode === '100755') && !owned.has(path));
     this.eligibility.metafileHeads.prime(open.filter(([, blob]) => blob.size <= METAFILE_HEAD_BYTES).map(([path, blob]) => ({ path, oid: blob.oid, size: blob.size })));
     return open.filter(([path]) => this.eligibility.eligible(path)).map(([path]) => this.recordedPath(path));
+  }
+
+  /**
+   * For each path that is known here, the other path it could mean in a source that is a folder of its repository: pages
+   * record paths from one of the two roots, and the same words read from the other root may name a different file.
+   */
+  async otherReadings(tx: BrainEngine, paths: string[]): Promise<Map<string, string>> {
+    const { scope } = this.eligibility;
+    const out = new Map<string, string>();
+    for (const path of scope ? paths : []) {
+      const other = !this.sourceRooted ? `${scope}/${path}` : path.startsWith(`${scope}/`) ? path.slice(scope!.length + 1) : null;
+      if (other !== null && (await this.knows(tx, path))) out.set(path, other);
+    }
+    return out;
+  }
+
+  /** Whether the revision holds a file at a recorded path, or a page, live or deleted, records it. */
+  async knows(tx: BrainEngine, recordedPath: string): Promise<boolean> {
+    return this.has(recordedPath) || (await this.pages(tx)).some((page) => page.source_path === recordedPath);
   }
 
   /** Whether the revision holds a file at a recorded path. */

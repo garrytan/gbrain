@@ -86,6 +86,7 @@ export interface DeletionProof {
   prior_content_sha256: string | null;
   proof_sha256: string;
   derived_views_cleared: DerivedViewsCleared;
+  /** Always false in a receipt built here: no deletion is proven. */
   verified_absent: boolean;
 }
 
@@ -128,6 +129,8 @@ export interface RevisionReceiptCheckpointCoverage {
 }
 
 export interface RevisionReceiptPathSet {
+  /** What the receipt speaks for. With `named_paths`, `exhaustive` means every name asked for was checked, and nothing is said about the rest of the source. */
+  covers: 'named_paths' | 'whole_source';
   completeness: PathSetCompleteness;
   exhaustive: boolean;
   requested_count: number;
@@ -201,6 +204,8 @@ export interface RevisionReceiptRequest {
   limit?: number;
   cursor?: string | null;
   embedding_enabled?: boolean;
+  /** `<provider:model>:<dims>` that embeds text now. Without it no vector counts as current. */
+  embedding_signature?: string | null;
   caller: ReceiptCallerContext;
 }
 
