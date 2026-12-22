@@ -42,12 +42,12 @@ export async function skippedForSlug(engine: BrainEngine, sourceId: string, file
  * source's other files with that page name (`added`), unless a file that stays has the page. `edited` are such files the
  * delta already names. Neither may take over what is saved on the gone file's page (`holdWaitingFile`).
  */
-export async function skippedFilesOfFreedSlugs(engine: BrainEngine, sourceId: string, filtered: SyncManifest, files: () => string[]): Promise<{ added: string[]; edited: string[] }> {
+export async function skippedFilesOfFreedSlugs(engine: BrainEngine, sourceId: string, filtered: SyncManifest, files: () => Promise<string[]>): Promise<{ added: string[]; edited: string[] }> {
   const gone = new Set([...filtered.deleted, ...filtered.renamed.map(rename => rename.from)]);
   const freed = pathsBySlug(gone);
   if (freed.size === 0) return { added: [], edited: [] };
   const named = new Set([...gone, ...filtered.added, ...filtered.modified, ...filtered.renamed.map(rename => rename.to)]);
-  const waiting = [...pathsBySlug(files().filter(path => !named.has(path)))].filter(([slug]) => freed.has(slug));
+  const waiting = [...pathsBySlug((await files()).filter(path => !named.has(path)))].filter(([slug]) => freed.has(slug));
   const recorded = await recordedFiles(engine, sourceId, waiting.map(([slug]) => slug));
   const added = waiting.flatMap(([slug, paths]) => {
     const file = recorded.get(slug);

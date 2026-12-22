@@ -29,7 +29,6 @@ import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-hos
 import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
-  gitRawOutput,
   isWithinRoot,
   gitRelativePath,
   discoverGitRootAsync,
@@ -201,7 +200,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } });
   }
   // Under --working-tree the files are the ones on disk, uncommitted ones included.
-  const pageFiles = () => gitRawOutput(gitContextRoot, importWorkingTree ? ['ls-files', '-z', '--cached', '--others', '--exclude-standard'] : ['ls-tree', '-r', '-z', '--name-only', pin]).split('\0')
+  const pageFiles = async () => (await gitAsync(gitContextRoot, importWorkingTree ? ['ls-files', '-z', '--cached', '--others', '--exclude-standard'] : ['ls-tree', '-r', '-z', '--name-only', pin], { raw: true })).split('\0')
     .filter(path => path && inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) && (!importWorkingTree || existsSync(join(gitContextRoot, path))))
     .map(path => sourceRootMode ? scopeRel(path) : path);
   if (holds) holds.pageFiles = pageFiles;
@@ -1150,7 +1149,7 @@ async function computeFilteredDelta(
     metafileBackfill: boolean;
     syncScopeRelPath: string;
     /** The source's files, by page path. */
-    pageFiles: () => string[];
+    pageFiles: () => Promise<string[]>;
   },
 ): Promise<
   | { done: SyncResult }

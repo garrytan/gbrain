@@ -60,7 +60,7 @@ export interface LegacyHolds {
   /** Of those, the ones whose recorded rename is undone in this run's tree: it does not apply this run, and stays recorded. */
   readonly undone: Set<string>;
   /** The source's files by page path, once the run knows its folder and filters. */
-  pageFiles?: () => string[];
+  pageFiles?: () => Promise<string[]>;
   /** Files skipped earlier for another file's page name, which this run's deletes and renames may free. */
   readonly waiting: Set<string>;
   /** Pages that held renames still owe a move: page name to the renamed file's old path. */
@@ -619,7 +619,7 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
       await renamePageOntoSlug(engine, { sourceId: holds.sourceId, oldSlug: origin.slug, newSlug: resolveSlugForPath(record.path), to: record.path });
     } catch { /* the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone */ }
   }
-  for (const path of holds.leaving.size ? holds.pageFiles?.() ?? [] : []) if (!holds.heldPaths.includes(path)) await holdWaitingFile(engine, holds, root, path);
+  for (const path of holds.leaving.size ? await holds.pageFiles?.() ?? [] : []) if (!holds.heldPaths.includes(path)) await holdWaitingFile(engine, holds, root, path);
 }
 
 /**

@@ -36,7 +36,7 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
 async function namedSkips(engine: BrainEngine, holds: LegacyHolds | null): Promise<SyncSlugCollision[]> {
   if (!holds?.pageFiles) return [];
   try {
-    return await skippedForSlug(engine, holds.sourceId, holds.pageFiles());
+    return await skippedForSlug(engine, holds.sourceId, await holds.pageFiles());
   } catch (error) {
     serr(`  [sync] could not list files that share a page name (${error instanceof Error ? error.message : String(error)}); check them with gbrain doctor.`);
     return [];
