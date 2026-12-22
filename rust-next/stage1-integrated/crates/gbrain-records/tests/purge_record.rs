@@ -1488,27 +1488,35 @@ fn a_snapshot_from_before_the_purge_opens_nothing_either() {
     assert_eq!(old.read_page(&bob, c).unwrap(), None);
 }
 
-/// The name an event has for its meeting goes from a private page to an open one. The event stays closed while the private one is there, or was purged.
+/// The name that a page gives for what it was made from goes from a private page to an open one. It stays closed while the private one is there, or was purged.
 #[test]
 fn an_event_stays_closed_when_another_page_takes_the_name_of_its_private_meeting() {
-    let (bob, event) = (Caller::member("bob"), || {
-        page(
-            "ev",
+    let bob = Caller::member("bob");
+    let kinds = [
+        (
             "event",
             json!({ "captured_via": "life-chronicle:meeting", "event": { "depth": "m" } }),
-            &[],
-        )
-    });
+        ),
+        ("atom", json!({ "source_slug": "m", "visibility": "world" })),
+        (
+            "note",
+            json!({ "derived_from": "m", "visibility": "world" }),
+        ),
+    ];
     let open_meeting = |e: &Engine| {
         number(
             e,
             &page("m", "meeting", json!({ "visibility": "world" }), &[]),
         )
     };
-    for how in ["renamed", "deleted", "second name", "open"] {
+    for (how, (kind, front)) in ["renamed", "deleted", "second name", "open"]
+        .into_iter()
+        .flat_map(|h| kinds.iter().map(move |k| (h, k)))
+    {
+        let made = || page("ev", kind, front.clone(), &[]);
         for purged in [false, true] {
             for event_first in [true, false] {
-                let e = brain(&dir(&format!("event-{how}-{purged}-{event_first}")));
+                let e = brain(&dir(&format!("{kind}-{how}-{purged}-{event_first}")));
                 e.commit(&chain::settings(0), None).unwrap();
                 let labels =
                     json!({ "visibility": if how == "open" { "world" } else { "private" } });
@@ -1532,7 +1540,7 @@ fn an_event_stays_closed_when_another_page_takes_the_name_of_its_private_meeting
                     )
                     .unwrap();
                 }
-                let before = event_first.then(|| number(&e, &event()));
+                let before = event_first.then(|| number(&e, &made()));
                 match how {
                     "renamed" | "open" => {
                         e.commit(
@@ -1562,13 +1570,13 @@ fn an_event_stays_closed_when_another_page_takes_the_name_of_its_private_meeting
                     purge(&e, m);
                 }
                 open_meeting(&e);
-                let ev = before.unwrap_or_else(|| number(&e, &event()));
+                let ev = before.unwrap_or_else(|| number(&e, &made()));
                 // Nobody knows of a page that was purged before anything was made from it.
                 let open = how == "open" || purged && !event_first;
                 assert_eq!(
                     sees(&e, &bob, ev),
                     open,
-                    "{how}, purged: {purged}, event first: {event_first}"
+                    "{kind}, {how}, purged: {purged}, made first: {event_first}"
                 );
             }
         }
