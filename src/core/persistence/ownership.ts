@@ -28,7 +28,7 @@ import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
 import type { RawSqlEngine } from './model.ts';
-import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
+import { readWedgedPhysicalRootReservation, unreadableFolderError } from './physical-root-record.ts';
 import { getWorktreeBindingRaw, type GitDurabilitySetting, type WorktreeBinding } from '../engine-sql/write-misc.ts';
 import { claimWorktreeBinding } from '../engine-sql/worktree-claim.ts';
 import { writerAdminTransaction } from '../engine-sql/writer-admin.ts';
@@ -97,12 +97,13 @@ export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<B
 /** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it. */
 export async function claimWorktree(engine: BrainEngine, sourceId: string, path: string, hostId = hostIdFor(engine), expectedAdminState?: string,
   options: { automatic?: boolean } = {}): Promise<WorktreeBinding> {
+  const pathFree = (error: unknown): never => { throw options.automatic && error instanceof OperationError && error.detail === 'unreadable_folder' ? unreadableFolderError() : error; };
   if(await managedPersistenceEnabled(engine)) {
     if(hostId!==hostIdFor(engine)) throw opError('permission_denied','A source can be claimed only by the local registered host.',
       `Source ${sourceId} can only be claimed from the host that will own its checkout; nothing was claimed. Run the claim in a terminal on that host after reviewing writer status there.`,
       { fix: writerStatusFix(sourceId) });
     const { runManagedSourceLifecycle }=await import('./source-lifecycle.ts');
-    await runManagedSourceLifecycle(engine,{operation:'claim',sourceId,path,expectedAdminState,automaticClaim:options.automatic});
+    await runManagedSourceLifecycle(engine,{operation:'claim',sourceId,path,expectedAdminState,automaticClaim:options.automatic}).catch(pathFree);
     return (await getWorktreeBinding(engine,sourceId,hostId))!;
   }
   let sourceRoot: string;
@@ -165,7 +166,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
     await store.insertSourceBinding({ sourceId, incarnation: source.incarnation, worktreeId: id,
       relativePath: relative(nativeFilesystemPath(root), nativeFilesystemPath(sourceRoot)).split(sep).join('/') });
     await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
-  });
+  }).catch(pathFree);
   await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});
   return (await getWorktreeBinding(engine, sourceId, hostId))!;
 }

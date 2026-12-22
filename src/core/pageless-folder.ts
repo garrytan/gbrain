@@ -16,8 +16,8 @@ import { relativeEscapesRoot } from './path-confine.ts';
 import { pathToSlug, sanitizePathForDisplay } from './sync.ts';
 
 const GIT_LIMITS = { timeoutMs: 30_000, maxBytes: 1024 * 1024 };
-const VOLUME_SYSTEM_FOLDERS = new Set(['lost+found', 'system volume information', '$recycle.bin', '.trashes', '.spotlight-v100',
-  '.fseventsd', '.documentrevisions-v100', '.temporaryitems']);
+const VOLUME_SYSTEM_FOLDERS = ['lost+found', 'System Volume Information', '$RECYCLE.BIN', '.Trashes', '.Spotlight-V100', '.fseventsd', '.DocumentRevisions-V100', '.TemporaryItems'];
+const VOLUME_SYSTEM_FOLDERS_FOLDED = VOLUME_SYSTEM_FOLDERS.map(name => name.toLowerCase());
 
 export type PagelessReason = 'volume system folder' | 'ignored by Git';
 
@@ -27,16 +27,27 @@ function onVolumeRoot(directory: string): boolean {
     return parent === directory || statSync(directory).dev !== statSync(parent).dev;
   } catch { return false; }
 }
-let volumeRootProbe = onVolumeRoot;
-/** Test seam: which directories count as the root of a mounted volume. Pass null to restore. */
-export function _setVolumeRootProbeForTests(probe: ((directory: string) => boolean) | null): void { volumeRootProbe = probe ?? onVolumeRoot; }
+/** On Linux root made the folder; a container that cannot map root shows it as 65534. Elsewhere the owner says nothing: a macOS volume may ignore ownership, and Windows reports 0. */
+function ownedBySystem(directory: string): boolean {
+  if (process.platform !== 'linux') return true;
+  try { return [0, 65534].includes(statSync(directory).uid); } catch { return false; }
+}
+let volumeRootProbe = onVolumeRoot, systemOwnerProbe = ownedBySystem;
+/** Test seam: which directories count as the root of a mounted volume, and which the system owns (all, when only the first is given). Pass null to restore. */
+export function _setVolumeRootProbeForTests(probe: ((directory: string) => boolean) | null, owned: (directory: string) => boolean = () => true): void {
+  volumeRootProbe = probe ?? onVolumeRoot;
+  systemOwnerProbe = probe ? owned : ownedBySystem;
+}
 
 const slashed = (path: string) => path.split(sep).join('/').replace(/\/+$/, '');
 
-export function insideVolumeSystemFolder(root: string, relPath: string): boolean {
+/** `exact` also asks for the system's own spelling and owner, so a user's `LOST+FOUND` does not count. */
+export function insideVolumeSystemFolder(root: string, relPath: string, exact = false): boolean {
   const names = relPath.split('/');
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath was listed by the caller's own walk below root; the joined path is only stat'ed
-  return names.some((name, i) => VOLUME_SYSTEM_FOLDERS.has(name.toLowerCase()) && volumeRootProbe(resolve(root, ...names.slice(0, i))));
+  const at = (count: number) => resolve(root, ...names.slice(0, count));
+  return names.some((name, i) => VOLUME_SYSTEM_FOLDERS_FOLDED.includes(name.toLowerCase()) && volumeRootProbe(at(i))
+    && (!exact || (process.platform === 'win32' || VOLUME_SYSTEM_FOLDERS.includes(name)) && systemOwnerProbe(at(i + 1))));
 }
 
 /** Nothing in the index or HEAD lies at or below `relPath`; true too when `root` is in no Git repository. */

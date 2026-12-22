@@ -19,6 +19,8 @@ import { runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, pagelessReason } from '../src/core/pageless-folder.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
 import { assertNoPhysicalRootOverlap } from '../src/core/persistence/physical-root-record.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -252,6 +254,32 @@ for (const backend of testBackends()) {
       expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
       b.lock('db-data');
       expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow("This account cannot open db-data (EACCES), so gbrain cannot tell whether another brain's checkout is inside it.");
+    }, 120_000);
+
+    for (const [name, folder, owned] of [["a user's folder spelled like lost+found", 'LOST+FOUND', true], ["a user's own lost+found", 'lost+found', false]] as const) {
+      testChmod(`control: sources add refuses ${name}`, async () => {
+        const b = await brain();
+        _setVolumeRootProbeForTests(dir => dir === b.repo, () => owned);
+        b.lock(folder);
+        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
+      }, 120_000);
+    }
+
+    for (const managed of [false, true]) testChmod(`a claim on the host names the folder, and the automatic claim of a remote page write does not (${managed ? 'managed' : 'classic'})`, async () => {
+      const b = await brain('db-data/\n');
+      b.lock('db-data');
+      const setManaged = (enabled: boolean) => engine.executeRaw('UPDATE persistence_brain SET enabled = $1 WHERE singleton = 1', [enabled]);
+      const refused = async (automatic: boolean) => {
+        const error = await withEnv({ GBRAIN_HOME: work }, () => claimWorktree(engine, b.sourceId, b.repo, undefined, undefined, { automatic })).then(() => null, error => error);
+        expect(error).toMatchObject({ code: 'recovery_required', detail: 'unreadable_folder' });
+        return `${error.message} ${error.suggestion}`;
+      };
+      try {
+        if (managed) { await setManaged(true); await withEnv({ GBRAIN_HOME: work }, () => registerLocalWriter(engine, 'cli')); }
+        expect(await refused(false)).toContain('This account cannot open db-data (EACCES)');
+        const remote = await refused(true);
+        for (const secret of ['db-data', b.repo]) expect(remote).not.toContain(secret);
+      } finally { await setManaged(false); }
     }, 120_000);
 
     testChmod('control: a first sync of a source Git ignores stops at an unreadable folder of it', async () => {

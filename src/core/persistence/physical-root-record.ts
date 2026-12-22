@@ -181,6 +181,14 @@ export function reservePhysicalRootRecord(root: string, identity: Omit<PhysicalR
   createPrivate(physicalRootReservationPath(root), value);
   return readPhysicalRootReservation(root)!;
 }
+/** #13187: without `folder` it is path-free, for the automatic claim a remote page write can reach (#8625). */
+export function unreadableFolderError(folder?: string): OperationError {
+  const error = physicalRootError(`This account cannot open ${folder ?? 'a folder of this checkout'}, so gbrain cannot tell whether another brain's checkout is inside it.`);
+  error.detail = 'unreadable_folder';
+  error.suggestion = folder ? 'Give this account read access to the folder, or move it out of the checkout, then run the command again.'
+    : 'Nothing changed. On the brain host, run gbrain sources writer claim for this source in a terminal: it names the folder and what to do.';
+  return error;
+}
 /**
  * Every contender reserves before this scan, so racing ancestor/child claims cannot both succeed.
  * A subdirectory removed while the scan runs (git gc pruning loose objects) holds no reservation.
@@ -199,10 +207,8 @@ export function assertNoPhysicalRootOverlap(root: string): void {
       if (directory !== root && (code === 'ENOENT' || code === 'ENOTDIR')) return;
       if (directory === root || !isAccessRefusal(code)) throw error;
       const path = relative(root, directory).split(sep).join('/');
-      if (insideVolumeSystemFolder(root, path)) return noticeSkippedFolders(new Map([[path, 'volume system folder']]));
-      const refusal = physicalRootError(`This account cannot open ${sanitizePathForDisplay(path)} (${code}), so gbrain cannot tell whether another brain's checkout is inside it.`);
-      refusal.suggestion = 'Give this account read access to the folder, or move it out of the checkout, then run the command again.';
-      throw refusal;
+      if (insideVolumeSystemFolder(root, path, true)) return noticeSkippedFolders(new Map([[path, 'volume system folder']]));
+      throw unreadableFolderError(`${sanitizePathForDisplay(path)} (${code})`);
     }
     for (const entry of entries) {
       if (entry.name.startsWith(RESERVATION_PREFIX) && entry.name.endsWith('.json') || directory !== root && entry.name === PHYSICAL_ROOT_MARKER) {
