@@ -306,6 +306,19 @@ function findClosingThinkTag(
   return { closeStart: -1, closeEnd: -1, sawAny };
 }
 
+function hasOuterOpenThinkTag(text: string, from: number, end: number): boolean {
+  const openRe = /<(?:think|thinking)>/gi;
+  openRe.lastIndex = from;
+  for (let m = openRe.exec(text); m !== null && m.index < end; m = openRe.exec(text)) {
+    if (!hasJsonValueSpanning(text, from, m.index)) return true;
+  }
+  return false;
+}
+
+export function startsWithJsonAnswer(text: string): boolean {
+  return /^(?:`{3,}[a-z]*\s*)?[[{]/i.test(text);
+}
+
 function isStructuredJsonValue(val: unknown): boolean {
   if (val === null || typeof val !== 'object') return false;
   if (!Array.isArray(val)) return true;
@@ -381,9 +394,8 @@ export function stripLeadingReasoning(raw: string): { text: string; matched: boo
         const afterOpenStart = tagStart + open[0].length;
         const found = findClosingThinkTag(cur, afterOpenStart, open[1]!);
         if (found.closeStart !== -1) {
-          const inner = cur.slice(afterOpenStart, found.closeStart);
           if (
-            !/<(?:think|thinking)>/i.test(inner)
+            !hasOuterOpenThinkTag(cur, afterOpenStart, found.closeStart)
             && unclosedJsonBefore(cur, found.closeStart, afterOpenStart) === -1
           ) {
             const afterClose = cur.slice(found.closeEnd).trimStart();

@@ -3,7 +3,7 @@
  * anchor scan and the atom shape gate. Peeled out of extract-atoms.ts, which
  * re-exports the public names.
  */
-import { jsonReplyText, matchingCloseBracket, stripLeadingReasoning, stripReasoningBlocks } from '../llm-json.ts';
+import { jsonReplyText, matchingCloseBracket, startsWithJsonAnswer, stripLeadingReasoning, stripReasoningBlocks } from '../llm-json.ts';
 import { ATOM_TYPES } from './extract-atoms-schema.ts';
 
 export interface ExtractedAtom {
@@ -73,7 +73,7 @@ function parseAtomsText(raw: string): AtomsParseOutcome {
   const lead = stripLeadingReasoning(raw);
   if (lead.matched) {
     const retry = lead.text ? parseAtomsOutcomeInner(lead.text) : { ok: false as const, reason: 'no JSON array in response' };
-    if (retry.ok) return guardEmptyAtoms(lead.text, retry);
+    if (retry.ok) return guardEmptyAtoms(startsWithJsonAnswer(lead.text) ? lead.text : raw, retry);
     // Preserve the raw failure reason only when raw also fails (never return a
     // draft array parsed from inside <think>).
     const direct = parseAtomsOutcomeInner(raw);

@@ -529,6 +529,51 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
         parseLlmJson<unknown[]>(`${prefix}<think>draft ${JSON.stringify(draftWithCloseMsg)}</think>\n${JSON.stringify(finalKeepTagMsg)}`, { array: true }),
       ).toEqual(finalKeepTagMsg);
     }
+
+    // Red Team 1d: quoted <think>...</think> PAIR inside prose-prefixed draft never hides the real boundary
+    const draftPairEvent = {
+      when: '2026-12-10',
+      who: [],
+      what: `Draft: ${TICKS}ts\nconst x = 1;\n${TICKS} ends with <think>example</think> tag`,
+      kind: 'decision' as const,
+    };
+    const draftPairAtom = {
+      ...ATOM_ORDINARY_CODE,
+      title: 'Draft pair atom',
+      source_quote: `${ATOM_ORDINARY_CODE.source_quote} ends with <think>example</think> tag`,
+    };
+    const draftPairMsg = [{
+      speaker: 'Draft',
+      timestamp: '2026-12-10T00:00:00Z',
+      text: `${TICKS}ts\nconst x = 1;\n${TICKS} ends with <think>example</think> tag`,
+    }];
+    expect(
+      parseJudgeJson(`[Source: notes/example]\n<think>draft ${JSON.stringify([draftPairEvent])}</think>\n${JSON.stringify([finalKeepTagEvent])}`),
+    ).toEqual([finalKeepTagEvent]);
+    const pairAtomOut = parseAtomsOutcome(`[Source: notes/example]\n<think>draft ${JSON.stringify([draftPairAtom])}</think>\n${JSON.stringify([finalKeepTagAtom])}`);
+    expect(pairAtomOut.ok).toBe(true);
+    if (pairAtomOut.ok) expect(pairAtomOut.atoms.map((a) => a.title)).toEqual(['Confirmed final atom']);
+    expect(
+      parseLlmJson<unknown[]>(`[Source: notes/example]\n<think>draft ${JSON.stringify(draftPairMsg)}</think>\n${JSON.stringify(finalKeepTagMsg)}`, { array: true }),
+    ).toEqual(finalKeepTagMsg);
+  });
+
+  test('Outside Voice T4 & T5: closing note </think> with [] never causes silent empty, and fallback keeps literal tags', () => {
+    // T4: prose <think> before valid answer quoting </think>, followed by closing note with </think> and []
+    const t4Atom = { ...ATOM_ORDINARY_CODE, title: 'T4 atom', source_quote: 'use </think> tag' };
+    const t4AtomReply = `The page covers <think> tags.\n${JSON.stringify([t4Atom])}\nThe </think> tag has no others: [].`;
+    const t4AtomOut = parseAtomsOutcome(t4AtomReply);
+    expect(t4AtomOut.ok === false || (t4AtomOut.ok && t4AtomOut.atoms.length === 1)).toBe(true);
+
+    const t4Event = { when: '2026-12-10', who: [], what: 'use </think> tag', kind: 'decision' as const };
+    const t4EventReply = `The page covers <think> tags.\n${JSON.stringify([t4Event])}\nThe </think> tag has no others: [].`;
+    const t4EventOut = parseJudgeJson(t4EventReply);
+    expect(t4EventOut === null || t4EventOut.length === 1).toBe(true);
+
+    // T5: prose-prefixed cut-off <think> draft quoting </think>, followed by fenced final event quoting <think>y</think>
+    const t5Event = { when: '2026-12-10', who: [], what: 'F <think>y</think> x', kind: 'decision' as const };
+    const t5Reply = `[Source: a]\n<think>draft [{"what":"cut </think> tail\n</think>\n${fence(JSON.stringify([t5Event]))}`;
+    expect(parseJudgeJson(t5Reply)).toEqual([t5Event]);
   });
 
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {

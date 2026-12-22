@@ -10,7 +10,7 @@
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
 import type { BrainEngine } from '../engine.ts';
-import { jsonReplyText, matchingCloseBracket, stripLeadingReasoning, stripReasoningBlocks } from '../llm-json.ts';
+import { jsonReplyText, matchingCloseBracket, startsWithJsonAnswer, stripLeadingReasoning, stripReasoningBlocks } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -447,10 +447,17 @@ export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   if (!text) return null;
   const lead = stripLeadingReasoning(text);
   if (lead.matched) {
-    return lead.text ? guardEmptyEvents(lead.text, parseJudgeJsonInner(lead.text)) : null;
+    return lead.text
+      ? guardEmptyEvents(startsWithJsonAnswer(lead.text) ? lead.text : text, parseJudgeJsonInner(lead.text))
+      : null;
   }
   const direct = parseJudgeJsonInner(text);
   if (direct !== null && direct.length > 0) return direct;
+  const firstOnly = text.replace(/<(think|thinking)>[\s\S]*?<\/\1>/i, '').trim();
+  if (/<(?:think|thinking)>/i.test(firstOnly)) {
+    const once = parseJudgeJsonInner(firstOnly);
+    if (once !== null && once.length > 0) return once;
+  }
   const stripped = stripReasoningBlocks(text);
   if (stripped && stripped !== text.trim()) {
     const retry = parseJudgeJsonInner(stripped);
