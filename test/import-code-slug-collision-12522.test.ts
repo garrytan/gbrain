@@ -121,6 +121,24 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(await pages()).toEqual([{ ...before!, source_path: NESTED }]);
     }, 120_000);
 
+    test('a rename onto a held slug merges nothing into the page that holds it and keeps the renamed page', async () => {
+      write(FLAT, 'export const flat = 1;\n');
+      write('src/old.ts', 'export const old = 5;\n');
+      commit('two pages');
+      await sync();
+      const before = await pages();
+      const old = before.find(page => page.source_path === 'src/old.ts')!;
+      await engine.executeRaw("INSERT INTO timeline_entries (page_id, date, summary) VALUES ($1, '2026-01-02', 'example entry')", [old.id]);
+
+      mkdirSync(join(root, 'src/jobs'), { recursive: true });
+      git('mv', 'src/old.ts', NESTED);
+      commit('move onto the held slug');
+      await sync();
+      expect(await pages()).toEqual(before);
+      expect(await engine.executeRaw('SELECT page_id::int AS page_id FROM timeline_entries WHERE page_id = ANY($1::int[])', [before.map(page => page.id)]))
+        .toEqual([{ page_id: old.id }]);
+    }, 120_000);
+
     test('a managed source settles the pair the same way, and its dry run previews it instead of refusing', () => withEnv({ GBRAIN_HOME: home }, async () => {
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await withProbeRepo(engine, 'managed', home, async repo => {
@@ -142,11 +160,20 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
           expect(await managed()).toMatchObject({ added: 0, modified: 0, slugCollisions: collision });
           expect(await pages()).toEqual(held);
 
+          git('mv', NESTED, 'src/jobs-poll.ts');
+          commit('rename the skipped file, as the warning says');
+          expect(await managed(true)).toMatchObject({ status: 'dry_run', added: 1, renamed: 0, deleted: 0 });
+          expect(await managed()).toMatchObject({ added: 1, renamed: 0, deleted: 0 });
+          expect(await pages()).toEqual([expect.objectContaining({ source_path: 'src/jobs-poll.ts' }), held[0]!]);
+          write(NESTED, 'export const nested = 22;\n');
+          commit('a second file maps to the slug again');
+          await managed();
+
           rmSync(join(root, FLAT));
           commit('delete the file that holds the page');
           expect(await managed(true)).toMatchObject({ status: 'dry_run' });
           await managed();
-          expect(await pages()).toEqual([{ ...held[0]!, source_path: NESTED, body: 'export const nested = 22;\n' }]);
+          expect((await pages()).find(page => page.slug === SLUG)).toEqual({ ...held[0]!, source_path: NESTED, body: 'export const nested = 22;\n' });
         } finally {
           await disposePersistenceConsumer(engine);
           await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');

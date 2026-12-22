@@ -442,7 +442,8 @@ async function reconcileRenameFallback(
   //      `imported`, or an errorless `skipped` AT the new slug. Identity
   //      dedup can skip against the OLD row (result.slug === oldSlug),
   //      in which case nothing landed at newSlug and deleting the old
-  //      row would destroy the only copy.
+  //      row would destroy the only copy. A `slug_collision` skip names the
+  //      new slug too, but another live file owns the page there (#12522).
   //   2. Locate the stale row POSITIVELY by `source_path = from`, never
   //      by the oldSlug guess — after a collision, a path-derived
   //      fallback slug could name an unrelated (e.g. manually curated)
@@ -460,7 +461,7 @@ async function reconcileRenameFallback(
   let reconcileFailed = false;
   if (!renameApplied && importResult !== undefined) {
     const destMaterialized = importResult.status === 'imported' ||
-      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug);
+      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug && importResult.skip_reason !== 'slug_collision');
     if (destMaterialized) {
       // Hoisted above the try so the failure record can name the exact
       // row `gbrain delete` should remove when the DELETE itself failed
