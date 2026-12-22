@@ -27,9 +27,21 @@ export const FACTS_BACKSTOP_DERIVATION_VERSION = 1;
 
 interface WindowRecord { ordinal: number; sha: string; facts: number }
 
+/** What tells a later run which text the page gained since (#13259). Rows written before it have none of it. */
+interface OccurrenceRecord {
+  windows?: WindowRecord[];
+  /** The occurrence's whole extractable text: its length and SHA-256. */
+  text?: { chars: number; sha: string };
+  /** Windows of added text this row has not extracted yet. */
+  added?: number[];
+  /** The run stopped before it reached an occurrence that may hold text read before. */
+  reread_left?: true;
+}
+
+const recordOf = (row: SegmentDerivationRow | undefined) => (row?.output ?? {}) as OccurrenceRecord;
 const records = (row: SegmentDerivationRow | undefined): WindowRecord[] => {
-  const windows = (row?.output as { windows?: unknown } | null)?.windows;
-  return Array.isArray(windows) ? windows as WindowRecord[] : [];
+  const { windows } = recordOf(row);
+  return Array.isArray(windows) ? windows : [];
 };
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
@@ -51,12 +63,36 @@ export function lineWindows(text: string, cap: number): string[] {
   return out;
 }
 
+/** The windows of `row` that held added text and were never extracted. */
+const unreadAdded = (row: SegmentDerivationRow) => (recordOf(row).added ?? []).filter(ordinal => !records(row).some(w => w.ordinal === ordinal));
+
+/**
+ * Which new occurrences hold added text (#13259): per occurrence the retired row whose whole text it starts with, or
+ * null when all of it is new. Null when the page may have been edited instead: a retired text that no new occurrence
+ * starts with, a row that predates `text`, or an earlier run that stopped before it reached text read before.
+ */
+async function addedText(prior: readonly SegmentDerivationRow[], retired: readonly SegmentDerivationRow[], fresh: readonly number[],
+  read: (occurrenceId: number) => Promise<string>): Promise<((occurrenceId: number) => SegmentDerivationRow | null) | null> {
+  if (!prior.length || prior.some(row => recordOf(row).reread_left) || retired.some(row => !recordOf(row).text)) return null;
+  const grownFrom = new Map<number, SegmentDerivationRow>();
+  let open = [...retired].sort((a, b) => recordOf(b).text!.chars - recordOf(a).text!.chars);
+  for (const occurrenceId of fresh) {
+    if (!open.length) break;
+    const text = await read(occurrenceId);
+    const from = open.find(row => { const was = recordOf(row).text!; return was.chars <= text.length && sha(text.slice(0, was.chars)) === was.sha; });
+    if (!from) continue;
+    grownFrom.set(occurrenceId, from);
+    open = open.filter(row => row !== from);
+  }
+  return open.length ? null : occurrenceId => grownFrom.get(occurrenceId) ?? null;
+}
+
 export interface SegmentedWindowMeta {
   windowKey: string;
   occurrenceId: number;
   ordinal: number;
   windowSha256: string;
-  /** The page kept every occurrence it had and this one is new: text added, not read again. */
+  /** The whole window is text added since the page was last read; a window that grew holds old text too. */
   appended: boolean;
 }
 
@@ -93,14 +129,21 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
   const maxTokens = await getFactsExtractionMaxTokens(engine);
   const pricingOverrides = plan.todo.length ? await loadPricingOverrides(engine) : undefined;
   const results: R[] = [];
-  const touched: Array<{ segment: (typeof plan.todo)[number]; windows: string[]; done: Map<number, WindowRecord> }> = [];
+  const touched: Array<{ segment: (typeof plan.todo)[number]; windows: string[]; done: Map<number, WindowRecord>; chars: number; sha: string; added: number[] }> = [];
   let stop: 'cap_reached' | 'purge_sweep_pending' | 'skipped' | 'interrupted' | null = null;
   let unpricedModel: string | null = null;
-  const rowsOf = (): SegmentDerivationInput[] => touched.map(({ segment, windows, done }) => {
+  const byId = new Map(occurrences.map(occurrence => [occurrence.row.occurrenceId, occurrence]));
+  const textOf = (occurrenceId: number) => readOccurrenceExtractableText(engine, body, byId.get(occurrenceId)!);
+  const newest = [...plan.todo].reverse();
+  const grown = await addedText(prior, plan.retired, newest.flatMap(s => priorRow.has(s.occurrenceId) ? [] : [s.occurrenceId]), textOf);
+  const rereadLeft = () => newest.some(s => !priorRow.has(s.occurrenceId) && !touched.some(t => t.segment === s) && (!grown || grown(s.occurrenceId)));
+  const rowsOf = (): SegmentDerivationInput[] => touched.map(({ segment, windows, done, chars, sha: textSha, added }, at) => {
     const kept = windows.flatMap((text, ordinal) => done.get(ordinal)?.sha === sha(text) ? [done.get(ordinal)!] : []);
     const finished = kept.length === windows.length;
+    const output: OccurrenceRecord = { windows: kept, text: { chars, sha: textSha }, ...(!finished && added.length ? { added } : {}),
+      ...(!finished && at === touched.length - 1 && rereadLeft() ? { reread_left: true } : {}) };
     return { pageId: page.id, kind: KIND, occurrenceId: segment.occurrenceId, version: FACTS_BACKSTOP_DERIVATION_VERSION,
-      segmentSha256: segment.sha256, contextHash: segment.contextHash, state: finished ? 'done' : 'partial', output: { windows: kept },
+      segmentSha256: segment.sha256, contextHash: segment.contextHash, state: finished ? 'done' : 'partial', output,
       receipt: unpricedModelReceipt(KIND, unpricedModel, stop, finished ? null : { windows_read: kept.length, windows_total: windows.length }) };
   });
   const todo = new Map(plan.todo.map(segment => [segment.occurrenceId, segment]));
@@ -111,8 +154,14 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
       const old = priorRow.get(segment.occurrenceId);
       const done = new Map((old && old.version === FACTS_BACKSTOP_DERIVATION_VERSION && hex(old.contextHash) === hex(segment.contextHash) ? records(old) : [])
         .map(w => [w.ordinal, w]));
-      const windows = lineWindows(await readOccurrenceExtractableText(engine, body, occurrence), MAX_TURN_TEXT_CHARS);
-      touched.push({ segment, windows, done });
+      const text = await textOf(segment.occurrenceId);
+      const windows = lineWindows(text, MAX_TURN_TEXT_CHARS);
+      const from = old ?? grown?.(segment.occurrenceId);
+      const unread = from ? unreadAdded(from) : [];
+      const addedFrom = old || !grown ? Infinity : from ? recordOf(from).text!.chars : 0;
+      let start = 0;
+      const added = windows.flatMap((window, ordinal) => { const at = start; start += window.length; return at >= addedFrom || unread.includes(ordinal) ? [ordinal] : []; });
+      touched.push({ segment, windows, done, chars: text.length, sha: sha(text), added });
       for (let ordinal = windows.length - 1; ordinal >= 0; ordinal--) {
         const text = windows[ordinal]!;
         const key = sha(text);
@@ -124,7 +173,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
           occurrenceId: segment.occurrenceId,
           ordinal,
           windowSha256: key,
-          appended: prior.length > 0 && plan.retired.length === 0 && !old,
+          appended: added.includes(ordinal),
         };
         const metered = await meterPaidCall(engine, page, `facts:${run.model}`, estimateFactsExtractionUsd(run.model, text.length, maxTokens, pricingOverrides),
           () => run.extract(text, windowMeta), { pricingOverrides });

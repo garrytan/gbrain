@@ -16,8 +16,13 @@ import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
+import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
 import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
-import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain } from './helpers/note-facts-brain.ts';
+import { openAppendBrain } from './helpers/append-brain.ts';
+import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const MARCH = 'meetings/2026-03-02-example', JUNE = 'meetings/2026-06-08-example';
@@ -217,4 +222,72 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await holding(b, JUNE)).toEqual([]);
     expect(await holding(b, JUNE, TRIP)).toHaveLength(1);
   });
+});
+
+/** A page stored in segments: each run reads the windows no run has read, so an append also reads the window it grew. */
+for (const backend of testBackends()) describe(`${backend}, segmented page`, () => {
+  const SLUG = 'notes/committee-log-example';
+  const lines = (tag: string, count: number) => Array.from({ length: count }, (_, i) => `${tag} ${i}: the committee went through the figures of the quarter once more.`).join('\n');
+  const large = (run: (b: { read(cap?: string): Promise<NoteRead>; append(text: string): Promise<void>; edit(from: string, to: string): Promise<void>;
+    active(): Promise<string[]> }) => Promise<void>, after = 300) => async () => {
+    const brain = await openAppendBrain(backend);
+    const { engine } = brain;
+    const ok = async (name: string, params: Record<string, unknown>) => {
+      const result = await brain.call(name, { request_id: randomUUID(), ...params });
+      expect(result).toMatchObject({ isError: false });
+      return result.body;
+    };
+    try {
+      await engine.setConfig(PAGE_EMBED_CAP_KEY, 'off');
+      await engine.setConfig('facts.extraction_model', 'anthropic:claude-sonnet-4-6');
+      __setChatTransportForTests((async (o: ChatOpts): Promise<ChatResult> => ({
+        text: JSON.stringify({ facts: JSON.stringify(o.messages).includes(OLD) ? [{ fact: OLD, entity: ALICE, kind: 'fact', confidence: 0.95, notability: 'high' }] : [] }),
+        blocks: [], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } } as unknown as ChatResult)) as never);
+      await brain.seed(ALICE, '---\ntitle: alice-example\ntype: person\n---\nAlice.\n');
+      await brain.seed(SLUG, `---\ntitle: Committee log\ntype: note\n---\n\n${lines('Start', 15_000 - after)}\n${OLD}.\n${lines('Middle', after)}\n`);
+      const [page] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id,body_storage FROM pages WHERE slug=$1', [SLUG]);
+      expect(page!.body_storage).toBe('segmented');
+      const read = async (cap = 'off') => {
+        await engine.setConfig(PAGE_DERIVATION_CAP_KEY, cap);
+        return await runFactsBackstop({ slug: SLUG, type: 'note', compiled_truth: `${OLD}. ${lines('Lead', 3)}`, frontmatter: {}, segmentedPageId: Number(page!.id) },
+          { engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline' }) as unknown as NoteRead;
+      };
+      const active = async () => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE expired_at IS NULL ORDER BY fact')).map(f => f.fact);
+      expect(await read()).toMatchObject({ inserted: 1 });
+      const [old] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [OLD]);
+      await ok('remember', { fact: NEW, entity: ALICE, provenance: 'user, chat', visibility: 'private', replaces: String(old!.id) });
+      expect(await active()).toEqual([NEW]);
+      await run({ read, active,
+        append: async text => { await ok('append_page', { slug: SLUG, text }); },
+        edit: async (from, to) => {
+          const snapshot = await engine.readPageSnapshot(SLUG, { sourceId: 'default' });
+          await ok('edit_page', { slug: SLUG, expected_revision: snapshot!.revision, edits: [{ old_text: from, new_text: to }] });
+        } });
+    } finally { __setChatTransportForTests(null); await brain.close(); }
+  };
+
+  test('an append that states the old claim again is saved, also when the first run had no budget left', large(async b => {
+    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('End', 300)}`);
+    expect(await b.read('0.000001')).toMatchObject({ inserted: 0 });
+    expect(await b.active()).toEqual([NEW]);
+    expect(await b.read()).toMatchObject({ inserted: 1 });
+    expect(await b.active()).toEqual([OLD, NEW].sort());
+  }), 240_000);
+
+  for (const [where, after] of [['in the last segment', 300], ['in a segment the first run did not reach', 12_000]] as const) test(`an edit beside the old claim ${where} leaves it replaced when the first run had no budget left`, large(async b => {
+    await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
+    await b.append(lines('Added', 300));
+    expect(await b.read('0.000001')).toMatchObject({ inserted: 0 });
+    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
+    expect(await b.active()).toEqual([NEW]);
+  }, after), 240_000);
+
+  test('a window that grew is read again with its old text, so the old claim in it stays replaced', large(async b => {
+    await b.edit(`\n${lines('Middle', 300)}`, '');
+    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
+    await b.append('One more line for the log.');
+    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
+    expect(await b.active()).toEqual([NEW]);
+  }), 240_000);
 });
