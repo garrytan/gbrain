@@ -247,14 +247,6 @@ export async function forgetFactInFence(
   const { assertCoordinatedWrite } = await import('../persistence/context.ts');
   await assertCoordinatedWrite(engine, row.source_id);
 
-  // Refused before anything changes, so the database keeps agreeing with the file. A withdrawal is recorded apart from the
-  // page, so it holds whatever the file says.
-  const expiresOnly = supersession !== undefined || opts.retired !== undefined;
-  if (expiresOnly && row.expired_at === null) {
-    const warning = await expiryHeld(engine, row);
-    if (warning) return { ok: false, path: 'file_not_utf8', reason, warning };
-  }
-
   // A stale source file or rebuilt index must not silently restore an exact
   // withdrawn claim. Intent commits independently of filesystem availability.
   // A supersession or a retirement only expires the row; a supersession with a date ends it there (supersede-interval.ts).
@@ -262,6 +254,7 @@ export async function forgetFactInFence(
   // page lock before the strike still reads the row as active and reactivates it, so `reassertExpiry` runs first under
   // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
   // first, or the row left a world-only call's scope) and the strike does not run.
+  const expiresOnly = supersession !== undefined || opts.retired !== undefined;
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
@@ -270,7 +263,11 @@ export async function forgetFactInFence(
         RETURNING valid_until, ${EXPIRY_TOKEN_SQL('facts')} AS token`,
       [factId, validUntil, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
     const claim = { until: null as string | null, token: '' };
+    let warning: string | null = null;
     const outcome = await maintenanceTransaction(engine, async tx => {
+      // Refused before the row changes, so the database keeps agreeing with the file. A withdrawal is recorded apart from
+      // the page, so it holds whatever the file says.
+      if (row.expired_at === null && (warning = await expiryHeld(tx, row))) return 'file_not_utf8';
       const [updated] = await expire(tx, supersession?.validUntil?.toISOString() ?? null);
       if (updated) {
         Object.assign(claim, { until: new Date(updated.valid_until).toISOString(), token: updated.token });
@@ -280,7 +277,7 @@ export async function forgetFactInFence(
       const [current] = await readFact(tx);
       return !current || !inScope(current) ? 'not_found' : 'already_expired';
     });
-    if (outcome !== 'expired') return { ok: false, path: outcome, reason };
+    if (outcome !== 'expired') return { ok: false, path: outcome, reason, ...(warning ? { warning } : {}) };
     reassertExpiry = () => maintenanceTransaction(engine, tx => reassertOwnExpiry(tx, factId, row.source_id, claim, expire, supersession?.factId));
   } else {
     // W1 #6783 §5.1: the withdrawal's ledger publication is marked committed once its transaction commits.
@@ -308,15 +305,14 @@ export async function forgetFactInFence(
     }));
   };
   let mirrorWarning: string | undefined;
-  const strikeDbBody = async (): Promise<void> => {
+  const strikeDbBody = async (regions: readonly BodyRegion[]): Promise<void> => {
     if (row.row_num === null || row.source_markdown_slug === null) return;
     const slug = row.source_markdown_slug;
     const expected = await readStoredBody(engine, row.source_id, slug);
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
-    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    // The first facts fence, in either half of the page: extraction reads a lone fence below the timeline too.
-    const inTruth = locateOutsideCode(page.compiled_truth ?? '', FENCE_BEGIN, FENCE_END).beginIdx >= 0;
+    if (isSegmentedPage(page)) return strikeSegments(page.id, regions);
+    const inTruth = !regions.includes('timeline') || locateOutsideCode(page.compiled_truth ?? '', FENCE_BEGIN, FENCE_END).beginIdx >= 0;
     const struck = strikeFenceRow((inTruth ? page.compiled_truth : page.timeline) ?? '', row.row_num, strike);
     if (struck === null) return;
     const [truth, timeline] = inTruth ? [struck, page.timeline ?? ''] : [page.compiled_truth ?? '', struck];
@@ -341,16 +337,16 @@ export async function forgetFactInFence(
   // The DB-body strike is a read-modify-write on pages.compiled_truth, so it
   // holds the same per-page lock the fence writers do (`locked` = the fence
   // tier is calling from inside its own withPageLock).
-  const legacyExpire = async (locked = false): Promise<ForgetFactResult> => {
+  const legacyExpire = async (locked = false, regions: readonly BodyRegion[] = ['truth']): Promise<ForgetFactResult> => {
     if (row.source_markdown_slug !== null) {
       const slug = row.source_markdown_slug;
       let reasserted = false;
       let lost: Exclude<ReassertOutcome, true> = 'already_expired';
-      const stands = await (locked ? strikeDbBody().then(() => true) : withPageLock(slug, async () => {
+      const stands = await (locked ? strikeDbBody(regions).then(() => true) : withPageLock(slug, async () => {
         const held = await reassertExpiry();
         if (held !== true) { lost = held; return false; }
         reasserted = true;
-        await strikeDbBody();
+        await strikeDbBody(regions);
         return true;
       }, { timeoutMs: 5_000 })).catch(err => {
         // A supersession or retirement that could not restore its expiry under the lock fails closed, as the fence tier does:
@@ -390,7 +386,8 @@ export async function forgetFactInFence(
       if (body === null) {
         mirrorWarning = fileNotUtf8Token(slug, row.source_id, 'the withdrawal or supersession is recorded in the database only');
         console.warn(`[facts.forget] ${mirrorWarning}`);
-        return legacyExpire(true);
+        // The file mirror's candidates: the file cannot be struck, so the stored page is, wherever its first fence is.
+        return legacyExpire(true, ['truth', 'timeline']);
       }
       const page = await engine.getPage(slug, { sourceId: row.source_id });
       const segmented = page && isSegmentedPage(page);
