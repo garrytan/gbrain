@@ -48,8 +48,8 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
     byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], Number(row.row_num)]);
   }
-  const [{ strikeFenceRow, retiredFact }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
-    import('./forget.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
+  const [{ retiredFact }, { endFactRow }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
+    import('./forget.ts'), import('./fence-in-place.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
   const today = new Date().toISOString().slice(0, 10);
   const ctx = input.ctx ?? { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: input.sourceId,
     logger: { info: () => {}, warn: () => {}, error: () => {} } } as unknown as OperationContext;
@@ -59,7 +59,7 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     let body = snapshot.page.compiled_truth ?? '';
     let struck = 0;
     for (const rowNum of rowNums) {
-      const next = strikeFenceRow(body, rowNum, fact => retiredFact(fact, today, input.reason));
+      const next = endFactRow(body, rowNum, fact => retiredFact(fact, today, input.reason), { slug });
       if (next === null) continue;
       body = next;
       struck++;

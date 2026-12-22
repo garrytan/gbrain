@@ -753,7 +753,12 @@ export const CORPUS_WINDOW_FAILURE_CAP = 5;
  * #9279: failure codes no retry on the same build can change (the write refuses the same way every time). One such
  * failure stops the window at once; the first sweep on another gbrain build retries it once; retention keeps the file.
  */
-export const CORPUS_DETERMINISTIC_FAILURE_CODES: readonly string[] = ['page_body_segmented'];
+export const CORPUS_DETERMINISTIC_FAILURE_CODES: readonly string[] = ['page_body_segmented', 'facts_refused'];
+/**
+ * #13277: the extraction ran, but a page refused its facts (its `## Facts` table has a row that cannot be read, or the
+ * page's own write request was refused). The window is held, never finished, so those facts are not lost with it.
+ */
+export const CORPUS_FACTS_REFUSED = 'facts_refused';
 
 export interface CorpusFailureRecord {
   version: 1;

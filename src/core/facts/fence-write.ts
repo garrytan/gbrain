@@ -51,6 +51,7 @@ import { isDurabilityHardened, commitWriteThroughFile } from '../brain-repo-dura
 import { upsertFactRow, parseAllFactsFencesFor, formatFenceDate, hasRepeatedSectionFactsFence } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
+import { addFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
@@ -90,6 +91,8 @@ export interface FenceTarget {
   resolutionSource: ResolutionSource | null;
   /** Automatic extraction (the facts backstop): a claim withdrawn at any visibility is skipped, not only at the fact's own. */
   automatic?: boolean;
+  /** Another automatic writer: like `automatic`, it adds its row beside a person's own text in the table; an explicit write refuses there. */
+  besideText?: boolean;
   /** Caller trust posture for original-subject read-only dedup inside the locked fence transaction. */
   remote?: boolean;
   excludePrivate?: boolean;
@@ -200,6 +203,8 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
   }
 }
 
+const addsBesideText = (target: FenceTarget): boolean => target.automatic === true || target.besideText === true;
+
 /**
  * #6385 R12: rows are appended by re-rendering the fence, which would drop
  * every row the parser skipped, so a fence that parses with warnings is
@@ -207,6 +212,7 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
  * Returns the typed refusal (recorded to the failure log), or null.
  */
 function refuseUnparsedFence(body: string, target: FenceTarget, filePath: string): OperationError | null {
+  if (addsBesideText(target) && factsTableHoldsText(body, { slug: target.slug })) return null;
   if (!hasRepeatedSectionFactsFence(body) && fenceRewriteWarnings(parseAllFactsFencesFor(body, { slug: target.slug })).length === 0) return null;
   const refusal = unparsedFenceRefusal({ ...parseMarkdown(body, `${target.slug}.md`), slug: target.slug }, 'facts', target.slug, target.sourceId);
   recordWriteFailure(target.slug, target.sourceId, [`fence_input_unparsed: ${refusal.message}`], filePath);
@@ -584,7 +590,7 @@ export async function writeFactsToFence(
 
       const assignedRowNums: number[] = [];
       for (const f of facts) {
-        const { body: updated, rowNum } = upsertFactRow(body, {
+        const row = {
           rowNum:      nextRowNum++,
           claim:       f.fact,
           kind:        (f.kind ?? 'fact') as FactKind,
@@ -599,9 +605,9 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
-        }, { slug: target.slug });
-        body = updated;
-        assignedRowNums.push(rowNum);
+        };
+        body = addsBesideText(target) ? addFactRow(body, row, { slug: target.slug }) : upsertFactRow(body, row, { slug: target.slug }).body;
+        assignedRowNums.push(row.rowNum);
       }
 
       // Snapshot the prewrite git state INSIDE the lock, immediately before

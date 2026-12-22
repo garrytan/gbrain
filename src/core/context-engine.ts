@@ -958,12 +958,12 @@ async function rung3SegmentHold(fullPath: string, name: string): Promise<string 
  * frontier window, the record the sweep's cap reads, so every later compact
  * leaves the segment to the sweep (rung3SegmentHold).
  */
-async function rung3Counted<T>(engine: BrainEngine, fullPath: string, name: string, incarnation: string | null, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+async function rung3Counted<T>(engine: BrainEngine, fullPath: string, name: string, incarnation: string | null, signal: AbortSignal, run: () => Promise<T>): Promise<{ value: T; refused?: true }> {
   const windows = await import('./context/corpus-windows.ts');
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const key = (await windows.corpusFrontierKey(fullPath, name)) ?? 'unreadable@0';
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  return (await windows.extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run)).value;
+  return windows.extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run);
 }
 
 /** Rung 3, #6785: the owner-readiness preflight; true when a claimed, not activated worktree holds the source. */
@@ -1305,8 +1305,9 @@ export function createGBrainContextEngine(ctx: {
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => { if (deadlineHit()) abort.abort(); }, 250);
       let r: Awaited<ReturnType<typeof runFactsPipeline>>;
+      let refused: true | undefined;
       try {
-        r = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
+        ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
           engine: pg,
           sourceId,
           sessionId,
@@ -1315,7 +1316,7 @@ export function createGBrainContextEngine(ctx: {
           mode: 'inline',
           remote: false,
           abortSignal: abort.signal,
-        }));
+        })));
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
@@ -1325,6 +1326,8 @@ export function createGBrainContextEngine(ctx: {
       if (abort.signal.aborted) return { status: 'banked', reason: 'aborted' };
       // #6786: no servable model is not an outcome; the segment stays pending for the sweep.
       if (r.skipped_reason === 'chat_unavailable') return { status: 'banked', reason: 'extract_skipped_chat_unavailable' };
+      // #13277: a page refused its facts; the segment is held for a retry, never marked as read.
+      if (refused) return { status: 'banked', reason: 'facts_refused' };
       const verified: Array<{ slug: string; title: string }> = [];
       for (const slug of r.entity_slugs) {
         try {

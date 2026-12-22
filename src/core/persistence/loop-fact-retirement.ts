@@ -28,7 +28,7 @@ import { opError, OperationError, type OperationContext } from '../ops/contract.
 import { readFix } from '../ops/op-fix.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { formatFenceDate, type ParsedFact } from '../facts-fence.ts';
-import { strikeFenceRow } from '../facts/forget.ts';
+import { endFactRow } from '../facts/fence-in-place.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
@@ -108,7 +108,7 @@ export async function prepareLoopFactRetirement(engine: BrainEngine, row: WriteR
   if (held) return { observedRevision, noop: true, apply: async () => ({ fact_expired: held === 'already_expired', retryable: false, reason: held }) };
   const fact = state.fact!;
   const struck = fact.row_num !== null && fact.source_markdown_slug === row.slug && snapshot
-    ? strikeFenceRow(snapshot.page.compiled_truth, fact.row_num, f => closedLoopRow(f, formatFenceDate(new Date()), state.loop!.status)) : null;
+    ? endFactRow(snapshot.page.compiled_truth, fact.row_num, f => closedLoopRow(f, formatFenceDate(new Date()), state.loop!.status), { slug: row.slug }) : null;
   const page = struck !== null ? await (await import('./page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
     content: serializePageToMarkdown({ ...snapshot!.page, compiled_truth: struck }, snapshot!.tags), expected_revision: observedRevision, force: false,
   } }, config) : undefined;

@@ -217,6 +217,7 @@ const extract_facts: Operation = {
       ...(r.write_requests ? { write_requests: r.write_requests } : {}),
       ...(r.withdrawn_skipped ? { withdrawn_skipped: r.withdrawn_skipped } : {}),
       ...(r.refused?.length ? { refused: r.refused } : {}),
+      ...(r.fence_refused ? { fence_refused: r.fence_refused } : {}),
       ...(r.would_dedup_same_page ? { would_dedup_same_page: r.would_dedup_same_page } : {}),
       ...(r.dedup_vetoed ? { dedup_vetoed: r.dedup_vetoed } : {}),
       ...hintAccounting,

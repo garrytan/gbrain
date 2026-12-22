@@ -32,6 +32,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
+import { endFactRow } from './fence-in-place.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 
 export interface ForgetFactResult {
@@ -96,8 +97,9 @@ export function retiredFact(fact: ParsedFact, today: string, reason: string): Pa
  * valid_until = today, and a withdrawal or supersession marker in context,
  * preserving existing context). Returns the rewritten body, or null when the
  * fence lacks the row (DB drifted from markdown), its markers, or does not
- * parse cleanly (re-rendering it would drop the rows the parser skipped) —
- * callers fall back to a DB-only expire and the bytes stay as they are.
+ * parse cleanly (re-rendering it would drop the rows the parser skipped, or
+ * the text the table also holds). Null does not mean the row is gone: a caller
+ * that ends a fact uses `endFactRow` (fence-in-place.ts), which keeps that text.
  */
 export function strikeFenceRow(body: string, rowNum: number, strike: (fact: ParsedFact) => ParsedFact): string | null {
   const parsed = parseFactsFence(body);
@@ -255,7 +257,7 @@ export async function forgetFactInFence(
   // Mirror the retraction in the page body. The withdrawal record protects
   // active facts even if this best-effort mirror fails or a stale file returns.
   // Wave B (spec 11): a segmented page's row is struck in the segment holding its fence (a new generation; only the
-  // rewritten occurrences' chunks are replaced), never by loading the body. As `strikeFenceRow` on the whole string,
+  // rewritten occurrences' chunks are replaced), never by loading the body. As `endFactRow` on the whole string,
   // only the first facts fence is a candidate: of the compiled truth for the DB body, of truth then timeline for the
   // file mirror (the file holds both); a first fence without the row strikes nothing.
   const strikeSegments = async (pageId: number, regions: readonly BodyRegion[], strikeRow = strike): Promise<void> => {
@@ -263,7 +265,7 @@ export async function forgetFactInFence(
     await maintenanceTransaction(engine, tx => rewriteLiveSegmentedFences(tx, pageId, async (fence, at) => {
       if (!first || !regions.includes(at.region) || !fence.includes(FENCE_BEGIN)) return fence;
       first = false;
-      return strikeFenceRow(fence, row.row_num!, strikeRow) ?? fence;
+      return endFactRow(fence, row.row_num!, strikeRow, { slug: row.source_markdown_slug }) ?? fence;
     }));
   };
   let mirrorWarning: string | undefined;
@@ -274,7 +276,7 @@ export async function forgetFactInFence(
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
     if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    const struck = strikeFenceRow(page.compiled_truth ?? '', row.row_num, strike);
+    const struck = endFactRow(page.compiled_truth ?? '', row.row_num, strike, { slug });
     if (struck === null) return;
     // The FILE was not rewritten on this tier, so the row must NOT keep the
     // importer's hash: sync would see file == row and skip, leaving
@@ -373,7 +375,7 @@ export async function forgetFactInFence(
       // Fence missing the row (DB drifted from markdown) or its markers (race /
       // corruption): fall through to legacy expire so the user's intent
       // succeeds; doctor surfaces the drift separately.
-      const newBody = strikeFenceRow(body, targetRowNum, strike);
+      const newBody = endFactRow(body, targetRowNum, strike, { slug });
       if (newBody === null) return legacyExpire(true);
 
       // Atomic .tmp + parse-validate + rename.

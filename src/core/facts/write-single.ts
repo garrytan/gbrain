@@ -218,7 +218,7 @@ export async function writeSingleFact(
   if (fenceable) {
     const result = await writeFactsToFence(
       engine,
-      { sourceId, localPath, slug: resolvedSlug, resolutionSource },
+      { sourceId, localPath, slug: resolvedSlug, resolutionSource, besideText: true },
       [
         {
           fact: factText,

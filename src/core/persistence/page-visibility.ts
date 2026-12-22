@@ -388,7 +388,7 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
 
 const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
   'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
-  'add_timeline_entry', 'add_link', 'remove_link',
+  'add_timeline_entry', 'add_link', 'remove_link', 'loops_close', 'extract_facts',
 ]);
 
 export async function remoteFactsPreservationOptions(

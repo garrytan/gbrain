@@ -38,7 +38,7 @@ import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode }
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
-  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
+  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
 
@@ -542,12 +542,14 @@ export async function corpusFrontierKey(full: string, name: string): Promise<str
  * included), an abort, or capture switched off mid-call (the next sweep
  * retires the file) costs nothing to retry and is not counted. `paid` says
  * whether a chat call was admitted, for a caller that must count a failure
- * after the extraction returned.
+ * after the extraction returned. #13277: an extraction whose facts a page
+ * refused is `refused`, and its window is held (CORPUS_FACTS_REFUSED): the
+ * model already answered, and the same table refuses the same facts again.
  */
 export async function extractUnderFailureCount<T>(
   failure: { full: string; record: CorpusFailureRecord | null; key: string; incarnation: string | null; fingerprint: string | null; nowMs: () => number; signal?: AbortSignal },
   extract: () => Promise<T>,
-): Promise<{ value: T; paid: boolean }> {
+): Promise<{ value: T; paid: boolean; refused?: true }> {
   let paid = false;
   try {
     // Inherit: an outer guard admits first, so this one only sees admitted calls.
@@ -555,12 +557,17 @@ export async function extractUnderFailureCount<T>(
       if (call.kind === 'chat') paid = true;
       return { settle: async () => {} };
     }, extract, { inherit: true });
-    return { value, paid };
+    const { fence_refused, refused: pages } = (value ?? {}) as Partial<Pick<PipelineResult, 'fence_refused' | 'refused'>>;
+    const refused = (fence_refused ?? 0) > 0 || (pages?.length ?? 0) > 0;
+    if (refused) await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), { code: CORPUS_FACTS_REFUSED });
+    return { value, paid, ...(refused ? { refused } : {}) };
   } catch (e) {
     const counts = paid && !failure.signal?.aborted && !(e instanceof Error && e.name === 'AbortError')
       && (e as { code?: unknown } | null)?.code !== 'ambient_capture_off';
-    if (counts) {
-      await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), e).catch(() => {});
+    // A managed brain throws when the unreadable table's page was the only one with facts; replaying its stored refusal is not paid.
+    const refused = (e as { reason?: unknown } | null)?.reason === 'target_fence_malformed';
+    if (counts || refused) {
+      await recordCorpusFailure(failure.full, failure.record, failure.key, failure.incarnation, failure.fingerprint, failure.nowMs(), refused ? { code: CORPUS_FACTS_REFUSED } : e).catch(() => {});
     }
     throw e;
   }
@@ -646,11 +653,12 @@ export async function runCorpusTurn(opts: {
   const gate = corpusFailureGate(record, CORPUS_TURN_FAILURE_KEY, opts.incarnation, fingerprint, clock());
   if (gate !== 'run') return { status: gate };
   if (opts.attempted) opts.attempted.count++;
-  const { value: result } = await extractUnderFailureCount(
+  const { value: result, refused } = await extractUnderFailureCount(
     { full: opts.full, record, key: CORPUS_TURN_FAILURE_KEY, incarnation: opts.incarnation, fingerprint, nowMs: clock, signal: opts.signal },
     opts.extract,
   );
   if (result.skipped_reason && CORPUS_NON_TERMINAL_SKIPS.includes(result.skipped_reason)) return { status: 'unavailable' };
+  if (refused) return { status: 'dead_lettered' };
   if (record) await clearCorpusFailure(opts.full).catch(() => {});
   return { status: 'complete', result };
 }
@@ -748,6 +756,7 @@ export async function runCorpusWindows(opts: {
         r = attempt.value;
         paid = attempt.paid;
         if (r.skipped_reason && CORPUS_NON_TERMINAL_SKIPS.includes(r.skipped_reason)) { status = 'unavailable'; break; }
+        if (attempt.refused) { status = 'dead_lettered'; break; }
       }
       if (signal.aborted) { status = 'aborted'; break; }
       const finishedTurns = turns.slice(cursor.turn, win.endOffset === null ? win.endTurn + 1 : win.endTurn);
