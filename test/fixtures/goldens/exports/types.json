@@ -8700,7 +8700,7 @@
         "kind": "function",
         "name": "loadBrainTimeZone",
         "signature": [
-          "(engine: BrainEngine) => Promise<string | undefined>"
+          "(engine: ConfigReader) => Promise<string | undefined>"
         ]
       },
       {
