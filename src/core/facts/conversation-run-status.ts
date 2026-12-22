@@ -40,7 +40,7 @@ export function noteUnclearDates(result: { unclear_date_pages?: UnclearDatePage[
   listRunPage(result.unclear_date_pages ??= [], { slug, ...date });
   const order = date.other.slice(8) === date.text.split(/[/.-]/)[0]!.padStart(2, '0') ? 'day_first' : 'month_first';
   process.stderr.write(`[extract-conversation-facts] ${slug}: the dates of this chat fit two orders; ${date.text} was read as ${date.read} and could be ${date.other}. `
-    + `If that is wrong: gbrain config set brain.date_order ${order}, then gbrain extract-conversation-facts --source-id ${sourceId} --slug ${slug} --force\n`);
+    + `If that is wrong: gbrain config set brain.date_order ${order}; then gbrain extract-conversation-facts --source-id ${sourceId} --slug ${slug} --force\n`);
 }
 
 /** GST-3347: the code of an unparsed page's cause, so a caller can count causes without reading the prose. */

@@ -162,7 +162,7 @@ for (const backend of testBackends()) describe(`[${backend}] facts from a chat e
     const first = await extract(slug);
     expect(first.result.unclear_date_pages).toEqual([{ slug, text: '05/03/24', read: '2024-03-05', other: '2024-05-03' }]);
     expect(first.notice).toContain('05/03/24 was read as 2024-03-05 and could be 2024-05-03');
-    expect(first.notice).toContain(`gbrain config set brain.date_order month_first, then gbrain extract-conversation-facts --source-id default --slug ${slug} --force`);
+    expect(first.notice).toContain(`gbrain config set brain.date_order month_first; then gbrain extract-conversation-facts --source-id default --slug ${slug} --force`);
     expect((await days(slug))[0]).toBe('2024-03-05');
     await engine.setConfig('brain.date_order', 'month_first');
     const second = await extract(slug, { force: true });
