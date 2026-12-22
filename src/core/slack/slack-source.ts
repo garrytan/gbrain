@@ -35,7 +35,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
-  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped,
+  afterConnectorPublish, closeCoverageWindow, connectorDryRunResult, deleteConnectorPage, openCoverageWindow, publishConnectorPage, recordRateLimit, runScoped, settleKeptDays,
   type ConnectorPublishCtx, type CoverageWindow, type PublishSummary,
 } from '../connectors/api-source.ts';
 import { slugifyPath } from '../sync.ts';
@@ -346,7 +346,10 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }
     }
     // The per-run request cap (T11) ends the run partial; the open windows resume next run.
-    if (!(error instanceof ConnectorRunLimitError)) throw translate(sourceId, cfg, error);
+    if (!(error instanceof ConnectorRunLimitError)) {
+      if (!(error as { name?: string }).name?.startsWith('Lock')) { try { await settleKeptDays(ctx); } catch { /* the original error is what the caller sees */ } }
+      throw translate(sourceId, cfg, error);
+    }
     summary.status = 'partial';
     process.stderr.write(`[slack] ${sourceId}: ${error.message}; the next sync resumes where this one stopped\n`);
   }

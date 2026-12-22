@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 import type { FactVisibility } from '../facts/visibility.ts';
@@ -19,7 +20,7 @@ export interface SlackDayFacts {
    * An unmanaged sync queues that extraction later, so until readOn the day would be read whole.
    */
   record(tx: BrainEngine): Promise<void>;
-  /** Whether the facts still stand once the update is stored: what new facts may show, `visibility` at most, can have been narrowed meanwhile. */
+  /** Whether the facts still stand once the update is stored: what new facts may show, `visibility` at most, can have been narrowed meanwhile. When that cannot be read, they do not. */
   stillStay(visibility?: FactVisibility): Promise<boolean>;
   /** Has the next extraction start at the first new line. */
   readOn(db: BrainEngine): Promise<void>;
@@ -54,7 +55,15 @@ export async function planSlackDayFacts(engine: BrainEngine, before: Page | null
   return {
     stay,
     record: async tx => { if ((await storedPage(tx))?.content_hash !== before.content_hash) await restartFactsReadAfter(tx, Number(before.id), stay && managed ? sharedLines(old, text) : ''); },
-    stillStay: async visibility => { const now = stay ? await storedPage(engine) : null; return now !== null && !await narrower([now], visibility); },
+    stillStay: async visibility => {
+      try {
+        const now = stay ? await storedPage(engine) : null;
+        return now !== null && !await narrower([now], visibility);
+      } catch (error) {
+        rethrowCapabilityRefusal(error);
+        return false;
+      }
+    },
     readOn: db => restartFactsReadAfter(db, Number(before.id), sharedLines(old, text)),
     readWhole: db => restartFactsReadAfter(db, Number(before.id), ''),
   };

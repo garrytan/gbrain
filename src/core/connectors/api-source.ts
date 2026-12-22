@@ -581,6 +581,13 @@ async function settleKeptDay(ctx: Parameters<typeof afterConnectorPublish>[0], s
   return visibility;
 }
 
+/** settleKeptDay for every kept day of a run that queues no extraction. */
+export async function settleKeptDays(ctx: Parameters<typeof afterConnectorPublish>[0]): Promise<void> {
+  const failed: unknown[] = [];
+  for (const slug of [...ctx.keptDays?.keys() ?? []]) await settleKeptDay(ctx, slug).catch(error => { failed.push(error); });
+  if (failed.length) throw failed[0];
+}
+
 /**
  * Flush a staged unmanaged-Git batch: re-verifies lease if supplied, writes accepted files and removes
  * turned-private files, creates ONE batched `commitPathsLocked` commit, then imports every accepted page to DB.
@@ -796,7 +803,7 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
       }
     }
     if (failed) process.stderr.write(`[${ctx.tag}] ${sourceId}: fact extraction was not queued for ${failed} page(s): ${firstError}\n`);
-  } else for (const slug of [...ctx.keptDays?.keys() ?? []]) await settleKeptDay(ctx, slug);
+  } else await settleKeptDays(ctx);
   if (!opts.noExtract && overLimit) {
     process.stderr.write(`[${ctx.tag}] ${summary.pagesAffected.length} pages changed; ${managed ? `facts were queued for the first ${CONNECTOR_FACTS_PAGE_LIMIT}, the rest` : 'facts'} are extracted by the cycle's backfill\n`);
   }
