@@ -265,3 +265,39 @@ test('on a brain with a Git checkout, no message text reaches the checkout, a co
   expect(files).toBe('');
   expect(readFileSync(join(repo, 'README.md'), 'utf8')).toBe('# notes\n');
 });
+
+test('iMessage retries an old failed day (past lookbackDays) until held without deleting an already-imported older day that aged out', async () => {
+  const fake = mac();
+  // Replace DM messages with: an old retained day (-25d), an oversized unrenderable day (-20d), and a recent day (-1d).
+  const retainedMsg = { rowid: 101, at: at(25, 9), text: 'UNIQUE_IMESSAGE_RETAINED_DAY_13154', from: 'Alice Example' };
+  const oversizedMsg = { rowid: 102, at: at(20, 9), text: 'x'.repeat(2_200_000), from: 'Alice Example' };
+  const recentMsg = { rowid: 103, at: at(1, 9), text: 'Recent iMessage day arrives cleanly.', from: 'Alice Example' };
+  fake.chats = [{ ...fake.chats[0]!, messages: [retainedMsg, oversizedMsg, recentMsg] }];
+  const { id, cfg } = await imessageSource();
+
+  // Run 1: retained (-25d) and recent (-1d) import; oversized (-20d) fails render (attempt 1).
+  const run1 = await run(id, cfg, fake, { now: NOW });
+  expect(run1.status).toBe('partial');
+  expect(run1.added).toBe(2);
+
+  // Retained day (-25d) ages out on the Mac before Run 2!
+  fake.chats[0]!.messages = [oversizedMsg, recentMsg];
+
+  // Run 2 & Run 3: oversized (-20d) retries and becomes HELD after 3 runs; retained (-25d) is NOT deleted!
+  const run2 = await run(id, cfg, fake, { now: NOW + DAY });
+  expect(run2.status).toBe('partial');
+  expect(run2.deleted).toBe(0);
+  const run3 = await run(id, cfg, fake, { now: NOW + 2 * DAY });
+  expect(run3.status).toBe('partial');
+  expect(run3.deleted).toBe(0);
+
+  // Run 4: oversized (-20d) is now held and skipped; run is up_to_date and retained (-25d) stays in the brain!
+  const run4 = await run(id, cfg, fake, { now: NOW + 3 * DAY });
+  expect(run4.status).toBe('up_to_date');
+  expect(run4.deleted).toBe(0);
+  const kept = await engine.executeRaw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%UNIQUE_IMESSAGE_RETAINED_DAY_13154%'`,
+    [id],
+  );
+  expect(kept).toHaveLength(1);
+});
