@@ -86,6 +86,23 @@ for (const kind of testBackends()) {
       expect(await cached()).toEqual([]);
     });
 
+    test('#12738: a grade that could not be written keeps the paid verdict as not applied, and it is not bought again', async () => {
+      await engine.addTakesBatch([row()]);
+      const transaction = engine.transaction;
+      engine.transaction = (fn => transaction.call(engine, async (tx: BrainEngine) => {
+        tx.resolveTake = async () => { throw new Error('write refused'); };
+        return fn(tx);
+      })) as BrainEngine['transaction'];
+      try {
+        const run = await grade();
+        expect(run.details.auto_applied).toBe(0);
+        expect(run.details.warnings.join('\n')).toContain('auto-apply failed');
+      } finally { engine.transaction = transaction; }
+      expect((await takes())[0]!.q).toBeNull();
+      expect(await cached()).toEqual([{ verdict: 'correct', applied: false }]);
+      expect((await grade()).judged).toEqual([]);
+    });
+
     test('#12739: a claim rewritten after it was graded is graded again and drops the old verdict', async () => {
       await engine.addTakesBatch([row()]);
       await grade(undefined, {}, { autoResolve: false });
