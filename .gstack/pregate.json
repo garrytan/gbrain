@@ -1,5 +1,8 @@
 {
   "dependencies": {
+    "src/core/rust-engine/errors.ts": ["test/capability-refusal-passthrough.test.ts"],
+    "src/shadow/sql-writes.ts": ["test/read-only-nowrite-guard.test.ts"],
+    "src/shadow/write-map.ts": ["test/read-only-nowrite-guard.test.ts"],
     ".github/actions/cached-rust-addon/action.yml": [
       "test/rust-engine-aborted-transaction.test.ts",
       "test/scripts/stress-gate.test.ts"
