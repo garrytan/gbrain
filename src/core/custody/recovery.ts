@@ -36,7 +36,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
         const done = await proveRestore(bytes, given, temporary, rules);
         if (done.complete && done.entries === 0) object = null;
         else proven = done.complete && sealedDigest(bytes) === (receipts.get(newest.object) ?? sealedDigest(bytes));
-      } catch { proven = false; } finally { rmSync(temporary, { recursive: true, force: true }); }
+      } catch { proven = false; /* silent-read-ok: a failed trial restore is reported as failed below */ } finally { rmSync(temporary, { recursive: true, force: true }); }
       failed = object !== null && !proven;
     }
   }

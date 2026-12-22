@@ -34,7 +34,7 @@ import { allOldStores, custodyDirs, isFolder, readState, withStore, withStoreLoc
 import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
-import { ownerWriteAgentMarker, promptLineStderr, readStdinBounded } from '../core/interaction.ts';
+import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
 
 export interface CustodyDeps {
   /** Opens the brain only to read its list of source folders. */
@@ -153,32 +153,6 @@ function personAtTerminal(): boolean {
   const ci = process.env.CI;
   if (ownerWriteAgentMarker() !== null || (ci && ci !== '0' && ci.toLowerCase() !== 'false')) return false;
   return process.stdin.isTTY === true && process.stdout.isTTY === true && process.stderr.isTTY === true;
-}
-
-/** Reads one line without echo. The terminal is restored however the read ends. */
-async function readHidden(prompt: string): Promise<Buffer | null> {
-  const input = process.stdin;
-  process.stderr.write(prompt);
-  input.setRawMode(true);
-  input.resume();
-  try {
-    return await new Promise<Buffer | null>(done => {
-      const bytes: number[] = [];
-      const onData = (chunk: Buffer | string): void => {
-        for (const byte of Buffer.from(chunk as Buffer)) {
-          if (byte === 0x0d || byte === 0x0a) return finish(Buffer.from(bytes));
-          if (byte === 0x03 || byte === 0x04) return finish(null);
-          if (byte === 0x7f || byte === 0x08) bytes.pop(); else bytes.push(byte);
-        }
-      };
-      const finish = (value: Buffer | null): void => { input.off('data', onData); done(value); };
-      input.on('data', onData);
-    });
-  } finally {
-    input.setRawMode(false);
-    input.pause();
-    process.stderr.write('\n');
-  }
 }
 
 async function readStdin(limit: number): Promise<Buffer> {

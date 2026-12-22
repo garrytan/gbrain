@@ -319,6 +319,5 @@ function isUndefinedColumnError(err: unknown): boolean {
 
 /** The local folder of every registered source, archived ones too, for a check that keeps secrets out of all of them. */
 export async function loadSourcePaths(engine: BrainEngine): Promise<string[]> {
-  const rows = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources');
-  return rows.flatMap(row => row.local_path ? [row.local_path] : []);
+  return (await loadAllSources(engine, { includeArchived: true })).flatMap(row => row.local_path ? [row.local_path] : []);
 }

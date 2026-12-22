@@ -31,7 +31,7 @@ export async function sourcePaths(config: GBrainConfig | null, open: OpenEngine 
     if (!open) return null;
     const engine = await open();
     try { return await (await import('../sources-load.ts')).loadSourcePaths(engine); } finally { await engine.disconnect(); }
-  } catch { return null; }
+  } catch { return null; } // silent-read-ok: null means unknown, and every caller then refuses the destination or says so
 }
 
 /** Whether a file is inside a folder that gbrain imports as pages. False when the folders cannot be read. */
@@ -55,7 +55,7 @@ export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | nul
   const sources = await sourcePaths(config, open);
   const storage = config?.storage as StorageConfig | undefined;
   let keyFiles: string[] = [];
-  if (storeStatus(dirs) === 'present') try { const state = readState(dirs); keyFiles = [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)]; } catch { /* the command itself reports a damaged store */ }
+  if (storeStatus(dirs) === 'present') try { const state = readState(dirs); keyFiles = [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)]; } catch { /* silent-read-ok: the command itself reports a damaged store */ }
   return {
     gbrainHome: dirs.home, keyFiles, reserved: [...managedPaths(dirs.home), ...(storage?.backend === 'local' && storage.localPath ? [storage.localPath] : []), ...(sources ?? [])],
     sourcesKnown: sources !== null, allowGit: allow.git, allowUnchecked: allow.unchecked,

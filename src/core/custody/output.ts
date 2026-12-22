@@ -60,7 +60,7 @@ export function writeOutput(dirs: CustodyDirs, path: string, bytes: Uint8Array, 
 /** Deletes temporary files whose command is gone. A record under a live lock belongs to a running command. */
 export function sweepOutputs(dirs: CustodyDirs): void {
   let names: string[];
-  try { names = readdirSync(pendingFolder(dirs)); } catch { return; }
+  try { names = readdirSync(pendingFolder(dirs)); } catch { return; } // silent-read-ok: no folder means that no output was ever interrupted
   for (const name of names.filter(item => item.endsWith('.json'))) {
     const base = join(pendingFolder(dirs), name.slice(0, -5));
     const lock = acquireNativeLockSync(`${base}.lock`, { timeoutMs: 0 });
@@ -69,6 +69,6 @@ export function sweepOutputs(dirs: CustodyDirs): void {
       const { temporary } = JSON.parse(readFileSync(`${base}.json`, 'utf8')) as { temporary: unknown };
       if (typeof temporary === 'string' && TEMPORARY.test(basename(temporary)) && existsSync(temporary)) unlinkSync(temporary);
       rmSync(`${base}.json`, { force: true });
-    } catch { /* kept for the next command */ } finally { lock.release(); rmSync(`${base}.lock`, { force: true }); }
+    } catch { /* silent-read-ok: the record stays, so the next command tries again */ } finally { lock.release(); rmSync(`${base}.lock`, { force: true }); }
   }
 }

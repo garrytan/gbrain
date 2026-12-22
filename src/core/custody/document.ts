@@ -162,7 +162,7 @@ export function renderValue(bytes: Buffer): string {
   const readable = `value: |${/^[ \n]/.test(text) ? '2' : ''}${trailing === 0 ? '-' : trailing === 1 ? '' : '+'}\n`
     + `${body.split('\n').map(line => line ? `  ${line}` : '').join('\n')}${'\n'.repeat(Math.max(1, trailing))}`;
   if (Buffer.byteLength(readable) > encoded.length) return encoded;
-  try { if ((loadBoundedYaml(readable, { schema: CORE_SCHEMA }) as { value: unknown }).value === text) return readable; } catch { /* encoded below */ }
+  try { if ((loadBoundedYaml(readable, { schema: CORE_SCHEMA }) as { value: unknown }).value === text) return readable; } catch { /* silent-read-ok: text that YAML can't give back exactly is stored as base64 below */ }
   return encoded;
 }
 

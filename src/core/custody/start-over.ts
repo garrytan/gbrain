@@ -23,7 +23,7 @@ export async function startOver(dirs: CustodyDirs, input: { recoveryOut: string;
   return withStoreLock(dirs, async () => {
     if (storeStatus(dirs) === 'absent') throw custodyError('custody_not_initialized', 'There is no store here to start over from.', { next: 'Run gbrain custody init --recovery-out <file>.' });
     let old: CustodyState | null = null;
-    try { old = readState(dirs); } catch { old = null; }
+    try { old = readState(dirs); } catch { old = null; } // silent-read-ok: starting over is the way out of a record that can't be read, and the old store is kept whole
     if (old) old = finishOrExplain(dirs, old);
     const out = input.given ? null : checkDestination(input.recoveryOut, 'key', input.rules);
     if (out?.existing) throw custodyError('custody_destination_exists', 'A file already exists where the recovery key would go.');

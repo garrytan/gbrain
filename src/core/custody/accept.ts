@@ -98,7 +98,7 @@ async function choose(session: Session, input: AcceptInput, id: string, applying
     if (!input.given) throw custodyError('custody_recovery_key_required', 'A file is already at the path that this credential describes, and comparing them needs the recovery key.', { detail: { id, described_path: document.descriptor.path } });
     requireRecoveryKey(state, input.given.key);
     let same = false;
-    try { same = readFileSync(nativePath(document.descriptor.path!)).equals(document.value ?? Buffer.alloc(0)); } catch { same = false; }
+    try { same = readFileSync(nativePath(document.descriptor.path!)).equals(document.value ?? Buffer.alloc(0)); } catch { same = false; } // silent-read-ok: a file that can't be read counts as different, which is a named conflict
     if (!same) conflict = 'described_path_in_use';
   }
   return { shown, document, covered, proof, becomes, newer, stops: shown.excluded ? stopsBackup(state, id, shown.described_path) : [], conflict };

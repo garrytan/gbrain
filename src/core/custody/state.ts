@@ -44,7 +44,7 @@ const listFolder = (path: string): string[] => {
   try { return readdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 };
 export const recordAt = (path: string): CustodyState | null => {
-  try { if (!lstatSync(path).isFile()) return null; const value: unknown = JSON.parse(readFileSync(path, 'utf8')); return isState(value) ? value : null; } catch { return null; }
+  try { if (!lstatSync(path).isFile()) return null; const value: unknown = JSON.parse(readFileSync(path, 'utf8')); return isState(value) ? value : null; } catch { return null; } // silent-read-ok: null is a record that can't be used, and every caller names it
 };
 const recordsOf = (state: CustodyState): VersionRecord[] => [...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified];
 export const versionIdsOf = (state: CustodyState): string[] => recordsOf(state).map(record => record.version_id);

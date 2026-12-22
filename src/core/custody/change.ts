@@ -170,14 +170,9 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
 export function locateSealed(state: CustodyState, target: string, digest: string): Buffer | null {
   const staged = state.applying?.files.find(file => file.target === target && file.new_sha256 === digest)?.staged;
   for (const path of [target, staged]) {
-    if (!path) continue;
-    try {
-      if (!lstatSync(path).isFile()) continue;
-      const bytes = readFileSync(path);
-      if (sealedDigest(bytes) === digest) return bytes;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    if (!path || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) continue;
+    const bytes = readFileSync(path);
+    if (sealedDigest(bytes) === digest) return bytes;
   }
   return null;
 }

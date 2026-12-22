@@ -136,7 +136,7 @@ export async function receiptHolds(target: StoreTarget | null, receipt: Receipt)
   try {
     const bytes = await download(target, receipt.object);
     return sealedDigest(bytes) === receipt.bundle_sha256 && (await listStoredBundles(target)).some(item => item.object === receipt.object);
-  } catch { return false; }
+  } catch { return false; } // silent-read-ok: a copy that can't be read back never counts as protection
 }
 
 /** Checked again right before bytes are deleted because a backup is said to hold them. */
@@ -198,7 +198,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       let back: Buffer | null = null;
       try { back = await download(to.target, object); } catch { failed('download', 'The backup was uploaded but could not be read back.'); }
       if (!back!.equals(built.bytes)) failed('compare', 'The storage returned different bytes from the ones uploaded.');
-      try { discoverable = (await listStoredBundles(to.target)).some(item => item.object === object); } catch { discoverable = false; }
+      try { discoverable = (await listStoredBundles(to.target)).some(item => item.object === object); } catch { discoverable = false; } // silent-read-ok: a backup that the storage doesn't list never counts as protection, and the receipt says so
       if (to.target.remote && discoverable) state = 'uploaded';
     }
     let recorded: { state: CustodyState; complete: boolean };
