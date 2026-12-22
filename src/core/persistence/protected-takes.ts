@@ -67,7 +67,7 @@ function deletedPageRefusal(slug: string) {
  * order, each with its own copy, still quoted or still live as it was; otherwise the write is refused. A live takes
  * fence the replacement omits is put back (preserveProtectedTakes), and live facts rows are merged by the import.
  */
-export function preserveHiddenText(incoming: string, stored: string, page: { slug: string; source_id: string; deleted_at?: unknown }): string {
+function preserveHiddenText(incoming: string, stored: string, page: { slug: string; source_id: string; deleted_at?: unknown }): string {
   const sent = sanitizeText(incoming);
   const kept = preserveProtectedTakes(sent, stored);
   if (fence(kept)?.read !== fence(stored)?.read) {
@@ -94,9 +94,20 @@ export async function hasSplitFactsFence(engine: Pick<BrainEngine, 'readManifest
 }
 
 /** #13053: no remote read holds the whole of such a page, so text a caller sends to replace it cannot keep that fence. */
-export async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null; deleted_at?: unknown } | null | undefined): Promise<void> {
+async function assertNoSplitFacts(engine: BrainEngine, page: { id: number; slug: string; body_storage?: string | null; deleted_at?: unknown } | null | undefined): Promise<void> {
   if (page?.body_storage !== 'segmented' || !await hasSplitFactsFence(engine, Number(page.id))) return;
   if (page.deleted_at != null) throw deletedPageRefusal(page.slug);
   throw opError('invalid_params', `The facts table of ${page.slug} is too large for one read window, so remote reads leave it out and sending the whole page back would delete it. Use edit_page to change the text around it, or append_page to add text.`,
     'Use edit_page or append_page, or ask the user to replace the page locally on the brain host (gbrain put).');
+}
+
+/**
+ * #13053: how a remote write keeps what reads hide. Only these operations store text the caller sent; every other write
+ * (`composed`, or another operation) builds the page from the stored text, so only its takes fence is checked, as before.
+ */
+export async function hiddenTextRule(engine: BrainEngine, row: { operation: string; slug: string; source_id: string },
+  page: { id: number; slug: string; source_id: string; body_storage?: string | null; deleted_at?: unknown } | null | undefined, composed: boolean): Promise<(next: string, stored: string) => string> {
+  const sent = !composed && ['put_page', 'capture', 'edit_page', 'revert_version'].includes(row.operation);
+  if (sent && row.operation !== 'edit_page') await assertNoSplitFacts(engine, page);
+  return (next, stored) => (sent ? preserveHiddenText(next, stored, page ?? row) : preserveProtectedTakes(next, stored));
 }
