@@ -71,6 +71,7 @@ import { appendPurgeIntent, type PurgeMirrorFact } from '../belief/purge-mirror.
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
+import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers,
@@ -438,9 +439,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   const count = async (sql: string, params: unknown[]) => (await tx.executeRaw(sql, params)).length;
   const refs = allFactIds.map(String);
   const removed: Record<string, number> = {};
-  // #9820: a batch answer for the page loses its text; a text-free marker keeps the attempt's accounting until its batch settles.
-  if (has('model_batch_items')) removed.model_batch_items = await count(`UPDATE model_batch_items SET state=CASE WHEN state='applied' THEN state ELSE 'discarded' END, result_body=NULL, updated_at=now()
-    WHERE source_id=$1 AND origin_kind='page' AND origin_key=$2 AND (result_body IS NOT NULL OR state IN ('queued','in_batch','succeeded','publishing','asked')) RETURNING 1`, [sourceId, String(pageId)]);
+  if (has('model_batch_items')) removed.model_batch_items = await discardAnswersOfPages(tx, sourceId, [pageId]);
   if (has('decide_review_queue')) removed.decide_review_queue = await count('DELETE FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1', [sourceId, refs]);
   if (has('decide_review_proposals')) removed.decide_review_proposals = await count('DELETE FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1', [sourceId, refs]);
   if (has('decide_proposals')) removed.decide_proposals = await count('DELETE FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[])) RETURNING 1', [sourceId, allFactIds]);

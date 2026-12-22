@@ -33,8 +33,9 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EnrichCandidate, PageType } from '../core/types.ts';
 import { operations, OperationError } from '../core/operations.ts';
-import { abortedOnPurpose, beginPaidCall, endPaidCall, forgetUnansweredCalls, paidCallUnknown, readPaidCall, type PaidCallKey } from '../core/ai/paid-call.ts';
+import { beginPaidCall, endPaidCall, mayAskAgain, paidCallUnknown, readPaidCall, savePaidAnswer, type PaidCallKey } from '../core/ai/paid-call.ts';
 import { isLostAnswer, throughConnectionLoss } from '../core/settled-transaction.ts';
+import { acceptedPendingReceipt } from '../core/persistence/accepted-pending.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../core/persistence/prepared-maintenance.ts';
 import { preserveCanonicalFences } from '../core/cycle/concept-publication.ts';
 import type { WriteReceipt } from '../core/persistence/types.ts';
@@ -529,14 +530,20 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // One paid call per page content (ai/paid-call.ts): a call whose result never landed is not repeated on its own.
   const paid: PaidCallKey = { phase: 'enrich', sourceId, pageId: Number(page.id), inputHash: String(page.content_hash ?? snapshot.revision) };
   const earlier = await readPaidCall(engine, paid);
-  if (earlier.state === 'unanswered' && ctx.askAgainBefore && earlier.askedAt < ctx.askAgainBefore) {
-    await forgetUnansweredCalls(engine, 'enrich', sourceId, paid.pageId);
+  const noVerdict = earlier.state === 'answered' && earlier.answer !== skipAnswer(ctx.model);
+  if (earlier.state !== 'new' && (noVerdict || (ctx.askAgainBefore && earlier.askedAt < ctx.askAgainBefore))) {
+    await endPaidCall(engine, paid, earlier.id);
+  } else if (earlier.state === 'answered') {
+    countModelSkip(ctx, slug);
+    return;
   }
-  if (!(await beginPaidCall(engine, paid))) {
+  const ticket = await beginPaidCall(engine, paid, page.content_hash ?? null);
+  if (!ticket) {
     ctx.result.pages_skipped_outcome_unknown = (ctx.result.pages_skipped_outcome_unknown ?? 0) + 1;
     return;
   }
-  const giveUp = async () => { if (abortedOnPurpose(ctx.signal)) await endPaidCall(engine, paid); };
+  const end = () => endPaidCall(engine, paid, ticket.id);
+  const giveUp = async () => { if (mayAskAgain(ctx.signal)) await end(); };
   let raw: string;
   try {
     raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
@@ -547,16 +554,16 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   if (ctx.signal?.aborted) return giveUp();
   const parsed = parseSynthesis(raw);
   if (parsed.skip || !parsed.body.trim()) {
-    await endPaidCall(engine, paid);
-    ctx.result.pages_skipped_insufficient++;
     // #2085 split: an explicit SKIP is a grounding verdict; blank output (or a
     // body that strips to nothing) is a synthesis failure shape. parseSynthesis
     // reports skip=true for blank raw too, so discriminate on the raw text.
     if (parsed.skip && (raw ?? '').trim().length > 0) {
-      ctx.result.pages_model_skip = (ctx.result.pages_model_skip ?? 0) + 1;
-      // A real grounding verdict — durable until the checkpoint TTL/--force.
-      ctx.done.add(completedKey(sourceId, slug));
+      // A real grounding verdict — durable until the checkpoint TTL/--force, also when this run never reaches its checkpoint.
+      await savePaidAnswer(engine, paid, slug, ticket, skipAnswer(ctx.model));
+      countModelSkip(ctx, slug);
     } else {
+      await end();
+      ctx.result.pages_skipped_insufficient++;
       ctx.result.pages_empty_output = (ctx.result.pages_empty_output ?? 0) + 1;
       // Synthesis-failure shape (#2085), usually transient provider trouble —
       // banking it would suppress the page for the full checkpoint TTL, so it
@@ -588,32 +595,45 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     tags,
   });
 
-  // GST-3815: evidence whose readers narrowed during the model call is never published; the next run retries the page.
-  const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
-  if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) {
-    ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
-    await endPaidCall(engine, paid);
-    return;
-  }
   if (ctx.signal?.aborted) return giveUp();
 
   // The answer is in memory only, so a dropped connection repeats this one save, after a look at whether it landed.
+  let narrowed: boolean;
   try {
-    await throughConnectionLoss(engine, async maybeSaved => {
-      if (maybeSaved && await savedByThisCall(engine, sourceId, slug, enrichedAt)) return;
+    narrowed = await throughConnectionLoss(engine, async maybeSaved => {
+      if (maybeSaved && await savedByThisCall(engine, sourceId, slug, enrichedAt)) return false;
+      // GST-3815: evidence whose readers narrowed since the model read it is never published; the next run retries the page.
+      const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
+      if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) return true;
       await saveEnrichedPage(ctx, slug, content, snapshot.revision, requestId);
+      return false;
     });
   } catch (error) {
+    // An accepted write still publishes: the record stays until the page has changed.
+    if (acceptedPendingReceipt(error)) throw error;
     if (!isLostAnswer(error)) {
-      await endPaidCall(engine, paid);
+      await end();
       throw error;
     }
     ctx.result.pages_outcome_unknown = (ctx.result.pages_outcome_unknown ?? 0) + 1;
     throw paidCallUnknown(paid, slug);
   }
-  await endPaidCall(engine, paid);
+  await end();
+  if (narrowed) {
+    ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+    return;
+  }
   ctx.result.pages_enriched++;
   ctx.done.add(completedKey(sourceId, slug));
+}
+
+/** The stored form of "the model had nothing to say about this page"; another model may answer differently. */
+const skipAnswer = (model: string): string => JSON.stringify({ skip: true, model });
+
+function countModelSkip(ctx: EnrichOneCtx, slug: string): void {
+  ctx.result.pages_skipped_insufficient++;
+  ctx.result.pages_model_skip = (ctx.result.pages_model_skip ?? 0) + 1;
+  ctx.done.add(completedKey(ctx.sourceId, slug));
 }
 
 async function savedByThisCall(engine: BrainEngine, sourceId: string, slug: string, enrichedAt: string): Promise<boolean> {

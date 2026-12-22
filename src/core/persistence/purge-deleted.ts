@@ -59,6 +59,7 @@ import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { keptReason, readHeldConcepts, type RebuildKept } from './concept-rebuild.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { pageSecretOccurrences, scrubPurgedSlugHolds, scrubPurgedSlugStores } from './purge-slug-stores.ts';
+import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import { expireGonePageFacts } from '../facts/gone-page-facts.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { maintenanceTransaction } from './attribution.ts';
@@ -387,6 +388,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               await scrubPurgedNameStores(tx, row.source_id, [row.slug]);
               await scrubPurgedSlugHolds(tx, row.source_id, [{ slug: row.slug, id: row.id, deletedAt: gone[0].deleted_at }]); // before the slug stores: their scrub removes the rename record the hold sweep reads
               await scrubPurgedSlugStores(tx, row.source_id, [row.slug], { secretOccurrences: secrets.map(o => o.id) });
+              await discardAnswersOfPages(tx, row.source_id, [row.id]);
               await redactExpiredPageJournal(tx, row.source_id, [row.slug]);
             }
             return gone.length > 0;

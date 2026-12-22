@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { mayAskAgain } from '../src/core/ai/paid-call.ts';
 import { runChildJobEntry } from '../src/core/minions/run-child.ts';
 import { decodeChildOutcomeFile } from '../src/core/minions/job-isolation.ts';
 import {
@@ -255,6 +256,7 @@ describe('runChildJobEntry', () => {
     const job = await addAndClaim('sync');
     const resultPath = join(dir, `orphan-${job.id}.json`);
     let sawAbort = false;
+    let askAgain = true;
     const hardExits: number[] = [];
 
     // A GUARANTEED-dead parent pid: spawn a real short-lived process, wait
@@ -272,6 +274,7 @@ describe('runChildJobEntry', () => {
           new Promise((resolve) => {
             ctx.signal.addEventListener('abort', () => {
               sawAbort = true;
+              askAgain = mayAskAgain(ctx.signal);
               resolve('aborted-cleanly');
             });
           }),
@@ -282,6 +285,7 @@ describe('runChildJobEntry', () => {
     );
 
     expect(sawAbort).toBe(true);
+    expect(askAgain).toBe(false); // GST-7217: a dead worker is no deliberate stop, so a paid call it interrupted is not repeated
     expect(code).toBe(0); // the handler resolved after abort; outcome written
     const outcome = decodeChildOutcomeFile(resultPath);
     expect(outcome.outcome).toBe('success');

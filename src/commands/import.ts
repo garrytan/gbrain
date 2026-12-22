@@ -54,7 +54,7 @@ import { getEmbeddingModel } from '../core/ai/gateway.ts';
 import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { requestSignal } from '../core/request-signal.ts';
-import { isLostAnswer, settledTransaction, throughConnectionLoss } from '../core/settled-transaction.ts';
+import { isLostConnection, settledTransaction, throughConnectionLoss } from '../core/settled-transaction.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
@@ -765,14 +765,15 @@ export async function runImport(
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
       // A connection lost around the save says nothing about it: importing the file again reads the stored page first, so
-      // `unchanged` on that second look means the save landed.
+      // `unchanged` on that second look means the save landed. Only for Markdown without embeddings: any other
+      // file could pay a provider again, so it is reported and the next run settles it.
       const result = settled?.status === 'fulfilled' ? settled.value
         : await throughConnectionLoss<ImportResult>(eng, async maybeSaved => {
           if (!maybeSaved && settled) throw settled.reason;
           const found = await importOnce();
           return maybeSaved && found.status === 'skipped' && !found.skip_reason && (!found.error || found.error === 'unchanged') ? { ...found, status: 'imported' } : found;
-        }, databaseAway ? [] : IMPORT_SETTLE_PAUSES_MS)
-          .catch((error: unknown) => { databaseAway = isLostAnswer(error); throw error; });
+        }, databaseAway || !noEmbed || !isMarkdownFilePath(filePath) ? [] : IMPORT_SETTLE_PAUSES_MS, isLostConnection)
+          .catch((error: unknown) => { databaseAway = isLostConnection(error); throw error; });
       databaseAway = false;
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
@@ -1049,13 +1050,15 @@ export async function runImport(
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
   if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
-    await settledTransaction(engine, tx => tx.logIngest({
+    const log = (eng: BrainEngine) => eng.logIngest({
       source_type: 'directory',
       source_ref: dir,
       source_id: sourceId ?? 'default',
       pages_updated: importedSlugs,
       summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
-    }), { unknown: (_value, error) => error as Error });
+    });
+    if (engine.kind === 'postgres') await settledTransaction(engine, log, { unknown: (_value, error) => error as Error });
+    else await log(engine);
   }
 
   throwIfInterrupted();

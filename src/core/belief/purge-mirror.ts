@@ -555,7 +555,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       }
       for (const claim of claims) {
         const versions = await redactPageVersions(tx, src, claim, pageIds);
-        if (run.present.has('model_batch_items')) await discardAnswersOfClaim(tx, src, claim, pageIds);
+        await discardAnswersOfClaim(tx, src, claim, pageIds);
         for (const id of versions.segmentedPages) segmented.add(id);
         for (const pv of versions.prose) proseVersionIds.push(pv.version_id);
         replaced.push(...versions.replaced);

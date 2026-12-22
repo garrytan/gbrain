@@ -26,7 +26,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
-import { abortedOnPurpose, beginPaidCall, endPaidCall, readPaidCall, savePaidAnswer, type PaidCallKey } from '../ai/paid-call.ts';
+import { beginPaidCall, endPaidCall, mayAskAgain, readPaidCall, savePaidAnswer, type PaidCall, type PaidCallKey } from '../ai/paid-call.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from '../ai/gateway.ts';
 import type { ExtractAtomsCostGate } from '../cycle/extract-atoms-cost-gate.ts';
 import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
@@ -327,7 +327,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   }
   // The question is asked once per input, whichever revision or attempt asks it.
   const paid: PaidCallKey | null = invite ? null : { phase: 'chronicle', sourceId: row.source_id, pageId: Number(row.page_id), inputHash: judgedInput.inputHash };
-  const earlier = paid ? await readPaidCall(engine, paid) : { state: 'new' as const };
+  const earlier: PaidCall = paid ? await readPaidCall(engine, paid) : { state: 'new' };
   if (earlier.state === 'unanswered') {
     // Another run may still be waiting for this answer; past its lease nothing can deliver it any more.
     const until = new Date(earlier.askedAt.getTime() + LEASE_MS);
@@ -336,6 +336,10 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
       return { kind: 'waiting', reason: 'judge_running' };
     }
     await finish(engine, row, row.attempts, { state: 'failed', reason: 'judge_outcome_unknown', nextAttemptAt: null, judged: judgedInput });
+    // Its attempts are used up, so nothing but a new backfill picks the page up again.
+    await engine.executeRaw(
+      `UPDATE chronicle_page_state SET attempts=GREATEST(attempts, COALESCE(max_attempts, 0), $5::int)
+        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='failed'`, [...key(row), CHRONICLE_DEFAULTS.maxAttempts]);
     return done('failed', 'judge_outcome_unknown');
   }
   if (!invite && auto && earlier.state === 'new') {
@@ -367,17 +371,21 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   let thrown: unknown = null;
   const parent = getCurrentBudgetTracker();
   rethrowIfAborted(ctx.signal, 'chronicle_extract aborted');
-  const callId = paid && earlier.state === 'new' ? await beginPaidCall(engine, paid) : null;
-  if (paid && earlier.state === 'new' && !callId) {
-    await setNextAttempt(engine, row, new Date(now.getTime() + LEASE_MS));
-    return { kind: 'waiting', reason: 'judge_running' };
-  }
+  // A run that outlived its lease finds the row taken over (another attempt, or an outcome) and makes no call.
+  const ticket = paid && earlier.state === 'new' ? await beginPaidCall(engine, paid, row.content_hash, async tx => (await tx.executeRaw(
+    `SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND attempts=$5 AND state IN ('pending','failed') FOR UPDATE`,
+    [...key(row), attempts])).length > 0) : null;
+  if (paid && earlier.state === 'new' && !ticket) return { kind: 'waiting', reason: 'judge_running' };
+  const forget = async () => {
+    const id = ticket?.id ?? (earlier.state === 'answered' ? earlier.id : null);
+    if (paid && id) await endPaidCall(engine, paid, id);
+  };
   try {
     result = invite ? { events: [invite] } : earlier.state === 'answered' ? JSON.parse(earlier.answer) as ChronicleJudgeResult
       : await withBudgetTracker(tracker, () => judge(judgeCtx.input, { signal: ctx.signal }));
   } catch (error) {
     if (ctx.signal?.aborted || (error as Error)?.name === 'AbortError') {
-      if (paid && abortedOnPurpose(ctx.signal)) await endPaidCall(engine, paid);
+      if (mayAskAgain(ctx.signal)) await forget();
       throw error;
     }
     thrown = error ?? new Error('judge failed');
@@ -395,7 +403,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const overCap = tracker.cap !== undefined && tracker.totalSpent > tracker.cap;
   const failure: JudgeFailure | null = overCap && !thrown ? { state: 'failed', reason: 'budget_exhausted' } : classifyJudge(result, thrown);
   if (failure) {
-    if (paid) await endPaidCall(engine, paid);
+    await forget();
     const next = failure.state === 'skipped' || CONFIG_BLOCKED.has(failure.reason) ? null : backoff(attempts, now, maxAttempts);
     await finish(engine, row, attempts, { state: failure.state, reason: failure.reason, nextAttemptAt: next, judged: invite ? undefined : judgedInput,
       countFailure: !invite && SAME_INPUT_FAILURES.includes(failure.reason), ...cost });
@@ -404,7 +412,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     return done(failure.state, failure.reason, { ...judged, malformed: failure.malformed });
   }
 
-  if (paid && callId) await savePaidAnswer(engine, paid, row.slug, callId, JSON.stringify({ events: result?.events ?? [] }), tx => recordCost(tx, row, attempts, spend.costUsd));
+  if (paid && ticket) await savePaidAnswer(engine, paid, row.slug, ticket, JSON.stringify({ events: result?.events ?? [] }), tx => recordCost(tx, row, attempts, spend.costUsd));
 
   const proposals = result?.events ?? [];
   const built = buildChronicleEvents(proposals, judgeCtx,
@@ -435,7 +443,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   await finish(engine, row, attempts, { state: 'extracted', reason, nextAttemptAt: null, events: generation.written,
     judged: invite || generation.held ? undefined
       : dropped.future_dated ? { ...judgedInput, inputHash: cutoffInputHash(judgedInput.inputHash, cutoff) } : judgedInput, ...cost });
-  if (paid) await endPaidCall(engine, paid);
+  await forget();
   return done('extracted', reason, { ...judged, written: generation.written.length, retired: generation.retired.length, dropped });
 }
 

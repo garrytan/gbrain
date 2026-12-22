@@ -127,7 +127,7 @@ export async function runChildJobEntry(
   // expire and the job will be requeued — stop the handler outright.
   const onOrphaned = (): void => {
     onSigterm();
-    if (!abort.signal.aborted) abort.abort(new Error('worker-shutdown'));
+    if (!abort.signal.aborted) abort.abort(new Error('worker-gone'));
   };
   process.on('SIGTERM', onSigterm);
 
