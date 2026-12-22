@@ -335,6 +335,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const stampedCap = row.pricing_policy === CAMPAIGN_PRICING_POLICY && row.attempt_cap_usd != null ? Number(row.attempt_cap_usd) : undefined;
 
   const tracker = new BudgetTracker({
+    // One daily slot is one request: a failed page is retried by its row, which takes a slot of its own (#13159).
+    ...(auto && gate.enforceCap ? { providerRetries: 0 } : {}),
     maxCostUsd: stampedCap ?? (gate.enforceCap ? settings.jobBudgetUsd : undefined),
     label: ctx.label ?? `chronicle:${row.trigger}`,
     pricingOverrides: ctx.pricingOverrides,

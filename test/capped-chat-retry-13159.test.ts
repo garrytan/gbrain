@@ -104,6 +104,14 @@ describe('a chat call under a spend cap', () => {
     expect(exhausted).toBe(1);
   });
 
+  test('a retry whose input may cost more than its estimate does not take the cap over', async () => {
+    serve(PAID, 'ready', refuse(1, 503));
+    const tracker = capped(0.000006); // two estimates fit; the 20 tokens the provider bills do not
+    await expect(ask(tracker, { maxTokens: 5 })).rejects.toThrow(/synthetic refusal/);
+    expect(requests).toBe(1);
+    expect(tracker.totalSpent).toBeLessThanOrEqual(0.000006);
+  });
+
   test('concurrent calls that all retry stay within the cap', async () => {
     serve(PAID, 'ready', refuse(99, 503));
     const tracker = capped(attemptUsd() * 8.5);

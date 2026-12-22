@@ -633,12 +633,14 @@ lost connection), after the provider's `retry-after`, else 2 s and then 4 s.
 
 - Each attempt reserves its worst case and is booked once. A failed attempt
   that reports no usage stays charged at its full reservation.
-- When the cap has no room for another attempt (a model without a known price
-  never has), the provider asks for more than a minute, the wait would pass the
-  call's own timeout, or the provider account is out of credit, the call fails
-  at once with the provider's error.
+- When the cap has no room for another attempt (counted at one input token per
+  character; a model without a known price never has room), the provider asks
+  for more than a minute, the wait would pass the call's own timeout, or the
+  provider account is out of credit, the call fails at once with the
+  provider's error.
 - Callers that set `maxRetries` and calls inside a job's spend approval keep
-  their own attempt count.
+  their own attempt count. Automatic event extraction sends one request per
+  daily slot; its page retries take a slot of their own.
 
 ### Multimodal image and OCR embed consent (`--no-images`)
 

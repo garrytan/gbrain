@@ -255,6 +255,7 @@ export async function beginBackfillAttempt(engine: BrainEngine, job: MinionJobCo
       const target = Math.ceil(Math.min(worstCaseUsd + holdAheadUsd, Math.max(worstCaseUsd, capUsd ?? Infinity)) * 1e6) / 1e6;
       requestedUsd = target;
       holdWrite = tail = tail.catch(() => undefined).then(async () => {
+        if (target <= heldUsd) return;
         try {
           if (!await raiseBackfillHold(engine, job.id, token, attempt.execution_id, target)) {
             throw new Error(`embed-backfill: job ${job.id} is no longer claimed by this worker; refusing to spend`);

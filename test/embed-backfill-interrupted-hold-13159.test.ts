@@ -295,6 +295,38 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
       expect((await beginBackfillAttempt(engine, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 })).capUsd).toBe(10);
     });
 
+    test('a smaller hold written after a failed one never lowers what the next worker counts', async () => {
+      const source = await staleSource();
+      await submit(source);
+      const { job, token, ctx } = await claim();
+      const writes: Array<PromiseWithResolvers<void>> = [];
+      const slow = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+        return async (sql: string, params?: unknown[]) => {
+          if (sql.includes('GREATEST(estimated_cents') && writes.length < 2) {
+            const gate = Promise.withResolvers<void>();
+            writes.push(gate);
+            await gate.promise;
+          }
+          return target.executeRaw(sql, params);
+        };
+      } });
+      const attempt = await beginBackfillAttempt(slow, ctx, source, 10, 25, 10, { embeddingRateUsd: 0.13 });
+      const write = async (nth: number) => { while (writes.length <= nth) await Bun.sleep(1); return writes[nth]!; };
+      const failing = attempt.raiseHold(1);
+      const larger = attempt.raiseHold(1.5);
+      (await write(0)).reject(new Error('connection lost'));
+      await expect(failing).rejects.toThrow('connection lost');
+      const smaller = attempt.raiseHold(0.6);
+      (await write(1)).resolve();
+      await larger;
+      await smaller;
+      await releaseShutdownClaim(engine, job.id, token);
+      const { ctx: nextCtx } = await claim();
+      expect((await beginBackfillAttempt(engine, nextCtx, source, 10, 25, 10, { embeddingRateUsd: 0.13 })).capUsd!).toBeCloseTo(10 - 1.6, 6);
+    });
+
     test('a hold that cannot be written stops the call, and a later write recovers', async () => {
       const source = await staleSource();
       await submit(source);
