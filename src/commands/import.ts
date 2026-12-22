@@ -232,8 +232,6 @@ export interface RunImportResult {
   errors: number;
   chunksCreated: number;
   failures: Array<{ path: string; error: string }>;
-  /** The first file whose save has no known result although it may have been paid for; a job never repeats that by itself. */
-  outcomeUnknown?: string;
   /** Files dropped by the malformed-filename gate (walker + per-file defense). */
   malformedSkipped?: number;
   /** Managed directory import: files left out because their path is a reserved skill path (never an error). */
@@ -297,6 +295,8 @@ export async function runImport(
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
     /** #5988: each file's outcome (a throw arrives as `{ status: 'error', error }`); `'held'` = the caller held it, not a failure. */
     onFileResult?: ImportFileResultCallback;
+    /** Called for a file whose save has no known result although it may have been paid for: a job must not run it again by itself. */
+    onOutcomeUnknown?: (message: string) => void;
     /**
      * #753/#774: glob patterns to exclude from the import (same semantics as
      * `isSyncable`'s `exclude` — matched against the dir-relative path).
@@ -708,7 +708,6 @@ export async function runImport(
   let unchangedPages = 0;
   /** A database that stays away costs one file its pauses, not every file. */
   let databaseAway = false;
-  let outcomeUnknown: string | undefined;
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
@@ -847,7 +846,7 @@ export async function runImport(
         }
         errors++;
         skipped++;
-        if (getCode(e) === 'write_outcome_unknown') outcomeUnknown ??= msg;
+        if (getCode(e) === 'write_outcome_unknown') opts.onOutcomeUnknown?.(msg);
         failures.push({ path: importRelPath, error: msg });
       }
     }
@@ -1267,7 +1266,7 @@ export async function runImport(
   if (imported > 0 && !opts.managedBookmark) await refreshProjectionStatistics(engine, imported);
   if (imported > 0) recordFunnelEvent('import');
   return {
-    imported, skipped, errors, chunksCreated, failures, ...(outcomeUnknown ? { outcomeUnknown } : {}), ...importLinksResultFields(linksSummary),
+    imported, skipped, errors, chunksCreated, failures, ...importLinksResultFields(linksSummary),
     ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
     ...(totalMalformed > 0 ? { malformedSkipped: totalMalformed } : {}),
     ...(reservedSkillExcluded.length > 0 ? { reservedSkillSkipped: reservedSkillExcluded.length } : {}),

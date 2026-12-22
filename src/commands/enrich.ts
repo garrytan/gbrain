@@ -387,8 +387,9 @@ async function retrieveEvidence(
   // 2. Inbound-link context — how OTHER pages describe this entity, from pages every reader of this one reads.
   try {
     // Contexts as a remote reader reads them: an excerpt next to a facts or takes fence loses its private and held rows.
+    // The pages are identified before their text is read, so one that swaps its slug in between no longer matches at publication.
+    const readable = (await readableEvidence(engine, sourceId, slug, (await engine.getBacklinks(slug, { sourceId })).flatMap((l) => [l.from_slug, l.origin_slug ?? '']), [])).pages;
     const rows = await worldLinkContexts(engine, true, await engine.getBacklinks(slug, { sourceId }), storedEdge);
-    const readable = (await readableEvidence(engine, sourceId, slug, rows.flatMap((l) => [l.from_slug, l.origin_slug ?? '']), [])).pages;
     let n = 0;
     for (const l of rows) {
       if (n >= BACKLINK_LIMIT) break;
@@ -419,7 +420,8 @@ async function retrieveEvidence(
     const readable = (await readableEvidence(engine, sourceId, slug, hits.map((h) => h.slug), [])).pages;
     for (const h of hits) {
       if (h.slug === slug) continue; // don't feed the stub its own body twice
-      if ((h.source_id ?? sourceId) !== sourceId || !readable.has(h.slug)) continue;
+      if ((h.source_id ?? sourceId) !== sourceId || readable.get(h.slug)?.id !== Number(h.page_id)) continue;
+      if (pages.has(h.slug) && pages.get(h.slug)!.id !== Number(h.page_id)) continue;
       const dedup = `${h.slug}:${h.chunk_text.slice(0, 40)}`;
       if (seen.has(dedup)) continue;
       seen.add(dedup);
@@ -497,10 +499,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   const kind = inferEnrichKind(page.type, slug);
   const retrieved = await retrieveEvidence(engine, sourceId, slug, page.title || slug);
   // A purge ran while the evidence was being read, so some of it may be gone; nothing was paid for yet, and the next run reads it afresh.
-  if (await readPurgeEpoch(engine, sourceId) !== purgeEpoch) {
-    ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
-    return;
-  }
+  if (await readPurgeEpoch(engine, sourceId) !== purgeEpoch) return skipNarrowed(ctx);
   const evidence = retrieved.evidence;
   // GST-3815: the stub as every reader of the page reads it, so no private fence row or take reaches the prose.
   const omitRows = await heldRowsForCaller(engine, true, { sourceId, slug, compiled_truth: page.compiled_truth ?? '', timeline: page.timeline });
@@ -546,8 +545,9 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     countModelSkip(ctx, slug);
     return;
   }
-  const ticket = await beginPaidCall(engine, paid, { contentHash: page.content_hash ?? null });
+  const ticket = await beginPaidCall(engine, paid, { contentHash: page.content_hash ?? null, purgeEpoch });
   if (!ticket) {
+    if (await readPurgeEpoch(engine, sourceId) !== purgeEpoch) return skipNarrowed(ctx);
     ctx.result.pages_skipped_outcome_unknown = (ctx.result.pages_skipped_outcome_unknown ?? 0) + 1;
     return;
   }
@@ -624,7 +624,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     });
   } catch (error) {
     if (error instanceof EvidenceNarrowedError) {
-      ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+      skipNarrowed(ctx);
       // An earlier try may have been accepted and still publish, so its record stays.
       if (!repeated) await end();
       return;
@@ -645,6 +645,10 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
 }
 
 class EvidenceNarrowedError extends Error {}
+
+function skipNarrowed(ctx: EnrichOneCtx): void {
+  ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
+}
 
 /** The stored form of "the model had nothing to say about this page"; another model may answer differently. */
 const skipAnswer = (model: string): string => JSON.stringify({ skip: true, model });

@@ -462,8 +462,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const left = generation.superseded && paid ? await readPaidCall(engine, paid) : null;
   if (left?.state === 'unanswered' && left.id === answerId) {
     const ended = await paidForNothing(attempts, { ...judged, written: generation.written.length, dropped }, { ...cost, events: generation.written });
-    // The purge scrubbed the events that were already live. They still get their generation, so they go when the page does.
-    if (generation.written.length) await publish({ pin, replaces: false, only: new Set(generation.written.map(e => e.slug)) });
+    // Events that were already live as proposed still get their generation, so they go when the page does.
+    if (generation.written.length) await publish({ pin, replaces: false, adopt: true });
     return ended;
   }
   if (generation.superseded) {

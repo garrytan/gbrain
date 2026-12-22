@@ -61,7 +61,7 @@ import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow, heldGenerationStillActive, listLiveRecordedGenerationItems, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { CHRONICLE_EVENT_KIND, CHRONICLE_RETIRED_BY, chronicleEventAdapter, chronicleEventItem, chronicleOwnerKey, depthInputPin, depthPinBroken,
-  eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleEventContent, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
+  adoptionWrites, eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleEventContent, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
 import type { HeldReason } from '../generations/contract.ts';
 
 export { CHRONICLE_CAPTURED_VIA, CHRONICLE_RETIRED_BY, depthPinBroken, eventHashesAsWritten, ownedEventHashes, pinDepth, type ChronicleDepthPin };
@@ -147,8 +147,8 @@ export interface ChronicleGenerationResult {
 export async function publishChronicleGeneration(engine: BrainEngine, opts: {
   sourceId: string; pin: ChronicleDepthPin | null; depthSlug?: string; events: BuiltChronicleEvent[]; decisionRequestId: string | null;
   replaces: boolean; proof?: EmptySourceProof; maintenance?: MaintenanceAuthority | null; signal?: AbortSignal;
-  /** Publish only the events under these slugs. */
-  only?: ReadonlySet<string>;
+  /** Write nothing: only give the events already live exactly as proposed their generation. */
+  adopt?: boolean;
 }): Promise<ChronicleGenerationResult> {
   const { sourceId, pin } = opts;
   const depthSlug = pin?.slug ?? opts.depthSlug!;
@@ -167,7 +167,6 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
     if (input?.pin !== depthInputPin(pin)) return { ...result, superseded: 'superseded' };
     const owned = await ownedEventHashes(engine, sourceId, pin.pageId);
     for (const event of await resolveChronicleEventSlugs(engine, sourceId, opts.events)) {
-      if (opts.only && !opts.only.has(event.slug)) continue;
       const verdict = await judgeTarget(engine, sourceId, await engine.readPageSnapshot(event.slug, { sourceId, includeDeleted: true }), owned);
       if (!verdict.write) { result.protected.push({ slug: event.slug, reason: verdict.reason }); continue; }
       const markdown = serializeMarkdown(event.frontmatter, event.compiledTruth, '', { type: 'event', title: event.title, tags: [] });
@@ -176,8 +175,13 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
       members.set(event.slug, { event, verdict, markdown });
     }
   }
-  if (!opts.replaces && !items.length) return result;
   context.planned = Object.fromEntries(items.map(item => [item.key, item.identityHash]));
+  if (opts.adopt) {
+    context.adopt = true;
+    const live = await chronicleEventAdapter.readItems(engine, key, items.map(item => item.key), context);
+    items.splice(0, items.length, ...items.filter(item => live.get(item.key)?.live && live.get(item.key)!.identityHash === item.identityHash));
+  }
+  if (!opts.replaces && !items.length) return result;
   const request = { key, items, input, partial: !opts.replaces, ...(opts.proof ? { proof: opts.proof } : {}), context };
   let outcome: PublishOutcome | null;
   try {
@@ -348,6 +352,7 @@ async function publishManagedChronicle(engine: BrainEngine, maintenance: Mainten
       if (member.action === 'retire' || !pin || !derivation || !gateCfg) continue;
       const { event, verdict, markdown } = members.get(member.slug)!;
       if (member.action === 'overwrite' && member.identity === member.before) continue;
+      if (request.context?.adopt) throw adoptionWrites();
       // #5575 B3: the event's summary lands on the depth page's timeline; a quarantined or rejected one projects nothing.
       const gate = assessTimelineForGate({ summary: event.summary, source: `life-chronicle:event:${event.slug}` }, derivedGateInput(derivation.trust), gateCfg);
       const projection = timelineRowAllowed(gate) ? { depth_slug: pin.slug, date: event.day, summary: event.summary } : undefined;

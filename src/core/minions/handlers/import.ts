@@ -16,9 +16,12 @@ export function makeImportHandler(engine: BrainEngine): MinionHandler {
     const importArgs: string[] = [];
     if (job.data.dir) importArgs.push(String(job.data.dir));
     if (job.data.noEmbed) importArgs.push('--no-embed');
-    const result = await runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined });
-    if (result.outcomeUnknown) {
-      throw opError('write_outcome_unknown', `${result.imported} file(s) imported, ${result.errors} failed. ${result.outcomeUnknown}`,
+    // Kept here, because the database can stay away for the rest of the run too, and any other error would run the job again.
+    let unknown: string | undefined;
+    const result = await runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined,
+      onOutcomeUnknown: message => { unknown ??= message; } }).catch((error: unknown) => { if (!unknown) throw error; return null; });
+    if (unknown || !result) {
+      throw opError('write_outcome_unknown', `${result ? `${result.imported} file(s) imported, ${result.errors} failed. ` : ''}${unknown}`,
         'gbrain does not run this import again by itself, because that could pay for embeddings twice. If the user agrees, submit the same import again; it skips every file already saved.',
         { reason: 'paid_call_unanswered', retryable: false });
     }

@@ -330,6 +330,23 @@ describe('timeline extraction', () => {
     expect(await events(b.engine)).toEqual([]);
   }), 120_000);
 
+  test('a purge between judging and saving keeps the claim out of an event that was already live', () => brain(async b => {
+    await meeting(b);
+    await runPhaseChronicle(b.engine, { judge: async () => ({ events: [event(OTHER)] }) });
+    expect(await events(b.engine)).toEqual([OTHER]);
+    await operationsByName.remember!.handler(b.ctx, { fact: CLAIM, entity: 'people/alice-example', provenance: 'test, 2026-12-22' });
+    await operationsByName.put_page!.handler(b.ctx, { slug: MEETING, content: content(' Venue booked.'),
+      expected_revision: (await b.engine.readPageSnapshot(MEETING, { sourceId: 'default' }))!.revision });
+    await ready(b.engine);
+    // Same day, people and words, so the same event page; only the place now quotes the claim.
+    const hooked = after(b.engine, /INSERT INTO derived_generation_activations/, () => purgeClaim(b));
+    await runPhaseChronicle(hooked.engine, { judge: async () => ({ events: [{ ...event(OTHER), where: CLAIM }] }) });
+    expect(hooked.ran).toBe(true);
+    expect(await b.engine.executeRaw("SELECT slug FROM pages WHERE frontmatter::text||compiled_truth ILIKE '%quartz-heron%'")).toEqual([]);
+    expect(await b.engine.executeRaw("SELECT slug FROM persistence_requests WHERE intent::text ILIKE '%quartz-heron%'")).toEqual([]);
+    expect(await events(b.engine)).toEqual([OTHER]);
+  }), 120_000);
+
   test('a claim purged from another page during the call never becomes an event, and the page is not paid for again on its own', () => brain(async b => {
     await meeting(b);
     await operationsByName.remember!.handler(b.ctx, { fact: CLAIM, entity: 'people/alice-example', provenance: 'test, 2026-12-22' });
@@ -389,7 +406,12 @@ async function person(b: ManagedBrain): Promise<void> {
   await put(b, PERSON, '---\ntype: person\ntitle: Alice Example\n---\n\nStub.');
   for (const n of [1, 2, 3]) await put(b, `notes/n${n}`, `---\ntype: note\ntitle: Note ${n}\n---\n\n[[people/alice-example]] ${'led the launch at Acme Example and planned the beta with Bob. '.repeat(4)}`);
 }
-const enrich = (engine: BrainEngine, synth: () => Promise<string>, extra: Partial<Parameters<typeof runEnrichCore>[1]> = {}) =>
+/** `notes/n1` moves away and `notes/other` takes its slug. */
+const swapSlug = (b: ManagedBrain) => b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+  await tx.executeRaw("UPDATE pages SET slug='notes/moved' WHERE slug='notes/n1'");
+  await tx.executeRaw("UPDATE pages SET slug='notes/n1' WHERE slug='notes/other'");
+}, { requestId: null, principal: { kind: 'application', id: 'test' } }));
+const enrich = (engine: BrainEngine, synth: (input?: { user: string }) => Promise<string>, extra: Partial<Parameters<typeof runEnrichCore>[1]> = {}) =>
   runEnrichCore(engine, { sourceId: 'default', types: ['person'], minContextChars: 0, synthesizeFn: synth, ...extra });
 
 describe('enrichment', () => {
@@ -480,10 +502,7 @@ describe('enrichment', () => {
   test.each([
     ['another page takes over the slug of a supporting page', false, async (b: ManagedBrain) => {
       await put(b, 'notes/other', '---\ntype: note\ntitle: Other note\n---\n\nSomething else.');
-      await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
-        await tx.executeRaw("UPDATE pages SET slug='notes/moved' WHERE slug='notes/n1'");
-        await tx.executeRaw("UPDATE pages SET slug='notes/n1' WHERE slug='notes/other'");
-      }, { requestId: null, principal: { kind: 'application', id: 'test' } }));
+      await swapSlug(b);
     }],
     ['a claim is purged from a supporting page', false, (b: ManagedBrain) => purgeClaim(b)],
     ['an unrelated claim is purged', true, (b: ManagedBrain) => purgeClaim(b, 'Carol prefers tea')],
@@ -496,6 +515,21 @@ describe('enrichment', () => {
     const result = await enrich(b.engine, async () => { if (++calls === 1) await change(b); return PROSE; }, { limit: 1 });
     expect(result).toMatchObject(published ? { pages_enriched: 1 } : { pages_enriched: 0, pages_skipped_evidence_narrowed: 1 });
     expect((await b.engine.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth.includes('leads the launch')).toBe(published);
+  }), 120_000);
+
+  test('a supporting page that swaps its slug while the evidence is being read is not mistaken for the page that took it', () => brain(async b => {
+    await person(b);
+    await put(b, 'notes/other', '---\ntype: note\ntitle: Other note\n---\n\nSomething else.');
+    let swapped = false;
+    const engine = Object.create(b.engine, { readLinkContextOriginPages: { value: async (...args: Parameters<BrainEngine['readLinkContextOriginPages']>) => {
+      const rows = await b.engine.readLinkContextOriginPages(...args);
+      if (!swapped) { swapped = true; await swapSlug(b); }
+      return rows;
+    } } }) as BrainEngine;
+    let prompt = '';
+    const result = await enrich(engine, async (input?: { user: string }) => { prompt = input?.user ?? ''; return PROSE; });
+    expect({ swapped, asked: prompt.includes('notes/n1') }).toEqual({ swapped: true, asked: true });
+    expect(result).toMatchObject({ pages_enriched: 0, pages_skipped_evidence_narrowed: 1 });
   }), 120_000);
 
   test.each([[1, 'inside the admission'], [4, 'before the save is repeated']])('evidence purged after %i lost connection(s), %s, is never published', (drops) => brain(async b => {
@@ -703,8 +737,15 @@ describe('import', () => {
 
       // The answer stays unknown: the job ends instead of paying again by its own retry.
       writeFileSync(join(dir, 'a.md'), '---\ntype: note\ntitle: A\n---\n\nThird paid text.\n');
-      const restarted = Object.create(lost.engine, { executeRaw: { value: async (sql: string, params?: unknown[]) =>
-        engine.executeRaw(sql, sql.includes('txid_status') ? [params![0], 'another start'] : params) } }) as BrainEngine;
+      let gone = false; // the database also stays away for everything the run still has to record
+      const restarted = Object.create(lost.engine, {
+        executeRaw: { value: async (sql: string, params?: unknown[]) => {
+          if (gone) throw new Error('the database is gone');
+          gone = sql.includes('txid_status');
+          return engine.executeRaw(sql, gone ? [params![0], 'another start'] : params);
+        } },
+        transaction: { value: async (...args: Parameters<BrainEngine['transaction']>) => { if (gone) throw new Error('the database is gone'); return lost.engine.transaction(...args); } },
+      }) as BrainEngine;
       const refused = await makeImportHandler(restarted)({ data: { dir, sourceId: 'default' }, signal } as unknown as MinionJobContext).catch((error: unknown) => error);
       expect(refused).toMatchObject({ code: 'write_outcome_unknown', reason: 'paid_call_unanswered', retryable: false });
       expect(jobRefusal(refused)).toBeTruthy();
