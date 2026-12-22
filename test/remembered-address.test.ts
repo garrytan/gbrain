@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
-import { assertRememberedAddress, rememberAddress, rememberedAddress } from '../src/core/postgres-engine/remembered-address.ts';
+import { assertSameAddress, rememberAddress, rememberedAddress } from '../src/core/postgres-engine/remembered-address.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const first = { PGHOST: 'first.example.com', PGPORT: '6001', PGDATABASE: 'first', PGUSER: 'first-user' };
@@ -35,11 +35,26 @@ describe('rememberAddress', () => {
   test('refuses a shared pool that leads elsewhere, but no first connect', async () => {
     const url = 'postgresql:///';
     const config = await withEnv(first, async () => rememberAddress({ database_url: url }, postgres(url)));
-    expect(await withEnv(first, async () => assertRememberedAddress(config, postgres(url)))).toBeFunction();
+    expect(await withEnv(first, async () => assertSameAddress(config, postgres(url)))).toBeFunction();
     for (const [name, value] of Object.entries(later)) {
-      await expect(withEnv({ ...first, [name]: value }, async () => assertRememberedAddress(config, postgres(url)))).rejects.toThrow('Database connection address mismatch');
+      await expect(withEnv({ ...first, [name]: value }, async () => assertSameAddress(config, postgres(url)))).rejects.toThrow('Database connection address mismatch');
     }
     expect(rememberedAddress({ database_url: url })).toEqual({});
-    expect(assertRememberedAddress({ database_url: url }, postgres(url))).toBeFunction();
+  });
+
+  test('refuses a shared pool for a first connect that would lead elsewhere now', async () => {
+    const url = 'postgresql:///';
+    const shared = await withEnv(first, async () => postgres(url));
+    expect(await withEnv(first, async () => assertSameAddress({ database_url: url }, shared))).toBe(shared);
+    await expect(withEnv(later, async () => assertSameAddress({ database_url: url }, shared))).rejects.toThrow('Database connection address mismatch');
+  });
+
+  test('a database or user in the query counts', () => {
+    const url = 'postgresql://example@db.example.com:5433/notes';
+    const config = rememberAddress({ database_url: url }, postgres(url));
+    for (const query of ['database=other', 'user=other']) {
+      expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
+    }
+    expect(rememberedAddress(rememberAddress({ database_url: `${url}?database=other` }, postgres(`${url}?database=other`)))).toMatchObject({ database: 'other', user: 'example' });
   });
 });

@@ -46,6 +46,7 @@ import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
 import { MainPoolCrossCheckError, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { addressOf } from './postgres-engine/remembered-address.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -513,6 +514,7 @@ export class ConnectionManager {
     let pool: Sql | null = null;
     let directOpts: Record<string, unknown> = opts;
     try {
+      if (this._readPool && this._directUrl === this.opts.url) Object.assign(opts, addressOf(this._readPool));
       directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
       // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
@@ -602,6 +604,7 @@ export class ConnectionManager {
       const prepare = resolvePrepare(targetUrl);
       if (typeof prepare === 'boolean') opts.prepare = prepare;
     }
+    Object.assign(opts, addressOf(targetPool));
     const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
     return { sql: client, close: () => endPoolBounded(client), startupWorkMem: injectWorkMem };

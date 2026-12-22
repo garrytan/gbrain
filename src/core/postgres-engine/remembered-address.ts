@@ -1,4 +1,4 @@
-import type postgres from '#postgres';
+import postgres from '#postgres';
 import { GBrainError } from '../types.ts';
 
 type Pool = ReturnType<typeof postgres>;
@@ -6,9 +6,11 @@ type Pool = ReturnType<typeof postgres>;
 const ADDRESS = Symbol('address the driver resolved');
 type Remembering = { [ADDRESS]?: { pool: Pool; address: Record<string, unknown> } };
 
-function addressOf(pool: Pool): Record<string, unknown> {
-  const { host, port, path, database, user } = (pool.options ?? {}) as unknown as Record<string, unknown>;
-  return { host, port, path, database, user };
+/** Driver options for where `pool` connects, as the driver resolved them. A `?database=` or `?user=` in the address wins. */
+export function addressOf(pool: Pool): Record<string, unknown> {
+  const { host, port, path, database, user, connection } = (pool.options ?? {}) as unknown as Record<string, unknown>;
+  const startup = (connection ?? {}) as Record<string, unknown>;
+  return { host, port, path, database: startup.database || database, user: startup.user || user };
 }
 
 /**
@@ -26,14 +28,16 @@ export function rememberedAddress(config: object | null | undefined): Record<str
   return (config as Remembering | null | undefined)?.[ADDRESS]?.address ?? {};
 }
 
-/** Refuse a shared `pool` that leads somewhere else than the one `config` connected with. */
-export function assertRememberedAddress(config: object | null, pool: Pool): Pool {
+/** Refuse a shared `pool` that leads somewhere else than `config` did, or would now if it never connected. */
+export function assertSameAddress(config: { database_url?: string } | null, pool: Pool): Pool {
   const before = (config as Remembering | null)?.[ADDRESS];
-  if (!before || before.pool === pool || JSON.stringify(before.address) === JSON.stringify(addressOf(pool))) return pool;
+  if (before?.pool === pool || !config?.database_url) return pool;
+  const expected = before?.address ?? addressOf(postgres(config.database_url));
+  if (JSON.stringify(expected) === JSON.stringify(addressOf(pool))) return pool;
   throw new GBrainError(
     'Database connection address mismatch',
-    'the shared connection was closed and opened again, and now leads to another host, port, database or user',
-    "Name the host, port, database and user in the brain's address, then start gbrain again. Nothing was written to the other database",
+    'the shared connection leads to another host, port, database or user than this brain, because its address leaves one out and a PG variable changed, or because the connection was opened again',
+    "Name the host, port, database and user in the brain's address, then start gbrain again",
     undefined,
     'database_url_mismatch',
   );

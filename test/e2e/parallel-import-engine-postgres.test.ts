@@ -252,6 +252,24 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     }
   }), 60_000);
 
+  test('the main connection refuses an engine that PGDATABASE sends elsewhere, and direct transactions stay', () => asOwnComputer(async () => {
+    const address = new URL(teamUrl);
+    const teamName = address.pathname.slice(1);
+    address.pathname = '/';
+    const url = address.toString();
+    const team = new PostgresEngine();
+    try {
+      await withEnv({ PGDATABASE: teamName, GBRAIN_DIRECT_DATABASE_URL: url }, () => team.connect({ database_url: url }));
+      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, async () => {
+        await expect(new PostgresEngine().connect({ database_url: url })).rejects.toThrow('Database connection address mismatch');
+        const reached = await team.transactionDirect(tx => tx.executeRaw<{ name: string }>('SELECT current_database() AS name'));
+        expect(reached[0]?.name).toBe(teamName);
+      });
+    } finally {
+      await db.disconnect();
+    }
+  }), 60_000);
+
   test('gbrain import and gbrain sync with --brain, a folder pin and GBRAIN_BRAIN_ID', async () => {
     const team = await open(teamUrl);
     try {

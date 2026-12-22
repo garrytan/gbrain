@@ -114,7 +114,7 @@ import { readRelationalFanout, readChainHop, readAliases, readBacklinkCounts, re
 import postgres from '#postgres'
 import { reservedTransactions, type ReservedTransactions } from './postgres-engine/reserved-transactions.ts';
 import { assertWorkerReachesDatabaseOf } from './postgres-engine/worker-database.ts';
-import { assertRememberedAddress, rememberAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
+import { assertSameAddress, rememberAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
@@ -513,7 +513,7 @@ export class PostgresEngine implements BrainEngine {
         'Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.',
       );
     }
-    return assertRememberedAddress(this._savedConfig, db.getConnection());
+    return assertSameAddress(this._savedConfig, db.getConnection());
   }
   /**
    * Engine-sql executor over the CURRENT connection (EO1): a fresh adapter on
