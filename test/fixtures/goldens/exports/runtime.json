@@ -2648,6 +2648,7 @@
         "isEnvDisabled",
         "isThinClient",
         "loadConfig",
+        "loadConfigFileForSave",
         "loadConfigFileOnly",
         "loadConfigWithEngine",
         "saveConfig",
@@ -2932,6 +2933,7 @@
         "buildWalRepairNotice",
         "classifyPgliteInitError",
         "computeSnapshotSchemaHash",
+        "preservingProcessExitCode",
         "probePgliteScratchStore",
         "stringifyPgliteInitError",
         "tryLoadSnapshot"

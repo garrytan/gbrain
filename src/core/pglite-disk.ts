@@ -31,11 +31,15 @@ export function writeRefusedCode(error: unknown): WriteRefusedCode | null {
   return code !== undefined && Object.hasOwn(WRITE_REFUSED, code) ? code as WriteRefusedCode : null;
 }
 
-/** The errno for the first file or folder of the brain this user cannot write (left by a `sudo` run), or null. */
+/** The errno for the first database file or folder this user cannot write (left by a `sudo` run), or null. */
 function unwritableEntry(dataDir: string): WriteRefusedCode | null {
   try {
-    for (const entry of readdirSync(dataDir, { recursive: true, withFileTypes: true })) {
-      if (entry.isFile() || entry.isDirectory()) accessSync(join(entry.parentPath, entry.name), constants.W_OK);
+    // Only what Postgres owns: the OS leaves .DS_Store or lost+found here, which no open needs to write.
+    for (const top of readdirSync(dataDir).filter(name => /^(base|global|pg_[a-z_]+)$/.test(name))) {
+      accessSync(join(dataDir, top), constants.W_OK);
+      for (const entry of readdirSync(join(dataDir, top), { recursive: true, withFileTypes: true })) {
+        if (!entry.name.startsWith('.') && (entry.isFile() || entry.isDirectory())) accessSync(join(entry.parentPath, entry.name), constants.W_OK);
+      }
     }
     return null;
   } catch (error) { return writeRefusedCode(error); }

@@ -223,24 +223,39 @@ export function recordFailedAutoRepair(dataDir: string, repair: string, backupPa
   return marker;
 }
 
+/** Backups beside the data dir, and inside it (a release given the path with a trailing slash). Throws when either cannot be listed. */
+function allRepairBackups(dir: string): string[] {
+  return [[dirname(dir), `${basename(dir)}${BACKUP_DIR_MARKER}`], [dir, BACKUP_DIR_MARKER]]
+    .flatMap(([parent, prefix]) => readdirSync(parent!).filter(name => name.startsWith(prefix!)).map(name => join(parent!, name)));
+}
+
+/** True unless the backup certainly has no pg_wal: one that cannot be looked into may hold it. */
+function mayHoldWal(backup: string): boolean {
+  try { lstatSync(join(backup, 'pg_wal')); return true; }
+  catch (error) { return !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''); }
+}
+
 /**
  * Why `gbrain pglite-repair --recheck` cannot vouch for this brain, or null when it can. The check is sound only while
- * the data dir still holds its own WAL: with the original pg_wal in the repair backup, a copy could open and hide that
- * the newest changes are missing.
+ * the data dir still holds its own WAL: with the original pg_wal in a repair backup, a copy could open and hide that
+ * the newest changes are missing. So every backup that may hold a pg_wal counts, unless the record shows it is history:
+ * its repair was verified, or belongs to an incident a later clean open closed.
  */
 export function recheckRefusal(dataDir: string, marker: RepairFailedMarker): string | null {
-  let dir = resolve(dataDir);
-  try { dir = realpathSync(dir); } catch { /* not there: the plain path names the same files */ }
-  // A release given the path with a trailing slash put its sidecar inside the data dir.
-  const sidecars = [dir, `${dir}/`].map(readRepairSidecar);
-  const named = [marker.backup_path, ...sidecars.map(sidecar => sidecar.episodeBackupPath)];
-  // A repair stopped before it was recorded left its backup unnamed; only a completed repair accounts for the pg_wal it moved.
-  const completed = new Set(sidecars.flatMap(sidecar => sidecar.attempts).filter(a => a.outcome === 'repaired').map(a => a.backupPath));
-  const holding = [...named, ...listRepairBackups(dir).filter(backup => !completed.has(backup))]
-    .find(backup => backup && existsSync(join(backup, 'pg_wal')));
+  const keep = 'Checking the brain as it is now could hide missing changes, so nothing was checked or changed.';
+  let holding: string | undefined;
+  try {
+    const dir = realpathSync(resolve(dataDir));
+    const sidecars = [dir, `${dir}/`].map(readRepairSidecar);
+    const history = new Set(sidecars.flatMap(({ attempts, episodeStartedAt }) => attempts
+      .filter(a => a.outcome === 'repaired' || (episodeStartedAt !== null && a.ts < episodeStartedAt)).map(a => a.backupPath)));
+    const named = [marker.backup_path, ...sidecars.map(sidecar => sidecar.episodeBackupPath)].filter(path => !!path) as string[];
+    holding = [...named, ...allRepairBackups(dir).filter(backup => !history.has(backup))].find(mayHoldWal);
+  } catch (error) {
+    return `The backups of the automatic repair could not be looked for (${error instanceof Error ? error.message : String(error)}). ${keep}`;
+  }
   if (!holding && marker.repair !== 'failed-not-restored') return null;
-  return `The automatic repair could not put the brain's own write-ahead log back${holding ? `; it is in ${holding}` : ''}. `
-    + 'Checking the brain as it is now could hide missing changes, so nothing was checked or changed.';
+  return `A repair moved the brain's own write-ahead log and may not have put it back${holding ? `; see ${holding}` : ''}. ${keep}`;
 }
 
 export function clearRepairFailedMarker(dataDir: string): void {

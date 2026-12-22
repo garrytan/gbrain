@@ -811,7 +811,7 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
  * in-memory brains run initdb whose status lands on a later tick, past any
  * snapshot). db.close() stays unwrapped (see the comment at the close site).
  */
-async function preservingProcessExitCode<T>(fn: () => Promise<T>): Promise<T> {
+export async function preservingProcessExitCode<T>(fn: () => Promise<T>): Promise<T> {
   const pre = process.exitCode;
   try {
     return await fn();

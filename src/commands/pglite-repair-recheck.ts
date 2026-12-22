@@ -8,6 +8,7 @@ import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { getEmbeddedPgliteOptions } from '../core/pglite-embedded-assets.ts';
+import { preservingProcessExitCode } from '../core/pglite-engine.ts';
 import { clearRepairFailedMarker, readRepairFailedMarker, recheckRefusal } from '../core/pglite-repair.ts';
 import { freeBytesFor } from '../shadow/seed-disk.ts';
 
@@ -29,18 +30,15 @@ function treeBytes(dir: string): number | null {
   return total;
 }
 
-async function openCopy(dataDir: string): Promise<{ pages: number; chunks: number }> {
-  const exitCode = process.exitCode;
-  let db: PGlite | null = null;
-  try {
-    db = await PGlite.create({ dataDir, ...(await getEmbeddedPgliteOptions()) });
-    const { rows } = await db.query<{ pages: number; chunks: number }>(
-      'SELECT (SELECT count(*)::int FROM pages) AS pages, (SELECT count(*)::int FROM content_chunks) AS chunks -- chunk-visibility-ok: a count that proves the table reads, never chunk rows');
-    return rows[0]!;
-  } finally {
-    // The WASM runtime overwrites process.exitCode, also when it aborts at open.
-    try { await db?.close(); } finally { process.exitCode = exitCode ?? 0; }
-  }
+function openCopy(dataDir: string): Promise<{ pages: number; chunks: number }> {
+  return preservingProcessExitCode(async () => {
+    const db = await PGlite.create({ dataDir, ...(await getEmbeddedPgliteOptions()) });
+    try {
+      const { rows } = await db.query<{ pages: number; chunks: number }>(
+        'SELECT (SELECT count(*)::int FROM pages) AS pages, (SELECT count(*)::int FROM content_chunks) AS chunks -- chunk-visibility-ok: a count that proves the table reads, never chunk rows');
+      return rows[0]!;
+    } finally { await db.close(); }
+  });
 }
 
 export async function recheckBlockedBrain(dataDir: string): Promise<RecheckResult> {

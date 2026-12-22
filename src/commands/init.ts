@@ -96,7 +96,7 @@ async function runInitBranches(args: string[]) {
   }
 
   // Re-run & host-only guard (A8 + GST-6066): refuse non---mcp-only init on thin clients (incl. --migrate-only & active/prepared launcher-root --force).
-  const existing = loadConfigFileOnly();
+  const existing = loadConfigFileForSave();
   const { readActiveLauncherReceipt, refuseThinClientInit } = await import('./thin-client-routing.ts');
   const receipt = await readActiveLauncherReceipt(gbrainPath('harness-connection.json'));
   if (receipt.active || (isThinClient(existing) && (isMigrateOnly || !isForce))) {
@@ -177,7 +177,7 @@ async function runInitBranches(args: string[]) {
   // the non-interactive branch below.
   let preservedPostgresUrl: string | null = null;
   if (isForce && !isPGLite && !isSupabase && !manualUrl) {
-    const fileCfg = loadConfigFileOnly();
+    const fileCfg = loadConfigFileForSave();
     if (fileCfg?.engine === 'postgres' && fileCfg.database_url) {
       preservedPostgresUrl = fileCfg.database_url;
       console.error('[init] Existing postgres engine preserved (pass --pglite to switch engines).');

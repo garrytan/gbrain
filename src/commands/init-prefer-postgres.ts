@@ -29,7 +29,7 @@
 
 import { randomBytes } from 'node:crypto';
 
-import { effectiveEnvDatabaseUrl, isThinClient, loadConfigFileOnly } from '../core/config.ts';
+import { effectiveEnvDatabaseUrl, isThinClient, loadConfigFileForSave } from '../core/config.ts';
 import { InitPostgresFailure, initPGLite, initPostgresCore } from './init.ts';
 import { defaultDeps as dbRepairDeps } from './db-repair.ts';
 import { discoverPoolerUrl, listProjects } from '../core/supabase-admin.ts';
@@ -163,7 +163,7 @@ export async function runPreferPostgresLadder(o: PreferPostgresOpts): Promise<vo
   // Postgres brain whose server is temporarily down falls through every rung
   // and the PGLite floor overwrites config.json, orphaning the whole brain
   // because of an OUTAGE. Outages are db-repair's lane, not init's.
-  const existing = loadConfigFileOnly();
+  const existing = loadConfigFileForSave();
   if (existing && (existing.engine || existing.database_url || existing.database_path || isThinClient(existing))) {
     console.error(
       '[prefer-postgres] a brain is already configured — refusing to re-run the ladder over it.\n' +

@@ -7,6 +7,7 @@
  * the repair accepts once the user agrees.
  */
 import { buildConsentRefusal, computePlanHash, type ConsentRefusal, type PlanSelection } from './consent.ts';
+import { resolve } from 'node:path';
 import { gbrainPath, loadConfig } from './config.ts';
 import { shellQuote } from './agent-output.ts';
 import { HANDS_OFF_BRAIN_FILES, inspectPgliteDataDir, readRepairFailedMarker, recheckRefusal, type RepairFailedMarker } from './pglite-repair.ts';
@@ -23,7 +24,7 @@ export { HANDS_OFF_BRAIN_FILES } from './pglite-repair.ts';
 export function walRepairPlan(dataDir: string, d: { verdict: string; walSegments: string[]; postmasterPid: unknown }): { selection: PlanSelection; plan_hash: string } {
   const blocked = readRepairFailedMarker(dataDir); // an approval given while blocked does not outlive the block (--recheck)
   const selection: PlanSelection = {
-    brain: dataDir, source: null, operation: 'pglite-repair',
+    brain: resolve(dataDir), source: null, operation: 'pglite-repair',
     records: [...d.walSegments.map(id => ({ id: `pg_wal/${id}` })), ...(d.postmasterPid ? [{ id: 'postmaster.pid' }] : [])],
     parameters: { verdict: d.verdict, ...(blocked ? { blocked_since: blocked.ts } : {}) }, effects: ['destructive'],
   };

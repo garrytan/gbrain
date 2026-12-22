@@ -5,6 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { saveConfig, type GBrainConfig } from '../src/core/config.ts';
+import { inspectRemoteInitState } from '../src/core/agent-install/init-state.ts';
 import { setConsentPreapproval } from '../src/core/consent-preapproval.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -91,6 +92,21 @@ describe('commands that merge into the saved config', () => {
       expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(SETTINGS);
       setConsentPreapproval('consent.preapprove.persistent_install', 'true', { remote: false });
       expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject(SETTINGS);
+    });
+  });
+
+  test('init --mcp-only never takes a failed read for a machine without a config', async () => {
+    const { dir, path } = home(p => writeFileSync(p, JSON.stringify({ engine: 'pglite', chat_model: 'example', remote_mcp: { mcp_url: 'https://brain.example/mcp' } })));
+    await withEnv({ GBRAIN_HOME: dir }, async () => {
+      const refuse = (reason: string): never => { throw new Error(reason); };
+      const real = fs.readFileSync;
+      let reads = 0;
+      const spy = spyOn(fs, 'readFileSync').mockImplementation(((file: string, ...rest: unknown[]) => {
+        if (file === path && ++reads === 2) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
+        return (real as (...args: unknown[]) => string)(file, ...rest);
+      }) as typeof fs.readFileSync);
+      try { expect(() => inspectRemoteInitState(false, refuse)).toThrow('could not be read'); } finally { spy.mockRestore(); }
+      expect(() => inspectRemoteInitState(false, refuse)).toThrow('thin_client_config_present');
     });
   });
 

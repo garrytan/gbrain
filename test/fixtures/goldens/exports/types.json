@@ -5134,6 +5134,13 @@
       },
       {
         "kind": "function",
+        "name": "loadConfigFileForSave",
+        "signature": [
+          "() => GBrainConfig | null"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "loadConfigFileOnly",
         "signature": [
           "() => GBrainConfig | null"
@@ -12006,6 +12013,13 @@
         "name": "computeSnapshotSchemaHash",
         "signature": [
           "(crypto: typeof import(\"node:crypto\"), fs: typeof import(\"node:fs\")) => string | null"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "preservingProcessExitCode",
+        "signature": [
+          "<T>(fn: () => Promise<T>) => Promise<T>"
         ]
       },
       {

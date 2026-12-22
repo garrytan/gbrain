@@ -21,7 +21,7 @@
  * repair does not help — `gbrain reinit-pglite` is the rebuild path.
  */
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { shellQuote } from '../core/agent-output.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { currentExitCode } from '../core/cli-force-exit.ts';
@@ -196,12 +196,14 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
     }
     dataDir = cfg.database_path || gbrainPath('brain.pglite');
   }
-  // The sidecar, the scratch copy and the lock are named from this string: a trailing slash or a link must not move them.
-  if (opts.recheck && existsSync(dataDir)) dataDir = realpathSync(dataDir);
   if (opts.legacyLock) {
     const { runLegacyLockRepair } = await import('./pglite-repair-legacy-lock.ts');
     return runLegacyLockRepair(dataDir, { dryRun: opts.dryRun, json: opts.jsonOutput, args: opts.yes ? [...args, '--yes'] : args });
   }
+
+  // Backups, the sidecar and the scratch copy are named from this string: a trailing slash or a link must not move them.
+  // A repair still refuses a linked data dir (validateWalRepairTarget), so only the recheck follows the link.
+  dataDir = opts.recheck && existsSync(dataDir) ? realpathSync(dataDir) : resolve(dataDir);
 
   // Read-only diagnosis first — BEFORE any lock (acquireLock mkdirs the data
   // dir; a typo'd --path must produce a clean refusal with zero side effects).

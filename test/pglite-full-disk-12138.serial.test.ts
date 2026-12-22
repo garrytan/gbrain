@@ -124,9 +124,11 @@ describe('a PGLite brain on a disk that takes no writes', () => {
     expect(await readAlice(dir)).toEqual({ text: 'only in the WAL', repaired: false });
   }, TIMEOUT);
 
-  test('a brain that really is damaged is still repaired automatically', async () => {
+  test('a brain that really is damaged is still repaired automatically, whatever the OS left in its folder', async () => {
     const dir = brain('damaged');
     damageWal(dir);
+    writeFileSync(join(dir, '.DS_Store'), 'x', { mode: 0o400 });
+    writeFileSync(join(dir, 'base', '.DS_Store'), 'x', { mode: 0o400 });
     expect((await readAlice(dir)).repaired).toBe(true);
   }, TIMEOUT);
 });
@@ -181,14 +183,28 @@ describe('gbrain pglite-repair --recheck: the way back for a brain already block
     expect(repairFailedRefusal(dir, readRepairFailedMarker(dir)!).consent.user_message).not.toContain('--recheck');
   }, TIMEOUT);
 
-  test('refuses after a later repair stopped before it was recorded; a completed one does not count', async () => {
-    const dir = brain('blocked-interrupted');
+  test('refuses after a later repair stopped before it was recorded, wherever its backup is and even when it cannot be read', async () => {
+    for (const [name, slash] of [['beside', ''], ['inside', '/']] as const) {
+      const dir = brain(`blocked-interrupted-${name}`);
+      block(dir);
+      const { backupPath } = await repairPgliteWal(`${dir}${slash}`);
+      const refused = { exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining(backupPath) } };
+      expect(await repairCommand('--recheck', '--path', dir)).toMatchObject(refused);
+      if (process.getuid?.() !== 0) {
+        chmodSync(backupPath, 0o000);
+        try { expect(await repairCommand('--recheck', '--path', dir)).toMatchObject(refused); } finally { chmodSync(backupPath, 0o700); }
+      }
+      expect(readRepairFailedMarker(dir)).not.toBeNull();
+    }
+  }, TIMEOUT);
+
+  test('the backup of an earlier repair the brain has opened after does not count', async () => {
+    const dir = brain('blocked-later');
+    recordRepairAttempt(dir, 'failed', (await repairPgliteWal(dir)).backupPath); // what an approved manual repair records
+    await readAlice(dir);
+    await Bun.sleep(5);
     block(dir);
-    const receipt = await repairPgliteWal(dir);
-    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining(receipt.backupPath) } });
-    expect(readRepairFailedMarker(dir)).not.toBeNull();
-    recordRepairAttempt(dir, 'repaired', receipt.backupPath, { closeEpisode: false });
-    expect(recheckRefusal(dir, readRepairFailedMarker(dir)!)).toBeNull();
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 0, doc: { blocked: false } });
   }, TIMEOUT);
 
   test('a repair approved while the brain was blocked is not run after the recheck cleared it', async () => {
