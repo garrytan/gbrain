@@ -4,7 +4,7 @@
  * Postgres directions are in test/e2e/migrate-engine-takes-13003.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { runMigrateEngine } from '../src/commands/migrate-engine.ts';
@@ -72,12 +72,12 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     return () => spy.mockRestore();
   }
 
-  /** Runs `add` on the target once, just before the first statement `when` picks. */
-  function beforeTargetStatement(when: (sql: string) => boolean, add: string): () => void {
+  /** Runs `add` once, just before the first statement `when` picks: a statement on the target, or a function. */
+  function beforeTargetStatement(when: (sql: string) => boolean, add: string | (() => void)): () => void {
     const original = PGLiteEngine.prototype.executeRaw;
     let done = false;
     const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...args: Parameters<RawFn>) {
-      if (!done && this !== source && !Object.prototype.isPrototypeOf.call(source, this) && when(args[0])) { done = true; await original.call(this, add); }
+      if (!done && this !== source && !Object.prototype.isPrototypeOf.call(source, this) && when(args[0])) { done = true; if (typeof add === 'string') await original.call(this, add); else add(); }
       return original.apply(this, args);
     } as RawFn);
     return () => spy.mockRestore();
@@ -488,7 +488,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await onTarget(target => target.executeRaw("INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id) VALUES ('default', 'people/bob-example', 'h', 'v', 'r', 'added later', 'bet', 'self', 0.5, 'm')"));
       await migrate();
       expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain("Target brain's take_proposals table isn't as the earlier migration left it");
+      expect(output.join('\n')).toContain("Target brain's take_proposals table already has rows about takes");
       expect(await onTarget(t => t.executeRaw('SELECT claim_text FROM take_proposals'))).toEqual([{ claim_text: 'added later' }]);
     }, 120_000);
 
@@ -500,12 +500,74 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await onTarget(target => target.executeRaw("DELETE FROM config WHERE key LIKE 'migrate.cop%'"));
     }
 
-    /** Stops a run after its takes have landed. */
-    async function failAfterTakes() {
+    /** Stops a run while it copies attachments, before the takes. */
+    async function failBeforeTakes() {
       const restore = failTargetStatement(sql => /DELETE FROM "?files"?/.test(sql), new Error('Connection terminated unexpectedly'));
       try { await expect(migrate()).rejects.toThrow('Connection terminated'); } finally { restore(); }
       expect(activeEngine()).toBe('postgres');
     }
+
+    /** Stops a run at the switch itself, once its takes have landed. */
+    async function failAtSwitch() {
+      const config = join(process.env.GBRAIN_HOME!, '.gbrain', 'config.json');
+      const kept = readFileSync(config, 'utf8');
+      const restore = beforeTargetStatement(sql => sql.startsWith('LOCK TABLE takes'), () => { rmSync(config); mkdirSync(config); });
+      try { await expect(migrate()).rejects.toThrow(); } finally { restore(); rmSync(config, { recursive: true }); writeFileSync(config, kept, { mode: 0o600 }); }
+      expect(activeEngine()).toBe('postgres');
+    }
+
+    const visibleClaims = (target: PGLiteEngine) => target.listTakes({ takesHoldersAllowList: ['self', 'world'] }).then(takes => takes.map(t => t.claim));
+
+    test('a run that failed anywhere before the end left no takes, so one hidden since is never shown', async () => {
+      await seedTakes(source);
+      await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: { visibility: 'private' } });
+      await failBeforeTakes();
+      const none = Object.fromEntries(Object.keys(await takeRows(source)).map(table => [table, []]));
+      expect(await onTarget(takeRows)).toEqual(none);
+
+      const [{ id }] = await source.executeRaw<{ id: string }>('SELECT id::text AS id FROM takes WHERE row_num = 1');
+      await source.markNeedsRederive('takes', [id], 'default', null, 'input_purged', []);
+      await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice note.', timeline: '', frontmatter: {} });
+      const before = await takeRows(source);
+      const restore = failTargetStatement(sql => /INSERT INTO "?facts"?/.test(sql), new Error('Connection terminated unexpectedly'));
+      try { await migrate().catch(() => undefined); } finally { restore(); }
+      expect(activeEngine()).toBe('postgres');
+      expect(await onTarget(visibleClaims)).toEqual([]);
+
+      _resetCliExitVerdictForTests();
+      await migrate();
+      expect(activeEngine()).toBe('pglite');
+      expect(await onTarget(takeRows)).toEqual(before);
+    }, 120_000);
+
+    test('a run that stopped at the switch is not run again over its takes, and --force starts over', async () => {
+      await seedTakes(source);
+      const before = await takeRows(source);
+      await failAtSwitch();
+      const kept = await onTarget(async target => {
+        await target.resolveTake(await pageId(target, TAKE_PAGE), 2, { quality: 'incorrect', resolvedBy: 'self' });
+        return takeRows(target);
+      });
+      expect(kept.takes).toHaveLength(before.takes!.length);
+      await migrate();
+      expect(currentExitCode()).toBe(1);
+      expect(output.join('\n')).toContain("Target brain's takes table already has rows about takes");
+      expect(await onTarget(takeRows)).toEqual(kept);
+      _resetCliExitVerdictForTests();
+      await migrate('--force');
+      expect(activeEngine()).toBe('pglite');
+      expect(await onTarget(takeRows)).toEqual(before);
+    }, 120_000);
+
+    test('stops when another move starts filling the same database', async () => {
+      await seedTakes(source);
+      const restore = beforeTargetStatement(sql => sql.startsWith('LOCK TABLE takes'), "UPDATE config SET value = 'another run' WHERE key = 'migrate.copy_run'");
+      try { await migrate(); } finally { restore(); }
+      expect(currentExitCode()).toBe(1);
+      expect(activeEngine()).toBe('postgres');
+      expect(output.join('\n')).toContain('another move is filling that database now');
+      expect(await onTarget(t => t.executeRaw('SELECT id FROM takes'))).toEqual([]);
+    }, 120_000);
 
     for (const held of [false, true]) test(`refuses a target with its own ${held ? 'hidden ' : ''}takes when the earlier run was by a release that copied none`, async () => {
       await failOnce();
@@ -517,15 +579,15 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       });
       await migrate();
       expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain("Target brain's takes table isn't as the earlier migration left it");
+      expect(output.join('\n')).toContain("Target brain's takes table already has rows about takes");
       expect(await onTarget(takeRows)).toEqual(kept);
     }, 120_000);
 
-    test('goes on after a run by an older release, also when it stops again once the takes are in', async () => {
+    test('goes on after a run by an older release, also when it stops again', async () => {
       await failOnce();
       await asOlderRelease();
       const before = await takeRows(source);
-      await failAfterTakes();
+      await failBeforeTakes();
       await migrate();
       expect(activeEngine()).toBe('pglite');
       expect(await onTarget(takeRows)).toEqual(before);
@@ -533,21 +595,21 @@ describe('gbrain migrate keeps takes (#13003)', () => {
 
     test('refuses, after a run by an older release, a database that another move was filling', async () => {
       await seedTakes(source);
-      await failAfterTakes();
+      await failAtSwitch();
       const kept = await onTarget(takeRows);
       const manifestPath = join(process.env.GBRAIN_HOME!, '.gbrain', 'migrate-manifest.json');
       const { run: _run, ...older } = JSON.parse(readFileSync(manifestPath, 'utf8'));
       writeFileSync(manifestPath, JSON.stringify(older));
       await migrate();
       expect(currentExitCode()).toBe(1);
-      expect(output.join('\n')).toContain("Target brain's takes table isn't as the earlier migration left it");
+      expect(output.join('\n')).toContain("Target brain's takes table already has rows about takes");
       expect(await onTarget(takeRows)).toEqual(kept);
     }, 120_000);
 
-    test('goes on when a page with a hidden take changed on this brain after the takes were in', async () => {
+    test('goes on when a page with a hidden take changed on this brain since', async () => {
       const { graded } = await seedTakes(source);
       await source.markNeedsRederive('takes', [String(graded)], 'default', null, 'input_purged', []);
-      await failAfterTakes();
+      await failBeforeTakes();
       await source.putPage(TAKE_PAGE, { type: 'person', title: 'Alice Example (new)', compiled_truth: 'Alice note.', timeline: '', frontmatter: {} });
       const before = await takeRows(source);
       await migrate();
@@ -555,20 +617,19 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       expect(await onTarget(takeRows)).toEqual(before);
     }, 120_000);
 
-    for (const [table, change, kept] of [
-      ['takes', async (target: PGLiteEngine) => target.resolveTake(await pageId(target, TAKE_PAGE), 7, { quality: 'correct', resolvedBy: 'self' }), 'SELECT resolved_quality AS kept FROM takes WHERE row_num = 7'],
-      ['take_proposals', (target: PGLiteEngine) => target.executeRaw("UPDATE take_proposals SET status = 'rejected', acted_at = now(), acted_by = 'self'"), 'SELECT DISTINCT status AS kept FROM take_proposals'],
-      ['needs_rederive', async (target: PGLiteEngine) => target.markNeedsRederive('takes', (await target.executeRaw<{ id: string }>("SELECT id::text AS id FROM takes WHERE row_num = 7")).map(t => t.id), 'default', null, 'changed since', []), "SELECT reason AS kept FROM needs_rederive WHERE reason = 'changed since'"],
-    ] as const) test(`refuses to replace what someone changed in ${table} on the target since`, async () => {
-      await seedTakes(source);
-      await source.addTakesBatch([{ page_id: await pageId(source, TAKE_PAGE), row_num: 7, claim: 'not graded yet', kind: 'bet', holder: 'self' }]);
-      await failAfterTakes();
-      await onTarget(async target => { await change(target); });
+    for (const [table, insert] of [
+      ['needs_rederive', "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('takes', '7', 'default', 'added since')"],
+      ['owner_only_marks', "INSERT INTO owner_only_marks (row_table, row_id) VALUES ('takes', '7')"],
+      ['derivation_inputs', "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('takes', '7', 'pages', 'default:people/bob-example', 'default')"],
+    ] as const) test(`refuses to go on over rows about takes added to ${table} on the target since`, async () => {
+      await failOnce();
+      const rows = (target: PGLiteEngine) => target.executeRaw(`SELECT * FROM ${table}`);
+      const kept = await onTarget(async target => { await target.executeRaw(insert); return rows(target); });
       await migrate();
       expect(currentExitCode()).toBe(1);
       expect(activeEngine()).toBe('postgres');
-      expect(output.join('\n')).toContain(`Target brain's ${table} table isn't as the earlier migration left it`);
-      expect(await onTarget(t => t.executeRaw(kept))).toEqual([{ kept: { takes: 'correct', take_proposals: 'rejected', needs_rederive: 'changed since' }[table] }]);
+      expect(output.join('\n')).toContain(`Target brain's ${table} table already has rows about takes`);
+      expect(await onTarget(rows)).toEqual(kept);
     }, 120_000);
 
     test('copies a timeline entry, tag and raw data added to a page that did not change itself', async () => {
@@ -644,6 +705,17 @@ describe('gbrain migrate keeps takes (#13003)', () => {
       await migrate('--force');
       expect(activeEngine()).toBe('pglite');
       expect(await onTarget(t => t.executeRaw('SELECT count(*)::int AS n FROM pages'))).toEqual(await source.executeRaw('SELECT count(*)::int AS n FROM pages'));
+    }, 120_000);
+
+    test('goes on when a page landed but the run died before recording it', async () => {
+      await failOnce();
+      const manifestPath = join(process.env.GBRAIN_HOME!, '.gbrain', 'migrate-manifest.json');
+      writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), completed_slugs: [], page_digests: {} }));
+      expect(await onTarget(t => t.executeRaw('SELECT count(*)::int AS n FROM pages'))).toEqual([{ n: 2 }]);
+      const before = await takeRows(source);
+      await migrate();
+      expect(activeEngine()).toBe('pglite');
+      expect(await onTarget(takeRows)).toEqual(before);
     }, 120_000);
 
     test('copies a page the target lost', async () => {

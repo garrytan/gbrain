@@ -4,7 +4,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
 import { opError } from '../core/ops/contract.ts';
-import { normalizeSlug } from '../core/utils.ts';
+import type { ProgressReporter } from '../core/progress.ts';
+import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
 import { migrationReadPolicy, pageReadGuardSql, tableColumns, tableHasRows } from './migrate-files.ts';
 import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
@@ -21,7 +22,7 @@ export interface MigrateTakesResult {
   failed: Array<{ row: string; code: string; reason: string }>;
 }
 
-/** Tables a target must not have rows in unless the move is forced: the copy clears them, or their ids would name copied rows. */
+/** Tables a target must not have rows in unless the move is forced: the copy clears or fills them, or their ids would name copied rows. */
 const TARGET_TABLES = ['facts', 'files', 'takes', 'take_proposals', 'take_grade_cache', 'take_nudge_log', 'take_purges', 'open_loops',
   'loop_suppressions', 'trust_proposals', 'write_gate_receipts'] as const;
 
@@ -31,53 +32,42 @@ export async function occupiedTargetTable(target: BrainEngine): Promise<string |
   return null;
 }
 
-/** Target config rows that say which move filled a database, and what each table about takes held after its copy. Never copied. */
+/** The target config row that says which move is filling it. Never copied. */
 export const COPY_RUN_KEY = 'migrate.copy_run';
-export const COPIED_TAKES_KEY = 'migrate.copied_takes';
 
-const setTargetConfig = (target: BrainEngine, key: string, value: string) => target.executeRaw(
-  'INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, value]);
-const targetConfig = async (target: BrainEngine, key: string) =>
-  (await target.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [key]))[0]?.value;
+const targetCopyRun = async (target: BrainEngine) =>
+  (await target.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [COPY_RUN_KEY]))[0]?.value;
 
 /** Marks the target as filled by this move, so a retry can tell it from another database at the same path or address. */
 export async function markCopyRun(target: BrainEngine, run: string): Promise<void> {
-  await setTargetConfig(target, COPY_RUN_KEY, run);
+  await target.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [COPY_RUN_KEY, run]);
 }
 
 export async function clearCopyRun(target: BrainEngine): Promise<void> {
-  await target.executeRaw('DELETE FROM config WHERE key = ANY($1::text[])', [[COPY_RUN_KEY, COPIED_TAKES_KEY]]);
+  await target.executeRaw('DELETE FROM config WHERE key = $1', [COPY_RUN_KEY]);
 }
 
-/** The rows a copy of the takes replaces: the takes, what is recorded against them, and the holds and owner-only marks that hide them. */
-const replacedRows = () => [{ table: 'takes' } as LinkedTable, ...LINKED_TABLES,
-  { table: 'needs_rederive', clear: "derived_table = 'takes'" }, { table: 'owner_only_marks', clear: "row_table = 'takes'" }];
+/** Every table the takes step fills, with the rows it would fill it with. All of them must be empty before that step. */
+const takeTables = () => [{ table: 'takes' } as LinkedTable, ...LINKED_TABLES, { table: 'derivation_inputs' },
+  { table: 'needs_rederive', own: "derived_table = 'takes'" }, { table: 'owner_only_marks', own: "row_table = 'takes'" }];
 
-/** How many of those rows each table has, and a digest of what they say. */
-async function takeTableStates(target: BrainEngine): Promise<Record<string, string>> {
-  const states: Record<string, string> = {};
-  for (const { table, clear = 'TRUE' } of replacedRows()) {
-    const [row] = await target.executeRaw<{ state: string }>(`SELECT count(*) || ':' || COALESCE(sum(hashtextextended(t::text, 0)), 0) AS state FROM ${table} t WHERE ${clear}`);
-    states[table] = row!.state;
+/** The first of those tables that already has such rows. */
+async function occupiedTakeTable(target: BrainEngine): Promise<string | null> {
+  for (const { table, own = 'TRUE' } of takeTables()) {
+    if ((await target.executeRaw(`SELECT 1 FROM ${table} WHERE ${own} LIMIT 1`)).length > 0) return table;
   }
-  return states;
-}
-
-/** The first of those tables that isn't as `run` left it (empty, if `run` copied no takes there), so replacing its rows would lose something. */
-async function changedTakeTable(target: BrainEngine, run: string | undefined): Promise<string | null> {
-  const copied = parsed<{ run?: string; states?: Record<string, string> }>((await targetConfig(target, COPIED_TAKES_KEY)) ?? '{}');
-  const left = run !== undefined && copied.run === run ? copied.states ?? {} : {};
-  return Object.entries(await takeTableStates(target)).find(([table, state]) => state !== (left[table] ?? '0:0'))?.[0] ?? null;
+  return null;
 }
 
 /**
  * Whether a retry may go on filling this target. `other`: another database is at that path or address now. Otherwise the
- * name of a table about takes that changed since the earlier run copied it. A manifest without `run` was written by a
- * release that copied no takes, so any take there is one this move didn't bring.
+ * name of a table about takes that has rows. Takes land last, right before the switch, so a run that failed left none.
+ * Rows there were added since, came from another move, or landed in a run that stopped at the switch itself; the copy
+ * never replaces them. A manifest without `run` was written by a release that copied no takes.
  */
 export async function resumeConflict(target: BrainEngine, run: string | undefined): Promise<'other' | { table: string } | null> {
-  if (run !== undefined && await targetConfig(target, COPY_RUN_KEY) !== run) return 'other';
-  const table = await changedTakeTable(target, run);
+  if (run !== undefined && await targetCopyRun(target) !== run) return 'other';
+  const table = await occupiedTakeTable(target);
   return table ? { table } : null;
 }
 
@@ -106,10 +96,11 @@ export async function pageDigest(engine: BrainEngine, page: { source_id: string;
 
 /**
  * Before a page is copied again: throws when the target's copy is neither what the earlier run left (`left`) nor what the
- * source has now, because replacing it would lose what someone changed there. Until the page is in, nobody else changes it.
+ * source has now, because replacing it would lose what someone changed there. Until the page is in, nobody else changes or creates it.
  */
 export async function assertCopyUnchanged(source: BrainEngine, tx: BrainEngine, page: { source_id: string; slug: string }, left: string | undefined): Promise<void> {
-  if ((await tx.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', [page.source_id, page.slug])).length === 0) return;
+  await withStoredSlug(page.slug, () => tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]));
+  if ((await tx.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug])).length === 0) return;
   await tx.executeRaw('LOCK TABLE tags, raw_data, timeline_entries IN SHARE ROW EXCLUSIVE MODE');
   const now = await pageDigest(tx, page);
   if (now === left || now === await pageDigest(source, page)) return;
@@ -196,8 +187,8 @@ interface LinkedTable {
   table: string;
   /** Which source rows `t` come along. */
   where: string;
-  /** Which target rows an earlier attempt may have left. */
-  clear?: string;
+  /** Which target rows are about takes, when the table also holds others. */
+  own?: string;
   pages?: readonly string[];
   /** Nothing refers to the row by its id, so the target assigns a new one. */
   newId?: boolean;
@@ -212,9 +203,9 @@ const LINKED_TABLES: readonly LinkedTable[] = [
   { table: 'take_proposals', where: 'TRUE' },
   { table: 'take_nudge_log', where: `t.take_id IS NULL OR ${LIVE_TAKE('t.take_id')}` },
   { table: 'take_purges', where: 'TRUE' },
-  { table: 'trust_proposals', clear: "target_table = 'takes'",
+  { table: 'trust_proposals', own: "target_table = 'takes'",
     where: `t.target_table = 'takes' AND ${LIVE_TAKE('t.target_id')} AND (t.related_table IS NULL OR t.related_table = 'facts' OR (t.related_table = 'takes' AND ${LIVE_TAKE('t.related_id')}))` },
-  { table: 'write_gate_receipts', newId: true, clear: "target_table = 'takes'", where: `t.target_table = 'takes' AND ${LIVE_TAKE(NUMERIC_ID('t.target_id'))}` },
+  { table: 'write_gate_receipts', newId: true, own: "target_table = 'takes'", where: `t.target_table = 'takes' AND ${LIVE_TAKE(NUMERIC_ID('t.target_id'))}` },
 ];
 
 const BATCH = 200;
@@ -244,30 +235,28 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
 
 /**
  * Copies takes, everything recorded against them, every row's lineage and the takes' `needs_rederive` holds in one target
- * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Holds on
- * other rows land first and on their own, so a refused take doesn't leave a copied fact without its hold. Take ids are
- * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug. A
- * re-run replaces what an earlier run copied.
+ * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Take ids are
+ * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
+ * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, or if
+ * another move (`run`) is filling it now.
  */
-export async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, onRow?: () => void): Promise<MigrateTakesResult> {
+async function copyMigrationTakes(source: BrainEngine, target: BrainEngine, run: string, onRow?: () => void): Promise<MigrateTakesResult> {
   const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
-  await copyMigrationNeedsRederive(source, target, 'others');
   if ((await tableColumns(source, 'takes')).length === 0) return result;
   const policy = await migrationReadPolicy(source, target);
   try {
     await target.transaction(async tx => {
-      // Until the takes are in, nobody else changes the rows this replaces, who the members are, or how pages are read.
-      await tx.executeRaw(`LOCK TABLE ${[...replacedRows().map(t => t.table), 'access_members', 'config'].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
-      const run = await targetConfig(tx, COPY_RUN_KEY);
-      const changed = await changedTakeTable(tx, run);
-      if (changed) throw new RowRefused('every take', new Error(`its ${changed} table changed while the move ran`));
+      // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
+      await tx.executeRaw(`LOCK TABLE ${[...takeTables().map(t => t.table), 'access_members', 'config'].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
+      if (await targetCopyRun(tx) !== run) throw new RowRefused('every take', new Error('another move is filling that database now'));
+      const occupied = await occupiedTakeTable(tx);
+      if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
       await source.transaction(async stx => {
         await copyTakes(stx, tx, result, policy.sourceVersion, onRow);
         if ((await tableColumns(stx, 'derivation_inputs')).length > 0) await copyLineage(stx, tx);
         await assertNoWiderAccess(stx, tx, policy);
       }, { readOnly: true });
       await copyMigrationNeedsRederive(source, tx, 'takes');
-      await setTargetConfig(tx, COPIED_TAKES_KEY, JSON.stringify({ run, states: await takeTableStates(tx) }));
     });
   } catch (error) {
     rethrowCapabilityRefusal(error);
@@ -342,11 +331,6 @@ async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakes
     await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST($1::text::bigint, (SELECT COALESCE(max(id), 0) FROM ${table})) + 1, false)`, [used?.id ?? '0']);
   };
 
-  for (const { table, clear = 'TRUE' } of LINKED_TABLES) await tx.executeRaw(`DELETE FROM ${table} WHERE ${clear}`);
-  await tx.executeRaw('DELETE FROM takes');
-  await tx.executeRaw("DELETE FROM needs_rederive WHERE derived_table = 'takes'");
-  await tx.executeRaw("DELETE FROM owner_only_marks WHERE row_table = 'takes'");
-
   const dropVector = await vectorSize(stx) !== await vectorSize(tx);
   const takeCols = await columns('takes');
   result.copied = await withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => copy('takes', takeCols, {
@@ -393,7 +377,6 @@ async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
       UNION ALL SELECT f.id::text FROM facts f WHERE e.${side}_table = 'facts' AND f.id = ${NUMERIC_ID(`e.${side}_id`)}
       UNION ALL SELECT t.id::text FROM takes t WHERE e.${side}_table = 'takes' AND t.id = ${NUMERIC_ID(`e.${side}_id`)}`;
   const inputName = `CASE WHEN d.input_table = 'pages' THEN COALESCE((SELECT p.source_id || ':' || p.slug FROM pages p WHERE p.id = ${NUMERIC_ID('d.input_id')}), CASE WHEN d.input_id !~ '^[0-9]+$' THEN d.input_id END) END`;
-  await tx.executeRaw('DELETE FROM derivation_inputs');
   await inBatches<{ row: string }>(stx, 'lineage',
     `SELECT (to_jsonb(d) || jsonb_build_object('derived', ${from('derived')}, 'input', ${from('input')}, 'input_name', ${inputName}))::text AS row FROM derivation_inputs d`, async rows => {
     await tx.executeRaw(
@@ -406,17 +389,22 @@ async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
   });
 }
 
-/** Prints the row that stopped the takes copy, sets the exit verdict and returns how many failed (0 or 1). */
-export function reportTakesFailure(result: MigrateTakesResult): number {
+/** Copies the takes and, when the target refused one, prints which and sets the exit verdict. */
+export async function copyTakesAndReport(source: BrainEngine, target: BrainEngine, run: string, progress: ProgressReporter): Promise<MigrateTakesResult> {
+  console.log('Copying takes...');
+  progress.start('migrate.copy_takes');
+  const result = await copyMigrationTakes(source, target, run, () => progress.tick(1));
+  progress.finish();
   for (const f of result.failed) {
     console.error(`\nNo takes were copied: the target refused ${f.row} (${f.code}): ${f.reason}`);
     console.error('The active engine was NOT switched. Fix the cause, then re-run `gbrain migrate`; takes are copied again from the start.');
     setCliExitVerdict(1);
   }
-  return result.failed.length;
+  return result;
 }
 
-export function takesSummary(result: MigrateTakesResult): string {
+export function takesSummary(result: MigrateTakesResult | null): string {
+  if (!result) return '0 (not copied yet: takes go last, once everything else is in)';
   const notes = [
     result.failed.length > 0 ? 'FAILED, none copied' : '',
     result.linked > 0 ? `with ${result.linked} linked row(s)` : '',

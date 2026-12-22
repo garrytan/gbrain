@@ -10,7 +10,7 @@ import { loadConfigFileOnly, saveConfig } from '../../src/core/config.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
-import { seedTakes, takeRows } from '../helpers/migrate-takes-fixture.ts';
+import { seedTakes, TAKE_PAGE, takeRows } from '../helpers/migrate-takes-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { hasDatabase } from './helpers.ts';
 
@@ -63,7 +63,7 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
     let added: Promise<unknown> | undefined;
     const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
       // The last statement before the takes commit, after every check has run.
-      if (!added && args[1]?.[0] === 'migrate.copied_takes' && args[0].startsWith('INSERT INTO config')) {
+      if (!added && args[0].includes('INSERT INTO needs_rederive') && String(args[1]?.[0]).includes('"derived_table":"takes"')) {
         added = target.engine.transaction(async tx => {
           await tx.executeRaw("SET LOCAL lock_timeout = '1s'");
           await tx.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice')");
@@ -77,6 +77,39 @@ const ENV = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
       await seedTakes(source);
       await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
       expect(await added).toBe('55P03');
+      expect(loadConfigFileOnly()?.engine).toBe('postgres');
+    } finally {
+      spy.mockRestore();
+      await source.disconnect();
+      await target.close();
+    }
+  }, 150_000);
+
+  test('nobody can create a page on the target while its copy lands', async () => {
+    process.env.GBRAIN_HOME = join(base, 'page-race');
+    saveConfig({ engine: 'pglite', database_path: join(base, 'unused.pglite'), ...LEGACY_EMBEDDING_CONFIG });
+    const source = new PGLiteEngine();
+    await source.connect({});
+    const target = await isolatedPersistencePostgres(DB_URL);
+    const original = PostgresEngine.prototype.executeRaw;
+    let written: Promise<unknown> | undefined;
+    const spy = spyOn(PostgresEngine.prototype, 'executeRaw').mockImplementation(async function (this: PostgresEngine, ...args: Parameters<typeof original>) {
+      const result = await original.apply(this, args);
+      // The copier has just seen that the page isn't there yet.
+      if (!written && args[0].startsWith('SELECT 1 FROM pages WHERE source_id') && args[1]?.[1] === TAKE_PAGE) {
+        written = target.engine.transaction(async tx => {
+          await tx.executeRaw("SET LOCAL lock_timeout = '1s'");
+          await tx.putPage(TAKE_PAGE, { type: 'person', title: 'Written by someone else', compiled_truth: 'x', timeline: '', frontmatter: {} });
+        }).then(() => 'written', (e: unknown) => (e as { code?: string }).code);
+        await written;
+      }
+      return result;
+    } as typeof original);
+    try {
+      await source.initSchema();
+      await seedTakes(source);
+      await runMigrateEngine(source, ['--to', 'postgres', '--url', target.databaseUrl]);
+      expect(await written).toBe('55P03');
       expect(loadConfigFileOnly()?.engine).toBe('postgres');
     } finally {
       spy.mockRestore();

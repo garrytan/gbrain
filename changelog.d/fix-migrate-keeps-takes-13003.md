@@ -6,10 +6,10 @@ important: data-loss
 ### Fixed
 
 - Moving a brain to PGLite now copies takes with their grades, trust levels and vectors, along with the evidence, horizons, domains, drift decisions, proposals and nudges recorded against them. Before, none of it was copied. Takes written in a page came back later without their grades, and takes that existed only in the database were gone from the new brain. The same applies to `--to postgres` on Windows or with `migrate.graduation` turned off. (#13003)
-- A take that a purge had hidden, or that only the owner may see, stays hidden on the new brain. If the move is interrupted, no take is left there without that protection.
+- A take that a purge had hidden, or that only the owner may see, stays hidden on the new brain. Takes are copied last, right before the switch, so a move that fails earlier leaves none there.
 - If the new database refuses a take, the move names it, copies no takes, and keeps you on the old brain.
 - Running the move again after a failed one now copies pages that changed in between, or got a new tag, timeline entry or piece of raw data. Before, the new brain kept the older version, even if you had made the page private since. It also copies pages the new database lost. A page that changed only in the new database keeps its changes. One that changed in both is named and left as it is, and the move stops there.
-- A failed move that you run again no longer continues into a different database that is at the same path now, and it stops before replacing takes, grades or proposals that were added, changed or hidden in the new database in the meantime.
+- A failed move that you run again no longer continues into a different database that is at the same path now, and it never replaces takes, grades or proposals that are already in the new database. It stops and tells you instead. That also happens when a move stopped at the switch itself, and `--force` then starts over.
 - `--force` now clears everything the old contents of the new database left behind, including privacy marks that could hide or expose copied rows. If it stops halfway, the next run copies every page again.
 
 ### Changed
