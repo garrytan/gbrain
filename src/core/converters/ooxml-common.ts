@@ -114,16 +114,14 @@ export function readAuxiliaryPart(
   zip: SafeZipReader,
   path: string,
   limits: ConversionBudgetLimits,
-  opts: { readonly budgetShare: number; readonly stopBefore?: { parent: string; child: string } },
+  opts: { readonly budgetShare: number; readonly stopBefore?: { parent: string; child: string; openingTag: RegExp } },
 ): AuxiliaryPart {
   const raw = zip.readEntryIfPresent(path);
   if (!raw) return { status: 'absent' };
   const budget = currentConversionBudget();
   const nodesLeft = budget?.remainingXmlNodes() ?? limits.maxXmlNodes;
   const textBytesLeft = limits.maxXmlTextBytes - (budget?.xmlTextBytes ?? 0);
-  const stopAt = opts.stopBefore
-    ? raw.toString('latin1').search(new RegExp(`<(?:[\\w.-]+:)?${opts.stopBefore.child}[\\s/>]`))
-    : -1;
+  const stopAt = opts.stopBefore ? raw.toString('latin1').search(opts.stopBefore.openingTag) : -1;
   const end = stopAt === -1 ? raw.length : stopAt;
   if (end > textBytesLeft * opts.budgetShare || countXmlElements(raw, end) > nodesLeft * opts.budgetShare) {
     return { status: 'over_budget' };

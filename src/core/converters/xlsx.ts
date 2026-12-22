@@ -158,7 +158,7 @@ export class XlsxConverter implements DocumentConverter {
     const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
     const styles = readAuxiliaryPart(zip, stylesPath, limits, {
       budgetShare: 0.5,
-      stopBefore: { parent: 'styleSheet', child: 'cellStyles' },
+      stopBefore: { parent: 'styleSheet', child: 'cellStyles', openingTag: /<(?:[\w.-]+:)?cellStyles[\s/>]/ },
     });
     const cellFormats = styles.status === 'ok' ? readXlsxCellFormats(styles.root) : [];
     const workbookPr = findChild(wbRoot, 'workbookPr');
