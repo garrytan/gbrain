@@ -87,6 +87,101 @@ function closingQuote(text: string, quoteAt: number): number {
   return -1;
 }
 
+const MAX_JSON_CANDIDATES = 64;
+
+function nextJsonOpener(text: string, from: number): number {
+  const offset = text.slice(from).search(/[[{]/);
+  return offset < 0 ? -1 : from + offset;
+}
+
+function looksLikeJsonOpener(text: string, at: number): boolean {
+  const opener = text[at];
+  let i = at + 1;
+  while (i < text.length && /\s/.test(text[i]!)) i += 1;
+  const next = text[i];
+  if (opener === '[') return next === '{' || next === '[' || next === '"' || next === ']';
+  if (opener === '{') return next === '"' || next === '}';
+  return false;
+}
+
+function openJsonBefore(text: string, limit: number): number {
+  let attempts = 0;
+  for (let at = nextJsonOpener(text, 0); at !== -1 && at < limit && attempts < MAX_JSON_CANDIDATES; attempts++) {
+    if (inJsonStringAt(text, at, limit)) return at;
+    const close = matchingCloseBracket(text, at);
+    at = nextJsonOpener(text, close >= 0 && close < limit ? close + 1 : at + 1);
+  }
+  return -1;
+}
+
+function inJsonStringAt(text: string, start: number, limit: number): boolean {
+  if (!looksLikeJsonOpener(text, start)) return false;
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < limit; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '[' || ch === '{') {
+      depth += 1;
+    } else if (ch === ']' || ch === '}') {
+      depth -= 1;
+      if (depth === 0) return false;
+    }
+  }
+  return depth > 0 && inString;
+}
+
+function valueAcrossTick(text: string, from: number, ticks: number): string | null {
+  let attempts = 0;
+  for (let at = nextJsonOpener(text, from); at !== -1 && at < ticks && attempts < MAX_JSON_CANDIDATES; attempts++) {
+    const close = matchingCloseBracket(text, at);
+    if (close === -1) {
+      // An unclosed JSON container whose string encloses `ticks` is a truncated reply;
+      // never step inside it to extract an inner object or array fragment.
+      if (inJsonStringAt(text, at, ticks)) return null;
+      at = nextJsonOpener(text, at + 1);
+      continue;
+    }
+    if (close > ticks) {
+      const candidate = text.slice(at, close + 1);
+      try {
+        JSON.parse(candidate);
+        return candidate;
+      } catch {
+        at = nextJsonOpener(text, at + 1);
+        continue;
+      }
+    }
+    at = nextJsonOpener(text, close + 1);
+  }
+  return null;
+}
+
+/**
+ * Extract the JSON-bearing portion of a model reply for callers with their own
+ * array scan. A verbatim quote of a code block places ``` inside a JSON string
+ * (#6093, #13394), so a complete JSON value spanning either side of the matched
+ * fence wins over the fence body, and a truncated JSON string containing ```
+ * never falls back to the quoted code inside it.
+ */
+export function jsonReplyText(raw: string): string {
+  const text = raw.trim();
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (!fence) return text;
+  const fenceStart = fence.index;
+  const bodyEnd = fenceStart + fence[0].length - 3;
+  const bodyStart = bodyEnd - fence[1]!.length;
+  const spanned = valueAcrossTick(text, 0, fenceStart) ?? valueAcrossTick(text, bodyStart, bodyEnd);
+  if (spanned !== null) return spanned;
+  const unclosedAt = openJsonBefore(text, fenceStart);
+  if (unclosedAt !== -1) return text.slice(unclosedAt);
+  return fence[1]!.trim();
+}
+
 export function parseLlmJson<T>(raw: string, opts: { array?: boolean } = {}): T | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   const direct = parseLlmJsonInner<T>(raw, opts);
@@ -104,6 +199,19 @@ export function parseLlmJson<T>(raw: string, opts: { array?: boolean } = {}): T 
 function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}): T | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   const fenceMatch = raw.match(/```(?:json)?\s*\n?([\s\S]*?)```/i);
+  if (fenceMatch) {
+    const fenceAt = fenceMatch.index ?? 0;
+    const leadingStart = nextJsonOpener(raw, 0);
+    if (leadingStart !== -1 && leadingStart < fenceAt) {
+      const leadingEnd = matchingCloseBracket(raw, leadingStart);
+      if (leadingEnd > fenceAt) {
+        const direct = decodeShape<T>(raw.slice(leadingStart, leadingEnd + 1), opts);
+        if (direct !== null) return direct;
+      } else if (leadingEnd === -1 && openJsonBefore(raw, fenceAt) !== -1) {
+        return null;
+      }
+    }
+  }
   const cleaned = (fenceMatch ? fenceMatch[1] : raw).trim();
   try {
     const direct = JSON.parse(cleaned);

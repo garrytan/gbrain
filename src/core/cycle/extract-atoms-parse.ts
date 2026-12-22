@@ -3,7 +3,7 @@
  * anchor scan and the atom shape gate. Peeled out of extract-atoms.ts, which
  * re-exports the public names.
  */
-import { matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
+import { jsonReplyText, matchingCloseBracket, stripReasoningBlocks } from '../llm-json.ts';
 import { ATOM_TYPES } from './extract-atoms-schema.ts';
 
 export interface ExtractedAtom {
@@ -117,10 +117,8 @@ function parseArrayAtOffset(
 }
 
 function parseAtomsOutcomeInner(raw: string): AtomsParseOutcome {
-  // Strip markdown code fences if the LLM wrapped JSON in them.
-  let cleaned = raw.trim();
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fenceMatch) cleaned = fenceMatch[1].trim();
+  // Strip markdown code fences while ignoring triple backticks quoted inside JSON strings (#13394).
+  const cleaned = jsonReplyText(raw);
 
   const firstStart = cleaned.indexOf('[');
   if (firstStart === -1) return { ok: false, reason: 'no JSON array in response' };

@@ -10,7 +10,7 @@
 // failure (no provider, provider error, refusal, truncation, unparseable
 // output) so none is ever recorded as a genuine no_events answer.
 import type { BrainEngine } from '../engine.ts';
-import { matchingCloseBracket } from '../llm-json.ts';
+import { jsonReplyText, matchingCloseBracket } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -423,9 +423,7 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
  */
 export function parseJudgeJson(text: string): ChronicleEventProposal[] | null {
   if (!text) return null;
-  let s = text.trim();
-  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) s = fence[1].trim();
+  const s = jsonReplyText(text);
   const start = s.indexOf('[');
   const end = matchingCloseBracket(s, start);
   if (end === -1) return null;

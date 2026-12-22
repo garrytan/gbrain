@@ -1,0 +1,357 @@
+/**
+ * #13394: Model replies that quote a fenced code block inside JSON strings and
+ * UTF-8 streams split mid-character across pipe/socket reads.
+ *
+ * Clean-room tests using only pre-fix exports so every regression case fails
+ * red before the fix and passes green after it.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+import type { LanguageModelV2CallOptions } from '@ai-sdk/provider';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { parseAtomsOutcome } from '../src/core/cycle/extract-atoms-parse.ts';
+import { parseJudgeJson, runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
+import { parseLlmJson } from '../src/core/llm-json.ts';
+import { ClaudeCliLanguageModel, claudeCliSpawnRetry } from '../src/core/ai/providers/claude-cli-language-model.ts';
+import { IPC_UNAVAILABLE, resolveSocketPath, resolveViaIpc } from '../src/core/context/resolve-ipc.ts';
+import type { PointerBlock } from '../src/core/context/retrieval-reflex.ts';
+import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
+import { runPhaseWithStoredPageFixtures as runPhaseExtractAtoms } from './helpers/extract-atoms-page-fixtures.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+
+const TICKS = '```';
+const fence = (body: string, lang = 'json') => `${TICKS}${lang}\n${body}\n${TICKS}`;
+
+const ATOM_ORDINARY_CODE = {
+  title: 'Serialize writer access through one lock',
+  atom_type: 'insight' as const,
+  body: 'Concurrent hooks corrupt state unless one queue serializes writes.',
+  source_quote: `Example:\n${TICKS}ts\nconst lock = acquire();\n${TICKS}`,
+  lesson: 'Guard shared writes behind one lock.',
+};
+
+const ATOM_EMPTY_ARRAY_CODE = {
+  title: 'Reset visited tracking per traversal',
+  atom_type: 'insight' as const,
+  body: 'Initializing a fresh visited array prevents stale cross-run skips.',
+  source_quote: `Snippet:\n${TICKS}ts\nconst seen = [];\n${TICKS}`,
+  lesson: 'Allocate per-run traversal state.',
+};
+
+const EVENT_EMPTY_ARRAY_CODE = {
+  when: '2026-12-10T16:00:00Z',
+  who: ['people/alice-example'],
+  what: `Alice shipped the parser fix for ${TICKS}ts\nconst seen = [];\n${TICKS}`,
+  kind: 'milestone' as const,
+};
+
+const EVENT_ORDINARY_CODE = {
+  when: '2026-12-11T10:00:00Z',
+  who: ['people/alice-example'],
+  what: `Alice reviewed ${TICKS}sh\nbun test\n${TICKS} output`,
+  kind: 'decision' as const,
+};
+
+describe('quoted code blocks in JSON replies (#13394)', () => {
+  test('parseAtomsOutcome parses unfenced and fenced replies quoting ordinary code', () => {
+    const raw = JSON.stringify([ATOM_ORDINARY_CODE]);
+    for (const input of [raw, fence(raw), fence(raw, '')]) {
+      const outcome = parseAtomsOutcome(input);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        expect(outcome.atoms).toHaveLength(1);
+        expect(outcome.atoms[0]!.title).toBe(ATOM_ORDINARY_CODE.title);
+        expect(outcome.atoms[0]!.source_quote).toBe(ATOM_ORDINARY_CODE.source_quote);
+      }
+    }
+  });
+
+  test('parseAtomsOutcome parses replies quoting [] inside a code block instead of returning empty []', () => {
+    const raw = JSON.stringify([ATOM_EMPTY_ARRAY_CODE]);
+    const withPreamble = `Notes [Source: arch-note]:\n${raw}`;
+    for (const input of [raw, fence(raw), withPreamble]) {
+      const outcome = parseAtomsOutcome(input);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        expect(outcome.atoms).toHaveLength(1);
+        expect(outcome.atoms[0]!.title).toBe(ATOM_EMPTY_ARRAY_CODE.title);
+      }
+    }
+  });
+
+  test('parseAtomsOutcome refuses truncated unfenced or fenced replies quoting [] instead of retiring as []', () => {
+    const full = JSON.stringify([ATOM_EMPTY_ARRAY_CODE, ATOM_ORDINARY_CODE]);
+    const cutAt = full.indexOf(ATOM_ORDINARY_CODE.title);
+    const truncatedUnfenced = full.slice(0, cutAt);
+    const truncatedFenced = `${TICKS}json\n${truncatedUnfenced}`;
+    expect(parseAtomsOutcome(truncatedUnfenced).ok).toBe(false);
+    expect(parseAtomsOutcome(truncatedFenced).ok).toBe(false);
+  });
+
+  test('parseAtomsOutcome control: honest empty array stays ok with 0 atoms', () => {
+    expect(parseAtomsOutcome('[]')).toEqual({ ok: true, atoms: [] });
+    expect(parseAtomsOutcome(fence('[]'))).toEqual({ ok: true, atoms: [] });
+  });
+
+  test('parseJudgeJson parses unfenced and fenced replies quoting ordinary code and []', () => {
+    for (const ev of [EVENT_ORDINARY_CODE, EVENT_EMPTY_ARRAY_CODE]) {
+      const raw = JSON.stringify([ev]);
+      for (const input of [raw, fence(raw)]) {
+        const parsed = parseJudgeJson(input);
+        expect(parsed).toEqual([ev]);
+      }
+    }
+  });
+
+  test('parseJudgeJson refuses truncated unfenced reply quoting []', () => {
+    const full = JSON.stringify([EVENT_EMPTY_ARRAY_CODE, EVENT_ORDINARY_CODE]);
+    const truncated = full.slice(0, full.indexOf(EVENT_ORDINARY_CODE.what));
+    expect(parseJudgeJson(truncated)).toBeNull();
+  });
+
+  test('parseJudgeJson control: honest empty array stays []', () => {
+    expect(parseJudgeJson('[]')).toEqual([]);
+    expect(parseJudgeJson(fence('[]'))).toEqual([]);
+  });
+
+  test('parseLlmJson preserves full array/object when unfenced reply quotes [] or {} inside code', () => {
+    const arr = [ATOM_EMPTY_ARRAY_CODE];
+    expect(parseLlmJson<unknown[]>(JSON.stringify(arr), { array: true })).toEqual(arr);
+
+    const obj = { facts: [{ claim: 'Use empty map', quote: `${TICKS}ts\nconst m = {};\n${TICKS}` }] };
+    expect(parseLlmJson<typeof obj>(JSON.stringify(obj), { array: false })).toEqual(obj);
+
+    const truncatedArr = JSON.stringify([ATOM_EMPTY_ARRAY_CODE, ATOM_ORDINARY_CODE]).slice(0, 210);
+    expect(parseLlmJson<unknown[]>(truncatedArr, { array: true })).toBeNull();
+  });
+});
+
+describe('PGLite end-to-end: quoted code block never tombstones page or drops atoms/events (#13394)', () => {
+  let engine: PGLiteEngine;
+  const HASH = 'a'.repeat(16);
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 60000);
+  afterAll(async () => { await engine.disconnect(); });
+  beforeEach(async () => { await resetPgliteState(engine); });
+
+  const chatReply = (text: string): ChatResult => ({
+    text,
+    blocks: [{ type: 'text', text }],
+    stopReason: 'end',
+    usage: { input_tokens: 120, output_tokens: 80, cache_read_tokens: 0, cache_creation_tokens: 0 },
+    model: 'anthropic:claude-haiku-4-5',
+    providerId: 'anthropic',
+  } as ChatResult);
+
+  test('extract_atoms saves atom instead of retiring page as empty when source_quote quotes []', async () => {
+    const body = 'Synthetic coding note discussing traversal state initialization. '.repeat(6);
+    await engine.putPage('notes/coding-empty-array', {
+      title: 'Coding note',
+      type: 'note',
+      compiled_truth: body,
+    } as never, { sourceId: 'default' });
+
+    const res = await runPhaseExtractAtoms(engine, {
+      sourceId: 'default',
+      _transcripts: [],
+      _pages: [{ slug: 'notes/coding-empty-array', content: body, contentHash: HASH }],
+      _chat: async (_o: ChatOpts) => chatReply(JSON.stringify([ATOM_EMPTY_ARRAY_CODE])),
+    });
+
+    expect(res.details.atoms_extracted).toBe(1);
+    expect(res.details.malformed_outputs ?? 0).toBe(0);
+    const atoms = await engine.executeRaw<{ title: string }>(
+      `SELECT title FROM pages WHERE type = 'atom' AND deleted_at IS NULL`,
+    );
+    expect(atoms.map(a => a.title)).toContain(ATOM_EMPTY_ARRAY_CODE.title);
+    const states = await engine.executeRaw<{ tombstoned: boolean; fail_count: number }>(
+      `SELECT scan.tombstoned, scan.fail_count FROM extract_atoms_page_state scan JOIN pages p ON p.id = scan.page_id WHERE p.slug = 'notes/coding-empty-array'`,
+    );
+    expect(states).toEqual([{ tombstoned: true, fail_count: 0 }]);
+  });
+
+  test('runChronicleExtract writes event when judge reply quotes [] inside a code block', async () => {
+    const body = 'Synthetic meeting notes covering the parser release and test run. '.repeat(5);
+    await engine.putPage('meetings/2026-12-10-parser', {
+      type: 'meeting',
+      title: 'Parser review',
+      compiled_truth: body,
+      frontmatter: { attendees: ['people/alice-example'] },
+      effective_date: new Date('2026-12-10T16:00:00Z'),
+    } as never, { sourceId: 'default' });
+
+    const parsed = parseJudgeJson(JSON.stringify([EVENT_EMPTY_ARRAY_CODE]));
+    const out = await runChronicleExtract(engine, {
+      slug: 'meetings/2026-12-10-parser',
+      judge: async () => (parsed === null ? { events: [], failure: 'parse_failed' } : { events: parsed }),
+    });
+    expect(out.status).toBe('extracted');
+    expect(out.events_written).toBe(1);
+  });
+});
+
+describe('multi-byte UTF-8 split across stream chunks (#13394)', () => {
+  const SAMPLE = 'Reunión con Íñigo en Málaga — 東京 🧠';
+  const originalSpawn = claudeCliSpawnRetry.spawn;
+  const servers: Array<{ close: () => void }> = [];
+
+  afterEach(() => {
+    claudeCliSpawnRetry.spawn = originalSpawn;
+    for (const s of servers.splice(0)) {
+      try { s.close(); } catch { /* noop */ }
+    }
+  });
+
+  test('ClaudeCliLanguageModel preserves multi-byte UTF-8 split mid-character across stdout chunks', async () => {
+    const binDir = mkdtempSync(join(tmpdir(), 'claude-utf8-13394-'));
+    const stubBin = join(binDir, 'claude');
+    writeFileSync(stubBin, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.334 (Claude Code)"; exit 0; fi\nexit 0\n');
+    chmodSync(stubBin, 0o755);
+    const prevBin = process.env.GBRAIN_CLAUDE_CLI_BIN;
+    process.env.GBRAIN_CLAUDE_CLI_BIN = stubBin;
+    try {
+    const envelopeJson = JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: SAMPLE,
+      stop_reason: 'end_turn',
+      session_id: 'utf8-split-session',
+      num_turns: 1,
+      usage: { input_tokens: 10, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    });
+    const rawBytes = Buffer.from(envelopeJson, 'utf8');
+    // Split directly inside 2-byte ñ, 3-byte —, and 4-byte 🧠
+    const cuts = [
+      rawBytes.indexOf(Buffer.from('ñ', 'utf8')) + 1,
+      rawBytes.indexOf(Buffer.from('—', 'utf8')) + 2,
+      rawBytes.indexOf(Buffer.from('🧠', 'utf8')) + 2,
+    ].sort((a, b) => a - b);
+
+    claudeCliSpawnRetry.spawn = (() => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        stdin: EventEmitter & { write: () => boolean; end: () => void };
+        kill: () => boolean;
+      };
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = Object.assign(new EventEmitter(), {
+        write: () => true,
+        end: () => {
+          queueMicrotask(() => {
+            let offset = 0;
+            for (const cut of cuts) {
+              child.stdout.emit('data', rawBytes.subarray(offset, cut));
+              offset = cut;
+            }
+            child.stdout.emit('data', rawBytes.subarray(offset));
+            child.emit('close', 0);
+          });
+        },
+      });
+      child.kill = () => true;
+      return child as unknown as ChildProcess;
+    }) as typeof claudeCliSpawnRetry.spawn;
+
+    const model = new ClaudeCliLanguageModel('sonnet');
+    const res = await model.doGenerate({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: 'echo sample' }] }],
+    } as LanguageModelV2CallOptions);
+    const text = res.content.map(c => (c.type === 'text' ? c.text : '')).join('');
+    expect(text).toBe(SAMPLE);
+    expect(text).not.toContain('\uFFFD');
+    } finally {
+      if (prevBin === undefined) delete process.env.GBRAIN_CLAUDE_CLI_BIN;
+      else process.env.GBRAIN_CLAUDE_CLI_BIN = prevBin;
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  test('ClaudeCliLanguageModel preserves multi-byte UTF-8 split mid-character across stderr chunks', async () => {
+    const binDir = mkdtempSync(join(tmpdir(), 'claude-utf8-err-13394-'));
+    const stubBin = join(binDir, 'claude');
+    writeFileSync(stubBin, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.334 (Claude Code)"; exit 0; fi\nexit 0\n');
+    chmodSync(stubBin, 0o755);
+    const prevBin = process.env.GBRAIN_CLAUDE_CLI_BIN;
+    process.env.GBRAIN_CLAUDE_CLI_BIN = stubBin;
+    try {
+      const errBytes = Buffer.from(`error: ${SAMPLE}`, 'utf8');
+      const splitAt = errBytes.indexOf(Buffer.from('ñ', 'utf8')) + 1;
+      claudeCliSpawnRetry.spawn = (() => {
+        const child = new EventEmitter() as EventEmitter & {
+          stdout: EventEmitter;
+          stderr: EventEmitter;
+          stdin: EventEmitter & { write: () => boolean; end: () => void };
+          kill: () => boolean;
+        };
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.stdin = Object.assign(new EventEmitter(), {
+          write: () => true,
+          end: () => {
+            queueMicrotask(() => {
+              child.stderr.emit('data', errBytes.subarray(0, splitAt));
+              child.stderr.emit('data', errBytes.subarray(splitAt));
+              child.emit('close', 1);
+            });
+          },
+        });
+        child.kill = () => true;
+        return child as unknown as ChildProcess;
+      }) as typeof claudeCliSpawnRetry.spawn;
+
+      const model = new ClaudeCliLanguageModel('sonnet');
+      await expect(
+        model.doGenerate({
+          prompt: [{ role: 'user', content: [{ type: 'text', text: 'fail' }] }],
+        } as LanguageModelV2CallOptions),
+      ).rejects.toThrow(SAMPLE);
+    } finally {
+      if (prevBin === undefined) delete process.env.GBRAIN_CLAUDE_CLI_BIN;
+      else process.env.GBRAIN_CLAUDE_CLI_BIN = prevBin;
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  test('resolveViaIpc preserves multi-byte UTF-8 split mid-character across socket writes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rr-ipc-utf8-13394-'));
+    try {
+      const sockPath = resolveSocketPath(dir);
+      const block: PointerBlock = {
+        pointers: [{ display: 'Íñigo', slug: 'people/inigo-example', source_id: 'default', synopsis: SAMPLE, arm: 'alias', confidence: 0.9 }],
+        text: SAMPLE,
+      };
+      const payload = Buffer.from(JSON.stringify({ ok: true, block }) + '\n', 'utf8');
+      const splitAt = payload.indexOf(Buffer.from('ñ', 'utf8')) + 1;
+
+      const server = net.createServer((conn) => {
+        conn.once('data', () => {
+          conn.write(payload.subarray(0, splitAt));
+          setTimeout(() => {
+            conn.write(payload.subarray(splitAt));
+          }, 15);
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+      servers.push(server);
+
+      const got = await resolveViaIpc(sockPath, { candidates: [{ display: 'Íñigo', query: 'Íñigo' }] }, { timeoutMs: 2000 });
+      expect(got).not.toBe(IPC_UNAVAILABLE);
+      expect(got).toEqual(block);
+      expect(JSON.stringify(got)).not.toContain('\uFFFD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
