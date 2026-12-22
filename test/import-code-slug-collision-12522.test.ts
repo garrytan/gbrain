@@ -245,6 +245,52 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
         .toEqual([{ page_id: old.id }]);
     }, 120_000);
 
+    for (const [what, holder, other, moved, movedSlug, strategy] of [
+      ['code', FLAT, NESTED, 'src/poll.ts', 'src-poll-ts', 'code'],
+      ['notes', 'notes/Project-Plan.md', 'notes/Project Plan.md', 'notes/roadmap.md', 'notes/roadmap', 'markdown'],
+    ] as const) {
+      test(`${what}: the skipped file gets the page once the file that held it is deleted or renamed`, async () => {
+        const text = (name: string) => what === 'code' ? `export const ${name} = 1;\n` : `# ${name}\n`;
+        const run = (extra: Partial<SyncOpts> = {}) => sync({ strategy, ...extra });
+        write(holder, text('first'));
+        commit('the first path');
+        await run();
+        const [held] = await pages();
+        write(other, text('second'));
+        commit('a second path with the same slug');
+        await run();
+        expect(await pages()).toEqual([held!]);
+
+        git('mv', holder, moved);
+        commit('rename the holder');
+        expect(await run({ dryRun: true })).toMatchObject({ status: 'dry_run', added: 1, renamed: 1 });
+        expect(await run()).toMatchObject({ added: 1, renamed: 1 });
+        const renamed = await pages();
+        expect(renamed.map(page => [page.slug, page.source_path])).toEqual([[held!.slug, other], [movedSlug, moved]].sort());
+        expect(renamed.find(page => page.slug === movedSlug)!.id).toBe(held!.id);
+
+        git('mv', moved, holder);
+        commit('rename it back, now as the skipped file');
+        await run();
+        const taken = (await pages()).filter(page => page.slug === held!.slug);
+        expect(taken.map(page => page.source_path)).toEqual([other]);
+        rmSync(join(root, other));
+        commit('delete the file that holds the page');
+        expect(await run({ dryRun: true })).toMatchObject({ status: 'dry_run', added: 1, deleted: 1 });
+        expect(await run()).toMatchObject({ added: 1, deleted: 1 });
+        expect((await pages()).find(page => page.slug === held!.slug)).toMatchObject({ id: taken[0]!.id, source_path: holder });
+        expect((await run()).status).toBe('up_to_date');
+
+        write(other, text('third'));
+        commit('the other file again, skipped');
+        await run();
+        rmSync(join(root, other));
+        commit('delete the skipped file');
+        expect(await run()).toMatchObject({ added: 0, deleted: 1 });
+        expect((await pages()).find(page => page.slug === held!.slug)).toMatchObject({ id: taken[0]!.id, source_path: holder });
+      }, 180_000);
+    }
+
     test('a managed source settles the pair the same way, and its dry run previews it instead of refusing', () => withEnv({ GBRAIN_HOME: home }, async () => {
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await withProbeRepo(engine, 'managed', home, async repo => {

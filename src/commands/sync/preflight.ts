@@ -29,6 +29,7 @@ import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-hos
 import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
+  gitRawOutput,
   isWithinRoot,
   gitRelativePath,
   discoverGitRootAsync,
@@ -1114,6 +1115,27 @@ async function resolveWorkingTreeScope(
   };
 }
 
+/**
+ * #12509, #12522: of two files with one slug, the import keeps the page's file and skips the other, and no later Git delta
+ * names the skipped one. So a run that deletes or renames away a page's file also adds the tree's other files with that
+ * slug, unless a file that stays holds the page.
+ */
+async function skippedFilesOfFreedSlugs(engine: BrainEngine, sourceId: string, filtered: SyncManifest, treeFiles: () => string[]): Promise<string[]> {
+  const gone = new Set([...filtered.deleted, ...filtered.renamed.map(rename => rename.from)]);
+  const freed = new Set([...gone].map(path => resolveSlugForPath(path)).filter(Boolean));
+  if (freed.size === 0) return [];
+  const named = new Set([...gone, ...filtered.added, ...filtered.modified, ...filtered.renamed.map(rename => rename.to)]);
+  const candidates = treeFiles().filter(path => !named.has(path) && freed.has(resolveSlugForPath(path)));
+  if (candidates.length === 0) return [];
+  const held = new Map((await engine.executeRaw<{ slug: string; source_path: string | null }>(
+    'SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])',
+    [sourceId, unique(candidates.map(path => resolveSlugForPath(path)))])).map(page => [page.slug, page.source_path]));
+  return candidates.filter(path => {
+    const holder = held.get(resolveSlugForPath(path));
+    return holder === undefined || (holder !== null && gone.has(holder));
+  });
+}
+
 /** The pinned delta, filtered to what this source syncs (or a full-sync fallback when it is unavailable). */
 async function computeFilteredDelta(
   engine: BrainEngine,
@@ -1317,6 +1339,11 @@ async function computeFilteredDelta(
         `Check your --exclude flags. Patterns: ${JSON.stringify(opts.exclude)}`,
       );
     }
+  }
+
+  if (!company) {
+    filtered.added.push(...await skippedFilesOfFreedSlugs(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, filtered,
+      () => gitRawOutput(gitContextRoot, ['ls-tree', '-r', '-z', '--name-only', pin]).split('\0').filter(path => path && imported(path)).map(modePath)));
   }
 
   const totalChanges = filtered.added.length + filtered.modified.length +
