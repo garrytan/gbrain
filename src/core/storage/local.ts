@@ -2,6 +2,7 @@ import { chmodSync, closeSync, constants as fsConstants, createReadStream, creat
 import { pipeline } from 'stream/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { createHash, randomBytes } from 'crypto';
+import { pathToFileURL } from 'url';
 import {
   fileChangedDuringUpload,
   StorageAlreadyExistsError,
@@ -485,6 +486,6 @@ export class LocalStorage implements StorageBackend {
   }
 
   async getUrl(path: string): Promise<string> {
-    return `file://${this.contained(path)}`;
+    return pathToFileURL(this.contained(path)).href; // encoded: a key with `#`, `?` or `%` names the stored file, not a truncated path
   }
 }

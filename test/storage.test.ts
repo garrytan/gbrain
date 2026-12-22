@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from 'fs';
+import { join, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { LocalStorage } from '../src/core/storage/local.ts';
 import { createStorage } from '../src/core/storage.ts';
@@ -72,6 +73,52 @@ describe('LocalStorage', () => {
   test('getUrl returns file:// URL', async () => {
     const url = await storage.getUrl('test/file.txt');
     expect(url.startsWith('file://')).toBe(true);
+  });
+});
+
+// getUrl built `file://${path}` with no encoding, so a key holding `#`, `?` or `%`
+// gave a URL that opens another path: "my photo #1.png" read back as "my photo ".
+describe('LocalStorage getUrl encodes the path', () => {
+  let tmpDir: string;
+  let storage: LocalStorage;
+  beforeAll(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-fileurl-'));
+    storage = new LocalStorage(tmpDir);
+  });
+  afterAll(() => { rmSync(tmpDir, { recursive: true }); });
+
+  const onDisk = (key: string) => resolve(realpathSync(tmpDir), key);
+
+  test('a key with # opens the uploaded file, not a truncated path', async () => {
+    await storage.upload('raw/my photo #1.png', Buffer.from('photo-bytes'));
+    const url = await storage.getUrl('raw/my photo #1.png');
+    expect(new URL(url).hash).toBe('');
+    expect(fileURLToPath(url)).toBe(onDisk('raw/my photo #1.png'));
+    expect(readFileSync(fileURLToPath(url)).toString()).toBe('photo-bytes');
+  });
+
+  test('keys with %, spaces and accents round-trip to the stored file', async () => {
+    for (const key of ['raw/100% done.pdf', 'raw/élodie example.txt', 'raw/a%20b.txt']) {
+      await storage.upload(key, Buffer.from(key));
+      const url = await storage.getUrl(key);
+      expect(fileURLToPath(url)).toBe(onDisk(key));
+      expect(readFileSync(fileURLToPath(url)).toString()).toBe(key);
+    }
+  });
+
+  test('a key with ? keeps its query part in the path', async () => {
+    // `?` is not a legal Windows file name character, so only the URL is checked.
+    const url = await storage.getUrl('raw/what?.txt');
+    expect(new URL(url).search).toBe('');
+    expect(fileURLToPath(url)).toBe(onDisk('raw/what?.txt'));
+  });
+
+  test('a plain key is still a file:// URL to the same file, and traversal is still refused', async () => {
+    await storage.upload('test/plain.txt', Buffer.from('plain'));
+    const url = await storage.getUrl('test/plain.txt');
+    expect(url.startsWith('file://')).toBe(true);
+    expect(readFileSync(fileURLToPath(url)).toString()).toBe('plain');
+    await expect(storage.getUrl('../../etc/passwd')).rejects.toThrow('Path traversal blocked');
   });
 });
 
