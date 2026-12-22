@@ -3,7 +3,10 @@ bump: patch
 important: data-loss
 ---
 
-**Preserve Life Chronicle events, timeline entries, and derived-generation bindings across page renames.**
+**Renaming a page keeps its Life Chronicle events and timeline.**
 
 ### Fixed
-- Re-keyed `chronicle_page_state` (by slug and `page_id`) and `derived_generations` (`chronicle_event`, `fact_fence`, `take_fence`, and `extracted_facts`, plus `derived_generation_attempts` and `derived_generation_activations`) during `moveSlugBindings` and `movePageIdReferences`, and updated chronicle, doctor, and remote visibility readers to resolve renamed `event.depth` origins through `derived_generations`, `chronicle_page_state`, `slug_aliases`, and `slug_rename_history` without mutating `life/events/*` `pages` rows, so renaming a depth page preserves events, timeline projections, keyword searchability, belief-ledger certification, generation restore history, and remote privacy boundaries while leaving `atom` lineage, retired historical events, and operator-edited events untouched (#13022, contributed by @DaCal90).
+- Renaming a meeting, conversation or calendar page no longer deletes the events and timeline entries extracted from it. Before, the next nightly run read the rename as a deletion, retired the events and never extracted the page again. This covers managed and unmanaged brains on PGLite and Postgres (#13022, contributed by @DaCal90).
+- Events stay hidden from remote callers when the page they came from is private, including after that page is renamed or another page takes its old name.
+- Held and extracted facts, retry limits and recorded extraction spend follow a renamed page.
+- The experimental Rust engine, off by default, does not have this fix.

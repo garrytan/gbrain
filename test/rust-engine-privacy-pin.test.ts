@@ -48,7 +48,14 @@ const pagesBaseline = (): string => normalizeConceptInputs(withoutCallerAccess((
 const factsBaseline = (): string => normalizeConceptInputs(withoutCallerAccess(() => privateProvenanceFilterUnderPolicy('facts')));
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 
-/** The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text. */
+/**
+ * The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text.
+ *
+ * Known difference since #13022: the SQL follows a renamed depth page from a Life Chronicle event, privacy.rs reads
+ * `event.depth` as written. After a rename the experimental Rust arm hides the event where the SQL can show it. When
+ * another page then takes the old slug, privacy.rs judges that page alone, as both sides did before #13022, so it can
+ * show an event whose renamed origin is private. The Rust arm is off by default and is being retired.
+ */
 const PINNED = {
   pages: '3753a42a2aea882a712dfadb7028bd3d60a3bcee151ba78d8ecdd01db42182e9',
   facts: '8ff9f143653b6b436d2a78c98a03494effc6bec2e04b846cbd6947cfb1b00a96',
