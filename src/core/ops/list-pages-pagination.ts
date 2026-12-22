@@ -21,6 +21,21 @@
  * (`unusedTypeNotice`), so a guessed type is not read as "no such pages".
  */
 import type { Action, Notice } from '../agent-output.ts';
+import type { OperationContext, ParamDef } from './contract.ts';
+import { invalidParam } from './op-fix.ts';
+
+/** The `updated_after` cursor of a list_pages call: a timestamp alone, or the keyset of sort=updated_asc's (updated_at, slug, source_id) total order, the only order it is coherent under. */
+export function readUpdatedAfterCursor(ctx: OperationContext, p: Record<string, unknown>, defs: Record<string, ParamDef>) {
+  const text = (value: unknown) => typeof value === 'string' ? value : undefined;
+  const updatedAfter = text(p.updated_after), slug = text(p.updated_after_slug), sourceId = text(p.updated_after_source_id);
+  if (slug !== undefined && updatedAfter === undefined) {
+    throw invalidParam(ctx, 'list_pages', 'updated_after', "list_pages: updated_after_slug requires updated_after (the cursor row's updated_at_iso).", { def: defs.updated_after, example: '2026-08-11T00:00:00.000000Z' });
+  }
+  if (sourceId !== undefined && slug === undefined) {
+    throw invalidParam(ctx, 'list_pages', 'updated_after_slug', "list_pages: updated_after_source_id requires updated_after_slug (the cursor row's slug).", { def: defs.updated_after_slug, example: 'notes/example' });
+  }
+  return { updatedAfter, updatedAfterKeyset: updatedAfter !== undefined && slug !== undefined ? { updatedAt: updatedAfter, slug, ...(sourceId !== undefined ? { sourceId } : {}) } : undefined };
+}
 
 export interface ListPagesPagination {
   truncated: boolean;

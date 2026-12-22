@@ -333,11 +333,9 @@ export interface PageFilters {
    * `sort: 'updated_asc'` (a total order: updated_at, slug, source_id, id —
    * slug alone is unique only per source). Used by the `delta` verb's session
    * cursor so a >limit same-timestamp cluster pages cleanly instead of
-   * livelocking. `slug` empty ⇒ start of the `ts` bucket. `sourceId` (the last
-   * row's) also compares source_id, so a boundary between two sources' pages
-   * with one slug skips neither; without it such a peer is skipped. `updatedAt` should
-   * be the row's `updated_at_iso` (column precision); a millisecond-rounded
-   * value re-selects same-millisecond rows.
+   * livelocking. `slug` empty ⇒ start of the `ts` bucket. Without `sourceId` (the last row's), another
+   * source's page with the same slug is skipped. `updatedAt` should be the row's `updated_at_iso`
+   * (column precision); a millisecond-rounded value re-selects same-millisecond rows.
    */
   updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string };
   /**
