@@ -54,7 +54,7 @@ import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { scopedRawRead, withScopedEngineRead } from '../ops/scoped-raw-read.ts';
+import { withScopedEngineRead } from '../ops/scoped-raw-read.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -373,9 +373,7 @@ export async function selectEntityCandidates(
   // card's tie-break needs. Guarded like the reflex.
   let rows: CardPageRow[] = [];
   try {
-    rows = await scopedRawRead<CardPageRow>(
-      engine,
-      { sourceId },
+    rows = await withScopedEngineRead(engine, { sourceId }, tx => tx.executeRaw<CardPageRow>(
       `SELECT ${CARD_ROW_COLUMNS}
          FROM pages
         WHERE deleted_at IS NULL
@@ -384,7 +382,7 @@ export async function selectEntityCandidates(
              OR slug = ANY($3::text[])
              OR slug LIKE $4 )${privatePredicate}`,
       [sourceId, titleLc, exactSlugs, `%/${slug || trimmed}`],
-    );
+    ));
   } catch (err) {
     rethrowCapabilityRefusal(err);
     lookupReadFailed(err, opts.degraded);
@@ -401,14 +399,12 @@ export async function selectEntityCandidates(
   const missing = [...rankBySlug.keys()].filter(s => !rowBySlug.has(s));
   if (missing.length) {
     try {
-      const extra = await scopedRawRead<CardPageRow>(
-        engine,
-        { sourceId },
+      const extra = await withScopedEngineRead(engine, { sourceId }, tx => tx.executeRaw<CardPageRow>(
         `SELECT ${CARD_ROW_COLUMNS}
            FROM pages
           WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[])${privatePredicate}`,
         [sourceId, missing],
-      );
+      ));
       for (const r of extra) rowBySlug.set(r.slug, r);
     } catch (err) {
       rethrowCapabilityRefusal(err);
@@ -677,9 +673,7 @@ async function assembleCard(
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
-    scopedRawRead<{ from_slug: string; link_type: string; context: string | null }>(
-        engine,
-        { sourceId },
+    withScopedEngineRead(engine, remote ? { sourceId } : {}, tx => tx.executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
         `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
            FROM links l
            JOIN pages f ON f.id = l.from_page_id
@@ -689,12 +683,10 @@ async function assembleCard(
             AND COALESCE(l.link_source, '') <> 'mentions'${inboundPrivacy}
           ORDER BY l.id`,
         [pageSlug, sourceId],
-      )
+      ))
       .then(rs => rs.map(r => annotateTemporalRow(r)))
       .catch(() => [] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>),
-    scopedRawRead<{ n: string | number }>(
-        engine,
-        { sourceId },
+    withScopedEngineRead(engine, remote ? { sourceId } : {}, tx => tx.executeRaw<{ n: string | number }>(
         `SELECT COUNT(*) AS n
            FROM links l
            JOIN pages f ON f.id = l.from_page_id
@@ -702,7 +694,7 @@ async function assembleCard(
           WHERE t.slug = $1 AND t.source_id = $2 AND f.source_id = $2 AND f.deleted_at IS NULL
             AND COALESCE(l.link_source, '') <> 'mentions'${inboundPrivacy}`,
         [pageSlug, sourceId],
-      )
+      ))
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(() => 0),
     engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, ...(remote || readerRemote ? { excludeDiary: true } : {}), eligibility }).catch(() => []),
@@ -727,16 +719,14 @@ async function assembleCard(
     // entities. Same predicate as the fetch (active + source + caller
     // visibility), indexed COUNT instead of rows. Fail-soft to null so a
     // count failure degrades to the capped payload length, never to 0.
-    scopedRawRead<{ n: string | number }>(
-        engine,
-        { sourceId },
+    withScopedEngineRead(engine, { sourceId }, tx => tx.executeRaw<{ n: string | number }>(
         `SELECT COUNT(*) AS n
            FROM facts
           WHERE source_id = $1 AND entity_slug = ANY($2::text[])
             AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
             AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
         [sourceId, factSlugs],
-      )
+      ))
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(() => null),
   ]);
@@ -779,7 +769,7 @@ async function assembleCard(
     // (summaries derive from private mail, often another source), so a
     // world-only card never reads them; open_loops serves remote callers
     // inside their grant.
-    const loopRows = remote ? [] : await scopedRawRead<{
+    const loopRows = remote ? [] : await withScopedEngineRead(engine, {}, tx => tx.executeRaw<{
       id: number;
       loop_type: string;
       summary: string;
@@ -787,8 +777,6 @@ async function assembleCard(
       last_activity_at: string;
       fact_id: number | null;
     }>(
-      engine,
-      { sourceId },
       `SELECT id, loop_type, summary, due_at, last_activity_at, fact_id
        FROM open_loops
        WHERE status = 'open' AND counterparty_slug = $1
@@ -796,7 +784,7 @@ async function assembleCard(
        ORDER BY last_activity_at DESC
        LIMIT ${OPEN_THREADS_CAP}`,
       [pageSlug, sourceId],
-    );
+    ));
     for (const l of loopRows) {
       if (l.fact_id !== null) loopFactIds.add(Number(l.fact_id));
       const direction: EntityOpenThread['direction'] =
@@ -908,12 +896,10 @@ async function assembleCard(
 
 /** The card's `aka`: the page's normalized aliases (page_aliases reverse lookup); empty on a pre-migration brain. */
 export async function readAka(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
-  return scopedRawRead<{ alias_norm: string }>(
-      engine,
-      { sourceId },
+  return withScopedEngineRead(engine, { sourceId }, tx => tx.executeRaw<{ alias_norm: string }>(
       `SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 ORDER BY alias_norm`,
       [sourceId, slug],
-    )
+    ))
     .then(rs => rs.map(r => r.alias_norm))
     .catch(() => [] as string[]);
 }

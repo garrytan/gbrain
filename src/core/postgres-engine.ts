@@ -1461,7 +1461,7 @@ export class PostgresEngine implements BrainEngine {
   private get cliReads() { return unscopedExecutor(refuseWrites(refuseAborted(this.engineSql)), 'cli reads: the import and extract paths ran these unscoped through executeRaw'); }
   listGuestSourceIds(sourceIds: readonly string[]) { return this.preparationRead(exec => cliReadsImpl.listGuestSourceIds(unscopedExecutor(exec, 'cli reads: the import and extract paths ran these unscoped through executeRaw'), sourceIds)); }
   readPageTrustRows(lookup: PageTrustLookup) { return cliReadsImpl.readPageTrustRows(this.cliReads, lookup, this._pageTransaction ? run => this.transaction(tx => run((tx as PostgresEngine).cliReads), { readOnly: true }) : undefined); }
-  readRowTrustRows(lookup: RowTrustLookup) { return cliReadsImpl.readRowTrustRows(this.cliReads, lookup); }
+  readRowTrustRows(lookup: RowTrustLookup) { return cliReadsImpl.readRowTrustRows(this.cliReads, lookup, this._pageTransaction ? run => this.transaction(tx => run((tx as PostgresEngine).cliReads), { readOnly: true }) : undefined); }
   private get writeMiscReads() { return refuseWrites(refuseAborted(unscopedExecutor(this.engineSql, 'write misc: page writes ran these unscoped through executeRaw'))); }
   private writeMiscRead<T>(fn: (exec: ReturnType<typeof unscopedExecutor>) => Promise<T>) {
     return this.preparationRead(exec => fn(unscopedExecutor(exec, 'write misc: page writes ran these unscoped through executeRaw')));
@@ -3855,7 +3855,7 @@ export class PostgresEngine implements BrainEngine {
 
   async listEnrichCandidates(opts: EnrichCandidatesOpts): Promise<EnrichCandidate[]> {
     if (!opts.types || opts.types.length === 0) return [];
-    return this.withScopedReadTransaction(opts.sourceIds, opts.sourceId, tx => salienceImpl.listEnrichCandidates(scopedRead(this.engineSqlOn(tx)), opts));
+    return this.withScopedReadTransaction(opts.order === 'owner-contact' ? undefined : opts.sourceIds, opts.order === 'owner-contact' ? undefined : opts.sourceId, tx => salienceImpl.listEnrichCandidates(scopedRead(this.engineSqlOn(tx)), opts));
   }
 
   async findAnomalies(opts: AnomaliesOpts): Promise<AnomalyResult[]> {

@@ -80,11 +80,10 @@ interface EntityRow { id: number | null; slug: string; source_id: string; title:
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const iso = (v: unknown): string | null => (v === null || v === undefined ? null : new Date(v as string).toISOString());
 const pageGate = (a: string, o: ViewReadOpts) => `${o.excludePrivate ? `AND ${privatePagesFilterForCaller(a)}` : ''}${o.excludeDiary ? ` AND ${a}.slug NOT ILIKE 'life/diary/%'` : ''}`;
-const factGate = (a: string, o: ViewReadOpts) => `${o.worldOnlyFacts ? `AND ${a}.visibility = 'world'` : ''} ${o.excludePrivate ? `AND ${privateFactFilterForReader(a)}` : ''}${o.excludeDiary ? ` AND COALESCE(${a}.source_markdown_slug, '') NOT ILIKE 'life/diary/%' AND COALESCE(${a}.entity_slug, '') NOT ILIKE 'life/diary/%'` : ''}`;
+const PAGE_EXTRACTION_SOURCES_SQL = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
+const factGate = (a: string, o: ViewReadOpts) => `${o.worldOnlyFacts ? `AND ${a}.visibility = 'world'` : ''} ${o.excludePrivate ? `AND ${privateFactFilterForReader(a)}` : ''}${o.excludeDiary ? ` AND COALESCE(${a}.source_markdown_slug, '') NOT ILIKE 'life/diary/%' AND COALESCE(${a}.entity_slug, '') NOT ILIKE 'life/diary/%' AND NOT (${a}.source_markdown_slug IS NULL AND ${a}.source IN (${PAGE_EXTRACTION_SOURCES_SQL}) AND COALESCE(${contextHeadSql(a)}, '') ILIKE 'life/diary/%')` : ''}`;
 const factAllowed = (f: { source_markdown_slug: string | null }, o: ViewReadOpts) => (!o.excludeDiary || !(f.source_markdown_slug ?? '').toLowerCase().startsWith('life/diary/')) && (!o.pageAllowed || !f.source_markdown_slug || o.pageAllowed(f.source_markdown_slug));
 const readablePage = (a: string) => `${a}.deleted_at IS NULL AND ${a}.type NOT IN ('question', 'synthesis') AND NOT (${a}.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${quarantineFilterFragment(a)}`;
-
-const PAGE_EXTRACTION_SOURCES_SQL = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
 const timelineSupersededFactSql = (o: ViewReadOpts, fenceParam: string) => `(${ENDED_FACT_SQL})
   AND NOT EXISTS (SELECT 1 FROM facts k WHERE k.id = f.superseded_by AND gbrain_fact_fingerprint(k.fact) = gbrain_fact_fingerprint(f.fact))
   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})

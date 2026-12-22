@@ -221,7 +221,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/ontology-repair.ts", "e529faaeccafe884fc5120b769347722b704fe7b788c59e26c23bb9a57c6a309"],
 
-  ["store-members/ontology.ts", "b0170a98c6220613caff071e51484be95f60ff61f7aae76aa9d23be7eba207e6"],
+  ["store-members/ontology.ts", "39bddd0748d684294c77b58dabd9d3b9748e69bd1c9ea2f8ec61b9539051b897"],
 
   ["store-members/op-checkpoint.ts", "3d5acbd6bf2b5c6a16346d3cce68aaf22ea13df4d2fcab572f92209dadf4ef89"],
 

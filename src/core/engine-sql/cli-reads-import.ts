@@ -48,20 +48,24 @@ const ROW_TRUST_TABLES = { facts: 'facts', takes: 'takes', timeline_entries: 'ti
  * The trust rows of fact, take or timeline rows by id: the statement `stampRowTrust` (eligibility/stamp.ts) ran through
  * `executeRaw`. A timeline row has no supersede proposals, so its `contested` is null.
  */
-export async function readRowTrustRows(exec: LegacyUnscopedRead, lookup: RowTrustLookup): Promise<RowTrustRow[]> {
+export async function readRowTrustRows(
+  exec: LegacyUnscopedRead,
+  lookup: RowTrustLookup,
+  attempt: <T>(run: (target: LegacyUnscopedRead) => Promise<T>) => Promise<T> = run => run(exec),
+): Promise<RowTrustRow[]> {
   const table = ROW_TRUST_TABLES[lookup.table];
   if (!table) throw new Error(`readRowTrustRows: unknown table ${JSON.stringify(lookup.table)}`);
   if (lookup.ids.length === 0) return [];
   if (table === 'facts') {
     // C3: a fact's precedence is its source's class, or approved when it came from an allowed-claims page. A brain whose
     // schema is behind the guest-notes migration reads the guest flag from the config alone, as withGuestSourceSql does.
-    const read = async (tableGuest: boolean): Promise<RowTrustRow[]> => {
+    const read = (tableGuest: boolean): Promise<RowTrustRow[]> => attempt(async target => {
       const { text, params } = renderFragment(sqlFragment`SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
         ${trustedSql(contestedRefSql(table, 'r'))} AS contested, ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest: guestSqlFor(tableGuest)('rs.config', 'r.source_id'), page: 'rp' }))} AS precedence
         FROM facts r LEFT JOIN sources rs ON rs.id = r.source_id
         LEFT JOIN pages rp ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`);
-      return (await exec.executeRaw<RowTrustRow>(text, params)).map(row => ({ ...row, id: Number(row.id) }));
-    };
+      return (await target.executeRaw<RowTrustRow>(text, params)).map(row => ({ ...row, id: Number(row.id) }));
+    });
     try { return await read(true); } catch (e) {
       if (!isMissingSchemaObject(e, 'table', 'guest_sources')) throw e;
       return read(false);

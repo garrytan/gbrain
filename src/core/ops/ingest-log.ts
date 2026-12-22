@@ -10,7 +10,7 @@ import type { Operation } from './contract.ts';
 import { clampSearchLimit } from '../engine.ts';
 import { linkReadScopeOpts, localFederatedScope } from './context.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
-import { remotePageAccess } from '../persistence/page-visibility.ts';
+import { remotePageAccess, remoteReadPolicySql } from '../persistence/page-visibility.ts';
 import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { invalidParam } from './op-fix.ts';
 
@@ -110,6 +110,7 @@ const get_ingest_log: Operation = {
     const checkedPages = new Set<string>();
     const known = new Set<string>();
     const readable = new Set<string>();
+    let pagePolicy: string | undefined;
     let windowSize = limit;
     let kept: Array<Awaited<ReturnType<typeof ctx.engine.getIngestLog>>[number]> = [];
 
@@ -129,7 +130,8 @@ const get_ingest_log: Operation = {
         }
       }
       if (newPageRefs.length > 0) {
-        const access = await withScopedEngineRead(ctx.engine, scope, tx => remotePageAccess(tx, newPageRefs));
+        if (pagePolicy === undefined) pagePolicy = await remoteReadPolicySql(ctx.engine, 'p');
+        const access = await withScopedEngineRead(ctx.engine, scope, tx => remotePageAccess(tx, newPageRefs, pagePolicy));
         for (const k of access.known) known.add(k);
         for (const k of access.readable) readable.add(k);
       }

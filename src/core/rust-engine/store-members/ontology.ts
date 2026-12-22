@@ -117,12 +117,16 @@ export const getOntology: Member<'getOntology'> = async (brain, entitySlug, opts
   const o = takeOptions(member, opts, ['asof', 'minConfidence', 'includeQuarantined', 'visibility', 'excludeDiary',
     'excludePrivate', ...SCOPE], IGNORED) as OntologyReadOpts;
   const filters = await readFilters(brain, member, o);
+  if (o.excludeDiary && entitySlug.toLowerCase().startsWith('life/diary/')) return [];
   const rows: Record<string, unknown>[] = await storeCall({ member }, () => brain.getOntology({
     ...filters,
     entitySlug: ensureWellFormed(entitySlug),
     asof: optTime(member, 'asof', o.asof),
     includeQuarantined: o.includeQuarantined === true,
   }));
+  if (o.excludeDiary && rows.some((row) => typeof row.source === 'string' && row.source.toLowerCase().startsWith('life/diary/'))) {
+    refuseMember(member, 'excludeDiary with mixed-case diary provenance is unmodelled in store');
+  }
   return rows.map((row) => withDates(row, ['valid_from', 'valid_to']) as unknown as OntologyValue);
 };
 
@@ -137,5 +141,11 @@ export const findOntologyConflicts: Member<'findOntologyConflicts'> = async (bra
   const o = takeOptions(member, opts, ['minConfidence', 'visibility', 'excludeDiary', 'excludePrivate', ...SCOPE],
     IGNORED) as OntologyReadOpts;
   const filters = await readFilters(brain, member, o);
-  return await storeCall({ member }, () => brain.findOntologyConflicts(filters));
+  const conflicts = await storeCall({ member }, () => brain.findOntologyConflicts(filters)) as Awaited<ReturnType<BrainEngine['findOntologyConflicts']>>;
+  if (o.excludeDiary && conflicts.some((c) =>
+    (c.entity_slug ?? '').toLowerCase().startsWith('life/diary/')
+    || (c.values ?? []).some((v) => (v.source ?? '').toLowerCase().startsWith('life/diary/')))) {
+    refuseMember(member, 'excludeDiary with diary entity or mixed-case diary provenance is unmodelled in store');
+  }
+  return conflicts;
 };

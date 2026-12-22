@@ -265,9 +265,9 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). Call for
  * remote callers only.
  */
-export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
+export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[], preResolvedPolicy?: string): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
   if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set() };
-  const policy = await remoteReadPolicySql(engine, 'p');
+  const policy = preResolvedPolicy ?? await remoteReadPolicySql(engine, 'p');
   const rows = await engine.executeRaw<{ source_id: string; slug: string; readable: boolean; accessible: boolean }>(`SELECT p.source_id, p.slug,
       bool_or(p.deleted_at IS NULL AND ${policy}) AS readable, bool_or(p.deleted_at IS NULL AND ${callerAccessAllowedSql('p')}) AS accessible FROM pages p
     JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug

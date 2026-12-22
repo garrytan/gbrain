@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
-import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 
@@ -186,6 +186,29 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
           `Life/Diary/${recentDiaryDate}`,
         ],
       );
+      // Seed a superseded fact (listSupersessions) and a 2-source non-diary conflict (findOntologyConflicts) per source.
+      const [{ id: newStageId }] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, valid_from)
+         VALUES ($1, 'people/alice-rls', $2, 'fact', 'world', 'stage', $3, $4, 'active', 0.8, 'notes/public-meeting', 'notes/public-meeting', '2026-01-01T00:00:00Z')
+         RETURNING id`,
+        [src, `stage: Series A ${src}`, `Series A ${src}`, `vh-sa-${src}`],
+      );
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, valid_from, expired_at, superseded_by)
+         VALUES ($1, 'people/alice-rls', $2, 'fact', 'world', 'stage', $3, $4, 'superseded', 0.7, 'notes/public-meeting', 'notes/public-meeting', '2025-01-01T00:00:00Z', now(), $5)`,
+        [src, `stage: Seed ${src}`, `Seed ${src}`, `vh-seed-${src}`, Number(newStageId)],
+      );
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, valid_from)
+         VALUES
+           ($1, 'people/alice-rls', $2, 'fact', 'world', 'hq', $3, $4, 'active', 0.8, 'notes/public-meeting', 'notes/public-meeting', '2026-02-01T00:00:00Z'),
+           ($1, 'people/alice-rls', $5, 'fact', 'world', 'hq', $6, $7, 'active', 0.8, 'companies/beta-rls', 'companies/beta-rls', '2026-02-02T00:00:00Z')`,
+        [
+          src,
+          `hq: Austin ${src}`, `Austin ${src}`, `vh-hq1-${src}`,
+          `hq: Boston ${src}`, `Boston ${src}`, `vh-hq2-${src}`,
+        ],
+      );
 
       // Takes (1 resolved take for scorecard/calibration + 1 unresolved old take for stale takes)
       await engine.addTakesBatch([
@@ -210,9 +233,10 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
           source: 'notes/public-meeting',
         },
       ]);
+      const takeVec = '[' + Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)).join(',') + ']';
       await engine.executeRaw(
-        `UPDATE takes SET resolved_at = now(), resolved_outcome = true, resolved_quality = 'correct' WHERE page_id = $1 AND row_num = 1`,
-        [pBeta],
+        `UPDATE takes SET resolved_at = now(), resolved_outcome = true, resolved_quality = 'correct', embedding = $2::vector WHERE page_id = $1 AND row_num = 1`,
+        [pBeta, takeVec],
       );
 
       // Timeline entries (public + mixed-case diary)
@@ -329,6 +353,9 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
       const ontConflicts = await tx.findOntologyConflicts({ sourceId: 'src-a', excludeDiary: true });
       const takes = await tx.listTakes({ sourceId: 'src-a' });
       const takesSearch = await tx.searchTakes('Market prediction', { sourceId: 'src-a' });
+      const queryVec = new Float32Array(1536);
+      queryVec[0] = 1;
+      const takesVec = await tx.searchTakesVector(queryVec, { sourceId: 'src-a', limit: 5 });
       const staleTakesCnt = await tx.countStaleTakes({ sourceId: 'src-a' });
       const staleTakes = await tx.listStaleTakes({ sourceId: 'src-a' });
       const scorecard = await tx.getScorecard({ sourceId: 'src-a' }, undefined);
@@ -360,16 +387,17 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
         factsSinceCount: factsSince.length,
         factsKeysetCount: factsKeyset.length,
         factsSessCount: factsSess.length,
-        supersessionsCount: supersessions.length,
+        supersessionsFacts: supersessions.map(f => f.fact),
         unconsolidated,
         candDupsCount: candDups.length,
         trajCount: traj.length,
         factsHealthActive: factsHealth.total_active,
         ontology: ontology.map(o => ({ dim: o.dimension, val: o.value, src: o.source })),
         dims: dims.map(d => d.dimension),
-        ontConflictsCount: ontConflicts.length,
+        ontConflictsDims: ontConflicts.map(c => ({ dim: c.dimension, vals: c.values.map(v => v.value) })),
         takes: takes.map(t => t.claim),
         takesSearch: takesSearch.map(t => t.claim),
+        takesVec: takesVec.map(t => t.claim),
         staleTakesCnt,
         staleTakesCount: staleTakes.length,
         scorecardTotal: scorecard.total_bets,
@@ -398,22 +426,26 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     expect(res.fileA).toBe('doc-src-a.pdf');
     expect(res.chunksCount).toBe(1);
     expect(res.staleChars).toBeGreaterThan(0);
-    expect(res.factsEntCount).toBe(2);
-    expect(res.factsSinceCount).toBe(2);
-    expect(res.factsKeysetCount).toBe(2);
+    expect(res.factsEntCount).toBe(5);
+    expect(res.factsSinceCount).toBe(5);
+    expect(res.factsKeysetCount).toBe(5);
     expect(res.factsSessCount).toBe(2);
-    expect(res.supersessionsCount).toBeGreaterThanOrEqual(0);
-    expect(res.unconsolidated).toBeGreaterThanOrEqual(2);
+    expect(res.supersessionsFacts.length).toBeGreaterThanOrEqual(1);
+    expect(res.supersessionsFacts.every(f => f.includes('src-a'))).toBe(true);
+    expect(res.unconsolidated).toBeGreaterThanOrEqual(5);
     expect(res.candDupsCount).toBeGreaterThanOrEqual(0);
     expect(res.trajCount).toBeGreaterThanOrEqual(1);
-    expect(res.factsHealthActive).toBe(2);
-    expect(res.ontology).toEqual([{ dim: 'role', val: 'Founder src-a', src: 'notes/public-meeting' }]);
+    expect(res.factsHealthActive).toBe(5);
+    expect(res.ontology.find(o => o.dim === 'role')).toEqual({ dim: 'role', val: 'Founder src-a', src: 'notes/public-meeting' });
     expect(res.dims).toContain('role');
-    expect(res.ontConflictsCount).toBe(0);
+    expect(res.ontConflictsDims.map(c => c.dim)).toEqual(['hq']);
+    expect(res.ontConflictsDims[0]!.vals.every(v => v.includes('src-a'))).toBe(true);
     expect(res.takes).toContain('Market prediction for src-a');
     expect(res.takes.every(c => c.includes('src-a'))).toBe(true);
     expect(res.takesSearch).toContain('Market prediction for src-a');
     expect(res.takesSearch.every(c => c.includes('src-a'))).toBe(true);
+    expect(res.takesVec).toContain('Market prediction for src-a');
+    expect(res.takesVec.every(c => c.includes('src-a'))).toBe(true);
     expect(res.staleTakesCnt).toBeGreaterThanOrEqual(1);
     expect(res.staleTakesCount).toBeGreaterThanOrEqual(1);
     expect(res.scorecardTotal).toBe(1);
@@ -469,8 +501,34 @@ async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T
     expect(out.tl.events.map(e => e.text)).toEqual(['public-event-src-a']);
     expect(out.conf.found).toBe(true);
     expect(out.conf.conflicts.find(c => c.attribute === 'dimension:role')).toBeUndefined();
-    expect(out.ont).toHaveLength(1);
-    expect(out.ont[0]!.value).toContain('Founder src-a');
+    expect(out.ont.find(o => o.value.includes('Founder src-a'))).toBeDefined();
+    expect(out.ont.some(o => o.value.includes('Secret Diary Role'))).toBe(false);
+  });
+
+  test('#12791 remote get_ingest_log does not abort scoped read tx with 25P02 when reader role lacks SELECT on config and owner_only_marks', async () => {
+    const pw = 'rls_test_pw_12791';
+    await engine.executeRaw(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${pw}'`);
+    const roleUrl = new URL(process.env.DATABASE_URL!);
+    roleUrl.username = role;
+    roleUrl.password = pw;
+    const readerEngine = new PostgresEngine();
+    await readerEngine.connect({ database_url: roleUrl.toString(), poolSize: 2 });
+    await engine.executeRaw(`REVOKE SELECT ON TABLE config FROM ${role}`);
+    await engine.executeRaw(`REVOKE SELECT ON TABLE owner_only_marks FROM ${role}`).catch(() => {});
+    try {
+      const [{ u }] = await readerEngine.executeRaw<{ u: string }>('SELECT current_user AS u');
+      expect(u).toBe(role);
+      await expect(readerEngine.executeRaw('SELECT 1 FROM config LIMIT 1')).rejects.toThrow(/permission denied/i);
+      const rCtx = makeCtx(readerEngine, { remote: true, sourceId: 'src-a' });
+      const ingest = await operationsByName.get_ingest_log.handler(rCtx, { limit: 5 }) as Array<{ summary: string; source_id: string }>;
+      expect(ingest.map(r => r.summary)).toEqual(['visible-ingest-src-a']);
+      expect(ingest.every(r => r.source_id === 'src-a')).toBe(true);
+    } finally {
+      await readerEngine.disconnect();
+      await engine.executeRaw(`GRANT SELECT ON TABLE config TO ${role}`);
+      await engine.executeRaw(`GRANT SELECT ON TABLE owner_only_marks TO ${role}`).catch(() => {});
+      await engine.executeRaw(`ALTER ROLE ${role} WITH NOLOGIN`);
+    }
   });
 
   test('findOrphanPages under RLS preserves cross-source reachability when !scopeInbound and isolates when scopeInbound=true', async () => {

@@ -2164,7 +2164,7 @@
           "tx"
         ],
         "flagOnScopes": [
-          "src-a"
+          "*"
         ]
       },
       "listEnrichCandidates#owner-contact-no-owner": {
@@ -2177,7 +2177,7 @@
           "tx"
         ],
         "flagOnScopes": [
-          "src-a,src-b"
+          "*"
         ]
       },
       "listEnrichCandidates#sourceId": {

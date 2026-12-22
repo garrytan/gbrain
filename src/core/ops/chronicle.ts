@@ -47,9 +47,9 @@ async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[
   const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows), scope);
   const events = quoted.flatMap(r => (r.kind ? [Number(r.event_page_id)] : []));
   if (!appliesRemoteReadPolicy(ctx.remote) || events.length === 0) return quoted;
-  const pages = new Map((await scopedRawRead<{ id: number | string; type: string | null; trust_tier: string | null }>(
-    ctx.engine, scope, 'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]],
-  )).map(p => [Number(p.id), p]));
+  const pages = new Map((await withScopedEngineRead(ctx.engine, scope, tx => tx.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
+    'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]],
+  ))).map(p => [Number(p.id), p]));
   // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
   const meetingEventIds = [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id));
   let own: OperatorMeetingSet = EMPTY_OPERATOR_MEETINGS;
@@ -234,6 +234,7 @@ const ontology_get: Operation = {
       excludeDiary: appliesRemoteReadPolicy(ctx.remote),
       ...await readPolicyOpts(ctx),
     };
+    if (appliesRemoteReadPolicy(ctx.remote) && isDiarySlug(String(p.entity))) return [];
     // Facts keep the spelling they were written under, so every spelling the caller may mean is read, then resolved per dimension.
     const rows = resolveOntologyRows(await Promise.all(legacySpellings(String(p.entity)).map(slug => ctx.engine.getOntology(slug, read))));
     // Remote redaction: the visibility recall reads (worldOnlyFacts), resolved before
@@ -352,8 +353,8 @@ const ontology_dimensions: Operation = {
     if (policy.excludePrivate) where.push(privateFactFilterForReader('facts'));
     if (ctx.remote !== false || (caller.applyRemoteReadPolicy && !caller.owner)) {
       where.push(
-        `NOT starts_with(COALESCE(source_markdown_slug, ''), '${DIARY_PREFIX}')`,
-        `NOT starts_with(COALESCE(entity_slug, ''), '${DIARY_PREFIX}')`,
+        `COALESCE(source_markdown_slug, '') NOT ILIKE '${DIARY_PREFIX}%'`,
+        `COALESCE(entity_slug, '') NOT ILIKE '${DIARY_PREFIX}%'`,
       );
     }
     if (asRemote && !caller.owner) {
@@ -401,6 +402,7 @@ const ontology_conflicts: Operation = {
     // Remote: redact diary-sourced values; drop conflicts that no longer have
     // ≥2 distinct values once diary provenance is removed (no leak via conflicts).
     const kept = conflicts
+      .filter((c) => !isDiarySlug(c.entity_slug))
       .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').toLowerCase().startsWith('life/diary/')) }))
       .filter((c) => new Set(c.values.map((v) => v.value)).size >= 2);
     const quoted = await remoteOntology(ctx, kept.flatMap((c) => c.values));

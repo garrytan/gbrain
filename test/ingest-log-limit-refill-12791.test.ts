@@ -322,4 +322,52 @@ describe('Workstream 1B: #12791 get_ingest_log refill & sibling diary visibility
     const localOnt = await operationsByName.ontology_get.handler(localCtx, { entity: 'people/alice-onto' }) as Array<{ dimension: string; value: string }>;
     expect(localOnt[0]!.value).toBe('Stealth Advisor');
   });
+
+  test('entity-views factGate excludes page-extracted facts whose diary provenance lives only in context', async () => {
+    await seedPage(engine, { slug: 'people/alice-ctx-diary', title: 'Alice Ctx Diary', type: 'person', compiledTruth: 'Alice Ctx Diary profile.' });
+    await seedPage(engine, { slug: 'meetings/ctx-pub', title: 'Public Ctx Meeting', type: 'meeting', compiledTruth: 'Alice Ctx Diary lives in Seattle.' });
+    await engine.addTimelineEntry('people/alice-ctx-diary', { date: '2026-06-01', source: 'meetings/ctx-pub', summary: 'public-ctx-event', detail: '' });
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, context, valid_from)
+       VALUES
+         ('default', 'people/alice-ctx-diary', 'base: Seattle', 'fact', 'world', 'base', 'Seattle', 'vh-sea', 'active', 0.8, 'meetings/ctx-pub', 'meetings/ctx-pub', 'meetings/ctx-pub: settled in Seattle', '2026-06-01T00:00:00Z'),
+         ('default', 'people/alice-ctx-diary', 'base: Secret Island', 'fact', 'world', 'base', 'Secret Island', 'vh-isl', 'active', 0.9, 'mcp:put_page', NULL, 'Life/Diary/2026-06-28 — moved to Secret Island', '2026-06-28T00:00:00Z')`,
+    );
+
+    const remoteCtx = makeCtx(engine, { remote: true, sourceId: 'default' });
+    const tl = await operationsByName.entity_timeline.handler(remoteCtx, { slug: 'people/alice-ctx-diary', limit: 1 }) as {
+      found: boolean;
+      events: Array<{ text: string }>;
+    };
+    expect(tl.found).toBe(true);
+    expect(tl.events).toHaveLength(1);
+    expect(tl.events[0]!.text).not.toContain('Secret Island');
+
+    const conf = await operationsByName.find_conflicts.handler(remoteCtx, { slug: 'people/alice-ctx-diary' }) as {
+      found: boolean;
+      conflicts: Array<{ attribute: string }>;
+    };
+    expect(conf.found).toBe(true);
+    expect(conf.conflicts.find(c => c.attribute === 'dimension:base')).toBeUndefined();
+  });
+
+  test('ontology_dimensions, ontology_get, and ontology_conflicts exclude mixed-case Life/Diary/ entities and dimensions remotely', async () => {
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, valid_from)
+       VALUES
+         ('default', 'people/alice-onto', 'diary_only_dim: Secret', 'fact', 'world', 'diary_only_dim', 'Secret', 'vh-dd1', 'active', 0.9, 'Life/Diary/2026-06-26', 'Life/Diary/2026-06-26', '2026-06-26T00:00:00Z'),
+         ('default', 'Life/Diary/2026-06-26', 'mood: Grumpy', 'fact', 'world', 'mood', 'Grumpy', 'vh-m1', 'active', 0.8, 'manual', NULL, '2026-06-25T00:00:00Z'),
+         ('default', 'Life/Diary/2026-06-26', 'mood: Calm', 'fact', 'world', 'mood', 'Calm', 'vh-m2', 'active', 0.8, 'manual2', NULL, '2026-06-26T00:00:00Z')`,
+    );
+    const remoteCtx = makeCtx(engine, { remote: true, sourceId: 'default' });
+    const dims = await operationsByName.ontology_dimensions.handler(remoteCtx, {}) as Array<{ dimension: string }>;
+    expect(dims.find(d => d.dimension === 'diary_only_dim')).toBeUndefined();
+    expect(dims.find(d => d.dimension === 'mood')).toBeUndefined();
+
+    const diaryOnt = await operationsByName.ontology_get.handler(remoteCtx, { entity: 'Life/Diary/2026-06-26' }) as Array<unknown>;
+    expect(diaryOnt).toEqual([]);
+
+    const confs = await operationsByName.ontology_conflicts.handler(remoteCtx, {}) as Array<{ entity_slug: string }>;
+    expect(confs.find(c => c.entity_slug.toLowerCase().startsWith('life/diary/'))).toBeUndefined();
+  });
 });
