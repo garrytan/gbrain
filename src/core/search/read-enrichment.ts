@@ -133,10 +133,11 @@ function inlineIds(ids: number[], label: string): string {
 /**
  * One oriented, authorized, bounded expansion step of a relational chain.
  *
- * Orientation: canonical provenance rows (frontmatter, manual, oriented
- * attendance) keep stored direction; body-extracted rows are read by the
- * relation's type signature: forward fit = stored, reverse fit = flipped,
- * both = uncertain (stored direction), neither = not a hop. Every endpoint,
+ * Orientation: canonical provenance rows for core relations (frontmatter,
+ * manual, oriented attendance) keep stored direction. Pack-declared custom
+ * relations and body-extracted rows are read by the relation's type signature:
+ * forward fit = stored, reverse fit = flipped, both = uncertain (stored
+ * direction), neither = not a hop. Every endpoint,
  * origin and degree contributor passes the read policy (and, with `temporal`,
  * the relationship-validity predicate) before anything is returned; edge context is returned only when the evidence page's text is
  * readable under the policy.
@@ -183,6 +184,8 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const textGate = !requiresSafeChunks(policy) ? ''
     : !ownerWidened() ? `AND ${safeChunksFilter('ev')} AND NOT ${protectedBodyFilter('ev')}`
     : policy.takesHoldersAllowList === undefined ? '' : `AND ${safeChunksFilter('ev')} AND NOT ${protectedTakesFilter('ev')}`;
+  params.push(opts.customLinkTypes ?? []);
+  const customLinkTypes = `$${params.length}`;
   params.push(opts.toward);
   const toward = `$${params.length}`;
   const rows = await query<Record<string, unknown>>(`
@@ -190,6 +193,12 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     cand AS (${outBranch} UNION ${inBranch}),
     classified AS (
       SELECT c.*, CASE
+          WHEN c.link_type = ANY(${customLinkTypes}::text[]) THEN CASE
+            WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])
+              AND c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'uncertain'
+            WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'stored'
+            WHEN c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'flipped'
+          END
           WHEN c.link_source IN ('frontmatter', 'manual') OR (c.link_type = 'attended' AND c.origin_page_id IS NOT NULL)
             THEN CASE WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'canonical' END
           WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])

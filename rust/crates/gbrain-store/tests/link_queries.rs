@@ -790,6 +790,32 @@ fn relational_chain_hop_orients_edges() {
         .relational_chain_hop(&[widget], &options("subject", "person", "company"))
         .unwrap();
     assert_eq!(strings(&subjects, "to_slug"), vec!["people/emp"]);
+
+    let (tool, _) = b.page("projects/tool", "default", "project");
+    b.link(
+        "projects/tool",
+        "companies/widget",
+        "custom_built",
+        "frontmatter",
+    );
+    let reverse = b
+        .store
+        .relational_chain_hop(
+            &[widget],
+            &ChainHopOptions {
+                link_types: vec!["custom_built".into()],
+                custom_link_types: vec!["custom_built".into()],
+                toward: "object".into(),
+                subject_types: vec!["company".into()],
+                object_types: vec!["project".into()],
+                neighbor_cap: 100,
+                ..ChainHopOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(strings(&reverse, "to_slug"), vec!["projects/tool"]);
+    assert_eq!(reverse[0]["orientation"], json!("flipped"));
+    assert_eq!(reverse[0]["to_page_id"], json!(tool));
 }
 
 #[test]

@@ -225,8 +225,10 @@ The signature is semantic orientation, not inference: subject types perform
 the verb and object types receive it (`company —built→ project`). Chain
 execution uses it to orient edges even when the stored row was written from
 the reverse endpoint. Built-in chain relations keep their core signatures; a
-pack cannot override them. `schema lint` rejects chain subject/object types
-the merged pack does not declare.
+pack cannot override them. When a read selects one or more sources, chain
+validation and natural-language planning use each selected source's effective
+pack and merge only the answers walked inside those sources. `schema lint`
+rejects chain subject/object types the merged pack does not declare.
 
 This makes exact agent-structured chains work, for example
 `[{"link_type":"built","toward":"object"},{"link_type":"reference_for","toward":"object"}]`.

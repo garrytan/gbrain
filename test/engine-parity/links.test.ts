@@ -461,6 +461,9 @@ describe('engine parity: relational fan-out', () => {
     async (engine) => {
       const ids = await seedRelational(engine);
       await engine.addLink('companies/ep-widget', 'people/ep-emp-c', 'founded by c', 'founded', 'markdown');
+      const projectId = (await engine.putPage('projects/ep-tool', page('projects/ep-tool', { type: 'project' as PageType }))).id;
+      ids.set('projects/ep-tool', projectId);
+      await engine.addLink('projects/ep-tool', 'companies/ep-widget', 'tool names widget as builder', 'custom_built', 'frontmatter');
       const slugOf = new Map([...ids].map(([slug, id]) => [id, slug]));
       const edgeView = (edges: Awaited<ReturnType<BrainEngine['relationalChainHop']>>) => edges.map((e) => ({
         from: slugOf.get(e.from_page_id),
@@ -487,13 +490,18 @@ describe('engine parity: relational fan-out', () => {
         linkTypes: linkFamily('invested_in'), toward: 'subject', subjectTypes: ['person', 'company'],
         objectTypes: ['company', 'deal'], degreeLinkTypes: ['invested_in'], neighborCap: 1,
       }));
+      const customReverse = edgeView(await engine.relationalChainHop([ids.get('companies/ep-widget')!], {
+        linkTypes: ['custom_built'], toward: 'object', subjectTypes: ['company'], objectTypes: ['project'],
+        degreeLinkTypes: ['custom_built'], customLinkTypes: ['custom_built'], neighborCap: 100,
+      }));
       const empty = await engine.relationalChainHop([], {
         linkTypes: ['founded'], toward: 'object', subjectTypes: ['person'], objectTypes: ['company'], degreeLinkTypes: ['founded'], neighborCap: 5,
       });
       expect(toObject.map((e) => e.to).sort()).toEqual(['companies/ep-other', 'companies/ep-widget']);
       expect(toSubject.map((e) => e.to)).toEqual(['people/ep-emp-c']);
+      expect(customReverse.map((e) => [e.to, e.orientation])).toEqual([['projects/ep-tool', 'flipped']]);
       expect(empty).toEqual([]);
-      return { toObject: sorted(toObject, (e) => e.to), toSubject, capped, empty };
+      return { toObject: sorted(toObject, (e) => e.to), toSubject, capped, customReverse, empty };
     },
   );
 

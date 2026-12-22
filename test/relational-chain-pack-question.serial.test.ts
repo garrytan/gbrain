@@ -46,11 +46,39 @@ link_types:
 frontmatter_links: []
 `;
 
+
+const SOURCE_PACK = `api_version: gbrain-schema-pack-v1
+name: chain-source-fixture
+version: 0.1.0
+description: source chain fixture
+extends: gbrain-base-v2
+link_types:
+  - name: source_built
+    inverse: source_built_by
+    temporal: event
+    chain:
+      subject_types: [company]
+      object_types: [project]
+      question:
+        verbs: [assembled]
+  - name: source_reference_for
+    inverse: source_evidenced_by
+    temporal: state
+    chain:
+      subject_types: [project]
+      object_types: [deal]
+      question:
+        verbs: [prove, proves]
+frontmatter_links: []
+`;
+
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gbrain-chain-question-'));
   home = join(dir, 'home');
   mkdirSync(join(home, '.gbrain', 'schema-packs', 'chain-question-fixture'), { recursive: true });
   writeFileSync(join(home, '.gbrain', 'schema-packs', 'chain-question-fixture', 'pack.yaml'), PACK);
+  mkdirSync(join(home, '.gbrain', 'schema-packs', 'chain-source-fixture'), { recursive: true });
+  writeFileSync(join(home, '.gbrain', 'schema-packs', 'chain-source-fixture', 'pack.yaml'), SOURCE_PACK);
   await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
     engine = new PGLiteEngine();
     await engine.connect({});
@@ -60,8 +88,30 @@ beforeAll(async () => {
       await engine.putPage(slug, { type: type as never, title: slug, compiled_truth: `${slug} body`, timeline: '' });
       await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${slug} body` }]);
     }
-    await engine.addLink('companies/acme-example', 'projects/widget-tool', 'acme built the tool', 'built', 'markdown');
+    await engine.addLink('projects/widget-tool', 'companies/acme-example', 'the tool names acme as builder', 'built', 'frontmatter');
     await engine.addLink('projects/widget-tool', 'deals/widget-deal', 'the tool is proof for the deal', 'reference_for', 'markdown');
+    await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('projects', 'projects') ON CONFLICT (id) DO NOTHING`);
+    await engine.setConfig('schema_pack.source.projects', 'chain-source-fixture');
+    for (const [slug, type] of [['companies/source-acme-example', 'company'], ['projects/source-widget-tool', 'project'], ['deals/source-widget-deal', 'deal']] as const) {
+      await engine.putPage(slug, { type: type as never, title: slug, compiled_truth: `${slug} body`, timeline: '' }, { sourceId: 'projects' } as never);
+      await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${slug} body` }], { sourceId: 'projects' });
+    }
+    await engine.addLink('companies/source-acme-example', 'projects/source-widget-tool', 'source acme assembled the tool', 'source_built', 'markdown', undefined, undefined, { fromSourceId: 'projects', toSourceId: 'projects' } as never);
+    await engine.addLink('projects/source-widget-tool', 'deals/source-widget-deal', 'the source tool proves the deal', 'source_reference_for', 'markdown', undefined, undefined, { fromSourceId: 'projects', toSourceId: 'projects' } as never);
+    for (const sourceId of ['default', 'projects'] as const) {
+      const pageOpts = sourceId === 'default' ? undefined : { sourceId } as never;
+      const linkOpts = sourceId === 'default' ? undefined : { fromSourceId: sourceId, toSourceId: sourceId } as never;
+      for (const [slug, type, title] of [
+        ['people/merged-owner-example', 'person', 'Merged Owner Example'],
+        ['people/merged-employee-example', 'person', 'Merged Employee Example'],
+        ['companies/merged-company-example', 'company', 'Merged Company Example'],
+      ] as const) {
+        await engine.putPage(slug, { type: type as never, title, compiled_truth: `${title} body`, timeline: '' }, pageOpts as never);
+        await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${title} body` }], { sourceId });
+      }
+      await engine.addLink('people/merged-owner-example', 'companies/merged-company-example', 'founded the merged company', 'founded', 'manual', undefined, undefined, linkOpts);
+      await engine.addLink('people/merged-employee-example', 'companies/merged-company-example', 'works at the merged company', 'works_at', 'manual', undefined, undefined, linkOpts);
+    }
   });
 }, 60_000);
 
@@ -102,5 +152,54 @@ describe('schema-pack custom chain signatures', () => {
         { link_types: ['reference_for'], toward: 'object' },
       ],
     });
+  }));
+
+  test('date-bounded custom chains orient reverse frontmatter rows', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const rows = await buildRelationalArm(engine, 'Which deals do the projects Acme Example built support?', {
+      planner: true,
+      beforeDate: '2999-01-01T00:00:00Z', beforeDateInclusive: true,
+    });
+    expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('deals/widget-deal');
+  }));
+
+  test('explicit hops validate against a selected remote source pack', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const remoteCtx = { ...ctx(), remote: true, sourceId: 'default', localFederatedSourceIds: ['default', 'projects'] };
+    const res = await operationsByName.traverse_graph.handler(remoteCtx, {
+      slug: 'companies/source-acme-example',
+      source_id: 'projects',
+      hops: [{ link_type: 'source_built', toward: 'object' }, { link_type: 'source_reference_for', toward: 'object' }],
+    }) as any;
+    expect(res.diagnostics.status).toBe('fired');
+    expect(res.answers.map((a: any) => a.slug)).toEqual(['deals/source-widget-deal']);
+    await expect(operationsByName.traverse_graph.handler(remoteCtx, {
+      slug: 'companies/source-acme-example',
+      source_id: 'projects',
+      hops: [{ link_type: 'built', toward: 'object' }],
+    })).rejects.toMatchObject({ code: 'invalid_params' });
+  }));
+
+  test('source_ids planning uses the selected source pack', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    let meta: any;
+    for (const sourceIds of [['projects'], ['default', 'projects']]) {
+      const rows = await buildRelationalArm(engine, 'Which deals do the projects Source Acme Example assembled prove?', {
+        planner: true,
+        sourceIds,
+        onMeta: m => { meta = m; },
+      });
+      expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('deals/source-widget-deal');
+      expect(meta.plan).toMatchObject({ status: 'fired', anchor: 'Source Acme Example', answers: 1 });
+    }
+  }));
+
+  test('federated planning merges answers across sources grouped by pack', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    let meta: any;
+    const rows = await buildRelationalArm(engine, 'Who works at the companies that Merged Owner Example founded?', {
+      planner: true,
+      sourceIds: ['default', 'projects'],
+      onMeta: m => { meta = m; },
+    });
+    const answers = rows.filter(r => r.relational?.role === 'answer' && r.slug === 'people/merged-employee-example');
+    expect(new Set(answers.map(r => r.source_id))).toEqual(new Set(['default', 'projects']));
+    expect(meta.plan).toMatchObject({ status: 'fired', answers: 2 });
   }));
 });

@@ -42,8 +42,8 @@ import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounde
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
 import { edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
-import { chainLexiconWithLinkTypes, parseRelationalPlan } from './relational-plan.ts';
-import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
+import { chainLexiconWithLinkTypes, parseRelationalPlan, type LexEntry, type RelationalPlan } from './relational-plan.ts';
+import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, mergeChainResults, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow, type ChainSignatureMap } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { chunkGenerationProbe, chunkManifestReads, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
 import { ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
@@ -578,44 +578,57 @@ async function planChain(
   opts: RelationalArmOpts,
   meta: RelationalArmMeta,
 ): Promise<SearchResult[] | null | 'unsupported'> {
-  let signatures = LINK_SIGNATURES;
-  let extraLexicon: ReturnType<typeof chainLexiconWithLinkTypes> = [];
-  try {
-    const pack = await loadActivePackForEngine(engine, { remote: true, sourceId: opts.sourceId });
-    signatures = chainSignaturesWithLinkTypes(pack.manifest.link_types);
-    extraLexicon = chainLexiconWithLinkTypes(pack.manifest.link_types);
-  } catch {
-    // Pack resolution is best-effort on the search hot path; the core chain vocabulary remains available.
-  }
-  const result = parseRelationalPlan(query, { signatures, extraLexicon });
-  if (result.kind === 'not_applicable') return null;
-  meta.kind = 'chain';
-  if (result.kind === 'unsupported') {
-    meta.plan = { status: 'unsupported', reason: result.reason };
-    return 'unsupported';
-  }
-  const { plan } = result;
   const bounds = normalizedTemporalBounds(opts);
   const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
   if (hasBounds) requireLegacyPart5Sql(engine, 'buildRelationalArm');
   try {
     const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
     const sources = await scopeSources(engine, scopedOpts);
-    const refs = await resolveSeedScoped(engine, sources, plan.anchor, scopedOpts);
-    const anchors: ChainAnchor[] = hasBounds
-      ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
-      : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
-    meta.seeds_resolved = anchors.length;
-    // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
-    const asOf = cutoffAsOfDay(scopedOpts);
-    const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
-    let hopIndex = 0;
-    const chainEngine = hasBounds
-      ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, ++hopIndex === plan.hops.length) }
-      : engine;
-    const { rows, diagnostics } = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts, DEFAULT_CHAIN_LIMITS, signatures);
+    const groups = await chainPackGroups(engine, sources);
+    const parsedGroups = groups.map(group => ({
+      group,
+      result: parseRelationalPlan(query, { signatures: group.signatures, extraLexicon: group.extraLexicon }),
+    }));
+    const planned = parsedGroups.flatMap(entry => entry.result.kind === 'plan' ? [{ group: entry.group, plan: entry.result.plan }] : []);
+    if (planned.length === 0) {
+      const unsupported = parsedGroups.find(entry => entry.result.kind === 'unsupported');
+      if (!unsupported) return null;
+      meta.kind = 'chain';
+      meta.plan = { status: 'unsupported', reason: unsupported.result.kind === 'unsupported' ? unsupported.result.reason : undefined };
+      return 'unsupported';
+    }
+    meta.kind = 'chain';
+
+    const runs: Array<{
+      rows: RelationalChainRow[];
+      diagnostics: ChainDiagnostics;
+      anchors: ChainAnchor[];
+      plan: RelationalPlan;
+    }> = [];
+    for (const { group, plan } of planned) {
+      const refs = await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts);
+      const anchors: ChainAnchor[] = hasBounds
+        ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
+        : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
+      meta.seeds_resolved += anchors.length;
+      // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
+      const asOf = cutoffAsOfDay(scopedOpts);
+      const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
+      let hopIndex = 0;
+      const chainEngine = hasBounds
+        ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, ++hopIndex === plan.hops.length) }
+        : engine;
+      const run = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts, DEFAULT_CHAIN_LIMITS, group.signatures);
+      runs.push({ ...run, anchors, plan });
+    }
+
+    const merged = mergeChainResults(runs.map(({ rows, diagnostics }) => ({ rows, diagnostics })));
+    const rows = merged.rows;
+    const diagnostics = merged.diagnostics;
+    const anchors = runs.flatMap(run => run.anchors);
+    const first = runs[0];
     meta.plan = {
-      status: diagnostics.status, anchor: plan.anchor, anchor_slugs: anchors.map(a => a.slug),
+      status: diagnostics.status, anchor: first?.plan.anchor, anchor_slugs: anchors.map(a => a.slug),
       hops: diagnostics.per_hop, answers: rows.filter(r => r.role === 'answer').length,
       ...(diagnostics.cap_hit ? { cap_hit: diagnostics.cap_hit } : {}),
       ...(diagnostics.empty_hop ? { empty_hop: diagnostics.empty_hop } : {}),
@@ -632,6 +645,36 @@ async function planChain(
     if (isTimeoutError(err)) meta.timed_out = true;
     return null;
   }
+}
+
+interface ChainPackGroup {
+  sources: string[];
+  signatures: ChainSignatureMap;
+  extraLexicon: LexEntry[];
+}
+
+/** Group the request's effective sources by their resolved schema-pack chain vocabulary. */
+async function chainPackGroups(engine: BrainEngine, sources: string[]): Promise<ChainPackGroup[]> {
+  const groups = new Map<string, ChainPackGroup>();
+  await Promise.all(sources.map(async sourceId => {
+    let key = 'core-chain-vocabulary';
+    let signatures: ChainSignatureMap = LINK_SIGNATURES;
+    let extraLexicon: LexEntry[] = [];
+    try {
+      const pack = await loadActivePackForEngine(engine, { remote: true, sourceId });
+      key = pack.identity;
+      signatures = chainSignaturesWithLinkTypes(pack.manifest.link_types);
+      extraLexicon = chainLexiconWithLinkTypes(pack.manifest.link_types);
+    } catch {
+      // Pack resolution is best-effort on the search hot path; the core chain vocabulary remains available.
+    }
+    const group = groups.get(key) ?? { sources: [], signatures, extraLexicon };
+    group.sources.push(sourceId);
+    groups.set(key, group);
+  }));
+  if (groups.size === 0) groups.set('core-chain-vocabulary', { sources: [], signatures: LINK_SIGNATURES, extraLexicon: [] });
+  return [...groups.values()].map(group => ({ ...group, sources: group.sources.sort() }))
+    .sort((a, b) => (a.sources[0] ?? '').localeCompare(b.sources[0] ?? ''));
 }
 
 /** Answers first (up to the arm limit), then the evidence pages on their retained paths while room remains. */
@@ -909,6 +952,8 @@ async function cutoffChainHop(
   const textGate = !requiresSafeChunks(policy) ? ''
     : !ownerWidened() ? `AND ${safeChunksFilter('ev')} AND NOT ${protectedBodyFilter('ev')}`
     : policy.takesHoldersAllowList === undefined ? '' : `AND ${safeChunksFilter('ev')} AND NOT ${protectedTakesFilter('ev')}`;
+  params.push(opts.customLinkTypes ?? []);
+  const customLinkTypes = `$${params.length}`;
   params.push(opts.toward);
   const toward = `$${params.length}`;
   let targetAfterSql = '';
@@ -921,6 +966,12 @@ async function cutoffChainHop(
     cand AS (${outBranch} UNION ${inBranch}),
     classified AS (
       SELECT c.*, CASE
+          WHEN c.link_type = ANY(${customLinkTypes}::text[]) THEN CASE
+            WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])
+              AND c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'uncertain'
+            WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'stored'
+            WHEN c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'flipped'
+          END
           WHEN c.link_source IN ('frontmatter', 'manual') OR (c.link_type = 'attended' AND c.origin_page_id IS NOT NULL)
             THEN CASE WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'canonical' END
           WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])

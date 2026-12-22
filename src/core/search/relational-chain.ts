@@ -246,7 +246,8 @@ export async function runRelationalChain(
       ...(hop.status && policy.temporal ? { temporal: { ...policy.temporal, status: hop.status } } : {}),
       linkTypes: hop.linkTypes, toward: hop.toward,
       subjectTypes: [...sig.subject], objectTypes: [...sig.object],
-      degreeLinkTypes, neighborCap: limits.neighborCap,
+      degreeLinkTypes, customLinkTypes: Object.keys(signatures).filter(lt => !LINK_SIGNATURES[lt]),
+      neighborCap: limits.neighborCap,
     });
     const byFrom = new Map<number, ChainHopEdge[]>();
     const degree = new Map<number, number>();
@@ -331,6 +332,78 @@ export async function runRelationalChain(
   if (diagnostics.cap_hit) diagnostics.status = 'truncated';
   return { rows, diagnostics };
 }
+
+/** True when every member of every hop family has a signature in this source's effective pack. */
+export function chainPlanSupportedBySignatures(plan: ChainPlan, signatures: ChainSignatureMap): boolean {
+  return plan.hops.every(hop => hop.linkTypes.every(lt => signatures[lt] !== undefined));
+}
+
+export function mergeChainResults(results: Array<{ rows: RelationalChainRow[]; diagnostics: ChainDiagnostics }>): { rows: RelationalChainRow[]; diagnostics: ChainDiagnostics } {
+  if (results.length === 0) return { rows: [], diagnostics: { status: 'anchor_not_found', per_hop: [], cap_hit: null } };
+  if (results.length === 1) return results[0];
+  const roleRank = (role: RelationalChainRow['role']) => role === 'answer' ? 0 : role === 'support' ? 1 : 2;
+  const rows = results.flatMap(r => r.rows).sort((a, b) =>
+    roleRank(a.role) - roleRank(b.role) || b.score - a.score || byteCmp(a.source_id, b.source_id) || byteCmp(a.slug, b.slug) || a.hop - b.hop);
+  const hopCount = Math.max(0, ...results.map(r => r.diagnostics.per_hop.length));
+  const per_hop: ChainDiagnostics['per_hop'] = [];
+  for (let i = 0; i < hopCount; i++) {
+    const first = results.map(r => r.diagnostics.per_hop[i]).find(Boolean);
+    if (!first) continue;
+    per_hop.push({
+      link_types: [...first.link_types], toward: first.toward,
+      frontier: results.reduce((n, r) => n + (r.diagnostics.per_hop[i]?.frontier ?? 0), 0),
+      edges: results.reduce((n, r) => n + (r.diagnostics.per_hop[i]?.edges ?? 0), 0),
+    });
+  }
+  const cap_hit = results.map(r => r.diagnostics.cap_hit).filter((c): c is NonNullable<ChainDiagnostics['cap_hit']> => c !== null)
+    .sort((a, b) => a.hop - b.hop || a.cap.localeCompare(b.cap))[0] ?? null;
+  let status: ChainStatus;
+  if (rows.length > 0) status = cap_hit ? 'truncated' : 'fired';
+  else if (results.every(r => r.diagnostics.status === 'anchor_not_found')) status = 'anchor_not_found';
+  else if (results.some(r => r.diagnostics.status === 'empty_hop')) status = 'empty_hop';
+  else status = 'no_edges';
+  const emptyHop = status === 'empty_hop'
+    ? Math.min(...results.filter(r => r.diagnostics.empty_hop !== undefined).map(r => r.diagnostics.empty_hop!))
+    : undefined;
+  return { rows, diagnostics: { status, per_hop, cap_hit, ...(emptyHop !== undefined ? { empty_hop: emptyHop } : {}) } };
+}
+
+/**
+ * Run one logical chain independently inside each anchor's source. Pack-aware
+ * callers pass `signatureForSource`; a source whose effective pack does not
+ * support the whole plan is skipped rather than walked with another source's
+ * vocabulary. The caller-authorized read policy is preserved unchanged;
+ * per-source execution changes vocabulary, not visibility. Single-source
+ * execution delegates unchanged to runRelationalChain.
+ */
+export async function runRelationalChainBySource(
+  engine: Pick<BrainEngine, 'relationalChainHop'>,
+  anchors: ChainAnchor[],
+  plan: ChainPlan,
+  policy: PageReadPolicy & { temporal?: EdgeTemporalOpts },
+  limits: ChainLimits,
+  signatures: ChainSignatureMap,
+  signatureForSource?: (sourceId: string) => ChainSignatureMap | undefined,
+): Promise<{ rows: RelationalChainRow[]; diagnostics: ChainDiagnostics }> {
+  if (!signatureForSource) return runRelationalChain(engine, anchors, plan, policy, limits, signatures);
+  const bySource = new Map<string, ChainAnchor[]>();
+  for (const anchor of anchors) {
+    const list = bySource.get(anchor.source_id) ?? [];
+    list.push(anchor);
+    bySource.set(anchor.source_id, list);
+  }
+  const results: Array<{ rows: RelationalChainRow[]; diagnostics: ChainDiagnostics }> = [];
+  for (const sourceId of [...bySource.keys()].sort(byteCmp)) {
+    const sourceSignatures = signatureForSource(sourceId);
+    if (!sourceSignatures || !chainPlanSupportedBySignatures(plan, sourceSignatures)) continue;
+    results.push(await runRelationalChain(engine, bySource.get(sourceId)!, plan, policy, limits, sourceSignatures));
+  }
+  if (results.length === 0) {
+    return { rows: [], diagnostics: { status: anchors.length === 0 ? 'anchor_not_found' : 'no_edges', per_hop: [], cap_hit: null } };
+  }
+  return mergeChainResults(results);
+}
+
 
 function signatureFor(linkTypes: string[], signatures: ChainSignatureMap = LINK_SIGNATURES): { subject: string[]; object: string[] } {
   const subject = new Set<string>();

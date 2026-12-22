@@ -174,10 +174,9 @@ export const linkTypesUndeclared: LintRule = (manifest) => {
         issues.push({
           rule: 'link_types_undeclared_chain_type',
           severity: 'error',
-          message: `link_type '${lt.name}' chain.${field} references '${type}' which is not a declared page_type`,
+          message: `link_type '${lt.name}' chain.${field} references '${type}' which is not a declared page_type; add a page_type for '${type}' OR remove it from chain.${field}`,
           pack: manifest.name,
           link: lt.name,
-          hint: `add a page_type for '${type}' OR remove it from chain.${field}`,
         });
       }
     }
