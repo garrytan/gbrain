@@ -124,10 +124,11 @@ describe('harness lane', () => {
   for (const [name, installed, bundled] of CASES) {
     test(`${name}: lands whole, and the next check finds nothing to update`, () => {
       const { opts, target } = harnessInstall(installed, bundled);
-      expect(runHarnessReferenceApply(opts).files.map(f => f.status)).toEqual(['applied']);
+      const [file] = runHarnessReferenceApply(opts).files;
+      expect(file.status).toBe('applied');
+      expect(readFileSync(file.previousVersion!, 'utf-8')).toBe(installed);
       expect(readFileSync(target, 'utf-8')).toBe(bundled);
       expect(runHarnessReference(opts).summary).toEqual({ identical: 1, differs: 0, missing: 0 });
-      expect(readFileSync(join(opts.destDir, '.gbrain-replaced', 'alpha__SKILL.md'), 'utf-8')).toBe(installed);
     });
   }
 });
@@ -188,70 +189,75 @@ describe('replaceUnchangedFile', () => {
     const dir = tmp('gb-whole-replace-');
     const path = join(dir, 'SKILL.md');
     writeFileSync(path, content);
-    const previous = join(dir, 'kept', 'SKILL.md');
-    return { path, previous, kept: () => readdirSync(join(dir, 'kept')) };
+    const keepAs = join(dir, 'kept', 'SKILL.md');
+    return { path, keepAs, kept: () => readdirSync(join(dir, 'kept')) };
   };
   const read = (path: string) => readFileSync(path, 'utf-8');
 
   test('an unchanged file is replaced, keeps its mode, and its old version is kept', () => {
-    const { path, previous, kept } = setup('old');
+    const { path, keepAs, kept } = setup('old');
     chmodSync(path, 0o600);
-    expect(replaceUnchangedFile(path, 'old', 'new', previous)).toEqual({ replaced: true, keptCopy: null });
+    const result = replaceUnchangedFile(path, 'old', 'new', keepAs);
+    expect(result.replaced).toBe(true);
     expect(read(path)).toBe('new');
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(statSync(path).nlink).toBe(1);
-    expect(kept()).toEqual(['SKILL.md']);
-    expect(read(previous)).toBe('old');
+    expect(kept()).toHaveLength(1);
+    expect(read(result.keptCopy!)).toBe('old');
   });
 
   test('a file edited since the comparison is put back', () => {
-    const { path, previous, kept } = setup('my edit');
+    const { path, keepAs, kept } = setup('my edit');
     const { ino } = statSync(path);
-    expect(replaceUnchangedFile(path, 'old', 'new', previous)).toEqual({ replaced: false, keptCopy: null });
+    expect(replaceUnchangedFile(path, 'old', 'new', keepAs)).toEqual({ replaced: false, keptCopy: null });
     expect(read(path)).toBe('my edit');
     expect(statSync(path)).toMatchObject({ ino, nlink: 1 });
     expect(kept()).toEqual([]);
   });
 
   test('a save that lands during the swap wins', () => {
-    const { path, previous } = setup('old');
-    const result = replaceUnchangedFile(path, 'old', 'new', previous, { afterMove: () => writeFileSync(path, 'my edit') });
-    expect(result).toEqual({ replaced: false, keptCopy: null });
+    const { path, keepAs } = setup('old');
+    const result = replaceUnchangedFile(path, 'old', 'new', keepAs, { afterMove: () => writeFileSync(path, 'my edit') });
+    expect(result.replaced).toBe(false);
     expect(read(path)).toBe('my edit');
   });
 
   test('two edits during the update are both kept', () => {
-    const { path, previous } = setup('first edit');
-    const result = replaceUnchangedFile(path, 'old', 'new', previous, { afterMove: () => writeFileSync(path, 'second edit') });
+    const { path, keepAs } = setup('first edit');
+    const result = replaceUnchangedFile(path, 'old', 'new', keepAs, { afterMove: () => writeFileSync(path, 'second edit') });
     expect(result.replaced).toBe(false);
     expect(read(path)).toBe('second edit');
     expect(read(result.keptCopy!)).toBe('first edit');
   });
 
-  test('a write through a handle opened before the swap is still on disk afterwards', () => {
-    const { path, previous } = setup('old');
+  test('a write through a handle opened before the swap survives that update and later ones', () => {
+    const { path, keepAs } = setup('old');
     const fd = openSync(path, 'a');
+    let first;
     try {
-      expect(replaceUnchangedFile(path, 'old', 'new', previous).replaced).toBe(true);
+      first = replaceUnchangedFile(path, 'old', 'new', keepAs);
       writeSync(fd, ' plus my edit');
     } finally {
       closeSync(fd);
     }
-    expect(read(previous)).toBe('old plus my edit');
+    replaceUnchangedFile(path, 'new', 'newer', keepAs);
+    replaceUnchangedFile(path, 'newer', 'newest', keepAs, { afterMove: () => writeFileSync(path, 'saved meanwhile') });
+    expect(first.replaced).toBe(true);
+    expect(read(first.keptCopy!)).toBe('old plus my edit');
   });
 
   test('an error puts the file back', () => {
-    const { path, previous, kept } = setup('old');
-    expect(() => replaceUnchangedFile(path, 'old', 'new', previous, { afterMove: () => { throw new Error('disk full'); } })).toThrow('disk full');
+    const { path, keepAs, kept } = setup('old');
+    expect(() => replaceUnchangedFile(path, 'old', 'new', keepAs, { afterMove: () => { throw new Error('disk full'); } })).toThrow('disk full');
     expect(read(path)).toBe('old');
     expect(kept()).toEqual([]);
   });
 
   test('an error never puts the old file over a newer save', () => {
-    const { path, previous, kept } = setup('old');
-    expect(() => replaceUnchangedFile(path, 'old', 'new', previous, {
+    const { path, keepAs, kept } = setup('old');
+    expect(() => replaceUnchangedFile(path, 'old', 'new', keepAs, {
       afterMove: () => { writeFileSync(path, 'my edit'); throw new Error('disk full'); },
-    })).toThrow('disk full');
+    })).toThrow('the version before that is in');
     expect(read(path)).toBe('my edit');
     expect(kept()).toHaveLength(1);
   });

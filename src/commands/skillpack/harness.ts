@@ -585,6 +585,7 @@ export async function cmdReferenceHarness(args: string[]): Promise<void> {
           if (f.status === 'identical' || f.status === 'missing') continue;
           console.log(`  ${f.status.padEnd(12)} ${f.relTarget}`);
           for (const c of f.conflicts) console.log(`    ${c}`);
+          if (f.previousVersion) console.log(`    previous version kept: ${f.previousVersion}`);
         }
       }
       process.exit(0);

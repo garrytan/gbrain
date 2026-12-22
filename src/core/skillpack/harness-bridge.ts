@@ -99,7 +99,7 @@ export class BridgeError extends Error {
   }
 }
 
-/** Holds the last replaced version of each file `--apply-clean-hunks` updated in a harness install. */
+/** Holds every version `--apply-clean-hunks` replaced in a harness install. */
 const REPLACED_DIR = '.gbrain-replaced';
 
 export function sha256Hex(content: string | Buffer): string {
@@ -712,6 +712,8 @@ export interface HarnessRefApplyFile {
   hunksApplied: number;
   hunksConflicted: number;
   conflicts: string[];
+  /** Where the replaced version is kept. */
+  previousVersion?: string;
 }
 
 export interface HarnessRefApplyResult {
@@ -829,13 +831,14 @@ export function runHarnessReferenceApply(
       const parsed = parseUnifiedDiff(diffText);
       const res = applyHunks(actual, parsed);
       const landed = res.conflicted === 0;
+      let previousVersion: string | null = null;
       if (!dryRun && landed) {
         const upstream = readFileSync(f.source, 'utf-8');
         assertLegacySkillFilesystemWrite(f.target);
-        const previous = confinedSkillChildWrite(opts.destDir, `${REPLACED_DIR}/${f.relTarget.replaceAll('/', '__')}`);
+        const keepAs = confinedSkillChildWrite(opts.destDir, `${REPLACED_DIR}/${f.relTarget.replaceAll('/', '__')}`);
         let write: ReplaceUnchangedResult;
         try {
-          write = replaceUnchangedFile(f.target, actual, upstream, previous);
+          write = replaceUnchangedFile(f.target, actual, upstream, keepAs);
         } catch (err) {
           throw new BridgeError(
             `write failed for ${f.target}: ${(err as Error).message}`,
@@ -852,10 +855,11 @@ export function runHarnessReferenceApply(
             hunksApplied: 0,
             hunksConflicted: 0,
             conflicts: ['the file was saved while the update ran, and the newest version was kept'
-              + (write.keptCopy ? `; the version saved just before it is in ${write.keptCopy}` : '')],
+              + (write.keptCopy ? `; the version before it is in ${write.keptCopy}` : '')],
           });
           continue;
         }
+        previousVersion = write.keptCopy;
         ledgerRefresh.push({
           slugKey: f.slug ?? SHARED_DEP_LEDGER_KEY,
           relTarget: f.relTarget,
@@ -873,6 +877,7 @@ export function runHarnessReferenceApply(
         hunksApplied,
         hunksConflicted: res.conflicted,
         conflicts: res.outcomes.filter(o => o.status !== 'applied').map(o => `hunk ${o.hunk}: ${o.status}`),
+        ...(previousVersion ? { previousVersion } : {}),
       });
     }
 

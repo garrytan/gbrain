@@ -12,7 +12,7 @@ import { dirname } from 'path';
 
 export interface ReplaceUnchangedResult {
   replaced: boolean;
-  /** Where an edit was kept when an even newer save took its place at the path. */
+  /** Where the version that was at the path is now; null when it was put back. */
   keptCopy: string | null;
 }
 
@@ -27,20 +27,20 @@ function publish(from: string, to: string): boolean {
   }
 }
 
-/** `previous` is where the replaced version stays, on the same filesystem as `target`. */
+/** `keepAs` starts the name the displaced version is kept under, on the same filesystem as `target`. Each call uses a new name. */
 export function replaceUnchangedFile(
   target: string,
   expected: string,
   next: string,
-  previous: string,
+  keepAs: string,
   hooks: { afterMove?: () => void } = {},
 ): ReplaceUnchangedResult {
   const file = realpathSync(target);
-  const id = randomUUID();
-  const staged = `${previous}.${id}.new`;
-  const probe = `${previous}.${id}.probe`;
-  const aside = `${previous}.${id}.old`;
-  mkdirSync(dirname(previous), { recursive: true });
+  const unique = `${keepAs}.${new Date().toISOString().replaceAll(':', '')}-${randomUUID()}`;
+  const staged = `${unique}.new`;
+  const probe = `${unique}.probe`;
+  const aside = `${unique}.old`;
+  mkdirSync(dirname(keepAs), { recursive: true });
   try {
     writeFileSync(staged, next);
     chmodSync(staged, statSync(file).mode);
@@ -53,12 +53,15 @@ export function replaceUnchangedFile(
       hooks.afterMove?.();
       published = publish(unchanged ? staged : aside, file);
     } catch (err) {
-      if (publish(aside, file)) rmSync(aside);
+      if (!publish(aside, file)) {
+        throw new Error(`${(err as Error).message}; the file was saved meanwhile, and the version before that is in ${aside}`, { cause: err });
+      }
+      rmSync(aside);
       throw err;
     }
-    if (unchanged) renameSync(aside, previous);
-    else if (published) rmSync(aside);
-    return { replaced: unchanged && published, keptCopy: unchanged || published ? null : aside };
+    const putBack = !unchanged && published;
+    if (putBack) rmSync(aside);
+    return { replaced: unchanged && published, keptCopy: putBack ? null : aside };
   } finally {
     rmSync(staged, { force: true });
     rmSync(probe, { force: true });
