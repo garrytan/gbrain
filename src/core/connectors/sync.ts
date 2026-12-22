@@ -49,8 +49,9 @@ import {
 } from './client.ts';
 import type { ConnectorFetch } from './client.ts';
 import { getConnectorProvider } from './registry.ts';
+import { LIBRARIES_ATTACHED_KEY } from '../engine-sql/libraries.ts';
 import { resolveCredential } from './credentials.ts';
-import { CONNECTOR_SPOOL_BATCH, pruneSpool, removeSpool, writeSpool } from './spool.ts';
+import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
 import { QUARANTINE_ATTEMPTS, fullSyncArgv, planConnectorFetch, readFailedLedger, recordFailedAttempt } from './failed-ledger.ts';
 import {
@@ -371,11 +372,19 @@ export async function runConnectorSync(
     const batch = batches[bi];
     const convs: Array<Record<string, unknown>> = [];
     const convStubs: ConversationStub[] = [];
+    let convBytes = 0;
+    let spools = 0;
     for (const stub of batch) {
       if (opts.signal?.aborted) break;
+      if (convBytes >= CONNECTOR_SPOOL_BYTES) await ingestBatch();
       try {
-        convs.push(await provider.fetchConversation(client, stub.id, { signal: opts.signal, orgId: stub.orgId }));
+        const conv = await provider.fetchConversation(client, stub.id, { signal: opts.signal, orgId: stub.orgId });
+        if (provider.hidesToolResults?.(conv) && await engine.getConfig(LIBRARIES_ATTACHED_KEY)) {
+          throw new Error(`${opts.provider}: the response leaves out what a tool returned, so text from an attached library can't be kept out of this conversation; it was not imported`);
+        }
+        convs.push(conv);
         convStubs.push(stub);
+        convBytes += JSON.stringify(conv).length;
         fetched++;
         consecutiveFetchFailures = 0;
         opts.onProgress?.({ phase: 'fetch', listed: stubs.length, fetched, imported: importedTotal });
@@ -418,7 +427,7 @@ export async function runConnectorSync(
     }
 
     async function ingestBatch(): Promise<void> {
-      const stamp = `${new Date(now()).toISOString().replace(/[:.]/g, '-')}-b${bi}`;
+      const stamp = `${new Date(now()).toISOString().replace(/[:.]/g, '-')}-b${bi}${spools++ ? `-${spools}` : ''}`;
       const spoolPath = writeSpool(opts.provider, convs, stamp);
       spoolPaths.push(spoolPath);
       try {
@@ -462,6 +471,9 @@ export async function runConnectorSync(
       } finally {
         removeSpool(spoolPath); // §3A: unredacted spool never lingers
       }
+      convs.length = 0;
+      convStubs.length = 0;
+      convBytes = 0;
     }
   }
 

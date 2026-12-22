@@ -135,6 +135,11 @@ a sync or an expired cookie never counts against a conversation. When a
 `--full` listing no longer contains a failed conversation (it was deleted at
 the provider), the sync drops it and lists it under `gone`.
 
+On a brain that has had a [reference library](libraries.md) attached, a Claude
+conversation that arrives without the results of its tool steps counts as
+failed too: gbrain can't tell which replies rest on library text, so it saves
+none of it and tries again later.
+
 Long messages are archived whole. A message too large for one page part
 continues in the next block under the same speaker and time; redaction runs
 over the whole message first.

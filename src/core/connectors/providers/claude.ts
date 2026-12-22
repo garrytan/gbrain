@@ -4,12 +4,14 @@
  * Fetches the user's OWN conversation history from claude.ai's web API using
  * the `sessionKey` cookie, normalized to the flat shape the existing
  * `claude-export` transcript adapter parses (top-level array of
- * `{uuid, name, created_at, chat_messages:[{uuid, sender, created_at, text}]}`).
+ * `{uuid, name, created_at, chat_messages:[{uuid, sender, created_at, text, content}]}`).
+ * `content` keeps the tool calls and results: the adapter looks in them for text
+ * from an attached library, and withholds the replies that follow it.
  *
  * Endpoints (provisional — see CLAUDE_WEB_API_SPEC_TARGET):
  *   GET /api/organizations                                         → [{uuid, capabilities, ...}]
  *   GET /api/organizations/{org}/chat_conversations?limit&offset   → [{uuid, name, created_at, updated_at}]
- *   GET /api/organizations/{org}/chat_conversations/{id}?tree=True&rendering_mode=messages
+ *   GET /api/organizations/{org}/chat_conversations/{id}?tree=True&rendering_mode=messages&render_all_tools=true
  *
  * No bearer re-mint: the sessionKey cookie IS the auth, so a 401 is terminal
  * (→ auth_required, no refreshAccessToken). Chat-capable orgs are discovered
@@ -26,6 +28,7 @@
 import type { HostSpecTarget } from '../../bootstrap/host-specs.ts';
 import { ConnectorRunLimitError, probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
+import { LIBRARY_SERVING_TOOL_RE } from '../../libraries/session-mark.ts';
 import { toIso } from './chatgpt.ts';
 import type {
   ChatHistoryProvider,
@@ -50,8 +53,10 @@ export const CLAUDE_WEB_API_SPEC_TARGET: HostSpecTarget = {
     'whose capabilities include chat (or that declares none) is listed. ' +
     'chat_conversations?limit&offset pages {uuid,name,created_at,updated_at} as a flat ' +
     'array (an unpaged request is capped); the detail ' +
-    '(?tree=True&rendering_mode=messages) returns chat_messages[] whose text is ' +
+    '(?tree=True&rendering_mode=messages&render_all_tools=true) returns chat_messages[] whose text is ' +
     'assembled from content blocks when a flat text is absent; sender human/assistant. ' +
+    'Without render_all_tools the server puts a "not supported on your current device" ' +
+    'notice in place of every tool_use and tool_result block. ' +
     'PROVISIONAL: shapes from public documentation + the export adapter fixtures, ' +
     'not probed live in this repo; drift alarm (no array / no chat_messages) is the backstop.',
 };
@@ -84,8 +89,11 @@ interface MsgRow {
   sender?: string;
   created_at?: string;
   text?: string;
-  content?: Array<{ type?: string; text?: string }>;
+  content?: Array<{ type?: string; text?: string; id?: unknown; name?: unknown; tool_use_id?: unknown; content?: unknown }>;
 }
+
+/** What claude.ai shows, usually in a code fence, for a block it doesn't send. */
+const HIDDEN_BLOCK_RE = /^(?:```[^\n]*\n)?\s*This block is not supported on your current device yet\.\s*(?:```)?$/;
 
 /** Every chat-capable org (an org that declares no capabilities counts), the first CLAUDE_MAX_ORGS of them. */
 async function resolveOrgs(client: ConnectorClient, signal?: AbortSignal): Promise<{ ids: string[]; dropped: number }> {
@@ -126,6 +134,15 @@ function messageText(m: MsgRow): string {
       .trim();
   }
   return '';
+}
+
+/** Whether a reply can follow a gbrain read whose result the response leaves out. */
+function hidesToolResults(rows: readonly MsgRow[]): boolean {
+  const blocks = rows.filter((m) => m?.sender === 'assistant' && Array.isArray(m.content)).flatMap((m) => m.content!).filter(Boolean);
+  if (blocks.some((b) => b.type === 'text' && HIDDEN_BLOCK_RE.test(b.text?.trim() ?? ''))) return true;
+  const results = blocks.filter((b) => b.type === 'tool_result');
+  return blocks.some((b) => b.type === 'tool_use' && typeof b.name === 'string' && LIBRARY_SERVING_TOOL_RE.test(b.name)
+    && !results.some((r) => r.content != null && (b.id ? r.tool_use_id === b.id : r.name === b.name)));
 }
 
 export const claudeProvider: ChatHistoryProvider = {
@@ -222,7 +239,7 @@ export const claudeProvider: ChatHistoryProvider = {
   ): Promise<Record<string, unknown>> {
     const org = opts.orgId ?? memoConversationOrg.get(client)?.get(id) ?? (await resolveOrgs(client, opts.signal)).ids[0];
     const conv = await orgFetch<Record<string, unknown>>(
-      client, org, `/chat_conversations/${encodeURIComponent(id)}?tree=True&rendering_mode=messages`, opts.signal,
+      client, org, `/chat_conversations/${encodeURIComponent(id)}?tree=True&rendering_mode=messages&render_all_tools=true`, opts.signal,
     );
     const rawMsgs = Array.isArray((conv as { chat_messages?: unknown }).chat_messages)
       ? ((conv as { chat_messages: MsgRow[] }).chat_messages)
@@ -230,13 +247,14 @@ export const claudeProvider: ChatHistoryProvider = {
     if (!rawMsgs) {
       throw new Error(`claude: conversation ${id} has no chat_messages (shape drift)`);
     }
-    // Normalize each message to a flat {uuid, sender, created_at, text} the
+    // Normalize each message to the {uuid, sender, created_at, text, content} the
     // claude-export adapter parses (assemble text from content blocks).
     const chat_messages = rawMsgs.map((m) => ({
       uuid: typeof m.uuid === 'string' ? m.uuid : '',
       sender: m.sender,
       created_at: typeof m.created_at === 'string' ? m.created_at : '',
       text: messageText(m),
+      ...(Array.isArray(m.content) ? { content: m.content } : {}),
     }));
     return {
       uuid: typeof conv.uuid === 'string' ? conv.uuid : id,
@@ -246,6 +264,8 @@ export const claudeProvider: ChatHistoryProvider = {
       chat_messages,
     };
   },
+
+  hidesToolResults: (conv) => hidesToolResults((conv as { chat_messages: MsgRow[] }).chat_messages),
 
   sessionInstructions(): string {
     return [

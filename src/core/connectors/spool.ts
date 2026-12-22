@@ -16,6 +16,8 @@ import type { ConnectorProviderName } from './types.ts';
 
 /** Batch size for spool-then-ingest chunking (memory bound on `--full`). */
 export const CONNECTOR_SPOOL_BATCH = 200;
+/** A batch is ingested early at this size: conversations carry their tool results, and the adapter refuses a file over 200 MB. */
+export const CONNECTOR_SPOOL_BYTES = 64 * 1024 * 1024;
 
 export function spoolDir(provider: ConnectorProviderName): string {
   return join(connectorsDir(), 'spool', provider);
