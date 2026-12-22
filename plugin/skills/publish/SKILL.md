@@ -25,7 +25,8 @@ for the architecture philosophy.
 ## Contract
 
 - Published HTML is fully self-contained: no external dependencies, no server needed.
-- All private metadata (frontmatter, source citations, confirmation numbers, brain cross-links, timeline, facts and takes fences, HTML comments) is stripped before publishing.
+- Private metadata (frontmatter, source citations, brain cross-links, timeline, facts and takes fences, HTML comments) is stripped before publishing.
+- Booking codes labelled "confirmation" or "conf" are masked by pattern, and a line whose code cannot be masked for certain stops the command. Codes under other labels are not recognized, and body text is not otherwise inspected: read the copy before sharing it.
 - Password protection uses AES-256-GCM with PBKDF2 key derivation; plaintext never appears in the encrypted HTML file.
 - Default is always encrypted unless the user explicitly requests "open", "no password", or "public".
 - External URLs (`https://...`) are preserved; only internal brain paths are stripped.
@@ -69,13 +70,13 @@ gbrain publish brain/companies/acme.md --markdown --out /tmp/acme-clean.md
 
 ## What Gets Stripped
 
-The publish command automatically removes all private/internal data:
+The publish command removes these parts of a page:
 
 | Stripped | Example | Why |
 |---------|---------|-----|
 | YAML frontmatter | `title:`, `type:`, `tags:` | Internal metadata |
 | `[Source: ...]` citations | All formats | Provenance is internal |
-| Confirmation numbers | `ABC123DEF` -> "on file" | PII/booking data |
+| Booking codes labelled "confirmation" or "conf" | `Confirmation number: ABC123DEF` -> `Confirmation number: on file` | Booking access; see "Booking codes" below for what is missed |
 | Brain cross-links | `[Jane](../people/jane.md)` -> `Jane` | Internal paths |
 | Timeline section | From the first `## Timeline` / `## History` heading (any level, with or without a `---` above it) or timeline sentinel to the end of the page | Raw evidence log |
 | gbrain fences | `## Facts` / `## Takes` blocks and other `<!-- gbrain:...:begin -->` blocks | Private fact rows, internal structure |
@@ -85,6 +86,15 @@ The publish command automatically removes all private/internal data:
 **Preserved:** external URLs (`https://...`), all other content.
 
 Stripping fails closed: anything after a section that never closes (a fence or comment with no end marker) is dropped too, and a page whose frontmatter never closes is refused. A guest page saved from `gbrain get` keeps its `[outside guest · …]` warning line above the frontmatter; publish drops that line and strips the frontmatter as usual. Any other text above frontmatter in the first five non-blank lines (the quote fence a paged `gbrain get` prints) is refused with `invalid_frontmatter`: save the page with plain `gbrain get <slug>` or delete those lines. An early horizontal rule followed by `- Label: value` items or a sentence YAML reads as a key and value is refused the same way: reword those lines or move the rule. An `--out` that names the page itself (same path, link or case variant) is refused with `invalid_params` and writes nothing. Publish whole pages only: a `gbrain get --lines` slice that starts below the opening `---` holds frontmatter keys publish cannot recognize. Read the output before sharing when a page has a prose `History` section: it is dropped with everything after it.
+
+### Booking codes
+
+Publish masks a code after "confirmation" or "conf", with or without "number", "code" or "no.", in bold, in backticks, in a table, on the next line, or split by hyphens or spaces.
+
+- **It stops when it is not certain.** A line that looks like a booking confirmation but whose code it cannot tell apart is named by number (`confirmation_required`, exit 3), and nothing is written. Show the user those lines. Remove the code and publish again, or pass `--publish-anyway` only after the user has seen the lines and agreed; that run lists them again.
+- **It does not catch everything.** It misses codes under other labels ("PNR", "locator", "booking reference", "order", "ticket"), codes in a sentence that never says "confirmation" or "conf", codes in images, codes under four characters, and all-lowercase codes with no digit and no separator before them ("confirmation qxkrtm").
+
+**Read the copy before you share it**, above all for trip and booking pages.
 
 ## Sharing Workflows
 

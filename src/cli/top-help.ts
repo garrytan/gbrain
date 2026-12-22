@@ -117,7 +117,7 @@ TOOLS
         [--limit 250] [--after-slug SLUG] [--json]
         Apply: --apply-preview FILE --confirm DIGEST --yes --backup-verified --checkpoint FILE
   extract --explain <kind> [--json] Full details: gbrain extract --help
-  publish <page.md> [--password]     Shareable HTML (strips private data, optional AES-256)
+  publish <page.md> [--password]     Shareable HTML (strips private sections, masks labelled booking codes, optional AES-256)
   check-backlinks <check|fix> [dir]  Find/fix missing back-links across brain
   lint <dir|file> [--fix]            Catch LLM artifacts, placeholder dates, bad frontmatter
   backfill <kind|list>               v0.30.1: run a registered backfill (effective-date, ...)

@@ -1,0 +1,159 @@
+/**
+ * #13389: `gbrain publish` replaced the word after "Confirmation" instead of the booking code, so an outside reader read
+ * "Confirmation: on file: on file: QX7RT2", and "conference" was published as "Confirmation: on file".
+ *
+ * Protects: no published copy says "on file" beside a readable code; a line whose code cannot be told apart for certain
+ * stops the command unless the user says to publish anyway; ordinary words stay as written. HTML, password-protected
+ * HTML and --markdown give the reader the same text.
+ */
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { decryptContent, makeShareable, runPublish } from '../src/commands/publish.ts';
+import type { OperationError } from '../src/core/ops/contract.ts';
+
+const refusal = (text: string): OperationError => {
+  try { makeShareable(text); } catch (error) { return error as OperationError; }
+  throw new Error(`published: ${JSON.stringify(makeShareable(text))}`);
+};
+
+describe('a labelled booking code is masked and its label stays', () => {
+  for (const [text, shared] of [
+    ['Confirmation number: QX7RT2', 'Confirmation number: on file'],
+    ['Confirmation code: QXKRTM', 'Confirmation code: on file'],
+    ['Confirmation code XKQPLM, seat 12A', 'Confirmation code on file, seat 12A'],
+    ['Confirmation no. 4412998', 'Confirmation no. on file'],
+    ['Confirmation number is QX7RT2', 'Confirmation number is on file'],
+    ['Confirmation #: QX7RT2', 'Confirmation #: on file'],
+    ['Confirmation# XKQPLM', 'Confirmation# on file'],
+    ['CONFIRMATION NUMBER: QX7RT2', 'CONFIRMATION NUMBER: on file'],
+    ['confirmation_number: QX7RT2', 'confirmation_number: on file'],
+    ['**Confirmation number:** QX7RT2ZZ', '**Confirmation number:** on file'],
+    ['**Confirmation**: QX7RT2', '**Confirmation**: on file'],
+    ['__Confirmation__ - QX7RT2', '__Confirmation__ - on file'],
+    ['**Confirmation:** `QX7RT2`', '**Confirmation:** `on file`'],
+    ['Confirmation: [QX7RT2](https://air.example/trips)', 'Confirmation: [on file](https://air.example/trips)'],
+    ['Confirmation: <b>QX7RT2</b>', 'Confirmation: <b>on file</b>'],
+    ['Confirmation: QX7-RT2-99A', 'Confirmation: on file'],
+    ['Confirmation: 4412 998311', 'Confirmation: on file'],
+    ['Confirmation: 44 12 99 83', 'Confirmation: on file'],
+    ['Confirmation: AB12', 'Confirmation: on file'],
+    ['Confirmation: ab12cd34', 'Confirmation: on file'],
+    ['Confirmation (hotel): QX7RT2', 'Confirmation (hotel): on file'],
+    ['Confirmation for Alice Example: QX7RT2', 'Confirmation for Alice Example: on file'],
+    ['Confirmation received: QX7RT2', 'Confirmation received: on file'],
+    ['Booking confirmation QX7RT2 / QX7RT3', 'Booking confirmation on file / on file'],
+    ['Confirmation: QX7RT2 (hotel), confirmation: XK12PL (car)', 'Confirmation: on file (hotel), confirmation: on file (car)'],
+    ['Confirmation: QX7RT2, flight UA1234 on 2026-03-04 at 10:30', 'Confirmation: on file, flight UA1234 on 2026-03-04 at 10:30'],
+    ['Confirmation:\nQX7RT2', 'Confirmation:\non file'],
+    ['## Confirmation\n\nQX7RT2', '## Confirmation\n\non file'],
+    ['Confirmation numbers:\n- QX7RT2\n- Alice: XK12PL', 'Confirmation numbers:\n- on file\n- Alice: on file'],
+    ['Invoice INV20231 is paid. Confirmation: QX7RT2', 'Invoice INV20231 is paid. Confirmation: on file'],
+    ['| Confirmation | QX7RT2 |', '| Confirmation | on file |'],
+    ['| Hotel | Confirmation | Nights |\n|---|---|---|\n| Alpha | QX7RT2 | 3 |\n| Beta | pending | 2 |', '| Hotel | Confirmation | Nights |\n|---|---|---|\n| Alpha | on file | 3 |\n| Beta | pending | 2 |'],
+    ['Hotel booked, conf # ab12cd34.', 'Hotel booked, conf # on file.'],
+    ['Hotel booked, conf 123456.', 'Hotel booked, conf on file.'],
+    ['conf123456', 'conf on file'],
+    ['Flight AB12, confXK12PL.', 'Flight AB12, conf on file.'],
+  ] as const) test(JSON.stringify(text), () => { expect(makeShareable(text)).toBe(shared); });
+});
+
+describe('ordinary words are not codes', () => {
+  for (const text of [
+    'We met Alice Example at the conference in Lisbon.',
+    'The configuration lives in nginx.conf before the first start.',
+    'Confidence: high. Keep the draft confidential.',
+    'CONFERENCE AGENDA',
+    'Tickets for #conference2027 are out.',
+    'Confirmation: pending',
+    'CONFIRMATION: PENDING',
+    '**Confirmation:** received by post',
+    'Confirmation: 2026-03-04',
+    'CONFIRMATION LETTER',
+    'The order confirmation arrived on Monday.',
+    'The confirmation number arrived on Monday.',
+    'Confirmation of the 3-night stay for $12500.',
+    'Conf call at 10:30 with 12 people.',
+    'We are waiting for confirmation\nThe budget is 12000 for 2026.',
+  ]) test(JSON.stringify(text), () => { expect(makeShareable(text)).toBe(text); });
+});
+
+describe('a line whose code is not certain stops the command', () => {
+  for (const text of [
+    'Confirmation: qxkrtm',
+    'Confirmation for Alice Example QX7RT2',
+    'CONFIRMATION XKQPLM',
+    'QX7RT2 is my confirmation number',
+    'Confirmation: QX7RT2 for Alice, XK12PL for Bob',
+    'Confirmation: https://air.example/manage?pnr=QX7RT2',
+    'See https://air.example/confirmation/QX7RT2',
+    'Trip QX7RT2\n\nConfirmation: QX7RT2',
+  ]) {
+    test(JSON.stringify(text), () => {
+      const error = refusal(text);
+      expect(error.code).toBe('confirmation_required');
+      expect(error.message).toMatch(/line \d+/);
+      expect(error.message).not.toMatch(/QX7RT2|XK12PL|XKQPLM|qxkrtm/);
+    });
+  }
+
+  test('names every such line by its number in the page file', () => {
+    const page = '---\ntitle: Trip\n---\n# Trip\n\nConfirmation for Alice QX7RT2 [Source: mail]\n\n<!-- note\nmore -->\nPlain line.\n\nConfirmation for [Bob](../people/bob.md) XK12PL\n';
+    expect(refusal(page).message).toContain('line 6 ("Confirmation for Alice …"); line 12 ("Confirmation for Bob …")');
+  });
+
+  test('publishes it as it is when the user says so, and still masks what is certain', () => {
+    expect(makeShareable('Confirmation for Alice Example QX7RT2\nConfirmation: XK12PL', { publishAnyway: true })).toBe('Confirmation for Alice Example QX7RT2\nConfirmation: on file');
+  });
+});
+
+test('long lines are read in well under a second', () => {
+  const start = performance.now();
+  for (const text of ['Confirmation ' + '<a '.repeat(20_000), 'Confirmation ' + 'A1-'.repeat(20_000), 'conf'.repeat(20_000), 'Confirmation: ' + ' '.repeat(50_000) + 'x', 'confirmation '.repeat(5_000)]) makeShareable(text, { publishAnyway: true });
+  expect(performance.now() - start).toBeLessThan(1_000);
+});
+
+describe('gbrain publish', () => {
+  const PAGE = '# Trip\n\nConfirmation number: QX7RT2\n\nWe met at the conference.\n';
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'publish-codes-')); });
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  async function publish(page: string, name: string, ...flags: string[]): Promise<{ text: string; stderr: string }> {
+    writeFileSync(join(dir, 'page.md'), page);
+    const stderr: string[] = [];
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    const err = spyOn(console, 'error').mockImplementation((line: string) => { stderr.push(line); });
+    try { await runPublish([join(dir, 'page.md'), '--out', join(dir, name), ...flags]); } finally { log.mockRestore(); err.mockRestore(); }
+    return { text: readFileSync(join(dir, name), 'utf8'), stderr: stderr.join('\n') };
+  }
+  const unlocked = (html: string) => {
+    const value = (key: string) => JSON.parse(new RegExp(`window\\.${key} = (.*);`).exec(html)![1]!) as string;
+    return decryptContent({ version: Number(value('__ENC_V')), iterations: Number(value('__PBKDF2_ITER')), salt: value('__SALT'), iv: value('__IV'), ciphertext: value('__CT') }, 'invented-pass');
+  };
+
+  test('HTML, the unlocked password page and --markdown all show the masked code', async () => {
+    const shown = [(await publish(PAGE, 'open.html')).text, unlocked((await publish(PAGE, 'locked.html', '--password', 'invented-pass')).text), (await publish(PAGE, 'clean.md', '--markdown')).text];
+    for (const text of shown) {
+      expect(text).toContain('Confirmation number: on file');
+      expect(text).toContain('We met at the conference.');
+      expect(text).not.toContain('QX7RT2');
+    }
+  });
+
+  for (const flags of [[], ['--markdown'], ['--password', 'invented-pass']]) {
+    test(`an uncertain line writes nothing with ${flags[0] ?? 'no flag'}, and the approved re-run does`, async () => {
+      const page = '# Trip\n\nConfirmation for Alice QX7RT2\n';
+      const name = `uncertain${flags[0] ?? ''}.out`;
+      const error = await publish(page, name, ...flags).then(() => null, (e: OperationError) => e);
+      expect(error?.code).toBe('confirmation_required');
+      expect(existsSync(join(dir, name))).toBe(false);
+      expect(error?.fix).toMatchObject({ ask_user: true, consent: ['egress'] });
+      expect(error?.fix?.argv?.at(-1)).toBe('--publish-anyway');
+      expect(JSON.stringify([error?.fix, error?.message])).not.toMatch(/invented-pass|QX7RT2/);
+      expect((await publish(page, name, ...flags, '--publish-anyway')).stderr).toContain('line 3 ("Confirmation for Alice …")');
+      expect(existsSync(join(dir, name))).toBe(true);
+    });
+  }
+});

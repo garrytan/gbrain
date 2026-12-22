@@ -10,6 +10,7 @@
  *   gbrain publish <page-path> --password "secret"     # custom pw
  *   gbrain publish <page-path> --out /tmp/share.html   # custom output
  *   gbrain publish <page-path> --title "Custom Title"  # override title
+ *   gbrain publish <page-path> --publish-anyway        # keep lines whose booking code could not be masked for certain
  */
 
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, statSync, type BigIntStats } from 'fs';
@@ -20,6 +21,8 @@ import { FRONTMATTER_SCHEMA, FrontmatterLanguageError, loadBoundedYaml, scanData
 import { GUEST_WARNING_LINE_RE } from '../core/guests/marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
+import { maskBookingCodes, type UncertainLine } from '../core/booking-codes.ts';
+import type { Action } from '../core/agent-output.ts';
 
 // Inline marked.js so published HTML is truly self-contained (no CDN dependency). It is embedded at build time
 // because a compiled binary has no node_modules (#10019), and vendored because marked's exports hide the UMD file.
@@ -80,6 +83,30 @@ function startsFrontmatterPair(text: string): boolean {
   return false;
 }
 
+export interface ShareableOptions {
+  /** The user has seen the uncertain booking lines and shares them as they are. */
+  publishAnyway?: boolean;
+  /** The approved re-run a refusal over an uncertain booking line carries. */
+  fix?: Action;
+  /** Receives the names of the lines `publishAnyway` left as they are. */
+  onVisible?: (lines: string[]) => void;
+}
+
+const SOURCE_CITATION = /\s*\[Source:[^\]]*\]/g;
+const BRAIN_LINK = /\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g;
+
+/** Each line by its number in the page file and its text before the possible code, which is never printed. */
+function uncertainLineNames(content: string, uncertain: UncertainLine[]): string[] {
+  const source = content.split(/\r\n?|\n/).map(line => line.replace(SOURCE_CITATION, '').replace(BRAIN_LINK, '$1').trim());
+  let from = 0;
+  return uncertain.map(({ line, before }) => {
+    const at = source.indexOf(line.trim(), from);
+    if (at !== -1) from = at + 1;
+    const start = before.trim().slice(-60);
+    return `${at === -1 ? 'a line' : `line ${at + 1}`}${start ? ` ("${start} …")` : ''}`;
+  });
+}
+
 /** The text before the first match of `pattern`, or all of it when nothing matches. */
 function before(text: string, pattern: RegExp): string {
   const match = pattern.exec(text);
@@ -93,8 +120,9 @@ function before(text: string, pattern: RegExp): string {
  * page, and frontmatter that never closes refuses to publish. A guest page saved from `gbrain get` starts with its
  * warning line; when frontmatter opens right after it, the line is dropped and the frontmatter stripped as usual. Any
  * other text above frontmatter (the quote fence a paged `gbrain get` prints, a wrapper line) refuses to publish.
+ * Booking confirmation codes become "on file"; a line whose code cannot be masked for certain refuses to publish (#13389).
  */
-export function makeShareable(content: string): string {
+export function makeShareable(content: string, opts: ShareableOptions = {}): string {
   let clean = content.replace(/\r\n?/g, '\n');
   const opensFrontmatter = (text: string) => validatorFrontmatterFence(text.split('\n')).opens;
 
@@ -133,16 +161,22 @@ export function makeShareable(content: string): string {
   // Remove [Source: ...] citations (all formats)
   clean = clean.split(/\[Source:[^\]]*\]/).map((part, i, parts) => i < parts.length - 1 ? part.trimEnd() : part).join('');
 
-  // Remove confirmation numbers
-  clean = clean.replace(/\*\*Confirmation:\*\*\s*[A-Z0-9]{6,}/gi, '**Confirmation:** on file');
-  clean = clean.replace(/Confirmation[:#]?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-  clean = clean.replace(/\bconf\s*#?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-
   // Remove brain cross-links but keep display text
-  clean = clean.replace(/\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g, '$1');
+  clean = clean.replace(BRAIN_LINK, '$1');
 
   // Remove "See also" brain-internal lines
   clean = clean.replace(/^-?\s*See also:.*$/gm, '');
+
+  // Mask booking confirmation codes, last so link paths are gone and a code inside link text stands on its own
+  const masked = maskBookingCodes(clean);
+  clean = masked.text;
+  if (masked.uncertain.length) {
+    const lines = uncertainLineNames(content, masked.uncertain);
+    if (!opts.publishAnyway) throw opError('confirmation_required', `${lines.length === 1 ? 'A line looks' : `${lines.length} lines look`} like a booking confirmation, and publish cannot tell for certain which part is the code, so nothing was published: ${lines.join('; ')}.`,
+      'Remove or shorten the code on each named line and publish again. Pass --publish-anyway only when the user has looked at those lines and says they may be shared as they are.',
+      { why: 'A copy that says "on file" beside a readable code, or that shows the code, gives an outside reader access to the booking.', ...(opts.fix ? { fix: opts.fix } : {}) });
+    opts.onVisible?.(lines);
+  }
 
   // Clean up excessive blank lines and the --- rule left above a removed timeline
   clean = clean.replace(/\n{3,}/g, '\n\n');
@@ -647,6 +681,18 @@ export function refuseOutOverPage(
   if (same) throw opError('invalid_params', `--out ${outPath} is the page itself, so the published copy would replace it; nothing was written.`, 'Pass a different --out path.');
 }
 
+/** The same command with --publish-anyway, for the user to approve. A password the user typed is never repeated. */
+function publishAnywayFix(args: string[], pwIdx: number): Action {
+  const typed = pwIdx >= 0 && args[pwIdx + 1] !== undefined && !args[pwIdx + 1]!.startsWith('--');
+  return {
+    ask_user: true, argv: ['gbrain', 'publish', ...args.map((arg, i) => typed && i === pwIdx + 1 ? '<password>' : arg), '--publish-anyway'],
+    ...(typed ? { inputs: [{ name: 'password', how: 'The password the user chose for this page.' }] } : {}),
+    consent: ['egress'], actor: 'user', requires_exclusive: false,
+    why: 'Publishes the named lines as they are. Every code publish is certain about is still masked.',
+    user_message: 'Some lines of this page look like booking confirmations, and I cannot tell for certain which part is the code. Should I leave them out, or publish them as they are?',
+  };
+}
+
 export async function runPublish(args: string[]) {
   const inputPath = args.find(a => !a.startsWith('--'));
   const outIdx = args.indexOf('--out');
@@ -658,13 +704,14 @@ export async function runPublish(args: string[]) {
     console.error('Usage: gbrain publish <page.md> [--password ["secret"]] [--title "Title"] [--out path]');
     console.error('');
     console.error('  Generates a shareable HTML page from brain markdown.');
-    console.error('  Strips private data (frontmatter, citations, timeline, brain links).');
+    console.error('  Strips private data (frontmatter, citations, timeline, brain links) and masks labelled booking codes.');
     console.error('  Optionally encrypts with AES-256-GCM (client-side, no server needed).');
     console.error('');
     console.error('  --password          Auto-generate a password');
     console.error('  --password "secret" Use a specific password');
     console.error('  --title "Title"     Override the page title');
     console.error('  --markdown          Write the stripped markdown instead of HTML, for another renderer (brain-pdf)');
+    console.error('  --publish-anyway    Publish lines that may show a booking code publish could not mask (ask the user first)');
     console.error('  --out path          Output file (default: <input-basename>.html, or <input-basename>.shared.md with --markdown)');
     process.exit(1);
   }
@@ -673,7 +720,11 @@ export async function runPublish(args: string[]) {
 
   const resolvedInput = resolveCallerPath(inputPath, process.env, process.cwd());
   const raw = readFileSync(resolvedInput, 'utf-8');
-  const cleaned = makeShareable(raw);
+  const cleaned = makeShareable(raw, {
+    publishAnyway: args.includes('--publish-anyway'),
+    fix: publishAnywayFix(args, pwIdx),
+    onVisible: lines => console.error(`Published with these lines as they are, because of --publish-anyway: ${lines.join('; ')}.`),
+  });
 
   if (markdownOnly) {
     const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.shared.md', process.env, process.cwd());

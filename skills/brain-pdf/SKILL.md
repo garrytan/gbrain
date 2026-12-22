@@ -92,7 +92,8 @@ else
 fi
 
 # 3. Strip private sections exactly as gbrain publish does. A page whose
-#    frontmatter never closes is refused; stop and report it.
+#    frontmatter never closes is refused, and so is a line that may show a
+#    booking code (confirmation_required); stop and report it.
 CLEAN="$WORK/clean.md"
 gbrain publish "$RAW" --markdown --out "$CLEAN" || exit 1
 [ -n "$(tr -d '[:space:]' < "$CLEAN")" ] || { echo "brain-pdf: nothing to render for $SLUG after removing private sections" >&2; exit 1; }
@@ -152,7 +153,7 @@ The brain page stays the source of truth; the PDF is a clean, stripped rendering
 ### Workflow
 
 1. Validate `SLUG` strictly (`^[a-z0-9][a-z0-9/_-]*$`, no `..`, no leading `/`) and read the **authoritative** page directly from GBrain (`gbrain get "$SLUG"`) so stale local checkouts never render older or unredacted revisions.
-2. Strip structured private sections **first** via `gbrain publish --markdown` (never hand-strip). Note that `gbrain publish --markdown` removes structured blocks (frontmatter, Timeline, facts/takes, comments, private links) but does not inspect arbitrary body prose — have the user confirm body prose is safe for the target recipient before sharing externally. Let `make-pdf` extract the running header title from the rendered HTML `<h1>` (avoiding naive Markdown `#` regexes that misfire on code comments or raw links); only pass `--title` / `--author` when explicitly supplied by the user (rejecting values starting with `-`).
+2. Strip structured private sections **first** via `gbrain publish --markdown` (never hand-strip). Note that `gbrain publish --markdown` removes structured blocks (frontmatter, Timeline, facts/takes, comments, private links) and masks booking codes labelled "confirmation" or "conf", but does not inspect other body prose — have the user confirm body prose is safe for the target recipient before sharing externally. Let `make-pdf` extract the running header title from the rendered HTML `<h1>` (avoiding naive Markdown `#` regexes that misfire on code comments or raw links); only pass `--title` / `--author` when explicitly supplied by the user (rejecting values starting with `-`).
 3. Map checklist indicators (`☐`/`☑`/`☒` -> `[ ]`/`[x]`) before stripping unmapped pictographic/emoji presentation blocks (preserving CJK Unified Ideographs, CJK Extension B, and mathematical alphanumerics), then assert non-empty text **after** sanitization.
 4. Keep Chromium sandboxing enabled on desktops; pass `CONTAINER=1` **only** when running as root or inside a container.
 5. Delete raw/intermediate temporary files via an `EXIT` trap while keeping the rendered PDF in `$OUT`.
