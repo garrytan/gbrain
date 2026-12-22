@@ -7,12 +7,12 @@
  *     revoked, and disjoint scopes are derived STRICTLY from Postgres work_principals.
  *   - Zero IMPLIES edges into or out of work_read/work_claim/work_report/work_verify.
  *   - Non-work tokens fail closed on work_*; work_* tokens fail closed on non-work tools.
- *   - A tool the server does not offer gets the reply of a tool that does not exist.
  */
 import { createHash } from 'node:crypto';
 import {
   hasAnyWorkScope,
   hasScope,
+  isWorkOperation,
   requiredWorkScopeForOperation,
 } from '../scope.ts';
 import {
@@ -51,7 +51,6 @@ export async function authenticateWorkPrincipal(
   rawToken: string | null | undefined,
   toolName: string,
   now: () => Date,
-  isOffered: (tool: string) => boolean,
 ): Promise<WorkPrincipal> {
   if (!rawToken || typeof rawToken !== 'string' || rawToken.trim().length === 0) {
     throw new WorkGraphError('ERR_PRINCIPAL_REVOKED', 'Missing or invalid presented principal token.');
@@ -76,7 +75,7 @@ export async function authenticateWorkPrincipal(
     throw new WorkGraphError('ERR_BLANKET_DATA_DENIED', 'This login names no project, so it can reach no work. The operator sets one.');
   }
 
-  if (!isOffered(toolName)) {
+  if (!isWorkOperation(toolName)) {
     throw new WorkGraphError(
       'ERR_SCOPE_DENIED',
       hasAnyWorkScope(principal.scopes)

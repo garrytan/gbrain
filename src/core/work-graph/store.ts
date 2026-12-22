@@ -11,7 +11,6 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { isWorkOperation } from '../scope.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
 import {
   countActiveWorkHolds,
@@ -1174,7 +1173,6 @@ export async function invokeWorkGraphTool(
   toolName: string,
   rawArgs: Record<string, unknown> = {},
   clock: WorkStoreClock = {},
-  isOffered: (tool: string) => boolean = isWorkOperation,
 ): Promise<Record<string, unknown>> {
   const now = clock.now?.() ?? await selectWorkServerNow(engine);
   const nowIso = now.toISOString();
@@ -1184,7 +1182,7 @@ export async function invokeWorkGraphTool(
   // 1. Authenticate server-side principal (revocation & expiry fail closed first)
   //    Wait: screen forbidden tools & args right after token identity checks so
   //    revoked/expired tokens never bypass revocation while forbidden tools get canonical codes.
-  const principal = await authenticateWorkPrincipal(engine, rawToken, toolName, () => now, isOffered).catch((err) => {
+  const principal = await authenticateWorkPrincipal(engine, rawToken, toolName, () => now).catch((err) => {
     if (err instanceof WorkGraphError && (err.code === 'ERR_PRINCIPAL_REVOKED' || err.code === 'ERR_TOKEN_EXPIRED')) {
       throw err;
     }

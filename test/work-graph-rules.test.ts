@@ -50,7 +50,7 @@ function childEnv(token: string, extra: Record<string, string> = {}): Record<str
   const env = Object.fromEntries(
     Object.entries(process.env).filter((kv): kv is [string, string] => typeof kv[1] === 'string'),
   );
-  return { ...env, GBWORK_PG_DSN: PG_DSN, GBWORK_PRINCIPAL_TOKEN: token, GBWORK_ENABLE_SHADOW_TOOLS: '1', ...extra };
+  return { ...env, GBWORK_PG_DSN: PG_DSN, GBWORK_PRINCIPAL_TOKEN: token, ...extra };
 }
 
 async function open(principal: string, extra: Record<string, string> = {}): Promise<Session> {

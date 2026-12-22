@@ -540,8 +540,11 @@ describe.if(Boolean(process.env.DATABASE_URL))('official @modelcontextprotocol/s
       } as Record<string, string>,
     });
     const client = new Client({ name: 'work-sdk-interop-test', version: '1.0.0' }, { capabilities: {} });
+    const protocolErrors: string[] = [];
+    client.onerror = (error) => { protocolErrors.push(error.message); };
     try {
       await client.connect(transport);
+      await client.notification({ method: 'notifications/initialized' });
       const listed = await client.listTools();
       expect(listed.tools.map((t) => t.name).sort()).toEqual([
         'work_attach_evidence',
@@ -566,6 +569,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('official @modelcontextprotocol/s
       const body = JSON.parse((res.content as Array<{ text: string }>)[0]!.text);
       expect(body.code).toBe('ERR_BLANKET_DATA_DENIED');
       expect(body.error).toBe('ERR_BLANKET_DATA_DENIED');
+      expect(protocolErrors).toEqual([]);
     } finally {
       await client.close();
     }
@@ -584,8 +588,8 @@ describe.if(Boolean(process.env.DATABASE_URL))('official @modelcontextprotocol/s
         ...Object.fromEntries(Object.entries(process.env).filter((kv): kv is [string, string] => typeof kv[1] === 'string')),
         GBWORK_PG_DSN: pgDsn,
         GBWORK_PRINCIPAL_TOKEN: principalToken,
-        GBWORK_ENABLE_SHADOW_TOOLS: '1',
       };
+      if (includeShadow) env.GBWORK_ENABLE_SHADOW_TOOLS = '1';
       const transport = new StdioClientTransport({
         command: 'bun',
         args: ['run', includeShadow ? 'test/fixtures/work-server-scenario-clock.ts' : 'src/mcp/work-server.ts'],

@@ -6,8 +6,6 @@
  * The tools, event kinds and buckets come from the code: a new one fails here until it has an entry.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +23,6 @@ import {
   toWorkErrorEnvelope,
   type WorkPrincipalSeed,
 } from '../src/core/work-graph/index.ts';
-import { createWorkMcpServer } from '../src/mcp/work-server.ts';
 import { WORK_MCP_TOOL_DEFS, WORK_SHADOW_TOOL_DEFS } from '../src/mcp/work-tool-defs.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -475,38 +472,6 @@ for (const kind of testBackends()) {
           ...base(g.request(only)), revision: 2, event_kind: 'message_handled', observed_at_utc: iso(), message_id: MESSAGE, follow_up_objective_id: target,
         }));
         expect([result.code, added, removed]).toEqual([NOT_FOUND, [], []]);
-      }
-    }, TIMEOUT);
-
-    test('a tool the server does not offer answers like a tool that does not exist', async () => {
-      const id = `obj-shadow-${RUN}`;
-      await g.prepare(id, true, 'claimed');
-      await g.sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [id]);
-      await g.seed('gone', 'worker', { revoked: true });
-      const connect = async (principalToken: string, includeShadowTools?: boolean) => {
-        const [near, far] = InMemoryTransport.createLinkedPair();
-        const client = new Client({ name: 'work-access', version: '1.0.0' }, { capabilities: {} });
-        await Promise.all([createWorkMcpServer({ engine: g.engine, principalToken, includeShadowTools }).connect(far), client.connect(near)]);
-        return async (name: string, args: Body) => {
-          const res = await client.callTool({ name, arguments: args });
-          return { isError: res.isError === true, text: (res.content as Array<{ text: string }>)[0]!.text };
-        };
-      };
-      const requests: Record<string, Body> = {
-        work_recover_unclaimed: taking(g.request(id), 2),
-        work_shadow_diff: { ...named(g.request(id)), observed_ground_truth: { state: 'claimed' } },
-      };
-      expect(Object.keys(requests).sort()).toEqual(WORK_SHADOW_TOOL_DEFS.map((t) => t.name).sort());
-      for (const [name, args] of Object.entries(requests)) {
-        for (const token of ['whole-worker', 'gone', 'never-issued']) {
-          const call = await connect(token);
-          const { result, added, removed } = await g.changed(() => call(name, args));
-          const unknown = await call('work_no_such_tool', args);
-          expect(result.isError).toBe(true);
-          expect(result).toEqual({ ...unknown, text: unknown.text.replaceAll('work_no_such_tool', name) });
-          expect([added, removed]).toEqual([[], []]);
-        }
-        expect((await (await connect('whole-worker', true))(name, args)).isError).toBe(false);
       }
     }, TIMEOUT);
   });
