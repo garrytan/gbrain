@@ -17,17 +17,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runEmbedCore } from '../src/commands/embed.ts';
+import { __setEmbedTransportForTests, configureGateway } from '../src/core/ai/gateway.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { importFromContent, type PreparedContentImport } from '../src/core/import-file.ts';
 import { chunkFenceMarker } from '../src/core/eligibility/fence-overlay.ts';
 import { LOST_REBUILD, LOST_REBUILD_SCAN_KEY, queueLostRebuilds, readLostRebuildScan, RESCAN_AFTER_MS } from '../src/core/page-state/lost-rebuilds.ts';
 import { drainProjections, installPageProjection, preparePageProjection, previewProjectionDrain, queuePageProjection, readProjectionSnapshot } from '../src/core/page-state/projections.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
+import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { waitFor } from './helpers/wait-for.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -61,9 +67,9 @@ for (const backend of testBackends()) describe(`queued rebuilds (${backend})`, (
   }), 180_000);
   afterAll(async () => { await close?.(); });
 
-  const page = async () => {
+  const page = async (extra = '') => {
     const slug = `notes/sample-${++seq}`;
-    await importFromContent(engine, slug, pageText(), { noEmbed: true });
+    await importFromContent(engine, slug, pageText(extra), { noEmbed: true });
     const ids: number[] = [];
     for (const [i, fact] of [BICYCLE, KITE].entries()) {
       const { id } = await engine.insertFact({ fact, kind: 'fact', entity_slug: slug, source: 'test', visibility: 'world' } as never, { source_id: 'default' });
@@ -260,4 +266,58 @@ for (const backend of testBackends()) describe(`queued rebuilds (${backend})`, (
     for (const { slug } of pages) expect(await jobs(slug)).toEqual([LOST_REBUILD]);
     await drainProjections(engine);
   }, 120_000);
+
+  test('gbrain embed on a page whose rebuild is due rebuilds it first, and it or a later stale run embeds only the passages that changed', async () => {
+    let texts: string[] = [];
+    configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: { OPENAI_API_KEY: 'sk-test' } });
+    __setEmbedTransportForTests((async (opts: { values: string[] }) => {
+      texts.push(...opts.values);
+      return { embeddings: opts.values.map(() => new Array(LEGACY_EMBEDDING_CONFIG.embedding_dimensions).fill(0.01)) };
+    }) as never);
+    try {
+      for (const mode of ['slug', 'stale'] as const) {
+        const { slug, ids } = await page('\n\n```ts\nexport function synthetic(): number { return 1; }\n```\n');
+        const run = (dryRun = false) => runEmbedCore(engine, { ...(mode === 'slug' ? { slug } : { stale: true }), sourceId: 'default', quiet: true, dryRun });
+        const stored = () => engine.executeRaw<{ id: number; chunk_source: string; embedded: boolean }>('SELECT c.id, c.chunk_source, c.embedding IS NOT NULL AS embedded FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.slug=$1 ORDER BY c.chunk_index', [slug]);
+        await run();
+        const before = await stored();
+        expect(before.every(chunk => chunk.embedded)).toBe(true);
+        expect(before.some(chunk => chunk.chunk_source === 'fenced_code')).toBe(true);
+        await lower(ids[0]!);
+        await touch(slug);
+        texts = [];
+        if (mode === 'slug') expect((await run(true)).would_embed).toBe(0);
+        else await drainProjections(engine);
+        await run();
+        const after = await stored();
+        expect([mode, await claims(slug), await jobs(slug), await sealed(slug)]).toEqual([mode, { marked: [BICYCLE], plain: [KITE] }, [], true]);
+        expect(after.every(chunk => chunk.embedded)).toBe(true);
+        expect(after.some(chunk => chunk.chunk_source === 'fenced_code')).toBe(true);
+        expect(texts.length).toBeLessThanOrEqual(2);
+        expect(texts.every(text => text.includes('synthetic blue bicycle') || text.includes('synthetic red kite'))).toBe(true);
+        const kept = new Set(after.map(chunk => chunk.id));
+        expect(before.filter(chunk => !kept.has(chunk.id)).length).toBeLessThanOrEqual(1);
+      }
+    } finally { __setEmbedTransportForTests(null); configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} }); }
+  }, 120_000);
+
+  test('the process that handles writes gives a managed brain its lost rebuilds back without a command', async () => {
+    await managedBrain(async ({ engine: managed, ctx }) => {
+      const slug = 'notes/managed-example';
+      await operations.find(op => op.name === 'put_page')!.handler(ctx, { slug, content: pageText(), request_id: randomUUID() });
+      const [row] = await managed.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_markdown_slug=$1 AND row_num=1', [slug]);
+      await disposePersistenceConsumer(managed);
+      await setRowTier(managed, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'external_untrusted' });
+      await managed.executeRaw('UPDATE pages SET text_projection_revision=knowledge_revision WHERE slug=$1', [slug]);
+      expect(await managed.executeRaw('SELECT 1 FROM page_projection_jobs WHERE slug=$1', [slug])).toEqual([]);
+      // The brain as the upgrade finds it: not scanned yet.
+      await managed.unsetConfig(LOST_REBUILD_SCAN_KEY);
+      startPersistenceConsumer(managed, ctx.config);
+      const marked = () => managed.executeRaw<{ chunk_text: string }>('SELECT c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.slug=$1', [slug])
+        .then(rows => rows.filter(chunk => chunkFenceMarker(chunk.chunk_text) && chunk.chunk_text.includes(BICYCLE)).length === 1);
+      await waitFor(marked, { timeoutMs: 30_000, label: 'the lost rebuild' });
+      expect(await managed.executeRaw('SELECT 1 FROM pages WHERE slug=$1 AND text_projection_revision=knowledge_revision', [slug])).toHaveLength(1);
+      await disposePersistenceConsumer(managed);
+    }, backend === 'postgres' ? { databaseUrl: process.env.DATABASE_URL } : {});
+  }, 180_000);
 });
