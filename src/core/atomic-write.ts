@@ -127,7 +127,6 @@ export function validateAtomicStagingPath(filePath: string, stagingPath: string)
 
 export function atomicWriteFileSync(filePath: string, content: string | Uint8Array, opts?: AtomicWriteOpts): void {
   assertManagedFilesystemWrite(filePath);
-  assertNotLossyRewrite(filePath, content);
   if (opts?.stagingPath) validateAtomicStagingPath(filePath, opts.stagingPath);
   const tmpPath = opts?.stagingPath ?? atomicStagingPath(filePath);
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
@@ -168,6 +167,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
     if (opts?.verify) {
       opts.verify(readFileSync(tmpPath, 'utf-8'));
     }
+    assertNotLossyRewrite(filePath, content);
     renameSync(tmpPath, filePath);
     // Durability of the RENAME itself: fsync the parent directory so a power
     // loss can't silently drop the new directory entry (the target is never

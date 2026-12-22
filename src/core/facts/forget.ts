@@ -168,9 +168,15 @@ async function expiryHeld(engine: BrainEngine, row: FactDbRow): Promise<string |
   return warning;
 }
 
+const readFactRow = (db: BrainEngine, factId: number) => db.executeRaw<FactDbRow>(
+  `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility
+     FROM facts WHERE id = $1`,
+  [factId],
+);
+
 /** `expiryHeld` for a caller that expires the fact itself, or that must know before it starts; the page is named too. */
 export async function factExpiryHeld(engine: BrainEngine, factId: number): Promise<{ slug: string; warning: string } | null> {
-  const [row] = await engine.executeRaw<FactDbRow>('SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility FROM facts WHERE id = $1', [factId]);
+  const [row] = await readFactRow(engine, factId);
   const warning = row && await expiryHeld(engine, row);
   return warning ? { slug: row!.source_markdown_slug!, warning } : null;
 }
@@ -229,11 +235,7 @@ export async function forgetFactInFence(
     ? supersededFact(fact, today, supersession.rowNum, supersession.validUntil && formatFenceDate(supersession.validUntil))
     : opts.retired !== undefined ? retiredFact(fact, today, opts.retired) : withdrawnFact(fact, today, reason);
 
-  const readFact = (db: BrainEngine) => db.executeRaw<FactDbRow>(
-    `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility
-       FROM facts WHERE id = $1`,
-    [factId],
-  );
+  const readFact = (db: BrainEngine) => readFactRow(db, factId);
   // Trust-boundary scope check BEFORE any state inspection: a row outside the
   // caller's source (or private, for remote callers) is reported as not_found,
   // never distinguished from a missing id.
