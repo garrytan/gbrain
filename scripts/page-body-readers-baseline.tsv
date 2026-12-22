@@ -317,7 +317,8 @@ src/core/facts/file-body-guard.ts	mirroredBody	field	NONE	the parsed checkout fi
 src/core/facts/file-body-guard.ts	replaceStoredBody	call:contentHash	META	hash of the inline file body being mirrored
 src/core/facts/file-body-guard.ts	replaceStoredBody	call:refreshPageBody	SEGW	runs only after fileBodyMatchesStored matched the inline row under the lock, so never on a segmented page
 src/core/facts/file-body-guard.ts	replaceStoredBody	field	SEGW	runs only after fileBodyMatchesStored matched the inline row under the lock, so never on a segmented page
-src/core/facts/file-body-guard.ts	replaceableFile	sql	SEGW	a segmented page reads NULL inline columns, so its file is never replaceable and the caller holds it
+src/core/facts/file-body-guard.ts	replaceableFile	field	SEGW	a segmented body under the string ceiling is joined to compare it with the file; one over it holds no file and the caller holds it
+src/core/facts/file-body-guard.ts	replaceableFile	sql	SEGW	a segmented page reads NULL inline columns here; its body is read through materializedPage
 src/core/facts/file-body-guard.ts	storedBodyUnchanged	field	SEGW	compares the inline preimage only after the fence and forget callers have refused a segmented page
 src/core/facts/forget.ts	forgetFactInFence	call:contentHash	META	inline pages only
 src/core/facts/forget.ts	forgetFactInFence	call:refreshPageBody	SEGW	assertInlineBody first
@@ -394,8 +395,6 @@ src/core/generations/fence.ts	fenceReadOf	field	NONE	reads the fence block strin
 src/core/generations/fence.ts	readFenceBlocks	field	INLINE	a segmented page reads segmented (held fence_absent) before any body field is read
 src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
-src/core/google/gmail-history.ts	settleGmailHistory	field	INLINE	a segmented page (no body string) returns before its text is read
-src/core/google/gmail-history.ts	settleGmailHistory	sql	INLINE	a segmented page (no body string) returns before its text is read
 src/core/google/hidden-pages.ts	threadPages	sql	INLINE	only tests for a facts or takes fence; a segmented page (no body string) counts as holding additions
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/sweep-shared.ts	carryTimeline	call:serializePageToMarkdown	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
