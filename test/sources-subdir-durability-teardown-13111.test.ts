@@ -212,7 +212,7 @@ beforeAll(async () => {
       'set -euo pipefail',
       'STORE="' + cronStore + '"',
       'if [ "${1:-}" = "-l" ]; then',
-      '  if [ -s "$STORE" ]; then cat "$STORE"; exit 0; else exit 1; fi',
+      '  if [ -s "$STORE" ]; then cat "$STORE"; exit 0; else echo "no crontab for alice-example" >&2; exit 1; fi',
       'elif [ "${1:-}" = "-" ]; then',
       '  cat > "$STORE"',
       '  exit 0',
@@ -559,7 +559,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
         });
       }, 120_000);
 
-      test('bootstrap verify moves recorded ownership and the pull job when it renames a colliding source id', async () => {
+      test('removing a workspace source that bootstrap verify renamed clears its hook, token and pull job, and verify itself never touches the crontab', async () => {
         const engine = engineOf();
         await withDurabilityEnv('collision-' + backend, async (homeDir) => {
           const { work: first } = makeWorkspaceRepo('collision-first-' + backend, ['brain']);
@@ -572,6 +572,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
           });
           await hardenLocal(second, taken, { trackedRel: 'brain', installCron: true });
           expect(hasScheduledJob(homeDir, taken)).toBe(true);
+          const cronBefore = readFileSync(cronStore, 'utf8');
 
           await verifyWorkspace(engine, second, {
             sourceId: taken, gbrainHomeDir: join(homeDir, '.gbrain'), capabilities: KEYLESS, skipHooksSmoke: true, sweepBudgetMs: 1_000,
@@ -579,16 +580,42 @@ for (const backend of ['pglite', 'postgres'] as const) {
           const derived = deriveWorkspaceSourceId(second);
           const manifest = readManifest(second);
           expect(manifest.state === 'initialized' && manifest.manifest.source_id).toBe(derived);
-          expect(gitConfigAll(second, 'gbrain.durability.source')).toEqual([derived + ':brain']);
-          expect(hasScheduledJob(homeDir, taken)).toBe(false);
-          expect(hasScheduledJob(homeDir, derived)).toBe(true);
+          expect(readFileSync(cronStore, 'utf8')).toBe(cronBefore);
 
           await registerSource(engine, derived, join(second, 'brain'));
           expect((await captureRun(() => runSources(engine, ['remove', derived, '--confirm-destructive']))).exit).toBeNull();
           expectUnwired(second);
+          expect(hasScheduledJob(homeDir, taken)).toBe(false);
           expect(hasScheduledJob(homeDir, derived)).toBe(false);
         });
       }, 240_000);
+
+      test('removing a source on a workspace an older bootstrap set up stops its pull job, hook and token', async () => {
+        const engine = engineOf();
+        await withDurabilityEnv('old-bootstrap-' + backend, async (homeDir) => {
+          for (const sibling of [false, true]) {
+            const { work } = makeWorkspaceRepo('old-bootstrap-' + backend, ['brain', 'notes']);
+            const id = 'old-boot-' + backend + '-' + (++seq);
+            writeManifest(work, {
+              format_version: 1, initialized: true, agent_name: 'Old', created_by: 'test', created_at: new Date().toISOString(), source_id: id,
+            });
+            await registerSource(engine, id, join(work, 'brain'));
+            await hardenLocal(work, id, { installCron: true });
+            runGit(work, 'config', '--local', '--unset-all', 'gbrain.durability.source');
+            if (sibling) await hardenLocal(join(work, 'notes'), 'notes-' + id);
+            expect(hasScheduledJob(homeDir, id)).toBe(true);
+
+            expect((await captureRun(() => runSources(engine, ['remove', id, '--confirm-destructive']))).exit).toBeNull();
+            expect(hasScheduledJob(homeDir, id)).toBe(false);
+            if (sibling) {
+              expect(hardeningState(work).hook).toBe(true);
+              expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['notes']);
+              await unhardenBrainRepo({ repoPath: join(work, 'notes'), sourceId: 'notes-' + id });
+            }
+            expectUnwired(work);
+          }
+        });
+      }, 120_000);
 
       test('two processes removing sibling sources at once clear the shared hook and token', async () => {
         const engine = engineOf();
@@ -1139,6 +1166,7 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
         addConfigValue: () => {},
         unsetConfigValue: (_top: string, key: string, value: string) => { unsetCalls.push([key, value]); },
         isWired: () => true,
+        workspaceSourceId: () => null,
         withLock: <T>(_top: string, fn: () => T): T => fn(),
       };
       const hookFail = executeDurabilityTeardown({
@@ -1213,6 +1241,133 @@ describe('#13111 shared repository ref-counting, toplevel+subdir ordering, and s
       runGit(work, 'config', '--local', '--replace-all', 'gbrain.sourceRoot', join(link, 'brain'));
       rmSync(join(work, 'brain'), { recursive: true, force: true });
       await unhardenBrainRepo({ repoPath: join(link, 'brain'), sourceId: 'linked' });
+      expectUnwired(work);
+    });
+  }, 60_000);
+
+  test('a first harden that cannot record its owner turns nothing on, and a retry scopes the hook to its own folder', async () => {
+    await withDurabilityEnv('first-record', async (homeDir) => {
+      const { work } = makeWorkspaceRepo('first-record', ['brain']);
+      const sub = join(work, 'brain');
+      for (const key of ['gbrain.sourceRoot', 'gbrain.durability.source']) {
+        const locked = gitShim(homeDir, ['if [[ "$*" == *"--add ' + key + '"* ]]; then echo "error: could not lock config file" >&2; exit 255; fi']);
+        await withEnv({ PATH: locked }, async () => {
+          const report = await hardenLocal(sub, 'first', { installCron: true });
+          expect(report.needs_attention.some((m) => m.includes('durability root tracking failed'))).toBe(true);
+        });
+        expect(hardeningState(work)).toEqual({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+        expect(hasScheduledJob(homeDir, 'first')).toBe(false);
+      }
+
+      await hardenLocal(sub, 'first');
+      expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['brain']);
+      await unhardenBrainRepo({ repoPath: sub, sourceId: 'first' });
+      expectUnwired(work);
+    });
+  }, 60_000);
+
+  test('a removal that finds nothing to do leaves a hook a sibling installs at that moment', async () => {
+    await withDurabilityEnv('idle-removal', async (homeDir) => {
+      const { work } = makeWorkspaceRepo('idle-removal', ['b']);
+      const reads = join(homeDir, 'reads');
+      const child = durabilityCommand('hardenBrainRepo', { repoPath: join(work, 'b'), sourceId: 'b', pat: 'synthetic-pat', installCron: false, verify: false });
+      const childFile = join(homeDir, 'child.ts');
+      writeFileSync(childFile, child[2]!);
+      // Harden the sibling right after each plan's last config read, so whichever plan the removal acts on is already stale.
+      const shim = gitShim(homeDir, [
+        'if [[ "$*" == *"--get-all gbrain.sourceRoot"* && -z "${INNER:-}" ]]; then',
+        '  out="$("' + Bun.which('git') + '" "$@")"; rc=$?; echo x >> "' + reads + '"',
+        '  if [ "$(wc -l < "' + reads + '")" -eq "$HARDEN_AT" ]; then INNER=1 "' + process.execPath + '" "' + childFile + '" >/dev/null 2>&1; fi',
+        '  [ -n "$out" ] && echo "$out"; exit $rc',
+        'fi',
+      ]);
+      for (const at of ['1', '2']) {
+        rmSync(reads, { force: true });
+        await withEnv({ PATH: shim, HARDEN_AT: at }, () => unhardenBrainRepo({ repoPath: work, sourceId: 'top' }));
+        if (at === '2' && gitConfigAll(work, 'gbrain.durability.source').length === 0) break;
+        expect(hardeningState(work)).toMatchObject({ hook: true, managedCredential: true });
+        await unhardenBrainRepo({ repoPath: join(work, 'b'), sourceId: 'b' });
+        expectUnwired(work);
+      }
+    });
+  }, 120_000);
+
+  test('removing the last source clears the hook in every linked worktree when core.hooksPath is relative', async () => {
+    await withDurabilityEnv('worktree-hooks', async () => {
+      for (const paths of [['a', 'b'], ['', '']]) {
+        const { work } = makeWorkspaceRepo('worktree-hooks', ['a', 'b']);
+        runGit(work, 'config', '--local', 'core.hooksPath', '.githooks');
+        const linked = join(tmpRoot, 'worktree-hooks-linked-' + (++seq));
+        runGit(work, 'worktree', 'add', '-q', '-b', 'linked-' + seq, linked);
+        await hardenLocal(join(work, paths[0]!), 'main-tree');
+        await hardenLocal(join(linked, paths[1]!), 'linked-tree');
+        await unhardenBrainRepo({ repoPath: join(work, paths[0]!), sourceId: 'main-tree' });
+        expect(isDurabilityHardened(linked)).toBe(true);
+        await unhardenBrainRepo({ repoPath: join(linked, paths[1]!), sourceId: 'linked-tree' });
+        expect(existsSync(join(work, '.githooks', 'post-commit'))).toBe(false);
+        expect(existsSync(join(linked, '.githooks', 'post-commit'))).toBe(false);
+        expectUnwired(work);
+      }
+    });
+  }, 60_000);
+
+  test('a failed read stops teardown with an error and keeps the ownership record, so a retry finishes', async () => {
+    await withDurabilityEnv('failed-reads', async (homeDir) => {
+      for (const failing of ['--get gbrain.durability.managedcredential', '--get core.hooksPath', '--show-toplevel']) {
+        const { work } = makeWorkspaceRepo('failed-reads', ['brain']);
+        const sub = join(work, 'brain');
+        await hardenLocal(sub, 'reader');
+        const broken = gitShim(homeDir, ['if [[ "$*" == *"' + failing + '"* ]]; then echo "fatal: interrupted" >&2; exit 128; fi']);
+        await withEnv({ PATH: broken }, async () => {
+          await expect(unhardenBrainRepo({ repoPath: sub, sourceId: 'reader' })).rejects.toThrow();
+        });
+        expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual(['reader:brain']);
+        rmSync(sub, { recursive: true, force: true });
+        await unhardenBrainRepo({ repoPath: sub, sourceId: 'reader' });
+        expectUnwired(work);
+      }
+    });
+  }, 60_000);
+
+  test.skipIf(process.platform === 'darwin')('the crontab is written only after a successful read, and only our own line changes', async () => {
+    await withDurabilityEnv('crontab-read', async (homeDir) => {
+      const { work } = makeWorkspaceRepo('crontab-read', ['brain']);
+      const sub = join(work, 'brain');
+      const userLines = 'MAILTO=""\n\n# nightly\n0 9 * * * /usr/bin/true\n';
+      writeFileSync(cronStore, userLines, 'utf8');
+      const unreadable = join(homeDir, 'unreadable-bin');
+      mkdirSync(unreadable);
+      writeFileSync(join(unreadable, 'crontab'), [
+        '#!/usr/bin/env bash',
+        'if [ "${1:-}" = "-l" ]; then ' + '[ -n "${CRON_ERR:-}" ] && echo "$CRON_ERR" >&2; exit "$CRON_EXIT"; fi',
+        'exec "' + join(binDir, 'crontab') + '" "$@"', '',
+      ].join('\n'), { mode: 0o755 });
+      const failures = [{ CRON_EXIT: '143' }, { CRON_EXIT: '1' }, { CRON_EXIT: '1', CRON_ERR: 'crontab: permission denied' }];
+
+      for (const failure of failures) {
+        await withEnv({ PATH: unreadable + ':' + process.env.PATH, CRON_ERR: undefined, ...failure }, async () => {
+          const report = await hardenLocal(sub, 'cron-read', { installCron: true });
+          expect(report.needs_attention.some((m) => m.startsWith('cron: crontab -l failed'))).toBe(true);
+        });
+        expect(readFileSync(cronStore, 'utf8')).toBe(userLines);
+        expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-cron-read.sh'))).toBe(false);
+      }
+
+      await hardenLocal(sub, 'cron-read', { installCron: true });
+      const installed = readFileSync(cronStore, 'utf8');
+      expect(installed.startsWith(userLines)).toBe(true);
+      expect(hasScheduledJob(homeDir, 'cron-read')).toBe(true);
+
+      for (const failure of failures) {
+        await withEnv({ PATH: unreadable + ':' + process.env.PATH, CRON_ERR: undefined, ...failure }, async () => {
+          await expect(unhardenBrainRepo({ repoPath: sub, sourceId: 'cron-read', verifyCronOwnership: true })).rejects.toThrow('crontab -l failed');
+        });
+        expect(readFileSync(cronStore, 'utf8')).toBe(installed);
+        expect(gitConfigAll(work, 'gbrain.durability.source')).toEqual(['cron-read:brain']);
+      }
+
+      await unhardenBrainRepo({ repoPath: sub, sourceId: 'cron-read', verifyCronOwnership: true });
+      expect(readFileSync(cronStore, 'utf8')).toBe(userLines);
       expectUnwired(work);
     });
   }, 60_000);

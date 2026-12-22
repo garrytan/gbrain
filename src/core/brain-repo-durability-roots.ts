@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 
@@ -19,8 +19,10 @@ export interface DurabilityRootFs {
   readConfigAll(top: string, key: string): string[];
   addConfigValue(top: string, key: string, value: string): void;
   unsetConfigValue(top: string, key: string, value: string): void;
-  /** Whether gbrain's hook or managed credential is wired at this root. */
+  /** Whether gbrain's hook or managed credential is wired for this repository; throws when that cannot be read. */
   isWired(top: string): boolean;
+  /** The source id a bootstrap workspace's manifest names now, or null when the directory is not one; throws when unreadable. */
+  workspaceSourceId(dir: string): string | null;
   /** Run `fn` holding the repository's durability lock; throws when it cannot be taken. */
   withLock<T>(top: string, fn: () => T): T;
 }
@@ -29,6 +31,10 @@ export interface TeardownTarget {
   top: string;
   topCanon: string;
   ownRel: string;
+  /** Every id this source's wiring may be recorded under: a bootstrap workspace can have been renamed since. */
+  ids: string[];
+  /** Wired by a bootstrap that recorded no owner; an unowned "." root is then its own. */
+  unrecorded?: boolean;
 }
 
 export interface TeardownSourcePlan {
@@ -151,14 +157,14 @@ export function ownsHardenedSubdir(opts: {
   existingSources: readonly string[];
   existingSourceRoots: readonly string[];
   topCanon: string;
-  sourceId: string;
+  ids: readonly string[];
   ownRel: string;
   canonicalPath?: (path: string) => string;
 }): boolean {
   const parsed = opts.existingSources
     .map(parseHardenedSource)
     .filter((entry): entry is HardenedSourceEntry => entry !== null);
-  if (parsed.some(entry => entry.sourceId === opts.sourceId && entry.rel === opts.ownRel)) return true;
+  if (parsed.some(entry => opts.ids.includes(entry.sourceId) && entry.rel === opts.ownRel)) return true;
   if (parsed.some(entry => entry.rel === opts.ownRel)) return false;
   return opts.existingSourceRoots.some(
     raw => normalizeSourceRootValue(opts.topCanon, raw, opts.canonicalPath) === opts.ownRel,
@@ -169,24 +175,26 @@ export function planHardenedSourceRemove(opts: {
   existingSources: readonly string[];
   existingSourceRoots: readonly string[];
   topCanon: string;
-  sourceId: string;
+  ids: readonly string[];
   ownRel: string;
+  unrecorded?: boolean;
   canonicalPath?: (path: string) => string;
 }): TeardownSourcePlan {
   const nextSources: string[] = [];
   const remainingParsed: HardenedSourceEntry[] = [];
   for (const raw of opts.existingSources) {
     const entry = parseHardenedSource(raw);
-    if (entry && entry.sourceId === opts.sourceId && entry.rel === opts.ownRel) continue;
+    if (entry && opts.ids.includes(entry.sourceId) && entry.rel === opts.ownRel) continue;
     nextSources.push(raw);
     if (entry) remainingParsed.push(entry);
   }
 
   const stillUsesOwnRel = remainingParsed.some(entry => entry.rel === opts.ownRel);
+  const ownRoots = opts.unrecorded ? [opts.ownRel, '.'] : [opts.ownRel];
   const filteredRoots = stillUsesOwnRel
     ? [...opts.existingSourceRoots]
     : opts.existingSourceRoots.filter(
-      raw => normalizeSourceRootValue(opts.topCanon, raw, opts.canonicalPath) !== opts.ownRel,
+      raw => !ownRoots.includes(normalizeSourceRootValue(opts.topCanon, raw, opts.canonicalPath) ?? ''),
     );
   const allFilteredAreDot = filteredRoots.length > 0 && filteredRoots.every(
     raw => normalizeSourceRootValue(opts.topCanon, raw, opts.canonicalPath) === '.',
@@ -219,16 +227,9 @@ export function recordHardenedSource(
   alreadyHardenedBefore: boolean,
   trackedRel?: string,
 ): void {
-  let topCanon: string;
-  let sourceCanon: string;
-  try {
-    topCanon = fs.realpath(top);
-    sourceCanon = fs.realpath(sourcePath);
-  } catch { // silent-read-ok: best-effort recording when checkout or source path cannot be canonicalized
-    return;
-  }
-  const rel = relative(topCanon, sourceCanon).split(sep).join('/');
-  if (relativeEscapesRoot(rel)) return;
+  const topCanon = fs.realpath(top);
+  const rel = relative(topCanon, fs.realpath(sourcePath)).split(sep).join('/');
+  if (relativeEscapesRoot(rel)) throw new Error(`${sourcePath} is outside its Git repository ${top}`);
   const checkoutRel = rel || '.';
   const ownRel = trackedRel ? normalizeSourceRootValue(topCanon, rel ? `${rel}/${trackedRel}` : trackedRel) ?? checkoutRel : checkoutRel;
   const plan = planHardenedSourceAdd({
@@ -241,8 +242,27 @@ export function recordHardenedSource(
     alreadyHardenedBefore,
     canonicalPath: fs.canonicalPath,
   });
-  for (const value of plan.addedSources) fs.addConfigValue(top, HARDENED_SOURCE_KEY, value);
+  // Roots first: a retry still sees an unrecorded whole-repository owner until this source's own record exists.
   for (const value of plan.addedSourceRoots) fs.addConfigValue(top, SOURCE_ROOT_CONFIG, value);
+  for (const value of plan.addedSources) fs.addConfigValue(top, HARDENED_SOURCE_KEY, value);
+}
+
+/**
+ * Whether this source owns wiring in the repository, and under which ids. Sources never overlap, so in a bootstrap
+ * workspace every record for its brain/ folder is the workspace's own, whatever id it was hardened under.
+ */
+function claimTeardownTarget(fs: DurabilityRootFs, top: string, topCanon: string, sourcePath: string, ownRel: string, sourceId: string): TeardownTarget | null {
+  const existingSources = fs.readConfigAll(top, HARDENED_SOURCE_KEY);
+  const existingSourceRoots = fs.readConfigAll(top, SOURCE_ROOT_CONFIG);
+  const records = existingSources.map(parseHardenedSource).filter((entry): entry is HardenedSourceEntry => entry !== null);
+  const here = records.filter(entry => entry.rel === ownRel);
+  const isWorkspace = basename(sourcePath) === 'brain' && fs.workspaceSourceId(dirname(sourcePath)) === sourceId;
+  const ids = isWorkspace ? [...new Set([sourceId, ...here.map(entry => entry.sourceId)])] : [sourceId];
+  const target = { top, topCanon, ownRel, ids };
+  if (ownsHardenedSubdir({ existingSources, existingSourceRoots, topCanon, ids, ownRel, canonicalPath: fs.canonicalPath })) return target;
+  if (!isWorkspace || here.length > 0 || records.some(entry => entry.rel === '.')) return null;
+  const roots = existingSourceRoots.map(raw => normalizeSourceRootValue(topCanon, raw, fs.canonicalPath));
+  return roots.includes('.') || (records.length === 0 && roots.length === 0) ? { ...target, unrecorded: true } : null;
 }
 
 export function resolveTeardownTarget(
@@ -251,32 +271,21 @@ export function resolveTeardownTarget(
   sourceId: string,
 ): TeardownTarget | null {
   if (!sourcePath || !isHostAbsolutePath(sourcePath)) return null;
-  const state = fs.pathExistsRaw(sourcePath);
-  if (state === 'error') return null;
+  const stateOf = (path: string): 'exists' | 'enoent' => {
+    const state = fs.pathExistsRaw(path);
+    if (state === 'error') throw new Error(`cannot read ${path}`);
+    return state;
+  };
 
-  if (state === 'exists') {
+  if (stateOf(sourcePath) === 'exists') {
     if (!fs.isDirectory(sourcePath)) return null;
     const top = fs.resolveRepoRoot(sourcePath);
     if (!top) return null;
-    let topCanon: string;
-    let rawRel: string;
-    try {
-      topCanon = fs.realpath(top);
-      rawRel = relative(topCanon, fs.realpath(sourcePath)).split(sep).join('/');
-    } catch { // silent-read-ok: cannot canonicalize repo or source path; fail closed
-      return null;
-    }
-    if (relativeEscapesRoot(rawRel)) return null;
-    if (!rawRel) return { top, topCanon, ownRel: '.' };
-    const owned = ownsHardenedSubdir({
-      existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
-      existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
-      topCanon,
-      sourceId,
-      ownRel: rawRel,
-      canonicalPath: fs.canonicalPath,
-    });
-    return owned ? { top, topCanon, ownRel: rawRel } : null;
+    const topCanon = fs.realpath(top);
+    const rel = relative(topCanon, fs.realpath(sourcePath)).split(sep).join('/');
+    if (relativeEscapesRoot(rel)) return null;
+    if (!rel) return { top, topCanon, ownRel: '.', ids: [sourceId] };
+    return claimTeardownTarget(fs, top, topCanon, sourcePath, rel, sourceId);
   }
 
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourcePath is validated host-absolute by isHostAbsolutePath; parent walk only locates an existing enclosing git repo and requires recorded ownership before acting
@@ -284,9 +293,7 @@ export function resolveTeardownTarget(
   let ancestor = dirname(absSource);
   let existingAncestor: string | null = null;
   while (true) {
-    const ancestorState = fs.pathExistsRaw(ancestor);
-    if (ancestorState === 'error') return null;
-    if (ancestorState === 'exists') {
+    if (stateOf(ancestor) === 'exists') {
       existingAncestor = fs.isDirectory(ancestor) ? ancestor : null;
       break;
     }
@@ -299,67 +306,24 @@ export function resolveTeardownTarget(
   const top = fs.resolveRepoRoot(existingAncestor);
   if (!top) return null;
 
-  let topCanon: string;
-  let rawRel: string;
-  try {
-    topCanon = fs.realpath(top);
-    const ancestorCanon = fs.realpath(existingAncestor);
-    const missingTail = relative(existingAncestor, absSource);
-    if (!missingTail || relativeEscapesRoot(missingTail)) return null;
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- missingTail is verified non-escaping relative to existingAncestor
-    rawRel = relative(topCanon, join(ancestorCanon, missingTail)).split(sep).join('/');
-  } catch { // silent-read-ok: ancestor/repo canonicalization failed; fail closed
-    return null;
-  }
-  if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return null;
-  const owned = ownsHardenedSubdir({
-    existingSources: fs.readConfigAll(top, HARDENED_SOURCE_KEY),
-    existingSourceRoots: fs.readConfigAll(top, SOURCE_ROOT_CONFIG),
-    topCanon,
-    sourceId,
-    ownRel: rawRel,
-    canonicalPath: fs.canonicalPath,
-  });
-  return owned ? { top, topCanon, ownRel: rawRel } : null;
+  const topCanon = fs.realpath(top);
+  const missingTail = relative(existingAncestor, absSource);
+  if (!missingTail || relativeEscapesRoot(missingTail)) return null;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- missingTail is verified non-escaping relative to existingAncestor
+  const rel = relative(topCanon, join(fs.realpath(existingAncestor), missingTail)).split(sep).join('/');
+  if (!rel || rel === '.' || relativeEscapesRoot(rel)) return null;
+  return claimTeardownTarget(fs, top, topCanon, absSource, rel, sourceId);
 }
 
-export function planHardenedSourceTeardown(
-  fs: DurabilityRootFs,
-  target: TeardownTarget,
-  sourceId: string,
-): TeardownSourcePlan {
+export function planHardenedSourceTeardown(fs: DurabilityRootFs, target: TeardownTarget): TeardownSourcePlan {
   return planHardenedSourceRemove({
     existingSources: fs.readConfigAll(target.top, HARDENED_SOURCE_KEY),
     existingSourceRoots: fs.readConfigAll(target.top, SOURCE_ROOT_CONFIG),
     topCanon: target.topCanon,
-    sourceId,
+    ids: target.ids,
     ownRel: target.ownRel,
+    unrecorded: target.unrecorded,
     canonicalPath: fs.canonicalPath,
-  });
-}
-
-/**
- * Move one source's ownership record to a new source id. `moveJob` moves its pull job, first so an interrupted rename is
- * finished by the next one, and only when no other folder of this repository is still hardened under the old id.
- */
-export function renameHardenedSource(
-  fs: DurabilityRootFs,
-  top: string,
-  sourcePath: string,
-  from: string,
-  to: string,
-  moveJob: () => void,
-): void {
-  const rel = relative(fs.realpath(top), fs.canonicalPath(sourcePath)).split(sep).join('/') || '.';
-  const entries = () => fs.readConfigAll(top, HARDENED_SOURCE_KEY).map(parseHardenedSource)
-    .filter((entry): entry is HardenedSourceEntry => entry !== null);
-  const before = entries().filter(entry => entry.sourceId === from);
-  if (before.every(entry => entry.rel === rel)) moveJob();
-  if (!before.some(entry => entry.rel === rel)) return;
-  fs.withLock(top, () => {
-    const current = entries().filter(entry => entry.rel === rel);
-    if (!current.some(entry => entry.sourceId === to)) fs.addConfigValue(top, HARDENED_SOURCE_KEY, encodeHardenedSource(to, rel));
-    for (const entry of current) if (entry.sourceId === from) fs.unsetConfigValue(top, HARDENED_SOURCE_KEY, entry.raw);
   });
 }
 
@@ -383,7 +347,7 @@ export function executeDurabilityTeardown(opts: {
   repoPath: string;
   sourceId: string;
   dryRun: boolean;
-  removeCron: () => boolean;
+  removeCron: (target: TeardownTarget | null) => boolean;
   removeHook: (top: string) => boolean;
   removeCredential: (top: string) => boolean;
 }): { steps: TeardownStepResult[]; failures: Error[] } {
@@ -402,28 +366,68 @@ export function executeDurabilityTeardown(opts: {
       return false;
     }
   };
-  // The pull job goes first: proving it is ours reads the ownership records removed below, and it may run other programs.
-  runStep('cron', opts.removeCron, 'cron', 'no cron');
+  let target: TeardownTarget | null;
+  try {
+    target = resolveTeardownTarget(fs, repoPath, sourceId);
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    const detail = `durability ownership could not be read: ${err.message.slice(0, 120)}`;
+    return { steps: (['cron', 'hook', 'credential'] as const).map(step => ({ step, status: 'needs_attention' as const, detail })), failures: [err] };
+  }
+  // The pull job goes first: it is matched through the ownership records removed below. Any failed step keeps those records for a retry.
+  const cronOk = runStep('cron', () => opts.removeCron(target), 'cron', 'no cron');
   // Whether a sibling still needs the shared wiring is decided and acted on under one lock, so two removals cannot each defer to the other.
   const removeWiring = (): void => {
-    const target = resolveTeardownTarget(fs, repoPath, sourceId);
-    const plan = target ? planHardenedSourceTeardown(fs, target, sourceId) : null;
-    const top = target && plan && !plan.shared ? target.top : null;
+    const current = resolveTeardownTarget(fs, repoPath, sourceId);
+    const plan = current && planHardenedSourceTeardown(fs, current);
+    const top = current && plan && !plan.shared ? current.top : null;
     const kept = plan?.shared ? 'kept: another hardened source lives in this repository' : null;
     const hookOk = runStep('hook', () => (top ? opts.removeHook(top) : false), 'hook', kept ?? 'no gbrain hook');
     const credOk = runStep('credential', () => (top ? opts.removeCredential(top) : false), 'credential wiring', kept ?? 'no gbrain credential wiring');
-    if (target && plan && !dryRun && (plan.shared || (hookOk && credOk))) applyHardenedSourceTeardown(fs, target, plan);
+    if (current && plan && !dryRun && cronOk && hookOk && credOk) applyHardenedSourceTeardown(fs, current, plan);
   };
   try {
-    const target = resolveTeardownTarget(fs, repoPath, sourceId);
-    const plan = target ? planHardenedSourceTeardown(fs, target, sourceId) : null;
-    const writes = !dryRun && target && plan && (plan.sourcesChanged || plan.sourceRootsChanged || fs.isWired(target.top));
-    if (writes) fs.withLock(target.top, removeWiring);
-    else removeWiring();
+    const plan = target && planHardenedSourceTeardown(fs, target);
+    if (dryRun) removeWiring();
+    else if (target && plan && (plan.sourcesChanged || plan.sourceRootsChanged || fs.isWired(target.top))) fs.withLock(target.top, removeWiring);
+    else {
+      runStep('hook', () => false, 'hook', 'no gbrain hook');
+      runStep('credential', () => false, 'credential wiring', 'no gbrain credential wiring');
+    }
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
     failures.push(err);
     steps.push({ step: 'hook', status: 'needs_attention', detail: `durability ownership could not be read or updated: ${err.message.slice(0, 120)}` });
   }
   return { steps, failures };
+}
+
+function parseSingleQuotedShellArg(line: string, flag: string): string | null {
+  const needle = `${flag} '`;
+  const start = line.indexOf(needle);
+  if (start === -1) return null;
+  let i = start + needle.length;
+  let out = '';
+  while (i < line.length) {
+    if (line[i] === "'") {
+      if (line.slice(i, i + 4) === "'\\''") {
+        out += "'";
+        i += 4;
+        continue;
+      }
+      return out;
+    }
+    out += line[i]!;
+    i++;
+  }
+  return null;
+}
+
+export function extractCronWrapperRepoPath(body: string): string | null {
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('exec ') || !trimmed.includes(' sources pull ')) continue;
+    return parseSingleQuotedShellArg(trimmed, '--path');
+  }
+  return null;
 }

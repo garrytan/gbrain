@@ -6,4 +6,8 @@
 - Supported teardown after a hardened subdirectory has already been deleted from disk by walking up to the nearest existing ancestor repository and requiring verified local ownership before clearing hooks, credentials, config entries, or cron wrappers, preventing deleted nested repositories, broken symlinks, or relative paths from affecting unrelated repositories.
 - Serialized hardening and teardown of one repository with a lock in its Git directory, so removing two sibling sources at once no longer leaves the push hook and stored token behind, and removing one source no longer strips a sibling that was being hardened at the same moment.
 - Made teardown fail with a retryable error when Git cannot update its config, instead of reporting the credential removed while it stayed wired.
-- Moved the ownership record and scheduled pull along with the source id when `gbrain bootstrap verify` renames a colliding source, and stopped `gbrain bootstrap repo` from adding a whole-repository entry that no source owned.
+- Made teardown keep its ownership record and report an error when a hook, credential or cron read fails, instead of reporting success and forgetting who owned the wiring.
+- Recorded the owning source before hardening turns on a hook, credential or scheduled pull, so an interrupted harden can always be undone.
+- Stopped the scheduled pull on workspaces set up by older `gbrain bootstrap` versions when their source is removed, including after `gbrain bootstrap verify` changed the source id, and stopped `gbrain bootstrap repo` from adding a whole-repository entry that no source owned.
+- Removed the auto-push hook from every linked worktree when the repository uses a relative `core.hooksPath`.
+- Left the user's crontab unchanged when `crontab -l` fails, and otherwise changed only gbrain's own line.

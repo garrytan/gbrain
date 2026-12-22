@@ -53,10 +53,12 @@ import { GIT_PATHSPEC_ENV_VARS, gitChildEnv } from './git-env.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict } from './git/commit-push.ts';
 import { canonicalizePathWithAncestors, isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 import { acquireNativeLockSync } from './persistence/native-lock.ts';
+import { readManifest } from './bootstrap/format.ts';
 import {
-  escapeGitConfigRegex, executeDurabilityTeardown, recordHardenedSource, renameHardenedSource, resolveTeardownTarget,
-  type DurabilityRootFs,
+  escapeGitConfigRegex, executeDurabilityTeardown, extractCronWrapperRepoPath, recordHardenedSource, resolveTeardownTarget,
+  type DurabilityRootFs, type TeardownTarget,
 } from './brain-repo-durability-roots.ts';
+export { extractCronWrapperRepoPath };
 
 export { execFileBounded, type BoundedExecOptions } from './bounded-child-exec.ts';
 
@@ -542,13 +544,13 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
 /** Worktree-safe path inside the git dir [D6]: `.git` is a FILE in worktrees
  * and submodules, so any path under it must come from git itself (rev-parse
  * with the git-path query), never string-joined onto `<repo>/.git/`. */
-function gitDirPath(repoPath: string, rel: string): string {
+function gitDirPath(repoPath: string, rel: string, strict = false): string {
   try {
     const p = execFileSync('git', ['-C', repoPath, 'rev-parse', '--git-path', rel], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
     }).toString().trim();
     if (p) return isAbsolute(p) ? p : join(repoPath, p);
-  } catch { /* fall through to the classic layout */ }
+  } catch (err) { if (strict) throw err; /* else fall through to the classic layout */ }
   return join(repoPath, '.git', rel);
 }
 
@@ -557,13 +559,14 @@ function pathContains(parent: string, child: string): boolean {
   return !relativeEscapesRoot(rel);
 }
 
-export function resolveHooksDir(repoPath: string): { dir: string; tracked: boolean } {
+/** `strict` throws on a failed Git read instead of assuming the default location. */
+export function resolveHooksDir(repoPath: string, strict = false): { dir: string; tracked: boolean } {
   let hooksPath = '';
   try {
     hooksPath = execFileSync('git', ['-C', repoPath, 'config', '--get', 'core.hooksPath'], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
     }).toString().trim();
-  } catch { /* unset — normal */ }
+  } catch (err) { if (strict && (err as { status?: unknown }).status !== 1) throw err; /* exit 1: unset — normal */ }
   if (hooksPath) {
     const dir = isAbsolute(hooksPath) ? hooksPath : join(repoPath, hooksPath);
     // A hooksPath in the working tree but outside the git dir (e.g. .githooks)
@@ -572,7 +575,7 @@ export function resolveHooksDir(repoPath: string): { dir: string; tracked: boole
     const tracked = pathContains(repoPath, dir) && !pathContains(gitDirPath(repoPath, ''), dir);
     return { dir, tracked };
   }
-  return { dir: gitDirPath(repoPath, 'hooks'), tracked: false };
+  return { dir: gitDirPath(repoPath, 'hooks', strict), tracked: false };
 }
 
 /** Ensure a repo-relative path is in the git exclude file so our hook stays untracked. */
@@ -618,14 +621,26 @@ function installLocalHook(repoPath: string, dryRun: boolean): { status: StepStat
   return { status: 'fixed', detail: `installed local untracked ${relative(repoPath, hookPath)}` };
 }
 
+/** Our installed hooks for this repository. Linked worktrees share its config but not a relative core.hooksPath. Throws on a failed read. */
+function installedHooks(repoPath: string): string[] {
+  const trees = execFileSync('git', ['-C', repoPath, 'worktree', 'list', '--porcelain'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }) })
+    .toString().split('\n').filter(l => l.startsWith('worktree ')).map(l => l.slice('worktree '.length))
+    .filter(tree => durabilityRootFs.pathExistsRaw(tree) !== 'enoent');
+  return [...new Set([repoPath, ...trees].map(tree => join(resolveHooksDir(tree, true).dir, 'post-commit')))].filter(hookPath => {
+    try { return readFileSync(hookPath, 'utf-8').includes(HOOK_BANNER); }
+    catch (err) { if (isMissingPath(err)) return false; throw err; }
+  });
+}
+
+const isMissingPath = (err: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+
 function uninstallLocalHook(repoPath: string): boolean {
-  const { dir } = resolveHooksDir(repoPath);
-  const hookPath = join(dir, 'post-commit');
-  if (!existsSync(hookPath)) return false;
-  if (!readFileSync(hookPath, 'utf-8').includes(HOOK_BANNER)) return false;
-  rmSync(hookPath);
-  if (existsSync(hookPath + '.bak')) { writeFileSync(hookPath, readFileSync(hookPath + '.bak')); rmSync(hookPath + '.bak'); }
-  return true;
+  const hooks = installedHooks(repoPath);
+  for (const hookPath of hooks) {
+    rmSync(hookPath, { force: true });
+    if (existsSync(hookPath + '.bak')) { writeFileSync(hookPath, readFileSync(hookPath + '.bak')); rmSync(hookPath + '.bak'); }
+  }
+  return hooks.length > 0;
 }
 
 /**
@@ -922,8 +937,10 @@ function wireRepoCredential(repoPath: string, pat: string, dryRun: boolean): { s
   return { status: 'fixed', detail: `wired repo-scoped credential for ${host} (store 0600)` };
 }
 
+const isCredentialManaged = (repoPath: string): boolean => execGitLocalConfig(repoPath, ['--get', CRED_MANAGED_KEY], 1)?.toString().trim() === 'true'; // exit 1: unset
+
 function removeCredentialWiring(repoPath: string): boolean {
-  if (gitConfigGet(repoPath, CRED_MANAGED_KEY, true) !== 'true') return false; // only what we created
+  if (!isCredentialManaged(repoPath)) return false; // only what we created
   for (const key of ['credential.helper', CRED_MANAGED_KEY]) execGitLocalConfig(repoPath, ['--unset-all', key], 5); // exit 5: already absent
   return true;
 }
@@ -1070,6 +1087,10 @@ export function installDurabilityCron(
     };
   }
   if (platform !== 'darwin' && /[\r\n]/.test(cronWrapperPath(sourceId))) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
+  let existingCron = '';
+  if (platform !== 'darwin' && !dryRun) {
+    try { existingCron = readCrontab(); } catch (e) { return { status: 'needs_attention', detail: (e as Error).message }; }
+  }
   const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
   const runtimeEnv = process.env;
   if (platform === 'darwin') {
@@ -1086,18 +1107,26 @@ export function installDurabilityCron(
   const marker = `# ${cronLabel(sourceId)}`;
   const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
-  // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
-  // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
-  // test fakes) invisible (the workspace-push.ts / status.ts precedent).
-  let existingCron = '';
-  try { existingCron = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !hasCronMarker(l, marker));
-  const next = [...kept, cronLine, ''].join('\n');
+  const kept = existingCron.replace(/\n$/, '').split('\n').filter(l => !hasCronMarker(l, marker));
+  const next = [...(existingCron ? kept : []), cronLine, ''].join('\n');
   try {
     execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
     return { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 120)}` };
+  }
+}
+
+/**
+ * The user's crontab, '' when there is none. Anything else throws, because the caller replaces the whole table with what this returns.
+ * env is passed explicitly: Bun otherwise resolves `crontab` against the STARTUP PATH (the workspace-push.ts / status.ts precedent).
+ */
+function readCrontab(): string {
+  try { return execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...process.env, LC_ALL: 'C' } }); }
+  catch (err) {
+    const { status, stderr } = err as { status?: number | null; stderr?: Buffer | string };
+    if (status === 1 && /no crontab|no such file/i.test(String(stderr ?? ''))) return '';
+    throw new Error(`crontab -l failed (${String(stderr ?? '').trim().slice(0, 80) || `exit ${status ?? 'by signal'}`}), so the crontab was left unchanged`);
   }
 }
 
@@ -1111,58 +1140,20 @@ function hasCronMarker(line: string, marker: string): boolean {
   return false;
 }
 
-function parseSingleQuotedShellArg(line: string, flag: string): string | null {
-  const needle = `${flag} '`;
-  const start = line.indexOf(needle);
-  if (start === -1) return null;
-  let i = start + needle.length;
-  let out = '';
-  while (i < line.length) {
-    if (line[i] === "'") {
-      if (line.slice(i, i + 4) === "'\\''") {
-        out += "'";
-        i += 4;
-        continue;
-      }
-      return out;
-    }
-    out += line[i]!;
-    i++;
-  }
-  return null;
-}
-
-export function extractCronWrapperRepoPath(body: string): string | null {
-  for (const line of body.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('exec ') || !trimmed.includes(' sources pull ')) continue;
-    return parseSingleQuotedShellArg(trimmed, '--path');
-  }
-  return null;
-}
-
-function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string): boolean {
+function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string, target?: TeardownTarget | null): boolean {
   if (!expectedRepoPath || !isHostAbsolutePath(expectedRepoPath)) return false;
-  const wrapper = cronWrapperPath(sourceId);
-  if (!existsSync(wrapper)) return false;
   let body: string;
-  try { body = readFileSync(wrapper, 'utf-8'); } catch { // silent-read-ok: unreadable wrapper fails closed (cannot prove ownership)
-    return false;
-  }
+  try { body = readFileSync(cronWrapperPath(sourceId), 'utf-8'); } catch (err) { if (isMissingPath(err)) return false; throw err; }
   const captured = extractCronWrapperRepoPath(body);
   if (!captured || !isHostAbsolutePath(captured)) return false;
   const capturedCanon = canonicalizePathWithAncestors(captured);
   if (capturedCanon === canonicalizePathWithAncestors(expectedRepoPath)) return true;
-  try {
-    const target = resolveTeardownTarget(durabilityRootFs, expectedRepoPath, sourceId);
-    return target !== null && capturedCanon === target.topCanon;
-  } catch { // silent-read-ok: unreadable local git config fails closed on cron ownership
-    return false;
-  }
+  const owner = target === undefined ? resolveTeardownTarget(durabilityRootFs, expectedRepoPath, sourceId) : target;
+  return owner !== null && capturedCanon === owner.topCanon;
 }
 
-export function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string, platform: NodeJS.Platform = process.platform): boolean {
-  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) return false;
+export function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string, platform: NodeJS.Platform = process.platform, target?: TeardownTarget | null): boolean {
+  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath, target)) return false;
   const runtimeEnv = process.env;
   const wrapper = cronWrapperPath(sourceId);
   const defangWrapper = () => {
@@ -1190,15 +1181,12 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
-    let cur = '';
-    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
-    }
+    const cur = binaryOnPath('crontab') ? readCrontab() : '';
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
     const lines = cur.split('\n');
-    if (lines.some(l => l && matchesCronLine(l))) {
+    if (lines.some(matchesCronLine)) {
       if (!dryRun) {
-        const kept = lines.filter(l => l && !matchesCronLine(l));
-        const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
+        const next = lines.filter(l => !matchesCronLine(l)).join('\n');
         try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
       }
       removed = true;
@@ -1253,8 +1241,8 @@ function execGitLocalConfig(top: string, args: string[], allowStatus?: number): 
   throw new Error('git config --local failed after lock retries');
 }
 const durabilityRootFs: DurabilityRootFs = {
-  pathExistsRaw: (p) => { try { lstatSync(p); return 'exists'; } catch (err) { return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'enoent' : 'error'; } }, // silent-read-ok: ENOENT separates deleted paths from IO errors
-  isDirectory: (p) => { try { return statSync(p).isDirectory(); } catch { return false; } }, // silent-read-ok: dangling symlink or unreadable ancestor fails closed
+  pathExistsRaw: (p) => { try { lstatSync(p); return 'exists'; } catch (err) { return isMissingPath(err) ? 'enoent' : 'error'; } }, // silent-read-ok: a missing path is separated from IO errors
+  isDirectory: (p) => { try { return statSync(p).isDirectory(); } catch (err) { if (isMissingPath(err)) return false; throw err; } }, // a dangling symlink is not a directory
   realpath: (p) => realpathSync(p), canonicalPath: canonicalizePathWithAncestors,
   resolveRepoRoot: (p) => {
     try { return execFileSync('git', ['-C', p, 'rev-parse', '--show-toplevel'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV, LC_ALL: 'C', LANGUAGE: 'C' }) }).toString().trim(); }
@@ -1263,25 +1251,19 @@ const durabilityRootFs: DurabilityRootFs = {
   readConfigAll: (top, key) => (execGitLocalConfig(top, ['--get-all', key], 1)?.toString() ?? '').split(/\r?\n/).filter(Boolean),
   addConfigValue: (top, key, value) => { execGitLocalConfig(top, ['--add', key, value]); },
   unsetConfigValue: (top, key, value) => { execGitLocalConfig(top, ['--unset-all', key, `^${escapeGitConfigRegex(value)}$`], 5); },
-  isWired: (top) => isDurabilityHardened(top) || gitConfigGet(top, CRED_MANAGED_KEY, true) === 'true',
+  isWired: (top) => installedHooks(top).length > 0 || isCredentialManaged(top),
+  workspaceSourceId: (dir) => {
+    const m = readManifest(dir);
+    if (m.state === 'invalid' && !m.reason.startsWith('missing')) throw new Error(`cannot read agent.json in ${dir}: ${m.reason}`);
+    return m.state === 'initialized' || m.state === 'newer_format' ? m.manifest.source_id : null;
+  },
   withLock: (top, fn) => {
     // Beside the shared config, not in a linked worktree's own git dir: worktrees share the hook and the config.
-    const lock = acquireNativeLockSync(resolve(dirname(gitDirPath(top, 'config')), 'gbrain-durability.lock'), { timeoutMs: 30_000 });
+    const lock = acquireNativeLockSync(resolve(dirname(gitDirPath(top, 'config', true)), 'gbrain-durability.lock'), { timeoutMs: 30_000 });
     if (!lock) throw new Error(`another gbrain process is still changing git durability in ${top}; retry once it finishes`);
     try { return fn(); } finally { lock.release(); }
   },
 };
-
-/** Follow a source id change (bootstrap verify's collision rename) in the repository's ownership record and its pull job. */
-export function renameDurabilitySource(repoPath: string, sourcePath: string, from: string, to: string): void {
-  const top = durabilityRootFs.resolveRepoRoot(repoPath);
-  if (top) renameHardenedSource(durabilityRootFs, top, sourcePath, from, to, () => {
-    if (!cronWrapperMatchesRepoPath(from, top)) return;
-    const job = installDurabilityCron(to, top, detectDefaultBranch(top), DEFAULT_PULL_INTERVAL_SEC, false);
-    if (job.status === 'needs_attention') throw new Error(job.detail);
-    removeDurabilityCron(from, false, top);
-  });
-}
 
 function resolveRepoRoot(path: string): string {
   try {
@@ -1368,15 +1350,21 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
     catch (e) { push('pull', { status: 'needs_attention', detail: `fetch/pull failed: ${(e as Error).message.slice(0, 140)}` }); }
   }
 
+  let owned = dryRun;
   const wire = () => { // steps 2 + 3 hold the durability lock, so a teardown never sees this source half wired
+    if (!dryRun) {
+      // The owner is recorded before anything is turned on: wiring nobody owns could never be removed.
+      try { recordHardenedSource(durabilityRootFs, repoPath, opts.repoPath, sourceId, installedHooks(repoPath).length > 0, opts.trackedRel); }
+      catch (e) { push('hook', { status: 'needs_attention', detail: `nothing was turned on, durability root tracking failed: ${(e as Error).message.slice(0, 120)}` }); return; }
+      owned = true;
+    }
     // 2. credential
     if (opts.pat) push('credential', wireRepoCredential(repoPath, opts.pat, dryRun));
     else push('credential', { status: 'skipped', detail: 'no PAT provided — relying on existing git auth' });
 
     // 3. local untracked hook (+ #6530 local git config: the CLI path the helper falls back to, and autostash off /
     // pull.ff=only so a stray `git pull` in the shared checkout refuses instead of stashing others' work)
-    const alreadyHardenedBefore = !dryRun && isDurabilityHardened(repoPath);
-    const hookStep = push('hook', installLocalHook(repoPath, dryRun));
+    push('hook', installLocalHook(repoPath, dryRun));
     if (!dryRun) {
       try {
         gitConfigSet(repoPath, 'gbrain.cliPath', resolveGbrainCliPath());
@@ -1384,8 +1372,6 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
         gitConfigSet(repoPath, 'merge.autoStash', 'false');
         gitConfigSet(repoPath, 'pull.ff', 'only');
       } catch { /* best-effort */ } // silent-read-ok: config writes only; the helper still resolves gbrain from PATH
-      try { recordHardenedSource(durabilityRootFs, repoPath, opts.repoPath, sourceId, alreadyHardenedBefore, opts.trackedRel); }
-      catch (e) { hookStep.status = 'needs_attention'; hookStep.detail = redact(`${hookStep.detail}; durability root tracking failed: ${(e as Error).message.slice(0, 120)}`); }
     }
   };
   if (dryRun) wire(); else durabilityRootFs.withLock(repoPath, wire);
@@ -1394,7 +1380,8 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
   // 5. resolver/AGENTS rules
   push('agents', patchResolverFile(repoPath, dryRun));
   // 6. cron
-  if (installCron) push('cron', installDurabilityCron(sourceId, repoPath, branch, intervalSec, dryRun));
+  if (installCron && !owned) push('cron', { status: 'skipped', detail: 'not installed: no owner could be recorded' });
+  else if (installCron) push('cron', installDurabilityCron(sourceId, repoPath, branch, intervalSec, dryRun));
   else push('cron', { status: 'skipped', detail: '--no-cron' });
 
   // 7. verify (push-probe) + commit scaffolding if push works
@@ -1463,9 +1450,10 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
     repoPath,
     sourceId,
     dryRun,
-    removeCron: () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined),
-    removeHook: (top) => (dryRun ? isDurabilityHardened(top) : uninstallLocalHook(top)),
-    removeCredential: (top) => (dryRun ? gitConfigGet(top, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(top)),
+    removeCron: (target) => (target?.ids ?? [sourceId]).map(id =>
+      removeDurabilityCron(id, dryRun, opts.verifyCronOwnership || id !== sourceId ? repoPath : undefined, process.platform, target)).some(Boolean),
+    removeHook: (top) => (dryRun ? installedHooks(top).length > 0 : uninstallLocalHook(top)),
+    removeCredential: (top) => (dryRun ? isCredentialManaged(top) : removeCredentialWiring(top)),
   });
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   if (failures.length > 0) throw new Error(failures.map(f => f.message).join('; '));
