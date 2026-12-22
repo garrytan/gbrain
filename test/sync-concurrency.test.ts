@@ -134,7 +134,7 @@ describe('workerDatabaseUrl', () => {
   });
 
   test('is undefined for PGLite and for an engine without an address', () => {
-    expect(workerDatabaseUrl(new PGLiteEngine())).toBeUndefined();
+    expect(workerDatabaseUrl(Object.create(PGLiteEngine.prototype) as BrainEngine)).toBeUndefined();
     expect(workerDatabaseUrl(engineOfKind('postgres'))).toBeUndefined();
   });
 
