@@ -1634,6 +1634,45 @@ for (const backend of testBackends()) {
       }
     });
 
+    test('17b. unmanaged recovery queues only the text its mark recorded, inline and segmented, and keeps a mark left while it scanned (#13320)', async () => {
+      const writePolicy = { origin_kind: 'sync:import', notability_filter: 'all' as const, visibility: 'private', remote_write: false, session_key: 'sync' };
+      const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'sync:import' });
+      const jobsFor = async (pageId: number) => Number((await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM minion_jobs WHERE name = 'facts-absorb' AND data->>'page_id' = $1::text`, [String(pageId)]))[0]!.n);
+      const seg = await insertSegmentedPage(engine, { slug: 'notes/marked-segmented', doc: EXTRACTABLE_BODY, bodyGeneration: 2 });
+      const segChanged = await insertSegmentedPage(engine, { slug: 'notes/marked-segmented-changed', doc: EXTRACTABLE_BODY, bodyGeneration: 3 });
+      for (const page of [seg, segChanged]) {
+        await markFactsPending(engine, { pageId: page.id, revision: page.revision, compiledTruth: null, segmented: true, bodyGeneration: 2, policyHash, writePolicy });
+        await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [randomUUID(), page.id]);
+      }
+      const inline = await insertInlinePage(engine, { slug: 'notes/marked-inline' });
+      await markFactsPending(engine, { pageId: inline.id, revision: inline.revision, compiledTruth: inline.body, policyHash, writePolicy });
+      const r2 = randomUUID();
+      const body2 = `${EXTRACTABLE_BODY}\n\nAlice Example now also leads the second team at Acme Example.`;
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid, compiled_truth = $2 WHERE id = $3`, [r2, body2, inline.id]);
+
+      // A sync that has written the new text marks it only after this pass has read the page's old mark.
+      const marksLate = new Proxy(engine, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          if (prop !== 'readPageSnapshot') return value.bind(target);
+          return async (slug: string, opts: { sourceId?: string }) => {
+            const snap = await target.readPageSnapshot(slug, opts);
+            if (slug === inline.slug) await markFactsPending(target, { pageId: inline.id, revision: r2, compiledTruth: body2, policyHash, writePolicy });
+            return snap;
+          };
+        },
+      }) as BrainEngine;
+      expect(await reconcileDueFactsPages(marksLate, { limit: 20 })).toMatchObject({ enqueued: 1, skippedPolicy: 2, errors: 0 });
+      expect([await jobsFor(seg.id), await jobsFor(segChanged.id), await jobsFor(inline.id)]).toEqual([1, 0, 0]);
+      expect((await readDerivedCoverageRowSql(engine, segChanged.id, 'facts_backstop'))?.outcome).toBe('skipped_policy');
+      expect((await readDerivedCoverageRowSql(engine, inline.id, 'facts_backstop'))?.outcome).toBe('pending');
+
+      expect(await reconcileDueFactsPages(engine, { limit: 20 })).toMatchObject({ enqueued: 1, skippedPolicy: 0 });
+      expect(await jobsFor(inline.id)).toBe(1);
+    });
+
     test('18. unmanaged held page after non-body edit R1->R2 avoids drift reconcile loop and unholds via retryMinionJobWithGuard', async () => {
       const p = await insertInlinePage(engine, { slug: 'notes/unmanaged-held-r1-r2' });
       const policyHash = computeFactsPolicyHash({ notabilityFilter: 'all', visibility: 'private', originKind: 'mcp:put_page' });

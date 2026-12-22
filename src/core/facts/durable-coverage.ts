@@ -856,14 +856,22 @@ async function validateManagedAuthorityForDuePage(
 }
 
 /**
- * The write that left the pending mark offered the page's current text. `gbrain import` and `sync --no-extract` replace the
- * text and leave the mark, so paying for it would be a call nobody asked for (#13320). A mark that recorded no text passes.
+ * Whether the page still holds the text its pending mark recorded; null when the mark recorded none. `gbrain import` and
+ * `sync --no-extract` replace the text and leave the mark, so paying for it is a call nobody asked for (#13320).
  */
-function markCoversLiveText(mark: DueDerivedPageRow['write_policy'], snap: PageSnapshot): boolean {
-  if (mark?.authority_extractable_hash == null && mark?.authority_body_generation == null) return true;
-  return isSegmentedPage(snap.page)
-    ? mark.authority_body_generation === snap.bodyGeneration
-    : mark.authority_extractable_hash === computeExtractableContentHash(snap.page.compiled_truth);
+async function markedTextIsLive(
+  engine: BrainEngine,
+  row: DueDerivedPageRow,
+  snap: PageSnapshot,
+): Promise<{ same: boolean | null; liveHash: string | null }> {
+  const hash = row.write_policy?.authority_extractable_hash ?? null;
+  const generation = row.write_policy?.authority_body_generation ?? null;
+  if (hash === null && generation === null) return { same: null, liveHash: null };
+  if (isSegmentedPage(snap.page)) return { same: generation !== null && generation === snap.bodyGeneration, liveHash: null };
+  if (hash === null) return { same: false, liveHash: null };
+  const { truth } = await inlineRegions(engine, row.page_id);
+  const liveHash = computeExtractableContentHash(truth);
+  return { same: hash === liveHash, liveHash };
 }
 
 async function handleTerminalSkipInReconcile(
@@ -875,6 +883,7 @@ async function handleTerminalSkipInReconcile(
     pageId: row.page_id,
     revision: row.knowledge_revision,
     reason,
+    judgedMark: row.write_policy?.pending_revision ?? null,
   });
   if (cleared) return;
 
@@ -996,17 +1005,7 @@ export async function reconcileDueFactsPages(
         && row.pipeline_version >= DERIVED_COVERAGE_PIPELINE_VERSION.facts_backstop
       ) {
         const seg = isSegmentedPage(snap.page);
-        let unchanged = false;
-        let liveHash: string | null = null;
-        if (seg) {
-          unchanged = row.write_policy?.authority_body_generation != null
-            && snap.bodyGeneration != null
-            && row.write_policy.authority_body_generation === snap.bodyGeneration;
-        } else if (row.write_policy?.authority_extractable_hash != null) {
-          const { truth } = await inlineRegions(engine, row.page_id);
-          liveHash = computeExtractableContentHash(truth);
-          unchanged = row.write_policy.authority_extractable_hash === liveHash;
-        }
+        const { same: unchanged, liveHash } = await markedTextIsLive(engine, row, snap);
         const livePolicyHash = computeFactsPolicyHash({
           notabilityFilter: row.write_policy?.notability_filter ?? 'all',
           visibility: row.write_policy?.visibility === 'world' ? 'world' : (row.write_policy?.visibility ?? defaultVisibility),
@@ -1047,7 +1046,7 @@ export async function reconcileDueFactsPages(
         }
         persistenceRequestId = auth.requestId;
         remoteWrite = auth.remoteWrite;
-      } else if (!markCoversLiveText(row.write_policy, snap)) {
+      } else if (row.write_policy?.pending_revision !== row.knowledge_revision && (await markedTextIsLive(engine, row, snap)).same === false) {
         await handleTerminalSkipInReconcile(engine, row, 'text_not_offered');
         res.skippedPolicy++;
         continue;

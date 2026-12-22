@@ -308,6 +308,7 @@ export async function clearStaleFactsAuthorityOnSkipSql(
     pipelineVersion?: number;
     revision: string;
     reason: string;
+    judgedMark?: string | null;
     preserveCovered?: boolean;
     extractableHash?: string | null;
     inTransaction?: boolean;
