@@ -3,13 +3,13 @@
  * in-memory data. test/pg17-source-reader.serial.test.ts runs the same comparison on a real PostgreSQL 17 import.
  */
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
 import { ImportBundle } from '../src/core/pg-import/import-bundle.ts';
-import { encodeKey, formatLsn, parseLsn, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
+import { encodeKey, formatLsn, parseLsn, type ImportOp, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
 import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts';
 
 type Row = (string | null)[];
@@ -50,6 +50,49 @@ describe('canonical diff', () => {
       const keys = ['', ...Array.from({ length: 1200 }, (_, i) => `k${String(i).padStart(4, '0')}`)];
       await bundle.writeBase('access_groups', keys.map(k => ({ key: [k], values: [k, 'x'] })), { through: null, snapshot: '1:1:' });
       expect([...bundle.rows('access_groups')].map(r => r.key[0])).toEqual(keys);
+    } finally {
+      bundle.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a complete bundle holds no text of a row that was deleted or changed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pg17-bundle-'));
+    const path = join(dir, 'import.sqlite');
+    const bundle = ImportBundle.open(path);
+    try {
+      const source = { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 };
+      await bundle.begin({ source, slot: 's', publication: 's', relations: [GROUPS] });
+      await bundle.opened('0/1');
+      let state = 7, made = 0;
+      const next = (below: number) => (state = (state * 1103515245 + 12345) % 2 ** 31) % below;
+      const live: { key: string; value: string }[] = [], gone: string[] = [];
+      const text = () => `${'x'.repeat(next(900))}marker-${made++}-end`;
+      const ops: ImportOp[] = [];
+      for (let i = 0; i < 60_000; i++) {
+        const row = live.length && next(100) < 40 ? live[next(live.length)]! : undefined;
+        if (!row) {
+          live.push({ key: `k${next(1e9)}-${i}`, value: text() });
+          ops.push({ kind: 'insert', relation: 'access_groups', key: [live.at(-1)!.key], values: [live.at(-1)!.key, live.at(-1)!.value] });
+          continue;
+        }
+        gone.push(row.value);
+        if (next(4)) {
+          ops.push({ kind: 'delete', relation: 'access_groups', key: [row.key] });
+          live[live.indexOf(row)] = live.at(-1)!;
+          live.pop();
+        } else {
+          row.value = text();
+          ops.push({ kind: 'update', relation: 'access_groups', oldKey: [row.key], key: [row.key], values: [row.key, row.value], unchanged: [] });
+        }
+      }
+      const markers = new Set(gone.map(value => value.slice(value.indexOf('marker'))));
+      const left = () => (readFileSync(path, 'latin1').match(/marker-\d+-end/g) ?? []).filter(marker => markers.has(marker)).length;
+      await bundle.apply(ops, '0/2');
+      const before = left();
+      await bundle.complete({ sequences: [], floors: {} });
+      expect({ before: before > 0, after: left() }).toEqual({ before: true, after: 0 });
+      expect(new Map([...bundle.rows('access_groups')].map(r => [r.key[0]!, r.values[1]!]))).toEqual(new Map(live.map(r => [r.key, r.value])));
     } finally {
       bundle.close();
       rmSync(dir, { recursive: true, force: true });

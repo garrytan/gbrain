@@ -1,8 +1,11 @@
 /**
  * The import destination on disk: one SQLite file that holds the copied rows as they are now, not a log of what happened
- * to them. A change and the stream position it moves to commit together, so a killed import resumes at an exact point, and
- * a row deleted at the source leaves the file (`secure_delete` overwrites it). `deleted` keeps a hash of each deleted key,
- * so a comparison can tell a row that came back from one that was never copied.
+ * to them. A change and the stream position it moves to commit together, so a killed import resumes at an exact point.
+ * `deleted` keeps a hash of each deleted key, so a comparison can tell a row that came back from one that was never copied.
+ *
+ * A complete bundle holds no text of a row that was deleted or changed. `secure_delete` overwrites most of it at once, but
+ * SQLite can leave a copy in the unused part of a page when it moves rows between pages, so `complete` rewrites the file
+ * from its live rows. That takes up to the bundle's size again in the temporary directory, and once more beside the bundle.
  */
 import { Database } from 'bun:sqlite';
 import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
@@ -114,6 +117,7 @@ export class ImportBundle implements ImportDestination {
   }
 
   async complete(end: ImportEnd): Promise<void> {
+    this.db.run('VACUUM');
     this.db.transaction(() => { this.setMeta('end', JSON.stringify(end)); this.setMeta('phase', 'complete'); })();
   }
 
