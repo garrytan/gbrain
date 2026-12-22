@@ -76,7 +76,7 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
   const current = new Map((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, s.config as SourceConfig]));
 
   /** What the source had before the restores its config links to. A restore of a restored brain links to the earlier one. */
-  const before = (id: string, config: SourceConfig): { had: SourceConfig; recorded: boolean; dropped: boolean } => {
+  const before = (id: string, config: SourceConfig): { had: SourceConfig; recorded: boolean; dropped: boolean; seen: Set<string> } => {
     const had: SourceConfig = {}, decided = new Set<string>(), seen = new Set<string>();
     let recorded = true, dropped = false;
     for (let at = config; typeof at.restore_detached === 'string' && !seen.has(at.restore_detached);) {
@@ -89,14 +89,16 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
       for (const key of [OWNER_ONLY_FLAG, 'extract_atoms']) if (key in earlier || key in kept) decided.add(key);
       at = earlier;
     }
-    return { had, recorded, dropped };
+    return { had, recorded, dropped, seen };
   };
 
   const sources: RestoredSourceFinding[] = [], noRecord: string[] = [];
+  const followed = new Map<string, Set<string>>();
   let originMayBeGone = unreadable.length > 0;
   for (const [id, config] of current) {
     if (typeof config.restore_detached !== 'string') continue;
-    const { had, recorded, dropped } = before(id, config);
+    const { had, recorded, dropped, seen } = before(id, config);
+    followed.set(id, seen);
     if (!recorded) noRecord.push(id);
     if (!Object.keys(had).length) continue;
     const now = settingsKeptOnRestore(config);
@@ -106,14 +108,16 @@ export async function planRestoredSources(engine: Pick<BrainEngine, 'listConfigK
     const changed = Object.keys(had).some(key => !(key in now) && key in config);
     sources.push({ source_id: id, status: Object.keys(missing).length ? 'needs_repair' : changed ? 'changed_since' : 'ok', had, missing, not_in_force: Object.keys(had).filter(key => !(key in now)) });
   }
+  // A record the source's own links do not reach belongs to an earlier source of that id, removed or added again since.
   const replaced = new Map<string, SourceConfig>();
   for (const [restoreId, record] of records) for (const [id, config] of record) {
     const had = settingsKeptOnRestore(config);
-    if (!Object.keys(had).length || typeof current.get(id)?.restore_detached === 'string') continue;
+    if (!Object.keys(had).length || followed.get(id)?.has(restoreId)) continue;
     replaced.set(id, { ...replaced.get(id), ...had });
     originMayBeGone ||= dropping.has(restoreId) && OWNER_ONLY_FLAG in had;
   }
   for (const [id, had] of replaced) {
+    if (sources.some(s => s.source_id === id)) continue;
     const config = current.get(id);
     const now = config ? settingsKeptOnRestore(config) : had;
     sources.push({ source_id: id, status: 'replaced', had, missing: {}, not_in_force: Object.keys(had).filter(key => !(key in now)) });
@@ -151,7 +155,8 @@ async function assertAllRowsReadable(engine: BrainEngine): Promise<void> {
 /** Marks need the owner_only_marks table and SQL: refused by name, before anything is changed. */
 export async function assertUntracedSupported(engine: BrainEngine): Promise<void> {
   if (engine.kind === 'rust') throw opError('invalid_params', '--include-untraced is not available on the Rust engine; nothing was changed.', 'Run gbrain sources repair-restored without --include-untraced.');
-  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, 'Run gbrain apply-migrations --yes, then try again.');
+  await assertAllRowsReadable(engine);
+  if (!await hasMarks(engine)) throw opError('invalid_params', `--include-untraced needs database schema v${OWNER_ONLY_MARKS_SINCE} or later; nothing was changed.`, 'Run gbrain init --migrate-only, then try again.');
 }
 const hasMarks = async (engine: BrainEngine): Promise<boolean> => Number(await engine.getConfig('version')) >= OWNER_ONLY_MARKS_SINCE;
 

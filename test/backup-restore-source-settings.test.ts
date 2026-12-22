@@ -26,7 +26,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
-import { checkRestoredSources, planRestoredSources, settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
+import { assertUntracedSupported, checkRestoredSources, planRestoredSources, repairRestoredSources, settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -261,6 +261,32 @@ for (const kind of testBackends()) {
       expect(settled.notice).toBeUndefined();
     }, 240_000);
 
+    test('a source added again and restored once more: the earlier restore still counts, and its settings are not put on the new source', async () => {
+      await brain(kind, 'added-again');
+      await withBrain(async engine => {
+        await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/src-imessage'`);
+        await engine.executeRaw(`UPDATE sources SET local_path = '/srv/example-again', config = '{"federated":true}'::jsonb WHERE id = 'src-imessage'`);
+        await restoreAs(engine, 'restore-2');
+      });
+      const report = await run('check-restored');
+      expect(report.untraced_rows).toBe(1);
+      expect(report.sources.find((s: { source_id: string }) => s.source_id === 'src-imessage')).toMatchObject({ status: 'replaced', not_in_force: ['owner_only'], missing: {} });
+      const applied = await run('repair-restored', '--include-untraced', '--apply');
+      expect(applied.marked_rows).toBe(1);
+      expect(applied.repaired.map((r: { source_id: string }) => r.source_id)).not.toContain('src-imessage');
+    }, 240_000);
+
+    test('a schema without marks: the check says the rows are not counted, keeps the warning, and --include-untraced is refused', async () => {
+      await brain(kind, 'old-schema');
+      await run('repair-restored', '--apply');
+      await withBrain(async engine => {
+        await engine.setConfig('version', '321');
+        expect((await checkRestoredSources(engine)).untraced_rows).toBeNull();
+      });
+      expect(await run('check-restored')).toMatchObject({ needs_repair: false, untraced_rows: null, notice: expect.stringContaining('checked independently'), next: ['gbrain', 'init', '--migrate-only'] });
+      expect(JSON.stringify(await run('repair-restored', '--include-untraced'))).toContain('needs database schema v322');
+    }, 240_000);
+
     test('the repair re-creates a missing delete trigger; after a restore that kept the settings no row is suspect', async () => {
       await brain(kind, 'triggers');
       const missing = () => withBrain(async engine => (await engine.ownerOnlyMarkTriggers()).missing.length);
@@ -290,9 +316,10 @@ for (const kind of testBackends()) {
           const before = await digest(engine);
           const limited = await engine.transaction(async tx => {
             await tx.executeRaw(`SET LOCAL ROLE ${role}`);
-            return checkRestoredSources(tx).then(() => 'reported', e => `${(e as OperationError).code}: ${(e as OperationError).message}`);
+            const refusal = (run: Promise<unknown>) => run.then(() => 'reported', e => `${(e as OperationError).code}: ${(e as OperationError).message}`);
+            return [await refusal(checkRestoredSources(tx)), await refusal(assertUntracedSupported(tx)), await refusal(repairRestoredSources(tx, { includeUntraced: true }))];
           });
-          expect(limited).toMatch(/^writer_coordinator_required: .*\bconfig, .*\bsources, /);
+          for (const refused of limited) expect(refused).toMatch(/^writer_coordinator_required: .*\bconfig, .*\bsources, /);
           expect(await digest(engine)).toEqual(before);
         } finally {
           await engine.executeRaw(`DROP OWNED BY ${role}`);

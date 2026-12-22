@@ -96,7 +96,7 @@ gbrain sources repair-restored            # preview
 gbrain sources repair-restored --apply    # put the settings back
 ```
 
-Run both on the brain host, for PGLite and for a restored brain later moved to Postgres. When the check lists a source under `lost`, give nobody more access to the brain until its ownership and permissions have been checked independently. The repair sets only what is missing, reconnects nothing, and leaves alone a setting changed since the restore and a source that was removed or added again. Name source ids to repair only those. If the check counts derived rows whose input no longer exists, before or after the repair, `--include-untraced --apply` makes those rows owner-only too (not on the Rust engine, where the check counts no rows). On Postgres, run both as the owner of the brain's tables or a role with `BYPASSRLS`; a role that row-level security hides rows from is refused.
+Run both on the brain host, for PGLite and for a restored brain later moved to Postgres. When the check lists a source under `lost`, give nobody more access to the brain until its ownership and permissions have been checked independently. The repair sets only what is missing, reconnects nothing, and leaves alone a setting changed since the restore and a source that was removed or added again. Name source ids to repair only those. If the check counts derived rows whose input no longer exists, before or after the repair, `--include-untraced --apply` makes those rows owner-only too (not on the Rust engine, where the check counts no rows). On Postgres, run both as the owner of the brain's tables; a role that row-level security hides rows from is refused.
 
 ## Refusals, setup notices, and runbook index
 

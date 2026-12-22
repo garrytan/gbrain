@@ -67,6 +67,7 @@ export async function countUntracedDerivedRows(exec: Exec): Promise<number> {
 
 /** Marks those rows in owner_only_marks (migration v322), the record a delete trigger would have left. */
 export async function markUntracedDerivedRows(exec: Exec): Promise<number> {
+  if (!await countUntracedDerivedRows(exec)) return 0;
   await exec.executeRaw('SELECT gbrain_owner_only_hold()');
   const rows = await exec.executeRaw(`${UNTRACED_SQL} INSERT INTO owner_only_marks (row_table, row_id) SELECT t, id FROM open_rows ON CONFLICT DO NOTHING RETURNING row_id`);
   return rows.length;
