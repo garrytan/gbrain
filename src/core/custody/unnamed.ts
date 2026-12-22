@@ -12,7 +12,7 @@ import { reachedStep, WRITE_BYTES } from './change.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import { moveToFree, systemCall, type Moved } from './libc.ts';
 import { dropEmpty } from './made.ts';
-import { assertOwnerOnly } from './owner-only.ts';
+import { assertOwnerOnly, onNetworkDisk } from './owner-only.ts';
 import { shellPath } from './shown.ts';
 
 const LINUX_TMPFILE = 0o20000000;
@@ -51,8 +51,9 @@ export function linkNew(from: string, to: string): Moved {
   if (bare) return 'refused';
   try { linkSync(from, to); return 'moved'; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'exists' : 'refused'; } // silent-read-ok: the caller has another way
 }
-/** How this disk puts a finished file at a name that must be free. Tried with an empty file in a private folder of gbrain, before anything is written. */
+/** How this disk puts a finished file at a name that must be free. Tried with an empty file in a private folder of gbrain, before anything is written. On a network disk that file could not be deleted again. */
 export function waysToPlace(folder: string): 'move' | 'link' | 'write' {
+  if (onNetworkDisk(folder)) return 'write';
   const one = join(folder, 'try'), two = join(folder, 'try-2'), fd = openSync(one, 'wx+', 0o600);
   try {
     const way = moveNew(one, two) === 'moved' ? 'move' : linkNew(one, two) === 'moved' ? 'link' : 'write';

@@ -5,16 +5,17 @@
  * then runs, so a command always starts from a whole set.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
-import { ChangeConflictError, digestAt, dropSealed, finishChange, fromRecord, locateSealed, placeNew, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { beginsAny, ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, locateSealed, placeNew, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
 import { calledBefore, holdFolder, isHolding } from './made.ts';
+import { requireStoreDisk } from './owner-only.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
 import { holdStops } from './stop.ts';
@@ -259,11 +260,12 @@ function keepPrivate(folder: string): void {
 }
 
 export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
+  for (const folder of [dirs.home, dirs.creds]) requireStoreDisk(folder);
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
   if (isHolding()) { holdFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepStaged(dirs); keepPrivate(dirs.creds); const done = await work(); await sweepStaged(dirs); return done; }); } catch (error) { if (error instanceof ChangeConflictError) return arrivedMeanwhile(dirs, error); throw error; } finally { await lock.release(); }
+  try { return await holdStops('change', async () => { requireStoreDisk(dirs.home, join(dirs.home, 'custody.lock')); finishSwitch(dirs); await sweepStaged(dirs); keepPrivate(dirs.creds); const done = await work(); await sweepStaged(dirs); return done; }); } catch (error) { if (error instanceof ChangeConflictError) return arrivedMeanwhile(dirs, error); throw error; } finally { await lock.release(); }
 }
 
 const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home) ? listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item)) : [];
@@ -312,7 +314,7 @@ export async function stagedLeft(dirs: CustodyDirs): Promise<Array<{ folder: str
   } catch { /* silent-read-ok: without the machine key nothing here counts as stored */ }
   const isSpent = (path: string): boolean => {
     const stat = lstatSync(path), name = basename(path);
-    return stat.isDirectory() || stat.isFile() && (stat.size === 0 || opens.has(versionOf(path) ?? '') || /^(?:state\.json(?:\.new)?|\.[0-9a-f]{64}\.tmp\..+)$/.test(calledBefore(name) ?? name));
+    return stat.isDirectory() || stat.isFile() && (stat.size === 0 || opens.has(versionOf(path) ?? '') || isRecord(calledBefore(name) ?? name));
   };
   return folders.map(({ folder, paths }) => {
     const spent = new Map(paths.map(path => [path, lstatSync(path).isDirectory() ? null : isSpent(path) ? digestAt(path) : ''] as const).filter(([, digest]) => digest !== ''));
@@ -339,9 +341,9 @@ export async function sweepStaged(dirs: CustodyDirs): Promise<void> {
 /** The same when the file arrived while this command was making its own change. A saved change waits for the owner to move that file. */
 function arrivedMeanwhile(dirs: CustodyDirs, { path, was }: ChangeConflictError): never {
   if (!recordAt(statePath(dirs))?.applying) return inTheWay(path, was);
-  throw custodyError('custody_entry_damaged', `Another program put a file where this change writes. gbrain kept that file. The change is saved, but not finished.${was ? ` The file was called ${shellPath(was)}, and another one has that name now.` : ''}`, { reason: 'file_in_the_way', changed: 'partial', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes, which finishes the change.`, detail: { path, was } });
+  throw custodyError('custody_entry_damaged', `Another program put a file where this change writes, or still has one open there. gbrain kept that file. The change is saved, but not finished.${was ? ` The file was called ${shellPath(was)}, and another one has that name now.` : ''}`, { reason: 'file_in_the_way', changed: 'partial', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes, which finishes the change.`, detail: { path, was } });
 }
-const inTheWay = (path: string, was: string | null = null): never => { throw custodyError('custody_entry_damaged', `A file that this store did not write is where the change would write or delete, so nothing was done.${was ? ` It was called ${shellPath(was)}, and another file has that name now.` : ''}`, { reason: 'file_in_the_way', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path } }); };
+const inTheWay = (path: string, was: string | null = null): never => { throw custodyError('custody_entry_damaged', `A file that this store did not write, or that another program still has open, is where the change would write or delete, so nothing was done.${was ? ` It was called ${shellPath(was)}, and another file has that name now.` : ''}`, { reason: 'file_in_the_way', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path } }); };
 
 /** Finishes a committed change, or says which file the owner has to look at first. */
 export function finishOrExplain(dirs: CustodyDirs, state: CustodyState): CustodyState {
@@ -367,6 +369,9 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
     return work(session);
   });
 }
+
+/** gbrain's own record of a store, also while it is being written. It holds no secret. */
+const isRecord = (name: string): boolean => /^(?:state\.json(?:\.new)?|\.[0-9a-f]{64}\.tmp\..+)$/.test(name);
 
 /**
  * Publishes a new store in one rename. Files for `creds/` go out staged and listed in `applying`, so a crash after the
@@ -408,7 +413,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     // What a trial restore made is looked at and deleted with its folder.
     if (existsSync(building) && !isHolding()) {
       if (existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
-      for (const path of [building, staging]) rmSync(path, { recursive: true, force: true });
+      for (const folder of [building, staging]) dropFrom(folder, beginsAny([...files.versions, ...files.current].map(file => file.bytes)), isRecord);
     }
     throw error;
   }

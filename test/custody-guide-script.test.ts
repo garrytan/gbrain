@@ -324,6 +324,20 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     }
   }, 60_000);
 
+  test('a file that another program has open for writing stays when the script deletes its own, and is named', async () => {
+    const m = machine(); const { key } = await m.init();
+    const file = saveAs(m, (await bundleOf(key, Array.from({ length: 12 }, (_, index) => ({ id: `file-${index}`, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key));
+    const env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home }, folder = join(m.root, 'opened'), work = `${folder}.unfinished`, sign = join(m.root, 'sign');
+    // Another program opens the first file that is to go, right before the script moves it, and writes when the script has ended.
+    const writer = `(exec 3<>"$1"; touch "$2.open"; for i in $(seq 2000); do [ -e "$2.go" ] && break; sleep 0.01; done; printf 'WRITTEN LATE' >&3; exec 3>&-; touch "$2.done") </dev/null >/dev/null 2>&1 & while [ ! -e "$2.open" ]; do sleep 0.005; done`;
+    const hooked = `import os,runpy,signal,subprocess,sys\nmade=[0]\nseen=[False]\ndef hook(event,args):\n  if event=='open' and str(args[0]).startswith('file-'):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\n  if event in ('os.remove','os.rename') and str(args[0]).startswith('file-') and not seen[0]:\n    seen[0]=True\n    subprocess.run(['bash','-c',${JSON.stringify(writer)},'writer',${JSON.stringify(work)}+'/'+args[0],${JSON.stringify(sign)}])\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const done = spawnSync('python3', ['-I', '-c', hooked, SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
+    expect(existsSync(`${sign}.open`)).toBe(true);
+    writeFileSync(`${sign}.go`, ''); while (!existsSync(`${sign}.done`)) await Bun.sleep(5);
+    const left = existsSync(work) ? readdirSync(work).filter(name => readFileSync(join(work, name), 'utf8').startsWith('WRITTEN LATE')) : [];
+    expect([left, done.status, done.stderr]).toEqual([[expect.stringMatching(/^file-\d+$/)], 1, expect.stringContaining(`${work} is still there and can hold readable secrets`)]);
+  }, 60_000);
+
   test('stops before it writes when the key, the hash, the folder or a program is not right', async () => {
     const { m, key, bundle, hash } = await filled();
     const refused = (ran: Ran, text: string): void => { expect(ran.out).toContain(text); expect([ran.ok, ran.made]).toEqual([false, false]); };

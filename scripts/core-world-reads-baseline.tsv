@@ -310,6 +310,7 @@ src/core/creds/vault.ts	fs_import	1	W7: filesystem boundary moves to the local a
 src/core/cross-modal-eval/receipt-name.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/cross-modal-eval/receipt-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/custody/accept.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
+src/core/custody/alone.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/bundle.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/bundle.ts	process_env	1	W6: settings plane out of the core (a set proxy is the only reason to count storage whose name this machine cannot look up as off the machine)
 src/core/custody/change.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)

@@ -66,9 +66,8 @@ log or on the screen.
 
 **gbrain writes a key only where a file can really be kept to your account.** Most USB drives can't do that: every user of a
 computer can read what is on them. So `--recovery-out` refuses such a drive before it writes anything. The same holds for
-Windows folders, many network folders, a folder that a host shares into a container, and any disk on which a Mac ignores
-who owns the files. gbrain trusts the disk that the system itself runs from. On a network folder that it accepts, the
-administrators of that server can still read what you put there. **On Windows itself gbrain can't check this
+Windows folders, network folders, a folder that a host shares into a container, and any disk on which a Mac ignores
+who owns the files. gbrain trusts the disk that the system itself runs from. **On Windows itself gbrain can't check this
 yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of WSL.
 
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
@@ -165,8 +164,9 @@ brain is needed.
 
    The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file with a
    private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. `--replace` needs a disk
-   that can swap two files in one step. Elsewhere, write to a new path and replace the file yourself. When there is more
-   than one older version, choose with `--version <version_id>`.
+   that can swap two files in one step. Elsewhere, write to a new path and replace the file yourself. **For a database of SQLite,**
+   such as `credentials.db`, close the program that uses it first. When a file like `credentials.db-wal` still holds rows
+   beside it, gbrain writes nothing, because SQLite would mix them into the new file. When there is more than one older version, choose with `--version <version_id>`.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
@@ -183,7 +183,7 @@ brain is needed.
   killed in that short moment, some complete readable files are left in your new folder.** Every `gbrain custody` command
   names them, with the line that deletes them. gbrain doesn't delete them itself, because it can't show any more that they
   are the ones that it wrote. Look at them first.
-- **Some disks can't hold a file without a name:** many network folders, most USB drives, and the own disk of a container
+- **Some disks can't hold a file without a name:** most USB drives, and the own disk of a container
   under Linux before 6.10. A killed process could leave a hidden part of a secret there. So `--write-files` and `get --out`
   refuse such a disk before they write anything. Choose a folder on the computer's own disk, or under `/dev/shm/` on Linux.
   **Inside a container,** use a mounted volume. `/dev/shm/` works too, but often holds only 64 MB there, so restore in parts
@@ -191,7 +191,9 @@ brain is needed.
   to any disk, a USB drive too. **On some USB drives and network folders a backup is written under its own name at once.** If
   that is cut off, the file isn't whole. A restore refuses it. Delete it and make the backup again.
 - **Some disks can't keep a file to your account,** whatever its permissions say. No key and no readable secret is written
-  there. See [a copy on a USB drive](#a-copy-on-a-usb-drive).
+  there, nor on a network disk. **The `.gbrain` folder has to be on this computer's own disk too:** on a network disk gbrain
+  reads a store that is already there, and changes nothing. [Move it first](#a-store-on-a-network-disk). About drives, see
+  [a copy on a USB drive](#a-copy-on-a-usb-drive).
 - **Very many credentials at once:** when the system doesn't let gbrain have that many files open, it refuses before it
   writes anything and says how many are allowed. Restore them in parts with `--only`, each part into its own new folder.
   `recovery confirm` refuses in the same way, and gives the `ulimit` line that allows more.
@@ -226,6 +228,18 @@ read, the key file isn't whole, or this `.gbrain` is a copy and the first one ma
 random name and looks at it there. If another program had put its own file there at the last moment, that file gets its name
 back. When the name is taken again by then, the file stays beside it under a name like `.gbrain-checking-…-deploy-key`, whose
 end is what it was called. A kill at that moment can leave one too. `status` names it either way, with what it was called.
+
+**A file that another program still has open for writing stays too.** Otherwise what that program writes next would be gone
+with the file. After `get --out --replace` that can be the old file: it is then in a private folder beside the new one, and
+gbrain says where. Close the program, look at the file, and delete it yourself.
+
+- **On Linux** the system itself answers this, and it holds up every program that opens the file until gbrain is done. A
+  program that was in the middle of opening the file when gbrain moved it can still lose what it writes.
+- **On macOS** gbrain asks which processes have the file open, also for reading. It can't see processes of other users, such
+  as root.
+- **On a network disk** gbrain can't see whether another computer has a file open. So it makes no store and no readable file
+  there. The same holds for the few disks that can't answer at all. An encrypted backup can go there. The script for a computer
+  without gbrain leaves its files there when it fails, unless the server itself says that nobody has them open.
 
 **gbrain can't see whether another program runs as you, and can't protect these files from one that means harm.** Such a
 program can read every file that you can read, and could use the random name on purpose. So name a new folder that only you
@@ -291,6 +305,32 @@ If you already put the copy in place as `~/.gbrain`, run `gbrain custody init --
 **Look at who has access before you start any program on a machine restored this way.** The copy brings back the rules of the
 day it was made, so access that you removed later works again.
 
+### A store on a network disk
+
+gbrain reads a store on a network disk, but changes nothing there. `gbrain custody list`, `status` and `get` with `--out` on
+your own disk work. To store or change credentials, move the whole `.gbrain` folder, with your notes, to this computer's own disk:
+
+1. Stop every program that uses gbrain, on every computer that has the disk.
+2. Move the folder:
+
+   ```bash
+   mkdir -p /path/on/your/own/disk
+   mv -- /network/home/.gbrain /path/on/your/own/disk/
+   ```
+
+   From some network disks `mv` says that it can't preserve permissions. The files stay private all the same.
+3. Set `GBRAIN_HOME` to `/path/on/your/own/disk` for everything that starts gbrain: your shell, scheduled jobs and agents.
+4. Run `gbrain custody status`. It lists the same credentials, and still names what a stopped command left.
+
+**The machine key can stay where it is.** `status` shows its path. Don't move that file, because the store knows it by its
+path. If the path is on the network disk too and you want it on your own disk, make a new one:
+
+```bash
+gbrain custody machine-key new --recovery-key-file /path/to/gbrain-recovery.key --machine-key /path/on/your/own/disk/machine.key
+```
+
+The same command helps when the old path is gone, for example because you moved your whole home folder.
+
 ### The store that `--start-over` moved aside
 
 It can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1, until everything
@@ -349,7 +389,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`08223474cf905afce02c949d84f04ecbbe4e82e758719786e3deac850c79069b`. **Save the script and this page with
+`902094b8d3729862b7819b3a02849d7e2ca5879d505a5319c5d7d8a8e7ccd458`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved

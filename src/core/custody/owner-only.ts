@@ -2,10 +2,12 @@
  * Whether a disk really keeps a file to its owner. A mode of 0600 means nothing on a disk that has no permissions, so this
  * is tried with an empty file before any key or readable secret is written there. On Linux that file has no name.
  */
-import { closeSync, existsSync, fchmodSync, fstatSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { canAsk } from './alone.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { systemCall } from './libc.ts';
+import { shellPath } from './shown.ts';
 import { emptyFile } from './unnamed.ts';
 
 type Problem = 'other_owner' | 'modes_ignored' | 'owners_ignored' | 'shared_by_list' | 'decided_elsewhere' | 'windows' | 'unknown';
@@ -19,17 +21,31 @@ const words = (options: string): string[] => options.split(',');
 const unchecked = (kind: string, options: string): boolean => kind.startsWith('fuse') && words(options).includes('allow_other') && !words(options).includes('default_permissions');
 /** The system's own root is trusted as the system itself is, whatever serves it. */
 export const decidedElsewhere = ({ at, kind, options }: Mount): boolean => at !== '/' && (TRANSLATED.has(kind) || unchecked(kind, options));
-export interface Mount { at: string; kind: string; options: string }
+export interface Mount { /** What is mounted there. */ from: string; at: string; kind: string; options: string }
 /** The kind and options of the mount that holds a folder. The last one at the longest path is the one on top. */
 export function mountOf(path: string, table: string): Mount | null {
   let best: Mount | null = null;
   for (const line of table.split('\n')) {
-    const [, raw, kind, options] = line.split(' ');
-    if (!raw || !kind) continue;
+    const [from, raw, kind, options] = line.split(' ');
+    if (!from || !raw || !kind) continue;
     const at = raw.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
-    if ((path === at || path.startsWith(at === '/' ? '/' : `${at}/`)) && at.length >= (best?.at.length ?? 0)) best = { at, kind, options: options ?? '' };
+    if ((path === at || path.startsWith(at === '/' ? '/' : `${at}/`)) && at.length >= (best?.at.length ?? 0)) best = { from, at, kind, options: options ?? '' };
   }
   return best;
+}
+const NETWORK = new Set(['nfs', 'nfs4', 'cifs', 'smb3', 'ceph', 'afs', 'lustre', 'gpfs', 'beegfs', 'glusterfs', 'gfs2', 'ocfs2', 'fuse.s3fs']);
+/** Another computer can have the same disk mounted. Most of them name that computer before a colon. `C:\` of Windows is none. */
+export const isNetwork = ({ from, kind }: Mount): boolean => NETWORK.has(kind) || /:(?!\\)/.test(from);
+let network: ((folder: string) => boolean) | null = null;
+export function __setNetworkDiskForTest(is: ((folder: string) => boolean) | null): void { network = is; }
+/** Whether other computers can write to the disk of a folder, where this one can't see it. Yes when that can't be found out. */
+export function onNetworkDisk(folder: string): boolean {
+  if (network) return network(folder);
+  try {
+    if (process.platform === 'linux') { const mount = mountOf(realpathSync(folder), readFileSync('/proc/self/mounts', 'utf8')); return !mount || isNetwork(mount); }
+    const fd = openSync(folder, constants.O_RDONLY);
+    try { return process.platform === 'darwin' && (volumeOf(fd).flags & IS_LOCAL) === 0; } finally { closeSync(fd); }
+  } catch { return true; } // silent-read-ok: what can't be checked counts as yes
 }
 /** Whether an NFS version 4 list lets someone besides the owner read. Such a list can stay in force beside a mode of 0600. */
 export function listSharesRead(bytes: Buffer): boolean {
@@ -63,22 +79,23 @@ function linuxProblem(folder: string, fd: number): Problem | null {
   return decidedElsewhere(mount) ? 'decided_elsewhere' : sharedByNfsList(fd);
 }
 
-const IGNORE_OWNERSHIP = 0x00200000;
+const IGNORE_OWNERSHIP = 0x00200000, IS_LOCAL = 0x1000;
+function volumeOf(fd: number): { flags: number; kind: string } {
+  const volume = Buffer.alloc(4096);
+  if (systemCall(process.arch === 'x64' ? 'fstatfs$INODE64' : 'fstatfs', ['i32', 'ptr'])?.(fd, volume).result !== 0) throw new Error('unknown');
+  return { flags: volume.readUInt32LE(64), kind: volume.toString('latin1', 72, 88).split('\0')[0]! };
+}
 /** macOS can ignore owners on a whole volume, as it does on most external drives, and an access list can open a 0600 file. */
 function macProblem(fd: number): Problem | null {
   try {
-    const { dlopen, FFIType, ptr, read } = require('bun:ffi') as typeof import('bun:ffi');
-    const stat = process.arch === 'x64' ? 'fstatfs$INODE64' : 'fstatfs';
-    const { symbols } = dlopen('libSystem.B.dylib', {
-      [stat]: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 }, acl_get_fd: { args: [FFIType.i32], returns: FFIType.ptr }, acl_free: { args: [FFIType.ptr], returns: FFIType.i32 },
-    }) as unknown as { symbols: Record<string, (...args: unknown[]) => number | null> };
-    const volume = Buffer.alloc(4096);
-    if (symbols[stat]!(fd, ptr(volume)) !== 0) return 'unknown';
-    if ((read.u32(ptr(volume), 64) & IGNORE_OWNERSHIP) !== 0) return 'owners_ignored';
-    if (decidedElsewhere({ at: '', kind: volume.toString('latin1', 72, 88).split('\0')[0]!, options: '' })) return 'decided_elsewhere';
-    const list = symbols.acl_get_fd!(fd);
+    const { flags, kind } = volumeOf(fd);
+    if ((flags & IGNORE_OWNERSHIP) !== 0) return 'owners_ignored';
+    if (decidedElsewhere({ from: '', at: '', kind, options: '' })) return 'decided_elsewhere';
+    const { dlopen, FFIType } = require('bun:ffi') as typeof import('bun:ffi');
+    const { symbols } = dlopen('libSystem.B.dylib', { acl_get_fd: { args: [FFIType.i32], returns: FFIType.ptr }, acl_free: { args: [FFIType.ptr], returns: FFIType.i32 } });
+    const list = symbols.acl_get_fd(fd);
     if (!list) return null;
-    symbols.acl_free!(list);
+    symbols.acl_free(list);
     return 'shared_by_list';
   } catch { return 'unknown'; } // silent-read-ok: what can't be checked is refused
 }
@@ -112,16 +129,34 @@ const WHERE = {
   out: 'Name a folder on this computer\'s own disk, or on an encrypted disk that keeps permissions. Inside a container, use a volume of the container system, such as a Docker volume.',
 } as const;
 
+const NETWORK_DISK = 'Other computers can use that disk too, and gbrain cannot see whether one of them has a file open there. So it could not delete any file safely.';
+const NO_LEASES = 'That disk cannot say whether another program has a file open. So gbrain could not delete any file there safely.';
+function nearest(folder: string): string {
+  while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+  return folder;
+}
+
 /** Refuses before anything is written when others could read what goes to `path`. */
 export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   const refuse = (reason: string, message: string, next: string = WHERE[use]): never => { throw custodyError('custody_destination_unsafe', `${message} Nothing was written.`, { reason, next, detail: { field: use } }); };
-  let folder = dirname(path);
-  while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+  const folder = nearest(dirname(path));
+  if (onNetworkDisk(folder)) refuse('network_disk', NETWORK_DISK);
   let fd: number;
   try { fd = emptyFile(folder); } catch (error) { if (isCustodyError(error)) throw error; return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
   let problem: Problem | null;
-  try { problem = forced ?? problemOf(fd, folder, true); } finally { closeSync(fd); }
+  let asks: boolean;
+  try { problem = forced ?? problemOf(fd, folder, true); asks = canAsk(fd); } finally { closeSync(fd); }
   if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
+  if (!asks) refuse('no_leases', NO_LEASES);
+}
+/** Every change of a store replaces or deletes files, so a store can't be on a disk where nothing may be deleted. Reading it works. */
+export function requireStoreDisk(folder: string, lock: string | null = null): void {
+  let why = onNetworkDisk(nearest(folder)) ? NETWORK_DISK : null;
+  if (!why && lock) { const fd = openSync(lock, constants.O_RDONLY); try { if (!canAsk(fd)) why = NO_LEASES; } finally { closeSync(fd); } }
+  if (why) throw custodyError('custody_destination_unsafe', `gbrain custody cannot change a store in ${shellPath(folder)}. ${why} Nothing was written.`, {
+    reason: why === NETWORK_DISK ? 'network_disk' : 'no_leases',
+    next: `Stop the programs that use gbrain. Then move the folder ${shellPath(folder)} to this computer's own disk, set GBRAIN_HOME to the folder that it is in there, and run this again. Until then, list, status and get still read what is there. The steps are in docs/guides/credential-custody.md, under "A store on a network disk".`,
+  });
 }
 
 /** Whether an open folder is this user's and lets nobody else in. What can't be checked counts as no. */
