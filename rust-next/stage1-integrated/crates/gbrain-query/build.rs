@@ -16,6 +16,7 @@ fn main() {
         "Cargo.toml",
         "../gbrain-records/src",
         "../gbrain-search/src",
+        "../gbrain-steps/src",
         "../gbrain-wal/src",
         "../../Cargo.lock",
     ] {
