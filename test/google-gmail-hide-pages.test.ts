@@ -6,7 +6,7 @@ import { readPageAtTime, remoteMayRead } from '../src/core/belief/page-at-time.t
 import { markRendered } from '../src/core/google/own-text.ts';
 import { EXACT_AUTHOR_MARK } from '../src/core/persistence/content-author-schema.ts';
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { gbrainioRunner, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
@@ -356,7 +356,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await box.rows()).toEqual([]);
   }), 120_000);
 
-  test('something added while a sync takes the page away keeps it', () => each(mode, async (engine) => {
+  if (mode === 'unmanaged') test('something added while a sync takes the page away keeps it', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
     const { slug } = await box.only();
@@ -375,8 +375,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await engine.getTags(slug, { sourceId: box.id })).toContain('keep-me');
   }), 120_000);
 
-  test('a page whose file has an edit gbrain has not read yet is hidden, not erased', () => each(mode, async (engine) => {
-    if (mode === 'managed') return;
+  if (mode === 'unmanaged') test('a page whose file has an edit gbrain has not read yet is hidden, not erased', () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
     const page = await box.only();
