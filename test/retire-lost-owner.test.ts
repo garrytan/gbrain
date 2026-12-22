@@ -9,7 +9,8 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { deactivatePersistence } from '../src/core/persistence/deactivation.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -27,24 +28,27 @@ import { submitSharedSkillMutation } from '../src/core/shared-skills/publication
 import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { movedBrainEngine } from './helpers/moved-brain.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { AFTER, PRIOR, stuckRecoveryFixture } from './helpers/stuck-recovery-fixture.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const logger = { info() {}, warn() {}, error() {} };
 const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\n---\n\n${body}\n`;
 const temporary: string[] = [];
 const temp = (name: string) => { const dir = mkdtempSync(join(tmpdir(), `gb-retire-${name}-`)); temporary.push(dir); return dir; };
-let engine: PGLiteEngine;
+let engine: BrainEngine, close: () => Promise<void>;
 let oldHome: string, newHome: string;
 beforeEach(async () => {
   engine = await movedBrainEngine();
+  close = () => engine.disconnect();
   oldHome = temp('old'); newHome = temp('new');
 }, 120_000);
-afterEach(async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); });
+afterEach(async () => { await disposePersistenceConsumer(engine); await close(); });
 afterAll(() => { for (const dir of temporary) rmSync(dir, { recursive: true, force: true }); });
 
 const on = <T>(home: string, fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, GBRAIN_ACCEPT_PENDING: undefined }, fn);
-const ctxFor = (sourceId: string, remote = false) => ({ engine, sourceId, remote, config: { engine: 'pglite', embedding_disabled: true }, dryRun: false, logger, writeWaitMs: 0 }) as unknown as OperationContext;
+const ctxFor = (sourceId: string, remote = false) => ({ engine, sourceId, remote, config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, logger, writeWaitMs: 0 }) as unknown as OperationContext;
 const write = (sourceId: string, operation: string, params: Record<string, unknown>, remote = false) =>
   submitPageMutation({ ...ctxFor(sourceId, remote), writeWaitMs: 5000 } as OperationContext, { operation, params: { ...params, request_id: randomUUID() } });
 const queue = (sourceId: string, operation: string, params: Record<string, unknown>, remote = false) => {
@@ -62,7 +66,8 @@ async function repair(sourceId: string, apply?: RepairResult): Promise<RepairRes
 const classes = (result: RepairResult) => Object.fromEntries((result.listing ?? []).map(entry => [entry.item.split(' ').slice(0, 2).join(' ').split(':').slice(1).join(':'), entry.class]));
 
 describe('#12976 the work a lost owner left', () => {
-  test('every waiting write of every caller is ended once, resubmitted as its author or listed with its content', async () => {
+  for (const backend of testBackends()) test(`every waiting write of every caller is ended once, resubmitted as its author or listed with its content (${backend})`, async () => {
+    if (backend === 'postgres') { await close(); ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase())); }
     const fixture = stuckRecoveryFixture(engine, temporary);
     const half = await on(oldHome, async () => {
       const at = await fixture.source();
@@ -86,12 +91,19 @@ describe('#12976 the work a lost owner left', () => {
       const waiting = await count("persistence_requests WHERE state IN ('queued','recovering')");
       expect(waiting).toBe(35);
 
+      await engine.executeRaw("UPDATE persistence_consumers SET renewed_at=now()-interval '1 day'");
       const preview = await retire({ dryRun: true });
       expect(preview.blockers).toEqual([]);
       expect(preview.retirement!.writes).toMatchObject({ waiting: 35, half_finished: 1 });
       expect(preview.retirement!.effects.map(entry => entry.kind).length).toBeGreaterThan(0);
 
-      await expect(retire({ hooks: { afterLocks: async () => { throw new Error('crash'); } } })).rejects.toThrow('crash');
+      const transaction = engine.transaction;
+      engine.transaction = function (this: BrainEngine, fn: any, ...rest: any[]) { return transaction.call(this, async (tx: any) => {
+        const result = await fn(tx);
+        if ((await tx.executeRaw("SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}'")).length) throw new Error('crash');
+        return result;
+      }, ...rest as []) as any; };
+      try { await expect(retire()).rejects.toThrow('crash'); } finally { engine.transaction = transaction; }
       expect(await count("persistence_requests WHERE state IN ('queued','recovering')")).toBe(35);
       expect(await count("persistence_brain WHERE retired_hosts<>'{}'")).toBe(0);
 
@@ -102,6 +114,8 @@ describe('#12976 the work a lost owner left', () => {
       const [totals] = await engine.executeRaw<{ outstanding: string; recovery: string; intent: string }>('SELECT max(outstanding_count)::text AS outstanding, max(recovery_bytes)::text AS recovery, max(intent_bytes)::text AS intent FROM persistence_counters');
       expect(totals).toEqual({ outstanding: '0', recovery: '0', intent: '0' });
 
+      if (backend === 'postgres') await runPersistenceAdministration(engine, 'writer_claim' as never,
+        { source_id: source, path: half.root, admin_intent: 'writer_claim', expected_state: await writerAdminState(engine) });
       await compactWriteReceipts(engine, 0);
       const listed = await repair(source);
       const seen = classes(listed);

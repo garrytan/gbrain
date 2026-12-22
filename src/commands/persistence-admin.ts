@@ -292,7 +292,7 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
         }
         if (retiring || isReadOnlyAdmin && ['writer_deactivate', 'writer_status'].includes(parsed.operation)) (await import('../core/persistence/filesystem-guard.ts')).suppressConnectRootRefresh(owned);
         await owned.connect(toEngineConfig(config));
-        if (retiring && !isReadOnlyAdmin) await owned.initSchema();
+        if (retiring && !isReadOnlyAdmin && await (await import('../core/migrate-pending.ts')).hasPendingMigrations(owned)) await owned.initSchema({ ifNeeded: true });
       }
       const targetEngine = isReadOnlyAdmin
         ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'persistence-admin:' + parsed.operation)

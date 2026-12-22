@@ -34,6 +34,12 @@ async function admin(home: string, intent: string, args: string[]): Promise<any>
 const claim = (home: string, source: string) => admin(home, 'writer_claim', ['claim', source, '--path', join(home, 'brain')]);
 const page_ = async (slug: string) => (await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug=$1 AND deleted_at IS NULL", [slug])).map(row => row.body.trim());
 
+/** Ends every connection of a frozen process that has a transaction open: idle in it, or waiting for a lock another of them holds. */
+async function dropOpenTransactions(pid: number) {
+  while ((await engine.executeRaw(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database()
+    AND application_name LIKE $1 AND xact_start IS NOT NULL`, [`gbrain %:${pid}:%`])).length) await Bun.sleep(50);
+}
+
 /** Machine A owns `default` and machine C owns `other`, on one managed brain. */
 async function twoOwners() {
   await engine.executeRaw("INSERT INTO sources(id,name) VALUES('other','other')");
@@ -126,6 +132,16 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     expect(await page_('unpushed')).toEqual(['Unpushed.']);
   }, 300_000);
 
+  test('a page write still open on another machine does not hold up the takeover', async () => {
+    const { a, b } = await twoOwners();
+    await engine.executeRaw("UPDATE persistence_consumers SET renewed_at=now()-interval '1 day' WHERE host_id=$1::uuid", [hostId(a)]);
+    const preview = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
+    await engine.transaction(async tx => {
+      await tx.executeRaw('LOCK TABLE pages IN ROW EXCLUSIVE MODE');
+      await confirmRetirement(b, preview.apply_command, hostId(a));
+    });
+  }, 300_000);
+
   for (const point of ['consumer:prepared', 'publication:before_publication', 'publication:after_publication']) test(`an owner that falls asleep at ${point} is retired, and when it wakes nothing it was writing lands`, async () => {
     const { a, b } = await twoOwners();
     const asleep = startMachineCli(a, ['put', 'notes/asleep', '--wait', '60', '--json'], page('Asleep.'), { point, signal: 'SIGSTOP' });
@@ -133,7 +149,7 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     const live = await cli(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
     expect(live.stdout).toContain('still running against this database');
     // The server drops a sleeping machine's connections and its heartbeat lapses.
-    await engine.executeRaw("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction' AND pid<>pg_backend_pid()");
+    await dropOpenTransactions(asleep.child.pid);
     await engine.executeRaw("UPDATE persistence_consumers SET renewed_at=now()-interval '1 day' WHERE host_id=$1::uuid", [hostId(a)]);
     const preview = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
     const started = point !== 'consumer:prepared';
