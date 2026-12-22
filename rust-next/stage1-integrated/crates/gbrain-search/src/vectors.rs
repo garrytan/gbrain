@@ -15,7 +15,7 @@
 
 use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unseal};
 use crate::quantize::{Code, Piece, Probe, Rotation, dot, from_f16_bytes, pieces, to_f16};
-use crate::{Hit, Pages, best_first};
+use crate::{Hit, Pages, best_first, check_put};
 use gbrain_contract::crc32c;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind};
@@ -29,7 +29,7 @@ const SECTOR: usize = 512;
 /// vectors and takes longer.
 const KEEP: usize = 20_000;
 const COMPARE: usize = 300;
-/// A search looks again at pages put while it ran, up to this many.
+/// A search looks again at pages put while it ran. It finds this many without going through every page.
 const RECENT: usize = 4096;
 /// Slots in a block. A search holds up the puts to one block at a time.
 const SLOTS: usize = 1024;
@@ -43,6 +43,8 @@ struct Item {
 
 struct Held {
     text_lsn: u64,
+    /// Which put since `open` it came from.
+    put: u64,
     items: Vec<Item>,
 }
 
@@ -226,7 +228,7 @@ impl Vectors {
                 if bytes.iter().all(|b| *b == 0) {
                     unused.push(slot);
                 } else if let Some(e) = Entry::read(bytes) {
-                    let held = pages.entry(e.page).or_insert(Held { text_lsn: e.text_lsn, items: Vec::with_capacity(2) });
+                    let held = pages.entry(e.page).or_insert(Held { text_lsn: e.text_lsn, put: 0, items: Vec::with_capacity(2) });
                     if held.text_lsn < e.text_lsn {
                         w.given_up.extend(held.items.drain(..).map(|i| (i.slot, Some(e.page))));
                         held.text_lsn = e.text_lsn;
@@ -293,6 +295,7 @@ impl Vectors {
 
     /// Adds a page's vectors. A newer `text_lsn` replaces what the page had, an older one changes nothing, and the same one adds to it.
     pub fn put(&self, page: u32, text_lsn: u64, items: &[(u32, &[f32])]) -> io::Result<()> {
+        check_put(page, text_lsn, items.iter().map(|i| i.0))?;
         let mut ready = Vec::with_capacity(items.len());
         for (number, vector) in items {
             let v = self.rotation.unit(vector).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, format!("page {page}, item {number}: not a vector of this column")))?;
@@ -330,9 +333,10 @@ impl Vectors {
         let gone: Vec<Item> = old.into_iter().filter(|o| kept.iter().all(|k| k.slot != o.slot)).collect();
         {
             let mut known = self.known.write().unwrap();
-            known.pages.insert(page, Held { text_lsn, items: kept });
-            known.highest = known.highest.max(page);
             known.puts += 1;
+            let put = known.puts;
+            known.pages.insert(page, Held { text_lsn, put, items: kept });
+            known.highest = known.highest.max(page);
             known.recent.push_back(page);
             if known.recent.len() > RECENT {
                 known.recent.pop_front();
@@ -452,8 +456,17 @@ impl Vectors {
         let mut look = self.promising(&query, within, KEEP.max(count * 64), COMPARE.max(count * 10));
         {
             let known = self.known.read().unwrap();
-            let since = known.recent.iter().rev().take((known.puts - before) as usize);
-            look.extend(since.filter(|p| within.is_none_or(|w| w.contains(**p))).filter_map(|p| Some((p, known.pages.get(p)?))).flat_map(|(p, h)| h.items.iter().map(|i| (i.slot, *p))));
+            let since = (known.puts - before) as usize;
+            let mut again = |page: &u32, held: &Held| {
+                if held.put > before && within.is_none_or(|w| w.contains(*page)) {
+                    look.extend(held.items.iter().map(|i| (i.slot, *page)));
+                }
+            };
+            if since <= known.recent.len() {
+                known.recent.iter().rev().take(since).filter_map(|p| known.pages.get_key_value(p)).for_each(|(p, h)| again(p, h));
+            } else {
+                known.pages.iter().for_each(|(p, h)| again(p, h));
+            }
         }
 
         let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
@@ -461,35 +474,23 @@ impl Vectors {
         while !look.is_empty() {
             look.sort_unstable();
             look.dedup();
-            let mut scored = Vec::with_capacity(look.len());
-            for (slot, page) in look.drain(..) {
-                self.read_vector(slot, &mut bytes, &mut v)?;
-                scored.push((f64::from(dot(&query, &v)), page, slot));
-            }
-            scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-
-            let mut good: Vec<Hit> = Vec::with_capacity(count + 1);
-            for (score, page, slot) in scored {
-                // Past the last place, only equal scores can still matter.
-                if good.len() >= count && good[count - 1].score > score {
-                    break;
-                }
+            for (slot, page) in std::mem::take(&mut look) {
+                // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
                 let known = self.known.read().unwrap();
-                let Some(held) = known.pages.get(&page) else { continue };
-                let Some(item) = held.items.iter().find(|i| i.slot == slot) else {
-                    // The page was put again while this search ran. Look at what it has now.
-                    look.extend(held.items.iter().map(|i| (i.slot, page)));
+                let held = known.pages.get(&page);
+                let Some((text_lsn, item)) = held.and_then(|h| Some((h.text_lsn, h.items.iter().find(|i| i.slot == slot)?))) else {
+                    // The page was put again or purged while this search ran. Look at what it has now.
+                    hits.retain(|h| h.page != page);
+                    look.extend(held.iter().flat_map(|h| &h.items).map(|i| (i.slot, page)));
                     continue;
                 };
-                // Read again: nothing can take the slot while `known` is held.
                 self.read_vector(slot, &mut bytes, &mut v)?;
                 if crc32c(&bytes) == item.sum {
-                    good.push(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)) });
+                    hits.push(Hit { page, text_lsn, number: item.number, score: f64::from(dot(&query, &v)) });
                 } else {
                     self.damage.store(true, SeqCst);
                 }
             }
-            hits.append(&mut good);
         }
         hits.sort_unstable_by(best_first);
         hits.dedup_by_key(|h| (h.page, h.number));

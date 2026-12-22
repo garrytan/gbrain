@@ -58,7 +58,7 @@ fn an_unchecked_or_damaged_index_says_so() {
         assert_eq!(complete(&index), [false; 2]);
         index.checked();
         for page in 0..3 {
-            index.put_text(page, 1, &[(0, "blue whale")]);
+            index.put_text(page, 1, &[(0, "blue whale")]).unwrap();
             index.put_vectors("chunks", page, 1, &[(0, &v)]).unwrap();
         }
         index.flush().unwrap();
@@ -85,7 +85,7 @@ fn readers_never_see_a_mix_while_pages_are_saved_flushed_and_purged() {
     let index = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
     let vector = |page: u32, lsn: u64| Random(u64::from(page) << 32 | lsn).vector(DIMS);
     let put = |page: u32, lsn: u64| {
-        index.put_text(page, lsn, &[(0, &format!("everywhere page{page} version{lsn}")), (1, "everywhere second")]);
+        index.put_text(page, lsn, &[(0, &format!("everywhere page{page} version{lsn}")), (1, "everywhere second")]).unwrap();
         index.put_vectors("chunks", page, lsn, &[(0, &vector(page, lsn))]).unwrap();
     };
     (0..1500).for_each(|p| put(p, 1));
@@ -135,4 +135,18 @@ fn readers_never_see_a_mix_while_pages_are_saved_flushed_and_purged() {
         done.store(true, SeqCst);
     });
     assert!(index.text().whole() && index.column("chunks").unwrap().whole());
+}
+
+/// Two vectors under one number, or a page without a version, would stay behind when the page is purged.
+#[test]
+fn a_put_that_a_purge_could_miss_is_refused() {
+    let (temp, mut r) = (Temp::new(), Random(3));
+    let index = Indexes::open(&temp.0, 1, &[("chunks", DIMS)]).unwrap();
+    let (a, b) = (r.vector(DIMS), r.vector(DIMS));
+    assert!(index.put_vectors("chunks", 7, 1, &[(0, &a), (0, &b)]).is_err());
+    assert!(index.put_vectors("chunks", 7, 0, &[(0, &a)]).is_err());
+    assert!(index.put_text(7, 1, &[(0, "whale"), (0, "fox")]).is_err());
+    assert!(index.put_text(7, 0, &[(0, "whale")]).is_err());
+    assert!(index.text().is_empty() && index.search_text("whale", None, 5).unwrap().hits.is_empty());
+    assert!(index.column("chunks").unwrap().is_empty() && index.search_vectors("chunks", &a, None, 5).unwrap().hits.is_empty());
 }

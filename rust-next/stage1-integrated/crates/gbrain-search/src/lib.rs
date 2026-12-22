@@ -24,7 +24,7 @@ pub mod words;
 use files::{Dir, Watch};
 use keywords::Keywords;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -97,8 +97,8 @@ impl Indexes {
         self.columns.get(name).ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("no embedding column {name:?}")))
     }
 
-    pub fn put_text(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
-        self.text.put(page, text_lsn, chunks);
+    pub fn put_text(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) -> io::Result<()> {
+        self.text.put(page, text_lsn, chunks)
     }
 
     pub fn put_vectors(&self, column: &str, page: u32, text_lsn: u64, vectors: &[(u32, &[f32])]) -> io::Result<()> {
@@ -144,4 +144,13 @@ impl Indexes {
     pub fn written(&self) -> u64 {
         self.dir.written()
     }
+}
+
+/// Refuses a put that would leave something no purge can find: one without a version, or with two items under one number.
+fn check_put(page: u32, text_lsn: u64, mut numbers: impl Iterator<Item = u32>) -> io::Result<()> {
+    let mut seen = HashSet::new();
+    if text_lsn > 0 && numbers.all(|n| seen.insert(n)) {
+        return Ok(());
+    }
+    Err(io::Error::new(ErrorKind::InvalidInput, format!("page {page}: text_lsn is 0, or two items have the same number")))
 }

@@ -8,7 +8,7 @@
 
 use crate::files::{Dir, seal, u32_at, u64_at, unseal};
 use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Table};
-use crate::{Hit, Pages, best_first, words};
+use crate::{Hit, Pages, best_first, check_put, words};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
@@ -238,6 +238,7 @@ impl Keywords {
         for name in names.iter().filter(|n| n.starts_with("words-") && !listed.contains(*n)) {
             dir.remove(name)?;
         }
+        dir.sync()?;
         index.count();
         Ok(index)
     }
@@ -253,8 +254,8 @@ impl Keywords {
                     *size = (lsn, 0, 0);
                 }
                 if lsn == size.0 {
-                    size.1 += s.table.chunks_of(p).len() as u64;
-                    size.2 += s.table.chunks_of(p).map(|c| u64::from(s.table.chunks[c as usize].length)).sum::<u64>();
+                    let (chunks, words) = s.table.size(p);
+                    (size.1, size.2) = (size.1 + chunks, size.2 + words);
                 }
             }
         }
@@ -293,7 +294,8 @@ impl Keywords {
 
     pub fn pages(&self) -> Pages {
         let current = self.current();
-        (0..(current.leaves.len() * LEAF) as u32).filter(|p| current.get(*p).0 > 0).collect()
+        let leaves = current.leaves.iter().enumerate().filter_map(|(at, leaf)| Some((at, leaf.as_ref()?)));
+        leaves.flat_map(|(at, leaf)| (0..LEAF).filter(|p| leaf.text_lsn[*p] > 0).map(move |p| (at * LEAF + p) as u32)).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -314,7 +316,8 @@ impl Keywords {
     }
 
     /// Adds a page's chunks. A newer `text_lsn` replaces what the page had, an older one changes nothing, and the same one adds what is missing.
-    pub fn put(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) {
+    pub fn put(&self, page: u32, text_lsn: u64, chunks: &[(u32, &str)]) -> io::Result<()> {
+        check_put(page, text_lsn, chunks.iter().map(|c| c.0))?;
         let count = |(number, text): &(u32, &str)| {
             let (length, words) = words::count(text);
             (*number, length.max(1), words)
@@ -324,13 +327,13 @@ impl Keywords {
         let old = self.version(page).filter(|(lsn, _)| *lsn >= text_lsn);
         if let Some((lsn, count)) = old {
             if lsn > text_lsn {
-                return;
+                return Ok(());
             }
             let there = self.numbers(page, lsn);
             debug_assert_eq!(there.len(), count);
             ready.retain(|(number, ..)| !there.contains(number));
             if ready.is_empty() {
-                return;
+                return Ok(());
             }
         }
         let (mut count, mut words) = (ready.len() as u64, ready.iter().map(|c| u64::from(c.1)).sum::<u64>());
@@ -342,6 +345,7 @@ impl Keywords {
         let mut buffer = parts.buffers.last().unwrap().write().unwrap();
         buffer.put(page, text_lsn, &ready);
         Arc::make_mut(&mut self.current.write().unwrap()).set(page, text_lsn, count, words);
+        Ok(())
     }
 
     fn numbers(&self, page: u32, text_lsn: u64) -> HashSet<u32> {
@@ -440,9 +444,31 @@ impl Keywords {
             if some.is_empty() {
                 return Ok(());
             }
-            let inputs: Vec<_> = some.iter().map(|s| Input::Segment(s)).collect();
-            self.swap(&inputs, &some, 0, upkeep).inspect_err(|e| self.note(e))?;
+            self.renew(&some, upkeep)?;
         }
+    }
+
+    /// Writes files again without what is out of date. One that can't be read goes whole, or what it holds could never be purged.
+    fn renew(&self, some: &[Arc<Segment>], upkeep: &mut Upkeep) -> io::Result<()> {
+        let inputs: Vec<_> = some.iter().map(|s| Input::Segment(s)).collect();
+        let Err(e) = self.swap(&inputs, some, 0, upkeep) else { return Ok(()) };
+        self.note(&e);
+        let bad: Vec<_> = some.iter().filter(|s| s.all().is_err_and(|e| e.kind() == ErrorKind::InvalidData)).cloned().collect();
+        if bad.is_empty() {
+            return Err(e);
+        }
+        self.swap(&[], &bad, 0, upkeep)?;
+        let _one = self.writer.lock().unwrap();
+        let mut current = self.current.write().unwrap();
+        for (s, p) in bad.iter().flat_map(|s| (0..s.table.page.len()).map(move |p| (s, p))) {
+            let (page, (chunks, words)) = (s.table.page[p], s.table.size(p));
+            let (lsn, all_chunks, all_words) = current.get(page);
+            if lsn == s.table.text_lsn[p] {
+                let left = all_chunks.saturating_sub(chunks);
+                Arc::make_mut(&mut current).set(page, if left > 0 { lsn } else { 0 }, left, all_words.saturating_sub(words));
+            }
+        }
+        Ok(())
     }
 
     fn note(&self, e: &io::Error) {
@@ -466,13 +492,15 @@ impl Keywords {
         }
         let old: Vec<_> = self.parts().segments.iter().filter(|s| pages.iter().any(|p| s.pages.contains(*p))).cloned().collect();
         for s in &old {
-            self.swap(&[Input::Segment(s)], std::slice::from_ref(s), 0, &mut upkeep).inspect_err(|e| self.note(e))?;
+            self.renew(std::slice::from_ref(s), &mut upkeep)?;
         }
         for s in &old {
             while Arc::strong_count(s) > 1 {
                 std::thread::sleep(Duration::from_micros(200));
             }
         }
+        // Again: such a search can have kept a word list since.
+        self.cache.forget(&old.iter().map(|s| s.id).collect());
         Ok(())
     }
 

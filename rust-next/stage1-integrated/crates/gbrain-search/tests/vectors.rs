@@ -6,6 +6,7 @@ use gbrain_search::quantize::{Rotation, dot, to_f16};
 use gbrain_search::vectors::Vectors;
 use gbrain_search::{Hit, Pages};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const DIMS: usize = 96;
 type Model = BTreeMap<u32, (u64, Vec<(u32, Vec<f32>)>)>;
@@ -246,4 +247,71 @@ fn large_embeddings_use_whole_sectors() {
         let hit = index.search(v, None, 1).unwrap()[0];
         assert_eq!((hit.page, hit.number, hit.text_lsn), (page as u32, 0, 9));
     }
+}
+
+/// A vector with this cosine to `at(1.0)`.
+fn at(cosine: f32) -> Vec<f32> {
+    let mut v = vec![0.0; DIMS];
+    (v[0], v[1]) = (cosine, (1.0 - cosine * cosine).sqrt());
+    v
+}
+
+/// The caller's page 1 is far nearer than its others the whole time, through every edit. Hidden pages take the slots it gives up, with
+/// vectors that are farther than anything of the caller's.
+#[test]
+fn a_hidden_page_in_a_freed_slot_never_stands_in_for_the_callers_own() {
+    let temp = Temp::new();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    index.put(1, 1, &[(0, &at(0.8))]).unwrap();
+    index.put(2, 1, &[(0, &at(-0.5))]).unwrap();
+    let within: Pages = [1, 2].into();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !done.load(SeqCst) {
+                    assert_eq!(index.search(&at(1.0), Some(&within), 1).unwrap()[0].page, 1);
+                }
+            });
+        }
+        for lsn in 2..6000 {
+            index.put(1, lsn, &[(0, &at(if lsn % 2 == 0 { 0.9 } else { 0.8 }))]).unwrap();
+            index.flush().unwrap();
+            index.put(100, lsn, &[(0, &at(-1.0))]).unwrap();
+            index.purge(&[100]).unwrap();
+        }
+        done.store(true, SeqCst);
+    });
+    assert!(index.whole());
+}
+
+/// The caller's nearest page moves between the first block and the last while searches run, and more hidden pages are put after it than a
+/// search remembers.
+#[test]
+fn many_hidden_puts_never_make_a_search_miss_an_edited_page() {
+    let temp = Temp::new();
+    let index = Vectors::open(&Dir::open(&temp.0, None).unwrap(), 1, DIMS).unwrap();
+    let (near, far) = (at(1.0), at(0.0));
+    let last = 40_000;
+    (0..last).for_each(|p| index.put(p, 1, &[(0, &far)]).unwrap());
+    index.put(last, 1, &[(0, &near)]).unwrap();
+    index.flush().unwrap();
+    index.purge(&[0]).unwrap();
+    let within: Pages = (1..=last).collect();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !done.load(SeqCst) {
+                    assert_eq!(index.search(&near, Some(&within), 1).unwrap()[0].page, last);
+                }
+            });
+        }
+        for lsn in 2..150 {
+            index.put(last, lsn, &[(0, &near)]).unwrap();
+            (0..4200).for_each(|p| index.put(100_000 + p, lsn, &[]).unwrap());
+            index.flush().unwrap();
+        }
+        done.store(true, SeqCst);
+    });
 }

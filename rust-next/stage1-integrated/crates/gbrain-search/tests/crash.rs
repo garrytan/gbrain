@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Random, Recorder, Temp, all_bytes, find};
+use common::{Done, Random, Recorder, Temp, all_bytes, find};
 use gbrain_search::files::{Step, Watch};
 use gbrain_search::quantize::{Rotation, to_f16};
 use gbrain_search::{Indexes, words};
@@ -28,7 +28,7 @@ impl Version {
     }
 
     fn put(&self, index: &Indexes, page: u32) -> io::Result<()> {
-        index.put_text(page, self.lsn, &self.text.iter().enumerate().map(|(i, t)| (i as u32, t.as_str())).collect::<Vec<_>>());
+        index.put_text(page, self.lsn, &self.text.iter().enumerate().map(|(i, t)| (i as u32, t.as_str())).collect::<Vec<_>>())?;
         index.put_vectors("chunks", page, self.lsn, &self.vectors.iter().enumerate().map(|(i, v)| (i as u32, v.as_slice())).collect::<Vec<_>>())
     }
 
@@ -266,4 +266,32 @@ fn a_failed_step_is_reported_and_a_retry_or_restart_puts_it_right() {
         drop(index);
         expected.check_all(&Indexes::open(&temp.0, 1, COLUMNS).unwrap(), &mut r);
     }
+}
+
+/// A purge that lists its new files, loses power, and is called again after the start: its old file has to be gone for good by then.
+#[test]
+fn a_purge_called_again_after_a_power_cut_leaves_nothing_to_a_second_one() {
+    let (temp, recorder) = (Temp::new(), Arc::new(Recorder::default()));
+    let index = Indexes::open_watched(&temp.0, 1, COLUMNS, Some(recorder.watch())).unwrap();
+    index.put_text(1, 1, &[(0, "keep")]).unwrap();
+    index.put_text(2, 1, &[(0, "secret")]).unwrap();
+    index.flush().unwrap();
+    let before = recorder.count();
+    index.purge(&[2]).unwrap();
+    let last = recorder.count();
+    drop(index);
+    let mut left = 0;
+    for count in before..=last {
+        let cut = Temp::new();
+        recorder.cut(&temp.0, count, 1, &cut.0);
+        let again = Arc::new(Recorder::default());
+        Indexes::open_watched(&cut.0, 1, COLUMNS, Some(again.watch())).unwrap().purge(&[2]).unwrap();
+        let steps = again.steps.lock().unwrap();
+        let removed = steps.iter().rposition(|(p, d)| matches!(d, Done::Remove) && p.file_name().unwrap().to_string_lossy().starts_with("words-"));
+        if let Some(at) = removed {
+            left += 1;
+            assert!(steps[at..].iter().any(|(p, d)| matches!(d, Done::SyncDir) && p.ends_with("text/")), "step {count}");
+        }
+    }
+    assert!(left > 0);
 }

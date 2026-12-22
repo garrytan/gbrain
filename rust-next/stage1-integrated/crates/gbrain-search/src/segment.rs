@@ -49,6 +49,12 @@ impl Table {
     pub fn chunks_of(&self, place: usize) -> Range<u32> {
         self.first[place]..self.first.get(place + 1).map_or(self.chunks.len() as u32, |f| *f)
     }
+
+    /// How many chunks a page has, and how many words.
+    pub fn size(&self, place: usize) -> (u64, u64) {
+        let chunks = &self.chunks[self.chunks_of(place).start as usize..self.chunks_of(place).end as usize];
+        (chunks.len() as u64, chunks.iter().map(|c| u64::from(c.length)).sum())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -309,7 +315,7 @@ impl Segment {
     }
 
     /// Every term and its postings, in order of hash.
-    fn all(&self) -> io::Result<Vec<(u64, Postings)>> {
+    pub fn all(&self) -> io::Result<Vec<(u64, Postings)>> {
         let mut b = vec![0; (self.bytes - self.terms_at) as usize];
         self.file.read_at(&mut b, self.terms_at)?;
         let (terms, postings) = b.split_at(self.terms * TERM);

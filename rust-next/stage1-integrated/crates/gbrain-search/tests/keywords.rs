@@ -60,7 +60,7 @@ fn matches_a_full_scan_through_edits_purges_joins_and_restarts() {
                     lsn += 1;
                     let longest = if step % 90 == 0 { 3000 } else { 40 };
                     let chunks: Vec<(u32, String)> = (0..r.below(4) as u32).map(|n| (n, text(&mut r, longest))).collect();
-                    index.put(page, lsn, &chunks.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
+                    index.put(page, lsn, &chunks.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>()).unwrap();
                     model.insert(page, (lsn, chunks));
                 }
                 30..35 => index.flush().unwrap(),
@@ -106,11 +106,11 @@ fn hidden_pages_never_change_a_limited_callers_results() {
         let (temp, mut r) = (Temp::new(), Random(100 + hidden));
         let index = Keywords::with_most(&Dir::open(&temp.0, None).unwrap(), 1, 256 << 10).unwrap();
         for (i, (page, words)) in own.iter().enumerate() {
-            index.put(*page, 1, &[(0, words)]);
+            index.put(*page, 1, &[(0, words)]).unwrap();
             if hidden > 0 {
                 let more = "w1 w64 w600 w1024 ".repeat(1 + r.below(40));
                 for lsn in 1..=1 + r.below(2) as u64 {
-                    index.put(page + 1, lsn, &[(0, &text(&mut r, 90)), (1, &more), (2, &more)]);
+                    index.put(page + 1, lsn, &[(0, &text(&mut r, 90)), (1, &more), (2, &more)]).unwrap();
                 }
             }
             if i % (700 + hidden as usize * 211) == 0 {
@@ -139,11 +139,11 @@ fn an_older_put_changes_nothing_and_a_repeat_adds_nothing() {
     let temp = Temp::new();
     let dir = Dir::open(&temp.0, None).unwrap();
     let index = Keywords::open(&dir, 1).unwrap();
-    index.put(7, 5, &[(0, "blue whale"), (1, "red fox")]);
-    index.put(7, 4, &[(0, "old text")]);
+    index.put(7, 5, &[(0, "blue whale"), (1, "red fox")]).unwrap();
+    index.put(7, 4, &[(0, "old text")]).unwrap();
     index.flush().unwrap();
-    index.put(7, 5, &[(0, "blue whale"), (1, "red fox"), (2, "grey wolf")]);
-    index.put(7, 5, &[(2, "grey wolf")]);
+    index.put(7, 5, &[(0, "blue whale"), (1, "red fox"), (2, "grey wolf")]).unwrap();
+    index.put(7, 5, &[(2, "grey wolf")]).unwrap();
     assert_eq!(index.version(7), Some((5, 3)));
     for _ in 0..2 {
         assert_eq!(index.search("whale", None, 9).unwrap().len(), 1);
@@ -153,7 +153,7 @@ fn an_older_put_changes_nothing_and_a_repeat_adds_nothing() {
     }
     // The store is right if it has an older version than the index.
     index.purge(&[7]).unwrap();
-    index.put(7, 3, &[(0, "old text")]);
+    index.put(7, 3, &[(0, "old text")]).unwrap();
     assert_eq!((index.version(7), index.search("old", None, 9).unwrap().len(), index.search("whale", None, 9).unwrap().len()), (Some((3, 1)), 1, 0));
 }
 
@@ -162,9 +162,9 @@ fn an_accent_is_found_however_it_was_typed() {
     let temp = Temp::new();
     let index = Keywords::open(&Dir::open(&temp.0, None).unwrap(), 1).unwrap();
     let (one, two) = ("Zo\u{eb} Example", "Zoe\u{308} Example");
-    index.put(1, 1, &[(0, one)]);
-    index.put(2, 1, &[(0, two)]);
-    index.put(3, 1, &[(0, "Zoe Example")]);
+    index.put(1, 1, &[(0, one)]).unwrap();
+    index.put(2, 1, &[(0, two)]).unwrap();
+    index.put(3, 1, &[(0, "Zoe Example")]).unwrap();
     for query in ["Zo\u{eb}", "zoe\u{308}", "ZOE\u{308}"] {
         let found: Pages = index.search(query, None, 5).unwrap().iter().map(|h| h.page).collect();
         assert_eq!(found, [1, 2].into(), "{query}");
@@ -177,13 +177,13 @@ fn a_joined_file_never_brings_back_an_older_version() {
     let temp = Temp::new();
     let dir = Dir::open(&temp.0, None).unwrap();
     let index = Keywords::with_most(&dir, 1, 64 << 10).unwrap();
-    index.put(1, 1, &[(0, "stale")]);
+    index.put(1, 1, &[(0, "stale")]).unwrap();
     index.flush().unwrap();
     let filler: Vec<String> = (0..3000).map(|i| format!("filler{i}")).collect();
-    index.put(1, 2, &[(0, "fresh"), (1, &filler.join(" "))]);
+    index.put(1, 2, &[(0, "fresh"), (1, &filler.join(" "))]).unwrap();
     index.flush().unwrap();
     for page in 2..40 {
-        index.put(page, 3, &[(0, "small")]);
+        index.put(page, 3, &[(0, "small")]).unwrap();
         index.flush().unwrap();
         assert!(index.search("stale", None, 5).unwrap().is_empty());
         assert_eq!(index.search("fresh", None, 5).unwrap().len(), 1);
@@ -198,7 +198,7 @@ fn other_brains_and_damaged_files_are_reported_and_dropped() {
     let index = Keywords::open(&dir, 1).unwrap();
     assert!(index.whole());
     for page in 0..3 {
-        index.put(page, 1, &[(0, "alpha beta beta"), (1, "alpha gamma gamma")]);
+        index.put(page, 1, &[(0, "alpha beta beta"), (1, "alpha gamma gamma")]).unwrap();
         index.flush().unwrap();
     }
     drop(index);
@@ -226,4 +226,53 @@ fn other_brains_and_damaged_files_are_reported_and_dropped() {
     let index = Keywords::open(&dir, 2).unwrap();
     assert!(!index.whole() && index.is_empty() && index.pages().is_empty());
     assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 1);
+}
+
+/// What the engine purges after a start is what `pages` names and the store doesn't have.
+#[test]
+fn pages_names_every_page_up_to_the_highest_number() {
+    let temp = Temp::new();
+    let index = Keywords::open(&Dir::open(&temp.0, None).unwrap(), 1).unwrap();
+    let all: Pages = [0, 7, 4095, 4096, u32::MAX - 4096, u32::MAX].into();
+    all.iter().for_each(|p| index.put(p, 1, &[(0, "whale")]).unwrap());
+    assert_eq!(index.pages(), all);
+    index.purge(&[7, u32::MAX]).unwrap();
+    assert_eq!(index.pages(), [0, 4095, 4096, u32::MAX - 4096].into());
+}
+
+/// A file with a damaged word list can't be written again without a page, so all of it goes, and `version` says what is missing.
+#[test]
+fn a_damaged_file_holds_up_no_purge_and_no_flush() {
+    for purge in [true, false] {
+        let temp = Temp::new();
+        let dir = Dir::open(&temp.0, None).unwrap();
+        let index = Keywords::open(&dir, 1).unwrap();
+        index.put(1, 1, &[(0, "secret whale")]).unwrap();
+        index.put(2, 1, &[(0, "whale whale"), (1, "whale")]).unwrap();
+        index.flush().unwrap();
+        index.put(2, 1, &[(2, "fox")]).unwrap();
+        index.flush().unwrap();
+        let path = temp.0.join("words-0000000000000001");
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 0x10;
+        std::fs::write(&path, bytes).unwrap();
+        if purge {
+            index.purge(&[1]).unwrap();
+        } else {
+            // Enough small files to join them.
+            for page in 10..20 {
+                index.put(page, 1, &[(0, "small")]).unwrap();
+                index.flush().unwrap();
+            }
+        }
+        assert!(!path.exists() && !index.whole());
+        assert_eq!((index.version(1), index.version(2)), (None, Some((1, 1))));
+        index.put(2, 1, &[(0, "whale whale"), (1, "whale"), (2, "fox")]).unwrap();
+        index.flush().unwrap();
+        drop(index);
+        let index = Keywords::open(&dir, 1).unwrap();
+        assert!(index.whole());
+        assert_eq!((index.version(1), index.version(2)), (None, Some((1, 3))));
+        assert_eq!((index.search("whale", None, 9).unwrap().len(), index.search("secret", None, 9).unwrap().len()), (2, 0));
+    }
 }

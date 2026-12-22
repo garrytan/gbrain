@@ -27,7 +27,7 @@ type Own = (u32, String, Vec<f32>);
 
 fn put(index: &Indexes, page: u32, lsn: u64, words: &str, vector: &[f32]) {
     if !words.is_empty() {
-        index.put_text(page, lsn, &[(0, words)]);
+        index.put_text(page, lsn, &[(0, words)]).unwrap();
     }
     index.put_vectors("chunks", page, lsn, &[(0, vector)]).unwrap();
 }
@@ -47,7 +47,7 @@ fn found(own: &[Own], sizes: &[usize], mode: u64) -> Vec<Found> {
             if r.below(4) == 0 {
                 put(&index, *page, 1, &text(&mut r, words.len().min(9)), &vector(&mut r));
             }
-            for lsn in 0..r.below(3) as u64 {
+            for lsn in 1..=r.below(3) as u64 {
                 let near = if r.below(2) == 0 { v.clone() } else { vector(&mut r) };
                 let more = if words.is_empty() { String::new() } else { text(&mut r, 20) + &"w1 w64 ".repeat(r.below(9)) };
                 put(&index, page + 1, lsn, &more, &near);

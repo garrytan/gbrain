@@ -7,4 +7,6 @@
 - Keyword search finds a word with an accent however it was typed: as one character, or as a letter with the mark after it.
 - What a caller finds depends on the pages it may read and nothing else: pages hidden from it change no hit, order or score. How long a search takes can still depend on them.
 - A search says when its answer may be incomplete: the index hasn't been compared with the store since it was opened, or a file turned out to be damaged.
+- A keyword file too damaged to be written again is dropped whole, so it never holds up a purge or a flush. `version` then says which pages are missing.
+- A put without a version, or with two items under one number, is refused.
 - Add the five embedding states (`EMB_READY` to `EMB_PENDING`) to `gbrain-contract`.
