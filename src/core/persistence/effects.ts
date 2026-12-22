@@ -60,7 +60,7 @@ import { selectEffectRecoveries } from './effect-recovery-scan.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
-import { planPageEmbedding, type PageEmbedGrant } from '../page-embedding-budget.ts';
+import { planPageEmbedding, type TrackReservation } from '../page-embedding-budget.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseUnavailable } from '../page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkManifestReads } from '../search/safe-chunks.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
@@ -209,7 +209,7 @@ interface EffectAttempt {
   provider?: 'entered' | 'checking' | 'called';
   /** #12167: true once an earlier embed call of this attempt, for an earlier batch of a segmented page, may have reached the provider. */
   sentBefore?: boolean;
-  /** #12167: true while the current embed call's spend reservation is not known to be settled. */
+  /** #12167: true while the current embed call's spend reservation may be held on the page. */
   reserved?: boolean;
   /** #12167: true when the database stopped one of the checks before a request of the current embed call. */
   databaseStopped?: boolean;
@@ -699,9 +699,9 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   const { prepared } = projection;
   let pending = projection.pending;
   // A large page is metered as a whole under embed.max_usd_per_page (page-embedding-budget.ts).
-  const decision = pending.length ? await planPageEmbedding(engine, prepared.snapshot.page, pending, { signature }) : { kind: 'unmetered' as const };
+  const decision = pending.length ? await planPageEmbedding(engine, prepared.snapshot.page, pending, { signature, trackReservation: trackReservation(attempt) }) : { kind: 'unmetered' as const };
   if (decision.kind === 'held') { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_held' }); return; }
-  const grant = decision.kind === 'grant' ? attemptGrant(attempt, decision.grant) : undefined;
+  const grant = decision.kind === 'grant' ? decision.grant : undefined;
   if (grant) pending = pending.filter(chunk => grant.chunkIndexes.has(chunk.chunk_index));
   if (grant && !pending.length) { await grant.settle({ ok: true }); await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_capped' }); return; }
   if (pending.length) {
@@ -826,7 +826,7 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
       if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
       await assertEmbeddingEffectEnabled(engine, config);
     }, async () => (await embed(texts, { abortSignal: o.abortSignal, maxRetries: 0 })) as Float32Array[]),
-    attemptGrant: grant => attemptGrant(attempt, grant),
+    trackReservation: trackReservation(attempt),
     beforeInstall: async tx => {
       await guardEffectSource(tx, effect, opts.hostId);
       const claim = await tx.lockEffectClaimRow(effect.id);
@@ -896,24 +896,27 @@ function databaseFailure(error: unknown): unknown {
 const callUnsent = (attempt: EffectAttempt) => attempt.provider === undefined || attempt.provider === 'checking';
 
 /**
- * #12167: the spend reservation of one embed call, settled at most once: grants of a page share one window, so repeating a settlement whose
- * reply was lost could release another's. The attempt is only given back when the release landed (`reserved`). When the database stops a check
- * between two requests of a call, the reservation is booked, since the earlier requests are paid and a repeat must stay under the page's cap.
+ * #12167: the spend reservation of one embed call. It counts as held from before its write is sent, since a write whose reply was lost may have
+ * landed, until its settlement landed; an attempt that may leave a hold behind is not given back (`sentState`). It is settled at most once: grants
+ * of a page share one window, so repeating a settlement whose reply was lost could release another's. When the database stops a check between two
+ * requests of a call, the reservation is booked, since the earlier requests are paid and a repeat must stay under the page's cap.
  */
-function attemptGrant(attempt: EffectAttempt, grant: PageEmbedGrant): PageEmbedGrant {
+const trackReservation = (attempt: EffectAttempt): TrackReservation => async reserve => {
   attempt.reserved = true;
+  const decision = await reserve();
+  if (decision.kind !== 'grant') { attempt.reserved = false; return decision; }
   let settled = false;
-  return { ...grant, settle: async outcome => {
+  return { kind: 'grant', grant: { ...decision.grant, settle: async outcome => {
     if (settled) return;
     settled = true;
-    await grant.settle(!outcome.ok && attempt.databaseStopped && !callUnsent(attempt) ? { ok: true } : outcome);
+    await decision.grant.settle(!outcome.ok && attempt.databaseStopped && !callUnsent(attempt) ? { ok: true } : outcome);
     attempt.reserved = false;
-  } };
-}
+  } } };
+};
 
-/** What an attempt may have cost when it failed; a reservation that could not be released counts as this batch's. */
-type SentState = 'nothing' | 'earlier batches' | 'this batch';
-const sentState = (attempt: EffectAttempt): SentState => !callUnsent(attempt) || attempt.reserved ? 'this batch' : attempt.sentBefore ? 'earlier batches' : 'nothing';
+/** What a failed attempt may have cost: a request of `this batch`, or only an `earlier` batch or a hold left behind, which a repeat does not pay again. */
+type SentState = 'nothing' | 'earlier' | 'this batch';
+const sentState = (attempt: EffectAttempt): SentState => !callUnsent(attempt) ? 'this batch' : attempt.sentBefore || attempt.reserved ? 'earlier' : 'nothing';
 
 async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, sent: SentState = 'nothing'): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
@@ -932,7 +935,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
     // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim. A statement
-    // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop after an earlier batch was sent.
+    // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop that follows an earlier batch or leaves a hold behind.
     const source = databaseFailure(error);
     const unsentDrop = sent !== 'this batch' && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014';
     if (unsentDrop && sent === 'nothing') {

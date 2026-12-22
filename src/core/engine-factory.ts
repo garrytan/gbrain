@@ -45,10 +45,13 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   const origDisconnect = engine.disconnect.bind(engine);
   engine.disconnect = async (): Promise<void> => {
     leaveStack();
-    await usageSink.drain();
-    await origDisconnect();
-    // A connect that overlapped this close registered the engine it closed.
-    leaveStack();
+    try {
+      await usageSink.drain();
+      await origDisconnect();
+    } finally {
+      // A connect that overlapped this close registered the engine it closed.
+      leaveStack();
+    }
   };
 
   // Rust engine shadow mode (docs/ENGINES.md "Rust engine shadow mode"): off unless `gbrain engine shadow start`

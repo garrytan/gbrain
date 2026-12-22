@@ -17,7 +17,7 @@ import { readPartialEmbedProgress } from '../ai/embed-batch-plan.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
 import { embeddingInputHash, plainEmbeddingTier } from '../embedding-input-hash.ts';
-import { meterPageBatch, spendGrant, type PageEmbedGrant } from '../page-embedding-budget.ts';
+import { meterPageBatch, spendGrant, type TrackReservation } from '../page-embedding-budget.ts';
 import { acquirePageEmbeddingLease, vectorlessChunkIndexes } from '../page-embedding-lease.ts';
 import { embeddingInputContext, embeddingWriteTarget } from '../page-state/projections.ts';
 import { quoteIdentifier, vectorCastSuffix } from '../search/embedding-column.ts';
@@ -46,7 +46,7 @@ export interface SegmentedEmbedOpts {
   /** Runs before each wait for the page's embedding lease (page-embedding-lease.ts); an effect renews its claim there. */
   whileWaiting?: () => Promise<void>;
   /** Wraps each batch's spend reservation; an effect tracks there whether it was settled. */
-  attemptGrant?: (grant: PageEmbedGrant) => PageEmbedGrant;
+  trackReservation?: TrackReservation;
 }
 
 /** A segmented page that is live, sealed and in a live source, by id or by source and slug; null otherwise (inline pages included). The read is the engine's (engine-sql/page-body.ts). */
@@ -119,13 +119,13 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   const rows = missing ? listed.filter(row => missing.has(row.chunk_index)) : listed;
   if (rows.length === 0) return { pending: 0, installed: 0 };
   const asRead = await readChunkInputHashes(engine, page.id, rows.map(row => row.chunk_index));
-  const metered = await meterPageBatch(engine, page, rows, { signature: opts.signature ?? null, approvedCapUsd: opts.approvedCapUsd });
+  const metered = await meterPageBatch(engine, page, rows, { signature: opts.signature ?? null, approvedCapUsd: opts.approvedCapUsd, trackReservation: opts.trackReservation });
   if (!metered) return null;
   const chunks = metered.chunks;
   let vectors: (Float32Array | null)[];
   let budgetStopError: BudgetExhausted | null = null;
   try {
-    vectors = await spendGrant(metered.grant && opts.attemptGrant ? opts.attemptGrant(metered.grant) : metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
+    vectors = await spendGrant(metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
   } catch (error) {
     const partial = readPartialEmbedProgress(error);
     if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;

@@ -6,6 +6,7 @@
 import { expect, test } from 'bun:test';
 import { __chatUsageSinkCountForTests } from '../src/core/ai/chat-usage.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 
 const unreachable: EngineConfig = { engine: 'postgres', database_url: 'postgres://nobody@127.0.0.1:1/gbrain_test_unreachable' };
@@ -35,4 +36,16 @@ for (const order of ['connect first', 'disconnect first'] as const) test(`a disc
   expect(__chatUsageSinkCountForTests()).toBe(before + 1);
   await engine.disconnect();
   expect(__chatUsageSinkCountForTests()).toBe(before);
+});
+
+test('a disconnect that fails after an overlapping connect still leaves the previous sink active', async () => {
+  const before = __chatUsageSinkCountForTests();
+  const disconnect = PGLiteEngine.prototype.disconnect;
+  PGLiteEngine.prototype.disconnect = async function () { await disconnect.call(this); throw new Error('the close passed its deadline'); };
+  try {
+    const engine = await createEngine({ engine: 'pglite' });
+    const [opened, closed] = await Promise.allSettled([engine.connect({}), engine.disconnect()]);
+    expect([opened.status, closed.status]).toEqual(['fulfilled', 'rejected']);
+    expect(__chatUsageSinkCountForTests()).toBe(before);
+  } finally { PGLiteEngine.prototype.disconnect = disconnect; }
 });
