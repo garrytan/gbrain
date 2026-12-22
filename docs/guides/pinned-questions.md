@@ -148,9 +148,20 @@ the output cap is not retried: the refresh fails with
 again until `cycle.standing_questions.max_output_tokens` is raised. A failed
 refresh never removes the previous answer.
 
+### What is read of a long page
+
+A refresh reads up to 1,500 characters of each page. A page that fits is read
+whole. Of a longer page it reads the sentences and list items that bear on the
+question, wherever they stand, and the opening when nothing does. A passage or
+fact that contradicts the current answer is always read, also past that limit,
+and the model is told that it is newer. Two passages that disagree inside a page
+that didn't change since the last answer carry no such mark, so write the date
+beside a correction.
+
 Question pages, synthesis pages, pages that copy a published answer, and
 quarantined pages (with the facts extracted from them) are never used as
-evidence.
+evidence. From a page that copies an answer, only the passage that
+contradicts it is read.
 
 ## Your own notes
 
