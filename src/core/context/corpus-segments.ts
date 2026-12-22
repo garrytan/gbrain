@@ -777,6 +777,7 @@ export interface CorpusFailureRecord {
   /** The failing window's start (`<turn sha256>@<offset>`), or `turn` for a writeback turn file. */
   key: string;
   source_incarnation: string | null;
+  /** Paid attempts that failed; 0 after the person's retry, or when only an unpaid attempt was refused. */
   count: number;
   first_at: number;
   last_at: number;
@@ -790,19 +791,25 @@ export interface CorpusFailureRecord {
   build?: string;
   /** #9279: true once the automatic retry on a newer build ran; only an operator retry runs the window after that. */
   upgrade_retried?: boolean;
-  /** Always true: v0.60.881.0 and older keep a file past the ceiling only with it, so their cleanup keeps this one too (#13438). */
-  held?: true;
-  /** #13438: no paid attempt counts yet, though `count` says 1: v0.60.881.0 and older read no record below that, and would delete the file. */
-  uncounted?: true;
   /** #13277: the pages whose table refused the window's facts, and the row or line to repair. The window waits for them. */
   pages?: Array<{ slug: string; where: string }>;
 }
 
-/** The failure record, or null when absent or unparseable. Never throws. */
+/**
+ * The record as it is stored (#13438). v0.60.882.0 and older may still run beside this build, or again after a rollback:
+ * they delete a file whose record isn't `held`, and pay for a `held` one on every sweep unless it is at the cap with both
+ * automatic retries used. So those fields say "stopped, keep it" to them, and this build's own values are in `attempts`.
+ */
+export function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record }: CorpusFailureRecord): string {
+  return JSON.stringify({ ...record, count: CORPUS_WINDOW_FAILURE_CAP, held: true, rearmed: true, upgrade_retried: true, attempts: { count, rearmed, upgrade_retried } }) + '\n';
+}
+
+/** The failure record, or null when absent or unparseable. One an older build wrote has no `attempts`. Never throws. */
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
-    const r = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord;
-    if (!r || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 1
+    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord & { attempts?: Partial<CorpusFailureRecord>; held?: boolean };
+    const r: CorpusFailureRecord = { ...stored, ...attempts };
+    if (r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
       || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
       || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
@@ -829,19 +836,16 @@ export function readCorpusProgressFile(full: string): CorpusProgress | null | un
   }
 }
 
-/** Whether a sweep holds the file now, or died while it did: its claim, or the lease of the run that reads it. */
-export const corpusFileActive = (full: string): boolean => existsSync(full + CLAIM_SUFFIX) || !!readCorpusProgressFile(full)?.lease;
-
 /**
  * #13438: whether extraction of an unfinished corpus file has started: a part of it was read, an attempt failed, or one is
- * under way. Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
+ * under way (or died: its claim or its lease is still there). Retention never removes such a file, whatever its failure count says; it goes once it is read to the end, the
  * person deletes it, or fact extraction is turned off (released-transcripts.ts). A record or progress that cannot be parsed
  * counts as started.
  */
 export function corpusFileStarted(full: string): boolean {
-  if (existsSync(full + CORPUS_FAILURE_SUFFIX) || corpusSidecarState(full) === 'final' || corpusFileActive(full)) return true;
+  if (existsSync(full + CORPUS_FAILURE_SUFFIX) || existsSync(full + CLAIM_SUFFIX) || corpusSidecarState(full) === 'final') return true;
   const progress = readCorpusProgressFile(full);
-  return progress === null || (!!progress && (progress.turns.length > 0 || progress.continuation !== null));
+  return progress === null || (!!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null));
 }
 
 /** The pages to repair before a retry can save the window's facts, as one phrase; '' when no page refused them. */

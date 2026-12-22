@@ -409,8 +409,19 @@ for (const backend of testBackends()) {
         const text = readFileSync(session.file), { atime, mtime } = statSync(session.file);
         await releaseStartedTranscripts(resumed, dirname(session.file), Date.now());
         expect(readFileSync(session.file, 'utf8')).toBe('The same session, resumed.');
-        writeFileSync(session.file, text);
-        utimesSync(session.file, atime, mtime);
+        const restore = () => { writeFileSync(session.file, text); utimesSync(session.file, atime, mtime); };
+        restore();
+        for (const [path] of records) writeFileSync(path, 'not json');
+        await kept('nobody can tell what was read');
+        for (const [path, text] of records) writeFileSync(path, text);
+        let claimed = false;
+        const turnedOn = new Proxy(brain.engine, { get: (target, key) => key !== 'getConfig' ? Reflect.get(target, key, target) : async (name: string) => {
+          if (name !== 'facts.extraction_enabled') return target.getConfig(name);
+          claimed = existsSync(`${session.file}.in-progress`);
+          return 'true';
+        } });
+        await releaseStartedTranscripts(turnedOn, dirname(session.file), Date.now());
+        expect({ claimed, kept: existsSync(session.file), released: !existsSync(`${session.file}.in-progress`) }).toEqual({ claimed: true, kept: true, released: true });
         await pass(KEYED.extraction);
         expect(existsSync(session.file)).toBe(false);
       }, true), 180_000);
@@ -699,13 +710,24 @@ test('after an upgrade retried a session an older build had stopped, five paid f
   expect({ paid: paid(), failure: readCorpusFailure(full), kept: keptAfterCleanup(full) }).toMatchObject({ paid: 6, failure: { count: 5, upgrade_retried: true }, kept: true });
 }));
 
-test('the cleanup of v0.60.881.0 keeps a transcript this build stopped, or the person just had retried', () => onTranscript(async ({ full, attempt }) => {
-  /** What v0.60.881.0 reads before it deletes: a record with a count of at least 1 that says `held`. */
-  const keptBefore = () => { const record = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')); return record.version === 1 && record.count >= 1 && record.held === true; };
-  await attempt(1, { fence_refused: 1, refused_fences: [{ slug: ALICE, where: 'the facts fence (body), row 3, at line 12' }] });
-  expect(keptBefore()).toBe(true);
+test('v0.60.882.0 neither deletes nor pays for a transcript this build recorded a failure of', () => onTranscript(async ({ full, attempt }) => {
+  /** What v0.60.882.0 decides from a record: its `corpusFailureGate` for the same window, and its cleanup past the ceiling. */
+  const before = () => {
+    const record = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8'));
+    const rebuilt = record.last_code === 'page_body_segmented' && record.build !== '0.60.882.0' && record.upgrade_retried !== true;
+    const rearms = !record.rearmed && record.fingerprint !== null && record.fingerprint !== 'the fingerprint of another environment';
+    return { read: record.version === 1 && record.count >= 1, kept: record.held === true, pays: record.count < 5 || rebuilt || rearms };
+  };
+  const stopped = { read: true, kept: true, pays: false };
+  const now = (own: object) => { expect(before()).toEqual(stopped); expect(readCorpusFailure(full)).toMatchObject(own); };
+  await attempt(1, { refused: [{ slug: ALICE, code: 'revision_conflict', request_id: randomUUID() }] });
+  now({ count: 1, rearmed: false });
   await resetCorpusFailure(full, readCorpusFailure(full)!);
-  expect(keptBefore()).toBe(true);
+  now({ count: 0, rearmed: false });
+  await attempt(1, { fence_refused: 1, refused_fences: [{ slug: ALICE, where: 'the facts fence (body), row 3, at line 12' }] });
+  now({ count: 1, last_code: 'facts_refused' });
+  await attempt(2, { refused: [{ slug: ALICE, code: 'page_body_segmented', request_id: randomUUID() }] }, true);
+  now({ count: 5, last_code: 'page_body_segmented', upgrade_retried: false });
 }));
 
 test('a refusal with no unreadable table is retried with a delay, not stopped at once', () => onTranscript(async ({ full, attempt }) => {

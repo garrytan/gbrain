@@ -38,7 +38,7 @@ import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode }
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
-  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
+  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
 
@@ -637,14 +637,13 @@ export async function recordCorpusFailure(
   const stoppedAtOnce = capped && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(prev!.last_code);
   const retried = same && (prev!.upgrade_retried === true || (stoppedAtOnce && prev!.build !== VERSION));
   // The first failure of another kind after a deterministic one starts the paid retries; the ones after it count toward the cap.
-  const before = same && !prev!.uncounted && !rearm && !(stoppedAtOnce && !deterministic) ? prev!.count : 0;
+  const before = same && !rearm && !(stoppedAtOnce && !deterministic) ? prev!.count : 0;
   const count = before + (paid ? 1 : 0);
   const record: CorpusFailureRecord = {
     version: 1,
     key,
     source_incarnation: incarnation,
-    count: Math.max(count, deterministic ? CORPUS_WINDOW_FAILURE_CAP : 1),
-    ...(count === 0 && !deterministic ? { uncounted: true } : {}),
+    count: deterministic ? Math.max(count, CORPUS_WINDOW_FAILURE_CAP) : count,
     first_at: same ? prev!.first_at : nowMs,
     last_at: nowMs,
     last_code: code,
@@ -653,7 +652,6 @@ export async function recordCorpusFailure(
     ...(deterministic ? { build: VERSION } : {}),
     ...(retried ? { upgrade_retried: true } : {}),
     ...(pages?.length ? { pages } : {}),
-    held: true,
   };
   await writeCorpusFailure(full, record);
   return record;
@@ -662,14 +660,14 @@ export async function recordCorpusFailure(
 async function writeCorpusFailure(full: string, record: CorpusFailureRecord): Promise<void> {
   const path = full + CORPUS_FAILURE_SUFFIX;
   const tmp = `${path}.tmp-${process.pid}`;
-  await writeFile(tmp, JSON.stringify(record) + '\n', { mode: 0o600 });
+  await writeFile(tmp, corpusFailureJson(record), { mode: 0o600 });
   await rename(tmp, path);
 }
 
 /** The person's retry: the window may be tried again at once. The record stays, so its file is kept until the retry commits (#13438). */
 export async function resetCorpusFailure(full: string, record: CorpusFailureRecord): Promise<void> {
   const { pages: _pages, upgrade_retried: _retried, ...rest } = record;
-  await writeCorpusFailure(full, { ...rest, count: 1, rearmed: false, held: true, uncounted: true });
+  await writeCorpusFailure(full, { ...rest, count: 0, rearmed: false });
 }
 
 /** Remove the failure record once its window committed. */

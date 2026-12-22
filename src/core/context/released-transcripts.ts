@@ -9,8 +9,17 @@ import { readdirSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { configDir, loadConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
-import { CORPUS_UNINGESTED_RETENTION_FACTOR, corpusFileActive, corpusFileStarted, corpusRetentionDays, corpusSpoolDir, readCorpusFailure, readCorpusProgressFile } from './corpus-segments.ts';
+import { CORPUS_UNINGESTED_RETENTION_FACTOR, corpusFileStarted, corpusRetentionDays, corpusSpoolDir, readCorpusFailure, readCorpusProgressFile } from './corpus-segments.ts';
+import { isFactsExtractionEnabled } from '../facts/extract.ts';
+import { acquireCorpusClaim, CORPUS_CLAIM_SUFFIX } from '../sweep.ts';
 import { resolveCorpusFileSource } from './corpus-source.ts';
+
+/** The brain that read a part of `full`, or tried to; null when nothing says so, or while a run may still be reading it. */
+function reader(full: string): string | null {
+  const progress = readCorpusProgressFile(full);
+  if (progress === null || progress?.lease) return null;
+  return progress?.source?.incarnation ?? readCorpusFailure(full)?.source_incarnation ?? null;
+}
 
 export async function releaseStartedTranscripts(engine: BrainEngine, dir: string, now: number): Promise<void> {
   const cfg = loadConfig();
@@ -30,12 +39,18 @@ export async function releaseStartedTranscripts(engine: BrainEngine, dir: string
       const full = join(base, name);
       const before = statSync(full, { throwIfNoEntry: false });
       if (!before || now - before.mtimeMs <= ceiling || !corpusFileStarted(full)) continue;
-      const reader = readCorpusProgressFile(full)?.source?.incarnation ?? readCorpusFailure(full)?.source_incarnation;
-      const owner = reader ? await resolveCorpusFileSource(engine, dir, name, location, { readOnly: true }) : null;
-      if (!owner?.ok || owner.incarnation !== reader) continue;
-      // A resumed session can have written the file again during the lookup. Nothing here waits from this check to the delete.
-      const after = statSync(full, { throwIfNoEntry: false });
-      if (after?.ino === before.ino && after.size === before.size && after.mtimeMs === before.mtimeMs && !corpusFileActive(full)) rmSync(full, { force: true });
+      const incarnation = reader(full);
+      const owner = incarnation ? await resolveCorpusFileSource(engine, dir, name, location, { readOnly: true }) : null;
+      if (!owner?.ok || owner.incarnation !== incarnation || !(await acquireCorpusClaim(full + CORPUS_CLAIM_SUFFIX))) continue;
+      try {
+        // The person may have turned extraction on again since this sweep began.
+        if (await isFactsExtractionEnabled(engine)) return;
+        // A resumed session writes the file without the claim. Nothing here waits between this check and the delete.
+        const after = statSync(full, { throwIfNoEntry: false });
+        if (after?.ino === before.ino && after.size === before.size && after.mtimeMs === before.mtimeMs && reader(full) === incarnation) rmSync(full, { force: true });
+      } finally {
+        rmSync(full + CORPUS_CLAIM_SUFFIX, { force: true });
+      }
     }
   }
 }

@@ -24,6 +24,7 @@ import { disposeReflex } from '../../src/core/context/reflex.ts';
 import { upsertFactRow } from '../../src/core/facts-fence.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { readCorpusFailure } from '../../src/core/context/corpus-segments.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 
 const skip = !hasDatabase();
@@ -143,7 +144,7 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     expect(calls).toBe(segments.length);
     for (const segment of segments) {
       expect(existsSync(segment + '.ingested')).toBe(false);
-      expect(JSON.parse(readFileSync(segment + '.failures.json', 'utf8')).count).toBe(1);
+      expect(readCorpusFailure(segment)?.count).toBe(1);
     }
     expect(results.at(-1)).toMatchObject({ status: 'banked', reason: 'corpus_window_backoff' });
   }, 60_000);
