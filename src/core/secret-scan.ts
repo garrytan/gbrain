@@ -117,7 +117,7 @@ export { createScanWork, type ScanWork } from './secret-scan-work.ts';
 import { COOKIE_PRECHECK_RE, ECHO_MAX_UNIQUE_COOKIE, cookieHeaderValues, curlContinues } from './secret-scan-cookie.ts';
 import { compileTranscriptPatterns } from './secret-scan-transcript.ts';
 import { previewLineSpans, shareLinkPatterns, shareLinkValueForms } from './secret-scan-share-links.ts';
-import { continuesClaim, freeRanges, leftoverClaims, markerBitmaps, markersFor } from './secret-scan-marker.ts';
+import { MARKER_ID_RE, freeRanges, leftoverClaims, markerBitmaps, markersFor } from './secret-scan-marker.ts';
 import { ASSIGNMENT_COLON_GATES, assignmentColonSource, colonCredentialPatterns, isWords } from './secret-scan-colon.ts';
 export { TRANSCRIPT_LANE_SCAN_OPTS, trailingDanglingLabel } from './secret-scan-labeled.ts';
 
@@ -799,7 +799,7 @@ interface RawHit extends LineSpan {
   from: number;
   lineText: string;
   spans: LineSpans;
-  /** A credential only where it stands (a short password left over from a wider match), never searched for elsewhere. */
+  /** A credential only where it stands (left over beside a marker or another claim), never searched for elsewhere. */
   hereOnly?: boolean;
   /**
    * private_key_pem FORWARD claims only: the header-only value the pre-wave
@@ -912,7 +912,7 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
         const after = edges?.get(a), exact = markers !== null || after === 'telegram_bot_token' || edges?.get(b) === 'telegram_bot_token';
         for (const left of leftoverClaims(line, a, b, rule, after, exact, isWords)) {
           taken ??= new Uint8Array(line.length);
-          claim(p.name, line.slice(left.start, left.end), left.start, from, !left.alone);
+          claim(p.name, line.slice(left.start, left.end), left.start, from, true);
           found = true;
         }
       }
@@ -956,7 +956,6 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           p.re.lastIndex = start;
           continue;
         }
-        if (p.name === 'labeled_credential' && (maps?.stored[start - 2] || edges?.get(start - 1) === 'telegram_bot_token') && continuesClaim(line, start, end)) continue;
         // The entropy gate judges the WHOLE matched value (the rule fired on the assignment's value), before any overlap
         // split. A rejected value resumes the scan at its start: an encoded URL value (`token%3Dhttps%3A%2F%2F…`) can
         // span a later `password=` on the same line, which must still be found (#8265).
@@ -980,7 +979,8 @@ function scanInternal(text: string, opts: ScanOpts): RawHit[] {
           claimLeftovers(p, start, end, m.index, null);
           continue;
         }
-        claim(p.name, value, start, m.index);
+        // The password of a `user:password` pair whose user is a marker or a bot token, which may be a word: only here.
+        claim(p.name, value, start, m.index, p.name === 'labeled_credential' && (maps?.stored[start - 2] === 1 || edges?.get(start - 1) === 'telegram_bot_token'));
       }
     }
     for (const c of cells) if ((!taken || !anyTaken(taken, c.start, c.start + c.value.length)) && !(maps && anyTaken(maps.stored, c.start, c.start + c.value.length))) { taken ??= new Uint8Array(line.length); claim('labeled_credential', c.value, c.start, c.start); }
@@ -1352,7 +1352,7 @@ export interface RedactionPlan {
 }
 
 function addEchoValue(into: EchoDictionary, pattern: string, value: string): void {
-  if (pattern === 'labeled_credential' && !labeledEchoEligible(value)) return;
+  if ((pattern === 'labeled_credential' && !labeledEchoEligible(value)) || MARKER_ID_RE.test(value)) return;
   const floor =
     pattern === 'bearer'
       ? ECHO_MIN_CHARS_BEARER

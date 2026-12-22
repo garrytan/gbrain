@@ -175,9 +175,11 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
       const tokenRule = !rules || rules.includes(TELEGRAM_RULE);
       const slug = `notes/bot-header-13182-${rules?.length ?? 0}`;
       const page = (body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: bot header\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
-      const older = 'Read https://docs.example/setup and/or /api/v1/users/profile, /sendMessage, :error_invalid_token_401 or .example.com/v1/health before 2026/12/22.';
+      const file = '/photos/file_1234567890abcdef.jpg', item = '/items/3f2b8c1e-9a4d-4e21-8b7c-5d6e7f8a9b0c';
+      const older = `Read https://docs.example/setup and/or /api/v1/users/profile, /sendMessage, ${file}, ${item}, /GetUserProfile2026, :error_invalid_token_401 or .example.com/v1/health before 2026/12/22.`;
       const header = [`Authorization: Bearer ${token}/`, `https://${token}@api.example/v1`, `TOKEN=${token}/`, `Bearer ${token}/api/v1/users/profile`, `Bearer ${token}:error_invalid_token_401`,
-        `Bearer ${token}.example.com/v1/health`, `TOKEN=${token}/sendMessage`, `TOKEN="${token}/sendMessage"`].join('\n\n');
+        `Bearer ${token}.example.com/v1/health`, `TOKEN=${token}/sendMessage`, `TOKEN="${token}/sendMessage"`,
+        `Authorization: Bearer ${token}${file}`, `${API}file/bot${token}${file}`, `Bearer ${token}${item}`, `TOKEN=${token}/GetUserProfile2026`].join('\n\n');
       await page(older);
       await engine.createVersion(slug, { sourceId: 'default' });
       await page(`${header}\n\n${older}`);
@@ -191,10 +193,14 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
       const plain = (body: string) => body.replace(/:ss_[0-9a-f]{12}>/g, '>');
       expect((await versions()).map(plain), name).toEqual(before.map(expected));
       expect(plain((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth.trim()), name).toBe(expected(`${header}\n\n${older}`));
+      if (!tokenRule) continue;
+      await repair(engine, slug, ['bearer', 'high_entropy_assignment', 'labeled_credential', TELEGRAM_RULE]);
+      expect((await versions()).map(plain), name).toEqual(before.map(expected));
+      expect(plain((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth.trim()), name).toBe(expected(`${header}\n\n${older}`));
     }
   }), 120_000);
 
-  test('repairing twice and restoring every entry gives back the page and its versions byte for byte', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('repairing twice and restoring every entry gives back the page byte for byte', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
       const [a, b, c] = [1, 2, 3].map(() => telegramToken('9876543210', telegramBody())) as [string, string, string];
       const github = ['ghp', 'q7Rk2mZx9Lp4Vt8Nw3Bc6Hd1Jf5Gs0AyUe2T'].join('_').slice(0, 40);

@@ -1531,8 +1531,9 @@ credential itself is replaced: a path, host or word beside it stays, here and in
 the page's older versions. An existing marker is never changed, so repairing a
 page twice keeps every value restorable with `gbrain secrets restore`; a key
 glued to a marker is replaced on its own. A second preview of an applied page
-with the same rules is empty. A credential run together with other words, with
-nothing between them, can be missed; `gbrain put` the page to remove it.
+with the same rules is empty. Beside a marker or a bot token, a credential run
+together with other words, or one that reads like a name in a URL path
+(`/GetUserProfile2026`), can be missed; `gbrain put` the page to remove it.
 
 The preview lists each page with its spans per rule and, for each changed
 field, the first 64 bits of its old and new SHA-256 and a hash of the span

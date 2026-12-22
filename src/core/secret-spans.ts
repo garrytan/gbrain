@@ -57,7 +57,7 @@ export interface SecretSpan {
   end: number;
   rule: string;
   echo: boolean;
-  /** A credential only at this spot (a short password beside another claim): never searched for in other copies. */
+  /** A credential only at this spot (left over beside a marker or another claim): never searched for in other copies. */
   hereOnly?: boolean;
 }
 

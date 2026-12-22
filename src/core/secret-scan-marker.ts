@@ -27,9 +27,15 @@ const HOST_RE = /^@?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*(?=[/?#%:]|$)/;
 /** A Bot API parameter whose value is an opaque id, not a credential. */
 const FILE_ID_RE = /(?:\?|&|%3F|%26)file_id(?:=|%3D)$/i;
 const FILE_ID_MAX_CHARS = 16;
+/** A file name with its extension, and an id, in a URL's path. */
+const FILE_NAME_RE = /^[\w%.-]+\.(?:jpe?g|png|gif|webp|svg|heic|pdf|mp[34]|m4a|og[agv]|wav|webm|mov|zip|gz|tgs|txt|csv|jsonl?|md|html?|xml|docx?|xlsx?|pptx?|ya?ml|log|[jt]sx?|css|py)$/i;
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const TEMPLATE_RE = /^\$[{(]/;
 /** How many places a value's end is looked for. */
 const MAX_CUTS = 8;
+
+/** A marker's id as a value of its own: searching for its copies would change the marker. */
+export const MARKER_ID_RE = /(?:^|:)ss_[0-9a-f]{12}>?$/;
 
 export interface MarkerBitmaps { stored: Uint8Array; all: Uint8Array }
 
@@ -64,35 +70,37 @@ export interface LeftoverRule {
   /** The labeled rules' own check. */
   validate?: (text: string) => boolean;
 }
-/** `alone` is false for a credential only where it stands (a short or typed password), which is never searched for elsewhere. */
-export interface LeftoverClaim { start: number; end: number; alone: boolean }
 
 /**
  * What `rule` claims of the text at [start, end), left over from its match by an earlier claim or a marker: the
- * credentials in it, each cut to its own characters, and nothing when it is ordinary text. `after`: the rule of the
- * claim that ends at `start`, if any. `exact`: a marker or a bot token cut the match, so the text around it stays. `isWords`: dictionary-like text.
+ * credentials in it, each cut to its own characters, and nothing when it is ordinary text. The scanner replaces such a
+ * claim only where it stands and never searches for a copy of it. `after`: the rule of the claim that ends at `start`,
+ * if any. `exact`: a marker or a bot token cut the match, so the text around it stays. `isWords`: dictionary-like text.
  */
-export function leftoverClaims(line: string, start: number, end: number, rule: LeftoverRule, after: string | undefined, exact: boolean, isWords: (text: string) => boolean): LeftoverClaim[] {
+export function leftoverClaims(line: string, start: number, end: number, rule: LeftoverRule, after: string | undefined, exact: boolean, isWords: (text: string) => boolean): Array<{ start: number; end: number }> {
   const text = line.slice(start, end);
   const before = after ?? MARKER_BEFORE_RE.exec(line.slice(Math.max(0, start - MARKER_MAX_CHARS), start))?.[1];
   const trim = (part: string) => part.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
-  const isRandom = (part: string) => part.length >= LEFTOVER_MIN_CHARS && !TEMPLATE_RE.test(part) && !isWords(trim(part)) && rule.looksRandom(part);
+  const isRandom = (part: string) => part.length >= LEFTOVER_MIN_CHARS && !TEMPLATE_RE.test(part) && !FILE_NAME_RE.test(part) && !UUID_RE.test(trim(part)) && !isWords(trim(part)) && rule.looksRandom(part);
+  const isOpaque = (segment: string) => segment !== '' && !isWords(segment) && !FILE_NAME_RE.test(segment) && !UUID_RE.test(segment);
   const looksSecret = (part: string) => isRandom(part) || (PASSWORD_WORD_RE.test(trim(part)) && !TEMPLATE_RE.test(part));
   if (USERINFO_RULE_RE.test(rule.name)) {
     // An earlier vendor claim keeps its own characters and this rule takes the rest of the userinfo, separators too.
-    if (!exact) return [{ start, end, alone: isRandom(text.replace(/^[a-z][a-z0-9+.-]*:\/\/|^:|[:@]$/gi, '')) }];
+    if (!exact) return [{ start, end }];
     // The user name goes with the password it was found with, and stays once that password is a marker.
     const [, scheme, user, colon] = USERINFO_RE.exec(text)!;
     const nameStays = !!scheme && text.length === scheme.length + user!.length + colon!.length && !looksSecret(user!);
     const from = start + scheme!.length + (nameStays || !user ? user!.length + colon!.length : 0), to = end - (/[:@]$/.test(text) ? 1 : 0);
-    return from < to ? [{ start: from, end: to, alone: isRandom(line.slice(from, to)) }] : [];
+    return from < to ? [{ start: from, end: to }] : [];
   }
-  if (!GENERIC_RULES.has(rule.name)) return /[A-Za-z0-9]/.test(text) ? [{ start, end, alone: true }] : [];
+  if (!GENERIC_RULES.has(rule.name)) return /[A-Za-z0-9]/.test(text) ? [{ start, end }] : [];
   // One labeled password, whose first part an entropy rule with a narrower value class already claimed.
-  if (rule.name === 'labeled_credential' && rule.validate && after === 'high_entropy_assignment') return [{ start, end, alone: isRandom(text) && !PLAIN_TEXT_RE.test(text) }];
+  if (rule.name === 'labeled_credential' && rule.validate && after === 'high_entropy_assignment') return [{ start, end }];
+  // `<token>:<password>` or `<token>/<password>` after a credential label: the label names the last part too.
+  if (rule.name === 'labeled_credential' && before && /^[/:][^/]+$/.test(text) && rule.validate?.(text.slice(1))) return [{ start: start + 1, end }];
   const host = HOST_RE.exec(text);
   const hostEnd = host && (text[0] === '@' || (before && USERINFO_RULE_RE.test(before))) && (host[1] !== undefined || !looksSecret(host[0])) ? host[0].length : 0;
-  const out: LeftoverClaim[] = [];
+  const out: Array<{ start: number; end: number }> = [];
   let from = hostEnd;
   if (!hostEnd && !URL_START_RE.test(text)) {
     // Written directly against the claim or marker: one value, up to where the rest of the match is plain text.
@@ -104,26 +112,46 @@ export function leftoverClaims(line: string, start: number, end: number, rule: L
     }
     // Text right after the label is what the rule's own gates judge; text after a claim or marker also has to read as no words.
     const value = text.slice(0, from);
-    if (looksSecret(value) || (!before && value.length >= LEFTOVER_MIN_CHARS && rule.looksRandom(value)) || (rule.name === 'labeled_credential' && rule.validate?.(value))) out.push({ start, end: start + from, alone: isRandom(value) });
+    if (looksSecret(value) || (!before && value.length >= LEFTOVER_MIN_CHARS && rule.looksRandom(value)) || (rule.name === 'labeled_credential' && rule.validate?.(value))) out.push({ start, end: start + from });
     else from = 0;
   }
-  // The rest of a URL: its host and words stay, and only a random-looking part of its path or query is claimed.
+  // The rest of a URL or list: hosts, words, file names and ids stay, and only a random-looking part is claimed.
   const rest = text.slice(from);
   let at = 0;
-  const part = (to: number) => {
-    const piece = rest.slice(at, to), base = start + from + at;
-    if (before === 'telegram_bot_token' && FILE_ID_RE.test(rest.slice(Math.max(0, at - FILE_ID_MAX_CHARS), at))) return;
-    if (looksSecret(piece)) out.push({ start: base, end: start + from + to, alone: isRandom(piece) });
-    else for (const { index, 0: word } of piece.matchAll(/[A-Za-z0-9]{12,}/g)) if (PASSWORD_WORD_RE.test(word)) out.push({ start: base + index, end: base + index + word.length, alone: false });
+  const base = start + from;
+  const typedWords = (a: number, b: number) => {
+    for (const { index, 0: word } of rest.slice(a, b).matchAll(/[A-Za-z0-9]{12,}/g)) if (PASSWORD_WORD_RE.test(word)) out.push({ start: base + a + index, end: base + a + index + word.length });
   };
-  for (const { index, 0: separator } of rest.matchAll(URL_SEPARATOR_RE)) { part(index); at = index + separator.length; }
+  const part = (to: number) => {
+    if (before === 'telegram_bot_token' && FILE_ID_RE.test(rest.slice(Math.max(0, at - FILE_ID_MAX_CHARS), at))) return;
+    if (rest[at - 1] !== '/') {
+      if (looksSecret(rest.slice(at, to))) out.push({ start: base + at, end: base + to });
+      else typedWords(at, to);
+      return;
+    }
+    // Path segments: neighbours that are no words are one value, because base64 may hold a `/`. A word with digits in
+    // the path after a marker or bot token is a name (`/GetUserProfile2026`).
+    const segments: Array<[number, number]> = [];
+    for (let a = at; a <= to;) {
+      const slash = rest.indexOf('/', a), b = slash < 0 || slash > to ? to : slash;
+      segments.push([a, b]);
+      a = b + 1;
+    }
+    for (let k = 0; k < segments.length; k++) {
+      let last = k;
+      while (last < segments.length && isOpaque(rest.slice(...segments[last]!))) last++;
+      last = Math.max(k, last - 1);
+      const [a, b] = [segments[k]![0], segments[last]![1]];
+      if (isOpaque(rest.slice(...segments[k]!)) && isRandom(rest.slice(a, b))) out.push({ start: base + a, end: base + b });
+      else if (!exact) typedWords(a, b);
+      k = last;
+    }
+  };
+  for (const { index, 0: separator } of rest.matchAll(URL_SEPARATOR_RE)) {
+    if (index < at || (separator === '/' && rest[at - 1] === '/')) continue;
+    part(index);
+    at = index + separator.length;
+  }
   part(rest.length);
   return out;
 }
-
-/**
- * True for `/path` or `:word` text at [start, end) right after a store-backed marker or a bot token, which a
- * `user/password` label would read as the password. After any other claim the label is believed.
- */
-export const continuesClaim = (line: string, start: number, end: number): boolean =>
-  /[/:]/.test(line[start - 1] ?? '') && PLAIN_TEXT_RE.test(line.slice(start - 1, end)) && !PASSWORD_WORD_RE.test(line.slice(start, end));
