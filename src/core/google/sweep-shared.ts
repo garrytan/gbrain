@@ -19,11 +19,12 @@ import { carryStoredFences, hasFence, withAddedTags } from '../connectors/fence-
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
-import { isPrivacyPrivatePage, isPrivatePage } from '../search/private-visibility.ts';
+import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
@@ -254,7 +255,7 @@ async function tagsAddedOnBrain(deps: GoogleSyncDeps, slug: string, pageId: numb
   const rows = (await deps.engine.executeRaw<{ tag: string; tag_source: string | null }>(
     `SELECT tag, tag_source FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter' ORDER BY tag`, [pageId]))
     .filter(row => !rendered.includes(row.tag));
-  for (const row of rows) if (row.tag_source === null) await deps.engine.addTag(slug, row.tag, { sourceId: deps.sourceId });
+  for (const row of rows) if (row.tag_source === null) await maintenanceTransaction(deps.engine, tx => tx.addTag(slug, row.tag, { sourceId: deps.sourceId }));
   return rows.map(row => row.tag);
 }
 
@@ -273,7 +274,6 @@ export async function importRendered(
   const slug = slugifyPath(relPath);
   const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
-  if (labels && isPrivacyPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   const purged = async (content: string) => {
     if (!await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content } }, { facts: false, pages: true, activePack })) return false;
@@ -281,11 +281,13 @@ export async function importRendered(
     return true;
   };
   if (legacyPurgeCheckMarkdown) {
-    let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
-    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
-    const privateLegacy = withPrivateVisibility(legacy);
-    const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
-    for (const candidate of legacyVariants) if (await purged(candidate)) return null;
+    const legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
+    for (const candidate of new Set([legacy, withPrivateVisibility(legacy)])) if (await purged(candidate)) return null;
+  }
+  // The label is gbrain's, not the provider's: with it, a purged render would no longer match.
+  if (labels && isPrivacyPrivatePage(labels) && withPrivateVisibility(markdown) !== markdown) {
+    if (await purged(markdown)) return null;
+    markdown = withPrivateVisibility(markdown);
   }
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);

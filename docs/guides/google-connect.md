@@ -311,14 +311,19 @@ title, phone numbers and user-created contact groups:
   stays. The date in a calendar page's name can therefore be an old one: to
   list the meetings on a day, use
   `gbrain list --where event_date=2026-12-22 --source-id __all__ --json`.
-  Changing `g_contacts_dir` applies to contacts that have no page yet.
+  Changing `g_contacts_dir` applies to contacts that have no page yet. An
+  access rule on a month folder such as `calendar/2027/01/` covers the pages
+  named there, not every meeting in that month.
 - When a new contact has the name of a deleted page, it gets a page with a
   longer name, and sync prints the command that restores the deleted one. When
-  a deleted contact or event comes back under another name, it gets a new page,
-  and each sync names the older one until deleted pages are purged. If an
-  earlier version left an item with two pages, sync updates one, leaves the
-  other as it is (it turns private when the event does) and merges neither;
-  `gbrain delete` the one you do not need after moving what you want to keep.
+  a deleted contact or event comes back, also under another name, it gets its
+  own page back until deleted pages are purged (on an unmanaged brain a deleted
+  Google page is gone at once, so it gets a new one). If an earlier version left
+  an item with two pages, sync updates one, leaves the other as it is (it turns
+  private when the event does) and merges neither; `gbrain delete` the one you
+  do not need after moving what you want to keep. A deleted page that still
+  holds notes for an item with another page is named at each sync until it is
+  purged.
 - <a id="contact_page_owned"></a>`contact_page_owned`: when the path a new
   contact renders to already belongs to another contact, the contact is
   refused before anything is written, retried on the next sync and held after

@@ -1,7 +1,7 @@
 /**
- * Contact and calendar pages keep the name they were created with (#13087), so two things are said rather than done:
- * a new contact whose plain name is still held gets a suffixed one, and a deleted page an item left behind when it came
- * back under another name is listed until it is purged.
+ * Contact and calendar pages keep the name they were created with (#13087), also when the item is deleted and comes back.
+ * Two things are said rather than done: a new contact whose plain name is still held gets a suffixed one, and a deleted
+ * page an earlier version left behind under an item's older name is listed until it is purged.
  */
 import type { BrainEngine } from '../engine.ts';
 import { slugifyPath } from '../sync.ts';
@@ -11,17 +11,33 @@ export const ITEM_ID_KEYS = ['event_id', 'google_contact_id', 'apple_contact_id'
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
+/** What tells a page sync wrote from a note that only carries the item's id: its type, or a field every render has when the type was changed. */
+const syncedAs = (idKey: string) => (idKey === 'event_id' ? { type: 'meeting', field: 'start' } : { type: 'person', field: 'emails' });
+
+/** The contact or event a stored page or a file's text is for, or 'hand-authored'. */
+export function contactOf(page: { type?: string | null; frontmatter?: Record<string, unknown> | null } | string, idKey: string): string {
+  const { type, field } = syncedAs(idKey);
+  if (typeof page === 'string') {
+    const id = page.match(new RegExp(`^${idKey}:\\s*(?:"([^"]+)"|'([^']+)'|([^\\s#]+))`, 'm'));
+    return id && new RegExp(`^(?:type: ["']?${type}["']?\\s*$|${field}:)`, 'm').test(page) ? (id[1] ?? id[2] ?? id[3]!) : 'hand-authored';
+  }
+  const id = page.frontmatter?.[idKey];
+  return typeof id === 'string' && ((page.type ?? type) === type || page.frontmatter?.[field] !== undefined) ? id : 'hand-authored';
+}
+
 /**
- * The paths of the live pages sync keeps for one contact or event, newest first: those in `dir`, and a contact's person page
- * in any directory, as `dir` can have changed since. Any other page with the id, such as a meeting note, is someone's own.
+ * The paths of the live pages sync wrote for one contact or event, newest first. A contact's are found in any directory, as the
+ * contacts directory can have changed; an event's are under `calendar/`. With `returning`, an item with no live page has the
+ * one deleted last, so it comes back to that page's name, private label and additions.
  */
-export async function ownedPagePaths(engine: Exec, sourceId: string, idKey: string, itemId: string, dir: string): Promise<string[]> {
-  const rows = await engine.executeRaw<{ path: string }>(
-    `SELECT COALESCE(source_path, slug || '.md') AS path FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>$2::text = $3
-        AND (starts_with(slug, $4) OR ($2::text <> 'event_id' AND type = 'person')) ORDER BY id DESC`,
-    [sourceId, idKey, itemId, `${slugifyPath(dir)}/`]);
-  return rows.map(r => r.path);
+export async function ownedPagePaths(engine: Exec, sourceId: string, idKey: string, itemId: string, returning = false): Promise<string[]> {
+  const { type, field } = syncedAs(idKey);
+  const rows = await engine.executeRaw<{ path: string; gone: boolean }>(
+    `SELECT COALESCE(source_path, slug || '.md') AS path, deleted_at IS NOT NULL AS gone FROM pages
+      WHERE source_id = $1 AND frontmatter->>$2::text = $3 AND (type = $4 OR frontmatter ? $5::text) AND (deleted_at IS NULL OR $6::boolean)
+        AND ($2::text <> 'event_id' OR starts_with(slug, 'calendar/')) ORDER BY deleted_at DESC NULLS FIRST, id DESC`,
+    [sourceId, idKey, itemId, type, field, returning]);
+  return rows.filter((r, i) => !r.gone || i === 0).map(r => r.path);
 }
 
 /** Which of an item's pages sync updates: the one named as the item is now, else the newest. An earlier version could leave two. */
@@ -34,10 +50,10 @@ export function currentPagePath(owned: string[], slugs: Array<string | null>): s
  * bring back, or facts saved on a page an unmanaged brain removed outright. A new page there would take them over.
  */
 export async function nameHeldByOther(engine: Exec, sourceId: string, slug: string, idKey: string, itemId: string, log: (line: string) => void): Promise<boolean> {
-  const [page] = await engine.executeRaw<{ item: string | null }>(
-    'SELECT frontmatter->>$3::text AS item FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL', [sourceId, slug, idKey]);
+  const [page] = await engine.executeRaw<{ type: string; frontmatter: Record<string, unknown> }>(
+    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL', [sourceId, slug]);
   if (page) {
-    if (page.item === itemId) return false;
+    if (contactOf(page, idKey) === itemId) return false;
     log(`${slug} is held by a deleted page, so ${itemId} gets a page with a longer name. To bring the deleted page back before it is purged: gbrain restore ${slug} --source-id ${sourceId}`);
     return true;
   }

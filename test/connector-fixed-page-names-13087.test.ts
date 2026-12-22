@@ -108,6 +108,8 @@ async function openBrain(engine: BrainEngine, sourceId: string, dir: string, kin
       gone.clear();
       return { failed: result.failedFiles ?? 0, status: result.status, modified: result.modified, log: lines.join('\n') };
     },
+    /** The next sync reports `item` deleted, with these details, beside the items there are. */
+    cancel(item: Item) { gone.set(item.id, item); return b.sync(listed); },
     op: (name: string, params: Record<string, unknown>, remote = false) => callOp(engine, sourceId, name, params, remote),
     async must(name: string, params: Record<string, unknown>, remote = false) {
       const result = await callOp(engine, sourceId, name, params, remote);
@@ -335,22 +337,65 @@ for (const managed of [true, false]) {
     for (const kind of CONTACT_KINDS) {
       test(`${kind}: a note that only mentions a contact is never written or deleted, with or without a page for the contact`, () => eachEngine(kind, managed, async (b) => {
         const other: Item = { id: 'c2', name: 'Bob Example' };
+        const inside = `${b.slug(A).replace(/[^/]*$/, '')}my-notes`;
         const note = (slug: string, id: string) => b.must('put_page', { slug, content: `---\ntitle: Call notes\ntype: note\n${ID_KEY[kind]}: ${b.itemId(id)}\n---\n# Call notes\n\nWritten by hand.\n` });
         await b.sync([A, ...KEPT]);
         await note('meetings/2026-12-01-call', 'c2');
         await note('meetings/2026-12-02-call', 'c1');
         await note('notes/call', 'c1');
+        await note(`${inside}-c1`, 'c1');
+        await note(`${inside}-c2`, 'c2');
         for (const items of [[{ ...A, name: 'Alice Chen' }, other, ...KEPT], [{ ...A, name: 'Alice Third', note: 'Changed' }, { ...other, name: 'Bob Second' }, ...KEPT], KEPT]) {
           expect((await b.sync(items)).failed).toBe(0);
           expect((await b.slugsOf('c1')).filter((slug) => slug === b.slug(A)).length).toBe(items === KEPT ? 0 : 1);
           expect((await b.slugsOf('c2')).filter((slug) => slug === b.slug(other)).length).toBe(items === KEPT ? 0 : 1);
-          for (const slug of ['meetings/2026-12-01-call', 'meetings/2026-12-02-call', 'notes/call']) {
+          for (const slug of ['meetings/2026-12-01-call', 'meetings/2026-12-02-call', 'notes/call', `${inside}-c1`, `${inside}-c2`]) {
             const page = await b.engine.getPage(slug, { sourceId: b.sourceId });
             expect([slug, page?.title, page?.compiled_truth?.includes('Written by hand.')]).toEqual([slug, 'Call notes', true]);
           }
         }
       }), TIMEOUT);
     }
+
+    test('calendar: a cancelled event removes no note written by hand at the name the event would have', () => eachEngine('calendar', managed, async (b) => {
+      const other: Item = { id: 'keep', name: 'Standing meeting' };
+      await b.sync([A, other]);
+      const slug = b.slug({ ...A, name: 'Alice Chen' });
+      await b.must('put_page', { slug, content: '---\ntitle: My notes\ntype: note\n---\n# My notes\n\nWritten by hand.\n' });
+      await b.sync([{ ...A, name: 'Alice Chen' }, other]);
+      await b.sync([other]);
+      expect(await b.slugsOf('c1')).toEqual([]);
+      expect((await b.cancel({ ...A, name: 'Alice Chen' })).failed).toBe(0);
+      expect((await b.engine.getPage(slug, { sourceId: b.sourceId }))?.compiled_truth).toContain('Written by hand.');
+    }), TIMEOUT);
+
+    if (!managed) test('calendar: a cancelled event with no page removes its own leftover file, and no file written by hand', () => eachEngine('calendar', false, async (b) => {
+      const other: Item = { id: 'keep', name: 'Standing meeting' };
+      await b.sync([A, other]);
+      const file = join(b.dir, `${b.slug(A)}.md`);
+      const own = readFileSync(file, 'utf8');
+      await b.sync([other]);
+      for (const [content, kept] of [[own, false], ['---\ntitle: My notes\ntype: note\n---\n# My notes\n', true]] as const) {
+        writeFileSync(file, content);
+        expect((await b.cancel(A)).failed).toBe(0);
+        expect(existsSync(file)).toBe(kept);
+      }
+    }), TIMEOUT);
+
+    test('calendar: a diary entry on an event page never reaches a remote reader through the page\'s text', () => eachEngine('calendar', managed, async (b) => {
+      await b.sync([A]);
+      const slug = b.slug(A);
+      await b.seed(`INSERT INTO timeline_entries (page_id, date, source, summary, detail)
+        SELECT id, '2026-12-01', 'life/diary/2026-12-01', 'FIRST met the founder, in secret', '' FROM pages WHERE source_id = $1 AND slug = $2`, [b.sourceId, slug]);
+      const before = await b.memory(slug);
+      expect(before.timeline.length).toBe(1);
+      for (const step of [{ ...A, name: 'Alice Chen', day: 3 }, { ...A, name: 'Alice Chen', day: 3, note: 'Changed' }]) {
+        expect((await b.sync([step])).failed).toBe(0);
+        expect((await b.op('get_page', { slug }, true)).isError).toBe(false);
+        await expectHiddenRemotely(b, [slug], 'FIRST');
+        expect((await b.memory(slug)).timeline).toEqual(before.timeline);
+      }
+    }), TIMEOUT);
 
     test('calendar: a page saved before gbrain recorded the event date gets it when the event is next read', () => eachEngine('calendar', managed, async (b) => {
       await b.sync([A]);
@@ -398,14 +443,45 @@ for (const managed of [true, false]) {
     }
 
     for (const kind of KINDS) {
+      test(`${kind}: text the user purged stays out when the item goes back to it, whatever was added to the page since`, () => eachEngine(kind, managed, async (b) => {
+        const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
+        const slug = b.slug(A);
+        const purged = { ...A, note: 'Purged words' };
+        await b.sync([purged, ...others]);
+        await b.must('delete_page', { slug, purge: true, expected_revision: (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId }))!.revision });
+        rmSync(join(b.dir, `${slug}.md`), { force: true });
+        await b.sync([{ ...A, note: 'Other words' }, ...others]);
+        expect(await b.slugsOf('c1')).toEqual([slug]);
+        const text = async () => (await b.engine.getPage(slug, { sourceId: b.sourceId }))?.compiled_truth ?? '';
+        const goesBack = async () => {
+          expect((await b.sync([purged, ...others])).log).toContain('purge');
+          expect(await text()).toContain('Other words');
+          expect(await text()).not.toContain('Purged words');
+          await b.sync([{ ...A, note: 'Other words' }, ...others]);
+        };
+        await goesBack();
+        await b.must('add_timeline_entry', { slug, date: '2026-12-01', summary: 'FIRST met the founder', source: 'notes/log' });
+        await goesBack();
+        await b.must('remember', { fact: 'FIRST told the operator a secret.', entity: slug, provenance: 'operator-note', visibility: 'world' });
+        await goesBack();
+        await b.edit(slug, (content) => (content.includes('visibility: private') ? content : content.replace(/^---\n/, '---\nvisibility: private\n')));
+        await goesBack();
+        const kept = await b.memory(slug);
+        expect([kept.timeline.length, kept.facts.length]).toEqual([1, 1]);
+      }), TIMEOUT);
+    }
+
+    for (const kind of KINDS) {
       test(`${kind}: an item an earlier version left with two pages keeps both; one is updated, the other keeps its text`, () => eachEngine(kind, managed, async (b) => {
         await b.sync([A]);
         const [first, second] = [b.slug(A), b.slug({ ...A, name: 'Alice Chen' })];
         const got = await b.op('get_page', { slug: first, include_content: true });
         await b.must('put_page', { slug: second, content: String(got.body.content) });
-        await b.edit(first, (content) => `${content}\n\nA line written by hand.\n`);
+        await b.seed(`UPDATE pages SET source_path = slug || '.md' WHERE source_id = $1 AND slug = $2`, [b.sourceId, second]);
+        await b.edit(first, (content) => `${content.replace(/^---\n/, '---\ntags:\n  - file-tag\n')}\n\nA line written by hand.\n`);
         await b.remember(first, 'FIRST');
         await b.remember(second, 'SECOND');
+        await b.edit(first, (content) => content.replace(/^---\n/, '---\nreadable_by:\n  - alice\n'));
         const before = [await b.memory(first), await b.memory(second)];
         for (const step of [{ ...A, name: 'Alice Chen' }, { ...A, name: 'Alice Third', private: true, note: 'Changed' }]) {
           expect((await b.sync([step])).failed).toBe(0);
@@ -414,7 +490,8 @@ for (const managed of [true, false]) {
           expect((await b.engine.getPage(second, { sourceId: b.sourceId }))?.title).toBe(step.name);
           expect((await b.engine.getPage(first, { sourceId: b.sourceId }))?.compiled_truth).toContain('A line written by hand.');
         }
-        if (kind === 'calendar') for (const slug of [first, second]) expect((await b.op('get_page', { slug }, true)).isError).toBe(true);
+        expect(await b.engine.getTags(first, { sourceId: b.sourceId })).toEqual(['file-tag', 'first-tag']);
+        if (kind === 'calendar') for (const slug of [first, second]) expect((await b.engine.getPage(slug, { sourceId: b.sourceId }))?.frontmatter?.visibility).toBe('private');
       }), TIMEOUT);
     }
   });
@@ -462,8 +539,31 @@ describe('a name that is still held (managed brain)', () => {
     }
   }
 
+  for (const kind of CONTACT_KINDS) {
+    test(`${kind}: a new contact takes no deleted page over when both names it could have are held`, () => eachEngine(kind, true, async (b) => {
+      const newcomer: Item = { id: 'c3', name: HELD.name };
+      await b.sync([HELD, ...KEPT]);
+      const held = b.slug(HELD);
+      await b.sync([newcomer, HELD, ...KEPT]);
+      const [suffixed] = await b.slugsOf('c3');
+      const twin: Item = { id: 'c4', name: suffixed!.replace(/.*\//, '').replaceAll('-', ' ') };
+      await b.sync([HELD, ...KEPT]);
+      await b.seed('DELETE FROM pages WHERE source_id = $1 AND slug = $2', [b.sourceId, suffixed]);
+      await b.sync([twin, HELD, ...KEPT]);
+      expect(await b.slugsOf('c4')).toEqual([suffixed!]);
+      await b.remember(suffixed!, 'OTHER');
+      const left = await b.memory(suffixed!);
+      await b.sync(KEPT);
+      const run = await b.sync([newcomer, ...KEPT]);
+      expect([run.failed, await b.slugsOf('c3')]).toEqual([1, []]);
+      expect(run.log).toContain(`gbrain restore ${suffixed} --source-id ${b.sourceId}`);
+      expect((await b.memory(suffixed!)).facts).toEqual(left.facts);
+      expect(held).not.toBe(suffixed!);
+    }), TIMEOUT);
+  }
+
   for (const kind of KINDS) {
-    test(`${kind}: an item deleted and added again gets its own page back; under another name the older page is named until it is purged`, () => eachEngine(kind, true, async (b) => {
+    test(`${kind}: an item deleted and added again gets its own page back, also under another name; another deleted page of it is named until it is purged`, () => eachEngine(kind, true, async (b) => {
       const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
       await b.sync([A, ...others]);
       const slug = b.slug(A);
@@ -478,13 +578,30 @@ describe('a name that is still held (managed brain)', () => {
       for (const part of ['takes', 'tags', 'timeline', 'out', 'in', 'loops'] as const) expect([part, back[part]]).toEqual([part, before[part]]);
       expect(again.log).not.toContain('deleted page(s) hold notes');
 
-      await b.sync(others);
       const renamed = { ...A, name: 'Alice Chen' };
+      await b.sync([renamed, ...others]);
+      await b.edit(slug, (content) => (content.includes('visibility: private') ? content : content.replace(/^---\n/, '---\nvisibility: private\n')));
+      for (const name of ['Alice Chen', 'Alice Third']) {
+        await b.sync(others);
+        expect(await b.slugsOf('c1')).toEqual([]);
+        expect((await b.sync([{ ...A, name, note: `Back as ${name}` }, ...others])).failed).toBe(0);
+        expect(await b.slugsOf('c1')).toEqual([slug]);
+        const page = await b.engine.getPage(slug, { sourceId: b.sourceId });
+        expect([page?.title, page?.frontmatter?.visibility, page?.compiled_truth?.includes(`Back as ${name}`)]).toEqual([name, 'private', true]);
+        for (const part of ['takes', 'tags', 'timeline', 'out', 'in', 'loops'] as const) expect([part, (await b.memory(slug))[part]]).toEqual([part, before[part]]);
+        await expectHiddenRemotely(b, [slug, b.slug(renamed)], 'FIRST');
+      }
+
+      const older = b.slug(renamed);
+      const got = await b.op('get_page', { slug, include_content: true });
+      await b.must('put_page', { slug: older, content: String(got.body.content).replace(/^visibility: private\n/m, '') });
+      await b.remember(older, 'OLDER');
+      await b.seed(`UPDATE pages SET source_path = slug || '.md', deleted_at = now() WHERE source_id = $1 AND slug = $2`, [b.sourceId, older]);
       for (let i = 0; i < 2; i++) {
-        const run = await b.sync([renamed, ...others]);
+        const run = await b.sync([{ ...renamed, note: `Again ${i}` }, ...others]);
         expect(run.failed).toBe(0);
-        expect(await b.slugsOf('c1')).toEqual([b.slug(renamed)]);
-        expect(run.log).toContain(`1 deleted page(s) hold notes for items that now have another page: ${slug}.`);
+        expect(await b.slugsOf('c1')).toEqual([slug]);
+        expect(run.log).toContain(`1 deleted page(s) hold notes for items that now have another page: ${older}.`);
         expect(run.log).toContain(`gbrain restore <slug> --source-id ${b.sourceId}`);
       }
       await b.seed(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE source_id = $1 AND deleted_at IS NOT NULL`, [b.sourceId]);
@@ -561,33 +678,6 @@ describe('unmanaged brain only', () => {
       for (const { fact } of left.facts) if (fact !== 'OTHER was extracted.' || kind === 'google') expect(still).toContain(fact);
       if (kind === 'apple') expect(still).not.toContain('OTHER was extracted.');
       expect(JSON.stringify((await b.op('recall', { entity: added! })).body)).not.toContain('OTHER');
-    }), TIMEOUT);
-  }
-
-  for (const kind of KINDS) {
-    test(`${kind}: text the user purged stays out when the item goes back to it, whatever was added to the page since`, () => eachEngine(kind, false, async (b) => {
-      const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
-      const slug = b.slug(A);
-      const purged = { ...A, note: 'Purged words' };
-      await b.sync([purged, ...others]);
-      await b.must('delete_page', { slug, purge: true, expected_revision: (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId }))!.revision });
-      rmSync(join(b.dir, `${slug}.md`), { force: true });
-      await b.sync([{ ...A, note: 'Other words' }, ...others]);
-      expect(await b.slugsOf('c1')).toEqual([slug]);
-      const text = async () => (await b.engine.getPage(slug, { sourceId: b.sourceId }))?.compiled_truth ?? '';
-      const goesBack = async () => {
-        expect((await b.sync([purged, ...others])).log).toContain('purge');
-        expect(await text()).toContain('Other words');
-        expect(await text()).not.toContain('Purged words');
-        await b.sync([{ ...A, note: 'Other words' }, ...others]);
-      };
-      await goesBack();
-      await b.must('add_timeline_entry', { slug, date: '2026-12-01', summary: 'FIRST met the founder', source: 'notes/log' });
-      await goesBack();
-      await b.must('remember', { fact: 'FIRST told the operator a secret.', entity: slug, provenance: 'operator-note', visibility: 'world' });
-      await goesBack();
-      const kept = await b.memory(slug);
-      expect([kept.timeline.length, kept.facts.length]).toEqual([1, 1]);
     }), TIMEOUT);
   }
 

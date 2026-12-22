@@ -530,6 +530,8 @@ export function renderMaterializedBullet(row: { date: string; source: string; su
   // #6184: a row carrying HTML comment markup (a junk row the citation parser filed from a section END marker)
   // would write a second copy of that marker into the page; it stays database-side until `gbrain repair timeline-comments`.
   if (TIMELINE_COMMENT_MARKUP.test(`${row.source}\n${row.summary}\n${row.detail ?? ''}`)) return null;
+  // `get_timeline` keeps a diary's rows from remote readers; in the page's text they would reach anyone who can read the page.
+  if (/life\/diary\//i.test(row.source)) return null;
   const block = [materializedMarker(tuple), `- **${tuple.date}** | ${tuple.source} — ${tuple.summary}`, ...(detail ? [`  ${detail}`] : [])].join('\n');
   const extracted = [...canonicalTimeline({ compiled_truth: block, timeline: '' }, slug).values()];
   if (extracted.length !== 1) return null;
