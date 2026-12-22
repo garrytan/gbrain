@@ -400,6 +400,71 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(['Company: Quarry Example', FACTS[2]!]);
   }, 60_000);
 
+  /** Everything a remote caller can read about one person page, and every stored copy of its text. */
+  const readable = async (slug: string, words: string) => {
+    const remote = { ...(ctxOf() as object), remote: true } as never;
+    const out: unknown[] = [];
+    for (const [op, params] of [['get_page', { slug }], ['search', { query: words }], ['recall', { entity: slug }], ['recall', { query: words }], ['get_versions', { slug }], ['get_timeline', { slug }]] as const) {
+      out.push(await operationsByName[op]!.handler(remote, { ...params, ...(op === 'get_versions' ? {} : { source_id: 'default' }) }));
+    }
+    out.push(await engine.executeRaw("SELECT p.compiled_truth, p.timeline, v.compiled_truth AS old FROM pages p LEFT JOIN page_versions v ON v.page_id=p.id WHERE p.slug=$1", [slug]),
+      await engine.executeRaw('SELECT c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id WHERE p.slug=$1', [slug]), await engine.executeRaw('SELECT fact FROM facts WHERE source_markdown_slug=$1', [slug]));
+    return JSON.stringify(out);
+  };
+  for (const how of ['fails', 'dies'] as const) test(`a group named after a number the contact no longer has never reaches the person page when the run ${how} after the contact page was written`, async () => {
+    const name = `rhea-${how}`, slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, { ...worker(name), groups: ['Team 415 555 0142'], phones: [{ label: null, value: '+1 415 555 0142' }] });
+    await run();
+    expect(await factsOf(id)).toEqual([FACTS[0]!, FACTS[2]!]);
+    const phones = async () => (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'=$2 AND frontmatter ? 'phones'`, [id, `c-${name}`]))[0]!.n;
+    stub.upsert(`c-${name}`, { ...worker(name), groups: [] });
+    let failed = false;
+    const once = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: string, params?: unknown[]) => {
+        if (!failed && sql.includes('entity_identities') && await phones() === 0) { failed = true; throw new Error('synthetic failure'); }
+        return target.executeRaw(sql, params);
+      };
+    } });
+    if (how === 'fails') await run({}, once);
+    else await expect(run({}, dying(async () => await phones() === 0))).rejects.toThrow('synthetic stop');
+    expect(await phones()).toBe(0);
+    for (let i = 0; i < 2; i++) {
+      expect(await factsOf(id)).toEqual([FACTS[0]!, FACTS[2]!]);
+      const seen = await readable(slug, 'Orchard Team');
+      expect(seen).toContain('Orchard Example');
+      expect(seen.replace(/[^0-9]/g, '')).not.toContain('4155550142');
+      expect(seen).not.toContain('Contacts group');
+      await run();
+    }
+  }, 60_000);
+
+  for (const now of ['nobody', 'someone else'] as const) test(`a contact the owner linked by hand gives its person page facts only while it matches (it now matches ${now})`, async () => {
+    const name = now === 'nobody' ? 'tess' : 'thea';
+    await person(name, `${name}@example.invalid`);
+    await person(`${name}-other`, `${name}-other@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect(await activeOn(`people/${name}-example`)).toEqual(FACTS);
+    const byHand = await engine.executeRaw(`UPDATE entity_identities SET established_by='dedupe:confirm' WHERE entity_id IN (SELECT e.entity_id FROM entity_identities e JOIN pages p ON p.id=e.page_id WHERE p.source_id=$1 AND p.frontmatter->>'apple_contact_id'=$2) RETURNING page_id`, [id, `c-${name}`]);
+    expect(byHand.length).toBe(2);
+    stub.upsert(`c-${name}`, { ...worker(name), job_title: 'Buyer' });
+    await run();
+    expect(await activeOn(`people/${name}-example`)).toEqual([FACTS[0]!, FACTS[1]!, 'Job title: Buyer']);
+    stub.upsert(`c-${name}`, { ...worker(name), organization: 'Quarry Example', emails: [{ label: null, value: now === 'nobody' ? `${name}-new@example.invalid` : `${name}-other@example.invalid` }] });
+    await run();
+    expect(await activeOn(`people/${name}-example`)).toEqual([]);
+    expect(await activeOn(`people/${name}-other-example`)).toEqual(now === 'nobody' ? [] : ['Company: Quarry Example', ...FACTS.slice(1)]);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect(await activeOn(`people/${name}-example`)).toEqual(FACTS);
+    expect(await activeOn(`people/${name}-other-example`)).toEqual([]);
+  }, 60_000);
+
   /** Drop one path of the saved state that knows this contact; how many states had it. */
   const dropState = async (contact: string, ...path: string[]) => (await engine.executeRaw(
     "UPDATE op_checkpoints SET completed_keys=completed_keys #- $2::text[] WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? $1 AND completed_keys #> $2::text[] IS NOT NULL RETURNING op", [contact, ['0', 'state', ...path]])).length;

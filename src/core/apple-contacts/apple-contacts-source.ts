@@ -51,7 +51,7 @@ import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-k
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
 import { appleBaseSlug, appleContactFingerprint, appleContactRender, appleTombstoneSlugs, renderAppleContactPage } from './render.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, decidedDifferent, linkContactPage, readIdentityReviews, unlinkContact, writeIdentityReviews, type IdentityReview } from './identity-match.ts';
-import { firstAppliedFacts, reconcilePersonFacts, type AppliedFactsByPage } from './person-facts.ts';
+import { contactPageKey, firstAppliedFacts, reconcilePersonFacts, type AppliedFactsByPage } from './person-facts.ts';
 import { readPendingDeletes, writePendingDeletes, type HeldDeletes } from './review-status.ts';
 import { APPLE_CONTACT_ID_KEY, APPLE_CONTACTS_DELETE_FLOOR, APPLE_CONTACTS_KIND, appleContactHoldKey, type AppleContact, type AppleContactChange, type AppleContactsSourceConfig } from './types.ts';
 
@@ -61,9 +61,10 @@ export interface AppleContactsState extends Record<string, unknown> {
   /** Each contact's fingerprint as last written (contact id → fingerprint). */
   fps: Record<string, string>;
   /**
-   * Each contact's group names behind the fingerprint they were read with (contact id → [fingerprint, ...names]). The
-   * page holds them only as tags, next to tags people add; another key there would change its text, which is what a
-   * purged page is recognized by. Unknown when the fingerprint is not the contact's (an earlier gbrain wrote it since).
+   * Each contact's group names behind the fingerprint and the page they were read with (contact id → [fingerprint,
+   * contactPageKey, ...names]). The page holds them only as tags, next to tags people add; another key there would
+   * change its text, which is what a purged page is recognized by. Unknown when the fingerprint is not the contact's
+   * (an earlier gbrain wrote it since) or the page says something else (a run wrote it and got no further).
    */
   groups?: Record<string, string[]>;
   /** What each person page was last brought to (person-facts.ts), so the next run writes only what a contact says anew. */
@@ -165,8 +166,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const reviewsKey = () => JSON.stringify([...reviews.values()].map(r => [r.contact_id, r.slug, r.candidates.map(c => [c.source_id, c.slug]), r.decided ?? null]).sort());
   let savedReviews = reviewsKey();
   const recheck = !!opts.full || !state.cursor;
-  const noteGroups = (contact: AppleContact, fingerprint: string) => { (state.groups ??= {})[contact.id] = [fingerprint, ...contact.groups]; };
-  const groupsOf = (id: string) => { const [of, ...names] = state.groups?.[id] ?? []; return of !== undefined && of === state.fps[id] ? names : null; };
+  const noteGroups = (contact: AppleContact, fingerprint: string, page: Record<string, unknown>) => { (state.groups ??= {})[contact.id] = [fingerprint, contactPageKey(page), ...contact.groups]; };
+  const groupsOf = (id: string, page: string) => { const [of, on, ...names] = state.groups?.[id] ?? []; return of !== undefined && of === state.fps[id] && on === page ? names : null; };
   const owed = new Set(state.deferred ?? []);
   const facts = state.facts ??= await firstAppliedFacts(engine, sourceId, countryCode, groupsOf, owed);
   const touched = new Set<string>();
@@ -207,7 +208,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     await unlinkOurs(slugifyPath(relPath));
     await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', { soft: true });
   };
-  const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void) => ({
+  const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string, page: Record<string, unknown>) => void) => ({
     existingPath: () => existingPath(id),
     owner: ownerOf,
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
@@ -220,7 +221,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       const slug = slugifyPath(relPath);
       const landed = managed ? await managed.page(slug) : await engine.getPage(slug, { sourceId });
       if (landed?.frontmatter?.[APPLE_CONTACT_ID_KEY] !== id) return null;
-      onWrite(relPath);
+      onWrite(relPath, landed.frontmatter);
       return slug;
     },
     remove: removePage,
@@ -245,13 +246,14 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       return;
     }
     pending.delete(contact.id);
-    let written: string | null = null;
-    if (!await applyContactPage(contact.id, false, io(contact.id, render, relPath => { written = relPath; }))) return;
+    let written = null as { relPath: string; page: Record<string, unknown> } | null;
+    if (!await applyContactPage(contact.id, false, io(contact.id, render, (relPath, page) => { written = { relPath, page }; }))) return;
     touched.add(contact.id);
-    const slug = written !== null ? slugifyPath(written) : null;
+    const slug = written !== null ? slugifyPath(written.relPath) : null;
     if (slug) await decideIdentity(contact.id, slug, render.data.emails, render.data.phones);
     else reviews.delete(contact.id);
-    noteGroups(contact, state.fps[contact.id] = appleContactFingerprint(contact));
+    state.fps[contact.id] = appleContactFingerprint(contact);
+    if (written) noteGroups(contact, state.fps[contact.id]!, written.page);
   };
   const applyDelete = async (id: string) => {
     await applyContactPage(id, true, io(id, null, () => {}));
@@ -303,7 +305,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       if (signal?.aborted) return meta.full;
       if (blank.has(change.id)) continue;
       if (!opts.full && owned.has(change.id) && state.fps[change.id] === appleContactFingerprint(change.contact)) {
-        noteGroups(change.contact, state.fps[change.id]!);
+        const { data } = appleContactRender(change.contact);
+        noteGroups(change.contact, state.fps[change.id]!, { emails: data.emails, phones: data.phones, company: data.organization, role: data.title });
         continue;
       }
       await handle(change);
