@@ -176,6 +176,17 @@ describe('the MCP server block', () => {
     expect(text()).toBe(before);
   });
 
+  test('a rename onto a name that has only tool settings stops: the old server and its token would stay behind', () => {
+    codexWroteInside('[mcp_servers.brain.tools.search]\napproval_mode = "approve"\n');
+    const before = text();
+    for (const next of [NEXT, HELPER]) expect(() => writeCodexHttpServerBlock(config, { ...next, name: 'brain' })).toThrow(/gbrain could be/);
+    expect(() => removeCodexHttpServerBlock(config, 'brain')).toThrow(/gbrain could be/);
+    expect(text()).toBe(before);
+    writeCodexHttpServerBlock(config, NEXT);
+    expect(Object.keys(parsed().mcp_servers).sort()).toEqual(['brain', 'gbrain']);
+    expect(text()).not.toContain('example-old');
+  });
+
   test('the switch to a helper under another name leaves the old token nowhere', () => {
     codexWroteInside();
     const { backupPath } = writeCodexHttpServerBlock(config, { ...HELPER, name: 'brain' });

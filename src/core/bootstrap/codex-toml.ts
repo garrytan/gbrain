@@ -167,16 +167,19 @@ function ownServer(inside: string[], name: string): string | null {
  * The server in the block that a write or removal of `name` replaces. gbrain's server can be gone while its markers still
  * enclose the user's (#13410), so another name counts only with the URL being written, which is a rename. A server that
  * could be gbrain's under an old name or the user's is an error: deleting it could lose the user's, keeping it an old token.
+ * That also holds when all the block has under `name` is tool settings.
  */
 function serverToReplace(inside: string[], name: string, url?: string): string | null {
   const servers = parseInside(inside).mcp_servers;
-  if (!isTable(servers) || servers[name] !== undefined) return ownServer(inside, name);
+  if (!isTable(servers)) return null;
+  const own = ownServer(inside, name);
+  if (servers[name] !== undefined && (own === null || isGbrainShaped(servers[name]))) return own;
   const candidates = Object.keys(servers).filter((other) => isGbrainShaped(servers[other]));
   const renamed = candidates.filter((other) => (servers[other] as { url: string }).url === url);
-  if (renamed.length === 1) return renamed[0]!;
-  if (candidates.length === 0) return null;
+  if (own === null && renamed.length === 1) return renamed[0]!;
+  if (candidates.length === 0) return own;
   throw new Error(
-    `the gbrain-managed block in config.toml has no server named ${name}, and ${candidates.join(', ')} could be yours or gbrain's under an old name. ` +
+    `the gbrain-managed block in config.toml has no complete server named ${name}, and ${candidates.join(', ')} could be yours or gbrain's under an old name. ` +
       `Nothing was changed: remove it (codex mcp remove <name>) if it is gbrain's, or move it outside the two gbrain marker lines, and re-run.`,
   );
 }
@@ -232,7 +235,7 @@ function headerPath(line: string): string[] | null {
       if (!isTable(node) || Object.keys(node).length === 0) return path.length > 0 ? path : null;
       const key = Object.keys(node)[0]!;
       path.push(key);
-      node = node[key];
+      node = node[key]; // nosemgrep: javascript.lang.security.audit.prototype-pollution.prototype-pollution-loop.prototype-pollution-loop -- reads one parsed header line to find its key path; nothing is assigned into the object.
     }
   } catch {
     return null;
