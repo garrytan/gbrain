@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -81,6 +83,31 @@ describe('two PGLite brains', () => {
     }
     expect(fileHashes(storage)).toEqual(before);
   }, 60_000);
+
+  for (const pin of [undefined, 'host']) {
+    test(`a running server keeps refusing after its .gbrain-mount file ${pin ? 'names the main brain' : 'is removed'}`, async () => {
+      const before = fileHashes(storage);
+      const served = join(root, 'served');
+      mkdirSync(served, { recursive: true });
+      writeFileSync(join(served, '.gbrain-mount'), TEAM);
+      writeFileSync(join(served, 'new-plan.txt'), 'another example plan\n');
+      const env = Object.fromEntries(Object.entries({ ...process.env, HOME: root, GBRAIN_HOME: root, GBRAIN_BRAIN_ID: undefined, GBRAIN_MOUNTS_PATH: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined })
+        .filter((entry): entry is [string, string] => entry[1] !== undefined));
+      const client = new Client({ name: 'named-storage', version: '1' }, { capabilities: {} });
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts'), 'serve'], env, cwd: served, stderr: 'ignore' }));
+      try {
+        const page = await client.callTool({ name: 'get_page', arguments: { slug: 'people/example' } });
+        expect(JSON.stringify(page.content)).toContain('Example person.');
+        rmSync(join(served, '.gbrain-mount'));
+        if (pin) writeFileSync(join(served, '.gbrain-mount'), pin);
+        const upload = await client.callTool({ name: 'file_upload', arguments: { path: join(served, 'new-plan.txt') } });
+        expect(fileHashes(storage)).toEqual(before);
+        expect(JSON.stringify(upload.content)).toContain('has no file storage');
+      } finally {
+        await client.close();
+      }
+    }, 120_000);
+  }
 
   test('a purge reports the attachment it could not delete and leaves the main brain\'s file alone', async () => {
     const before = fileHashes(storage);
