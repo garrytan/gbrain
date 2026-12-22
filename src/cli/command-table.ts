@@ -446,6 +446,9 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // selfHelp: Apple Contacts writes through GBrain Helper (commands/apple-contacts.ts HELP), docs/guides/apple-contacts.md. Thin client:
   // refused, because the owner signing key and the helper route live on the brain host, never behind a remote brain.
   { name: 'apple-contacts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/apple-contacts.ts') },
+  // selfHelp: one iMessage attachment's text through GBrain Helper (commands/imessage-attachment.ts HELP), docs/guides/apple-setup.md.
+  // Thin client: refused, because the helper answers only on the Mac itself.
+  { name: 'imessage-attachment', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/imessage-attachment.ts') },
   // selfHelp: published-works catalog CLI (commands/works.ts WORKS_HELP), docs/guides/published-works.md.
   // Thin client: refused on registration/sync/management; remote agents read published works via search and get_page.
   { name: 'works', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/works.ts') },

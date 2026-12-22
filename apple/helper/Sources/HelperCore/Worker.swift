@@ -16,7 +16,10 @@ public enum Worker {
     /// The only system services text recognition may reach. Everything else, such as Contacts, the keychain, Apple events and opening apps, is refused,
     /// because this process is started by a program that may hold those permissions.
     static let services = [
+        "com.apple.lsd.mapdb",
         "com.apple.MTLCompilerService",
+        "com.apple.appleneuralengine",
+        "com.apple.ANECompilerService",
     ]
 
     static func sandboxProfile(executable: String, home: String, cacheName: String) -> String {
