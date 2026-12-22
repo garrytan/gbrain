@@ -1,5 +1,5 @@
 /**
- * Shared SQL statements for Reference Libraries (v359).
+ * Shared SQL statements for Reference Libraries (v360).
  *
  * Single SQL source for both PGLite and PostgreSQL without violating the
  * raw-SQL ratchet outside engine-sql/. On RustEngine, executeRaw rejects

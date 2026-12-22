@@ -59,6 +59,7 @@ gbrain library cite "cit:v1:sf-newspapers-1906:..."
 - `library_list` and `library_cite` are available on `starter` and `full` MCP surfaces; `query`, `search`, and `recall` return `library_evidence` on `core`, `starter`, and `full`.
 - `query`, `search`, and `recall` accept optional `libraries`, `include_libraries` (default `true`),
   and stateless follow-up `library_pins`.
+- `-word` and `-"a phrase"` in the query leave out archive records that contain them.
 - For `query` and `search`, library evidence is returned both in `_meta.retrieval.library_evidence`
   (preserved by lean meta) and as a model-visible text block in `content[]` so harnesses that strip
   `_meta` still see grouped excerpts, OCR caveats, 4-state coverage notices, and follow-up pins.
@@ -83,9 +84,10 @@ state only alongside matching passages; name the library (`libraries`, `library_
 
 With a named library, a search that fails at runtime reports a degraded notice
 (`library_deadline_exceeded` or `library_index_unavailable`) instead of a false "no coverage" claim.
-A default search stays silent about the failure and returns the personal results alone, so missing
-library evidence there is not proof of no match: retry with `--libraries <slug>`, or run
-`gbrain doctor --only libraries --json`. Reopening a citation with `library_cite` returns a structured
+A default search also reports `library_deadline_exceeded`, but stays silent when a library has no usable
+index on this host, so missing library evidence there is not proof of no match: retry with
+`--libraries <slug>`, or run `gbrain doctor --only libraries --json`. The search deadline
+(`libraries.search_timeout_ms`, default 150) starts once the search process is ready. Reopening a citation with `library_cite` returns a structured
 error such as `library_range_not_supported`.
 
 ## Security, Revocation & Personal Memory Isolation
@@ -101,10 +103,19 @@ error such as `library_range_not_supported`.
   are excluded from personal `eval_candidates` capture, and `remember` refuses fenced or cited
   library excerpts before unquoting unless the caller explicitly passes `promote_from_library: true`
   with `provenance`.
-- **Session taint ledger:** local host `library_list`/`library_cite`/search flows record session
-  watermarks in `library_session_taint` (cross-surface session scrubbing across OpenClaw
-  ContextEngine, hooks, Memorable, dream synthesis, and conversation archiving ships in the
-  companion isolation PR).
+- **Your saved conversations stay yours:** once a gbrain tool returns a library excerpt in a session,
+  what gbrain saves from that session (conversation archive, session-end and compaction capture, dream
+  input, session names, Memorable receipts) keeps your messages and everything before the excerpt, and
+  replaces the assistant's later replies with a short note, because they can paraphrase the archive.
+  This covers Claude Code, Codex, OpenClaw, Grok, Gemini CLI and Hermes. Reading a file that merely
+  contains the excerpt format changes nothing, and nothing already saved is deleted.
+- **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
+  libraries used in the conversation are still readable. For one that was revoked or disconnected it
+  removes the excerpts, the replies written while it was readable, and compaction summaries. Your messages, other
+  libraries and later replies stay, and granting access again brings the text back. If the check can't
+  be answered (for example no `gbrain serve` is running on a PGLite brain, or the brain is remote), the
+  library text is left out of that call. Conversations that never used a library are not checked.
+  Claude Code, Codex and other clients own their open chat window: gbrain can't remove text already in it.
 
 ## Writing Third-Party Adapters
 

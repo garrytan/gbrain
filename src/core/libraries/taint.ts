@@ -1,13 +1,13 @@
 /**
- * Reference-library marker & promotion guards for PR 1 (Core Reference Libraries).
+ * Reference-library marker & promotion guards.
  *
  * Used by:
  * - `src/core/verbs.ts` / `src/core/ops/facts.ts` (pre-`unquoteFactText` guard preventing
  *   reference-library excerpts and `cit:v1:` IDs from silently entering personal `remember` facts)
  * - `src/core/eval-capture.ts` (excluding library-tainted queries from personal eval capture)
  *
- * Cross-surface session taint & pre-prompt revocation scrubbing for hooks, ContextEngine,
- * Memorable, compaction, dream, and conversation archiving land in follow-up PR 2.
+ * What gbrain saves from a session is guarded in `session-mark.ts`, and OpenClaw prompts after a
+ * lost library in `prompt-scrub.ts`.
  */
 import {
   containsLibraryRenderBlock,
