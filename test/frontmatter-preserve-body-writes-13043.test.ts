@@ -10,10 +10,10 @@
  * (registered in test/postgres-unit-arms.txt). Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -31,6 +31,7 @@ import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { readLedger, resetLedgerCacheForTests, type LedgerRecord } from '../src/core/git/commit-ledger.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
+import { scanText } from '../src/core/secret-scan.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/write-through.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -293,7 +294,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
           'title: Grace Example',
           'zip: 2134',
           'version: 1.1',
-          'id_big: 1234567890123456800',
+          "id_big: '1234567890123456789'",
           "created: '2026-01-01T00:00:00.000Z'",
           'label: keep-double-quotes',
           'status: active',
@@ -466,9 +467,9 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       expect((await expectSecretRefusal()).code).toBe('publish_secret_found');
       expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(seedHead);
 
-      // 2. Strict canonical Git door commit: inject uncommitted secret-shaped YAML comment on disk before remember.
+      // 2. Strict canonical Git door commit: inject uncommitted secret-shaped inline trailing YAML comment on disk before remember.
       await strict(engine);
-      writeFileSync(bobPath, richFrontmatter('Bob Example', [`# leaked: ${samplePat}`], '\n') + 'Bob Example works at Acme Example.\n');
+      writeFileSync(bobPath, richFrontmatter('Bob Example', [], '\n').replace('zip: 02134\n', `zip: 02134 # ${samplePat}\n`) + 'Bob Example works at Acme Example.\n');
       const strictRes = await call(ctx, 'remember', { entity: 'people/bob-example', fact: 'Bob Example enjoys coffee', provenance: 'test', visibility: 'world' });
       expect(strictRes).toMatchObject({ state: 'committed', status: 'inserted' });
       resetLedgerCacheForTests();
@@ -698,19 +699,37 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
       await engine.setConfig('persistence.three_way_head_fence', 'true');
 
-      // Point origin at a nonexistent path so attempt 1 commits locally (verified: undefined) and fails push transiently.
+      const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+
+      // Case A: committed raw frontmatter already in HEAD stays verified=true and retries push cleanly.
       git(root, 'remote', 'set-url', 'origin', join(remoteDir, 'missing-remote.git'));
       expect(await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Alice Example hikes on weekends', provenance: 'test', visibility: 'world' }))
         .toMatchObject({ state: 'committed', status: 'inserted' });
       await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+      const verifiedHead = git(root, 'rev-parse', 'HEAD').trim();
+      resetLedgerCacheForTests();
+      const verifiedEntry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === verifiedHead);
+      expect(verifiedEntry?.verified).toBe(true);
+      git(root, 'remote', 'set-url', 'origin', remoteDir);
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol', '2', true)`);
+        await tx.executeRaw(`UPDATE persistence_effects SET next_attempt_at = now() WHERE source_id='default' AND kind='git'`);
+      });
+      await settleManagedGitEffects(engine);
+      expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(verifiedHead);
+
+      // Case B: an uncommitted raw YAML comment (not in HEAD) keeps verified=undefined and still retries push cleanly without head_pin_mismatch.
+      writeFileSync(alicePath, readFileSync(alicePath, 'utf8').replace('zip: 02134\n', '# uncommitted local note\nzip: 02134\n'));
+      git(root, 'remote', 'set-url', 'origin', join(remoteDir, 'missing-remote.git'));
+      expect(await call(ctx, 'remember', { entity: 'people/alice-example', fact: 'Alice Example bikes on Sundays', provenance: 'test', visibility: 'world' }))
+        .toMatchObject({ state: 'committed', status: 'inserted' });
+      await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
       const committedHead = git(root, 'rev-parse', 'HEAD').trim();
       resetLedgerCacheForTests();
-      const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
       const entry = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === committedHead);
       expect(entry).toBeDefined();
       expect(entry?.verified).toBeUndefined();
 
-      // Restore valid remote and make the queued Git effect immediately eligible; retry must push without head_pin_mismatch.
       git(root, 'remote', 'set-url', 'origin', remoteDir);
       await engine.transaction(async tx => {
         await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol', '2', true)`);
@@ -718,7 +737,9 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       });
       await settleManagedGitEffects(engine);
       expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(committedHead);
-      assertRawValuesIntact(readFileSync(alicePath, 'utf8'));
+      const finalDisk = readFileSync(alicePath, 'utf8');
+      expect(finalDisk).toContain('# uncommitted local note');
+      assertRawValuesIntact(finalDisk);
     } finally {
       resetLedgerCacheForTests();
       rmSync(remoteDir, { recursive: true, force: true });
@@ -867,4 +888,169 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     expect(lfPut).toMatchObject({ state: 'committed', status: 'skipped', noop: true });
     expect((await engine.getPage(crlfSlug, { sourceId: 'default' }))!.knowledge_revision).toBe(revBefore);
   }, brainOpts()), 180_000);
+
+  test('committed raw frontmatter stays verified so pre-push secret scan does not redact or block user body links (redact + refuse)', async () => {
+    const signedUrl = `https://downloads.example.invalid/report.pdf?X-Amz-Credential=${'AKIA' + 'M4KP' + '00' + 'Z8R2T6N1Q5'}%2F20260301&X-Amz-Expires=600`;
+    expect(scanText(signedUrl).map(f => f.pattern)).toEqual(['aws_access_key']);
+
+    for (const onPush of [undefined, 'refuse'] as const) {
+      const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13043-body-link-')));
+      const remoteDir = join(scratch, 'remote.git');
+      const childCli = join(scratch, 'gbrain-cli');
+      try {
+        mkdirSync(remoteDir);
+        git(remoteDir, 'init', '-q', '--bare', '-b', 'main');
+        writeFileSync(childCli, `#!/bin/sh\nexec '${process.execPath}' '${resolve(import.meta.dir, '../src/cli.ts')}' "$@"\n`);
+        chmodSync(childCli, 0o700);
+        await withEnv({
+          GBRAIN_SECRETS_ON_PUSH: onPush,
+          GBRAIN_JOB_CHILD_CLI: childCli,
+          GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1',
+          GBRAIN_AUDIT_DIR: join(scratch, 'audit'),
+        }, () => managedBrain(async ({ engine, ctx, root }) => {
+          expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+          await call(ctx, 'append_page', { slug: 'people/alice-example', text: `Quarterly link: ${signedUrl}` });
+          await settleManagedGitEffects(engine);
+          const disk = readFileSync(join(root, 'people/alice-example.md'), 'utf8');
+          const page = (await engine.getPage('people/alice-example', { sourceId: 'default' }))!;
+          const remoteBody = git(remoteDir, 'show', 'main:people/alice-example.md');
+          expect(disk).toContain(signedUrl);
+          expect(page.compiled_truth).toContain(signedUrl);
+          expect(remoteBody).toContain(signedUrl);
+          expect(git(remoteDir, 'rev-parse', 'refs/heads/main').trim()).toBe(git(root, 'rev-parse', 'HEAD').trim());
+          assertRawValuesIntact(disk);
+        }, {
+          ...brainOpts(),
+          setup: ({ root }) => {
+            mkdirSync(join(root, 'people'), { recursive: true });
+            writeFileSync(join(root, 'people/alice-example.md'), richFrontmatter('Alice Example', [], '\n') + 'Alice Example works at Acme Example.\n');
+            durableGitRepo(root, ['people/alice-example.md']);
+            git(root, 'branch', '-M', 'main');
+            git(root, 'remote', 'add', 'origin', remoteDir);
+            git(root, 'push', '-q', '-u', 'origin', 'main');
+          },
+        }));
+      } finally {
+        resetLedgerCacheForTests();
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    }
+  }, 240_000);
+
+  for (const eol of ['\n', '\r\n'] as const) {
+    const label = eol === '\r\n' ? 'crlf' : 'lf';
+    test(`non-strict YAML frontmatter readable by parseMarkdown (unquoted colon & bracketed title) preserves raw lines (${label})`, () => managedBrain(async ({ engine, ctx, root }) => {
+      expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+      expect((await engine.getPage('notes/colon-title', { sourceId: 'default' }))?.title).toBe('Re: budget for Q3');
+      expect((await engine.getPage('notes/bracket-title', { sourceId: 'default' }))?.title).toBe('[Draft] Budget for Q3');
+
+      await call(ctx, 'add_timeline_entry', { slug: 'notes/colon-title', date: '2026-03-05', summary: 'Budget approved' });
+      await call(ctx, 'append_page', { slug: 'notes/colon-title', text: 'Follow-up note.' });
+      await call(ctx, 'add_tag', { slug: 'notes/colon-title', tag: 'finance' });
+      await call(ctx, 'remove_tag', { slug: 'notes/colon-title', tag: 'finance' });
+
+      await call(ctx, 'append_page', { slug: 'notes/bracket-title', text: 'Reviewed draft.' });
+      await call(ctx, 'add_tag', { slug: 'notes/bracket-title', tag: 'q3' });
+
+      for (const [slug, titleLine, mustContain] of [
+        ['notes/colon-title', 'title: Re: budget for Q3', 'Budget approved'],
+        ['notes/bracket-title', 'title: [Draft] Budget for Q3', '- q3'],
+      ] as const) {
+        const disk = readFileSync(join(root, `${slug}.md`), 'utf8');
+        expect(disk).toContain(mustContain);
+        expect(disk).toContain(titleLine);
+        assertRawValuesIntact(disk);
+        assertPureEol(disk, eol);
+      }
+    }, {
+      ...brainOpts(),
+      setup: ({ root }) => {
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        writeFileSync(join(root, 'notes/colon-title.md'), richFrontmatter('Re: budget for Q3', [], eol) + `Initial colon note.${eol}`);
+        writeFileSync(join(root, 'notes/bracket-title.md'), richFrontmatter('[Draft] Budget for Q3', [], eol) + `Initial bracket note.${eol}`);
+        durableGitRepo(root, ['notes/colon-title.md', 'notes/bracket-title.md']);
+      },
+    }), 180_000);
+
+    test(`all COO save routes (put_page, put_pages, upload, capture, edit_page) preserve raw properties and EOL (${label})`, () => managedBrain(async ({ engine, ctx, root }) => {
+      expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+      const routes = ['put-one', 'put-batch', 'upload-one', 'capture-one', 'edit-one'] as const;
+
+      // 1. put_page after reading canonical content via get_page include_content:true
+      const gotPut = await operationsByName.get_page!.handler(ctx, { slug: 'notes/put-one', include_content: true }) as { content: string; revision: string };
+      await call(ctx, 'put_page', {
+        slug: 'notes/put-one',
+        content: gotPut.content.replace('Original word.', 'Updated via put_page.'),
+        expected_revision: gotPut.revision,
+      });
+
+      // 2. put_pages batch edit
+      const gotBatch = await operationsByName.get_page!.handler(ctx, { slug: 'notes/put-batch', include_content: true }) as { content: string; revision: string };
+      await operationsByName.put_pages!.handler(ctx, {
+        request_id: randomUUID(),
+        wait_ms: 30_000,
+        pages: [{
+          slug: 'notes/put-batch',
+          content: gotBatch.content.replace('Original word.', 'Updated via put_pages.'),
+          expected_revision: gotBatch.revision,
+        }],
+      });
+
+      // 3. staged upload (begin_page_upload -> upload_page_part -> commit_page_upload)
+      const gotUpload = await operationsByName.get_page!.handler(ctx, { slug: 'notes/upload-one', include_content: true }) as { content: string; revision: string };
+      const uploadBody = gotUpload.content.replace('Original word.', 'Updated via upload.');
+      const uploadBytes = Buffer.byteLength(uploadBody, 'utf8');
+      const uploadSha = createHash('sha256').update(uploadBody, 'utf8').digest('hex');
+      const began = await operationsByName.begin_page_upload!.handler(ctx, {
+        slug: 'notes/upload-one',
+        mode: 'replace',
+        total_bytes: uploadBytes,
+        sha256: uploadSha,
+        expected_revision: gotUpload.revision,
+        request_id: randomUUID(),
+      }) as { upload_id: string };
+      await operationsByName.upload_page_part!.handler(ctx, { upload_id: began.upload_id, part: 0, text: uploadBody, part_sha256: uploadSha });
+      await operationsByName.commit_page_upload!.handler(ctx, { upload_id: began.upload_id, wait_ms: 30_000 });
+
+      // 4. capture edit
+      const gotCapture = await operationsByName.get_page!.handler(ctx, { slug: 'notes/capture-one', include_content: true }) as { content: string; revision: string };
+      await call(ctx, 'capture', {
+        slug: 'notes/capture-one',
+        content: gotCapture.content.replace('Original word.', 'Updated via capture.'),
+        expected_revision: gotCapture.revision,
+      });
+
+      // 5. targeted edit_page
+      const gotEdit = await operationsByName.get_page!.handler(ctx, { slug: 'notes/edit-one', include_content: true }) as { revision: string };
+      await call(ctx, 'edit_page', {
+        slug: 'notes/edit-one',
+        edits: [{ old_text: 'Original word.', new_text: 'Updated via edit_page.' }],
+        expected_revision: gotEdit.revision,
+      });
+
+      for (const name of routes) {
+        const disk = readFileSync(join(root, `notes/${name}.md`), 'utf8');
+        assertRawValuesIntact(disk);
+        expect(disk).toContain('aliases: ["One", \'Two\']');
+        assertPureEol(disk, eol);
+      }
+      expect(readFileSync(join(root, 'notes/put-one.md'), 'utf8')).toContain('Updated via put_page.');
+      expect(readFileSync(join(root, 'notes/put-batch.md'), 'utf8')).toContain('Updated via put_pages.');
+      expect(readFileSync(join(root, 'notes/upload-one.md'), 'utf8')).toContain('Updated via upload.');
+      expect(readFileSync(join(root, 'notes/capture-one.md'), 'utf8')).toContain('Updated via capture.');
+      expect(readFileSync(join(root, 'notes/edit-one.md'), 'utf8')).toContain('Updated via edit_page.');
+    }, {
+      ...brainOpts(),
+      setup: ({ root }) => {
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        const files: string[] = [];
+        for (const name of ['put-one', 'put-batch', 'upload-one', 'capture-one', 'edit-one']) {
+          const rel = `notes/${name}.md`;
+          writeFileSync(join(root, rel), richFrontmatter(`Route ${name}`, ['aliases: ["One", \'Two\']'], eol) + `Original word.${eol}`);
+          files.push(rel);
+        }
+        durableGitRepo(root, files);
+      },
+    }), 180_000);
+  }
 });

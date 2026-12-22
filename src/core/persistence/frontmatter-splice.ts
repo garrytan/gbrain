@@ -1,7 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
-import { dumpFrontmatterYaml, FRONTMATTER_CLOSE_RE, loadBoundedYaml } from '../data-frontmatter.ts';
+import { dumpFrontmatterYaml, FRONTMATTER_CLOSE_RE, FRONTMATTER_SCHEMA, loadBoundedYaml } from '../data-frontmatter.ts';
 import {
+  classifyImportHold,
   comparableFrontmatter,
   needsEmptyTimelineSentinel,
   parseMarkdown,
@@ -107,7 +108,7 @@ function joinEnvelope(env: FrontmatterEnvelope, block: string, body: string): st
 function parseYamlMap(block: string): Record<string, unknown> | null {
   if (!block.trim()) return {};
   try {
-    const parsed = loadBoundedYaml(block);
+    const parsed = loadBoundedYaml(block, { schema: FRONTMATTER_SCHEMA });
     if (parsed === null || parsed === undefined) return {};
     if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     return parsed as Record<string, unknown>;
@@ -170,21 +171,7 @@ interface TopLevelSpan {
   end: number;
 }
 
-/**
- * Splice targeted top-level key additions, updates, and removals into a raw YAML
- * frontmatter block while leaving every untouched line (comments, blank lines,
- * key ordering, quoting, leading zeros, big integers, version strings, bare dates,
- * and EOL style) verbatim. Fails closed (returns null) on ambiguous or complex
- * top-level YAML constructs (flow mappings, directives, merge keys, duplicate
- * edited keys, anchors on edited spans).
- */
-function spliceYamlBlock(block: string, edit: FrontmatterKeyEdit, eol: '\n' | '\r\n'): string | null {
-  const setKeys = Object.keys(edit.set).filter(k => edit.set[k] !== undefined);
-  const removeSet = new Set(edit.remove.filter(k => !Object.hasOwn(edit.set, k) || edit.set[k] === undefined));
-  if (setKeys.length === 0 && removeSet.size === 0) return block;
-  if (block.length > 0 && !block.endsWith('\n')) return null;
-
-  const lines = block.length ? block.split(/(?<=\n)/) : [];
+function scanTopLevelSpans(lines: string[]): TopLevelSpan[] | null {
   const spans: TopLevelSpan[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -222,6 +209,33 @@ function spliceYamlBlock(block: string, edit: FrontmatterKeyEdit, eol: '\n' | '\
     spans.push({ key: parsed.key, start: i, end: lastContent + 1 });
     i = lastContent + 1;
   }
+  return spans;
+}
+
+function topLevelYamlKeys(block: string): Set<string> | null {
+  if (!block.trim()) return new Set();
+  if (!block.endsWith('\n')) return null;
+  const spans = scanTopLevelSpans(block.split(/(?<=\n)/));
+  return spans ? new Set(spans.map(s => s.key)) : null;
+}
+
+/**
+ * Splice targeted top-level key additions, updates, and removals into a raw YAML
+ * frontmatter block while leaving every untouched line (comments, blank lines,
+ * key ordering, quoting, leading zeros, big integers, version strings, bare dates,
+ * and EOL style) verbatim. Fails closed (returns null) on ambiguous or complex
+ * top-level YAML constructs (flow mappings, directives, merge keys, duplicate
+ * edited keys, anchors on edited spans).
+ */
+function spliceYamlBlock(block: string, edit: FrontmatterKeyEdit, eol: '\n' | '\r\n'): string | null {
+  const setKeys = Object.keys(edit.set).filter(k => edit.set[k] !== undefined);
+  const removeSet = new Set(edit.remove.filter(k => !Object.hasOwn(edit.set, k) || edit.set[k] === undefined));
+  if (setKeys.length === 0 && removeSet.size === 0) return block;
+  if (block.length > 0 && !block.endsWith('\n')) return null;
+
+  const lines = block.length ? block.split(/(?<=\n)/) : [];
+  const spans = scanTopLevelSpans(lines);
+  if (!spans) return null;
 
   const touchedKeys = new Set([...setKeys, ...removeSet]);
   const spanByKey = new Map<string, TopLevelSpan>();
@@ -262,7 +276,8 @@ function spliceYamlBlock(block: string, edit: FrontmatterKeyEdit, eol: '\n' | '\
 }
 
 function buildFrontmatterDiff(
-  beforeYaml: Record<string, unknown>,
+  beforeYaml: Record<string, unknown> | null,
+  beforeKeys: ReadonlySet<string>,
   targetYaml: Record<string, unknown>,
   parsedBefore: ParsedMarkdown,
   beforeType: Page['type'],
@@ -282,13 +297,13 @@ function buildFrontmatterDiff(
   const targetTags = [...new Set(parsedTarget.tags)].sort();
   if (digest(beforeTags) !== digest(targetTags)) {
     if (Object.hasOwn(targetYaml, 'tags')) set.tags = targetYaml.tags;
-    else if (Object.hasOwn(beforeYaml, 'tags')) remove.push('tags');
+    else if (beforeKeys.has('tags')) remove.push('tags');
   }
   if (Object.hasOwn(targetYaml, 'slug')) {
-    if (!Object.hasOwn(beforeYaml, 'slug') || digest(beforeYaml.slug) !== digest(targetYaml.slug)) {
+    if (!beforeYaml || !Object.hasOwn(beforeYaml, 'slug') || digest(beforeYaml.slug) !== digest(targetYaml.slug)) {
       set.slug = targetYaml.slug;
     }
-  } else if (Object.hasOwn(beforeYaml, 'slug') && parsedBefore.slug !== parsedTarget.slug) {
+  } else if (beforeKeys.has('slug') && parsedBefore.slug !== parsedTarget.slug) {
     remove.push('slug');
   }
 
@@ -304,7 +319,7 @@ function buildFrontmatterDiff(
     const inTarget = Object.hasOwn(targetFm, key);
     if (inTarget && (!inBefore || digest(beforeFm[key]) !== digest(targetFm[key]))) {
       set[key] = Object.hasOwn(targetYaml, key) ? targetYaml[key] : targetFm[key];
-    } else if (inBefore && !inTarget && Object.hasOwn(beforeYaml, key)) {
+    } else if (inBefore && !inTarget && beforeKeys.has(key)) {
       remove.push(key);
     }
   }
@@ -320,13 +335,15 @@ function verifyPreservedRoundTrip(
   edit: FrontmatterKeyEdit,
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
+  checkHold = false,
 ): boolean {
   if (nextBlock !== null) {
     const checkRawYaml = parseYamlMap(nextBlock);
     if (!checkRawYaml) return false;
     if (Object.hasOwn(edit.set, 'slug') && digest(checkRawYaml.slug) !== digest(edit.set.slug)) return false;
   }
-  const check = parseMarkdown(spliced, filePath, parseOpts);
+  const check = parseMarkdown(spliced, filePath, checkHold ? { ...parseOpts, validate: true } : parseOpts);
+  if (checkHold && classifyImportHold(check)) return false;
   if (check.slug !== parsedTarget.slug) return false;
   const alignedCheck = { ...check, frontmatter: { ...check.frontmatter } };
   const checkType = stored && stored.type === parsedTarget.type
@@ -371,10 +388,18 @@ export function preserveMatchedFileFrontmatter(
 
   const beforeYaml = beforeEnv.language === 'json' ? null : parseYamlMap(beforeEnv.block);
   const targetYaml = contentEnv.language === 'json' ? null : parseYamlMap(contentEnv.block);
-  if (beforeEnv.language !== 'json' && !beforeYaml) return null;
   if (contentEnv.language !== 'json' && !targetYaml) return null;
+  // Non-strict YAML that parseMarkdown still reads (e.g. unquoted colons #3708 or recovered brackets #5988)
+  // keeps strictBefore=false and relies on validated parseMarkdown round-trip + zero import-hold verification.
+  const strictBefore = beforeEnv.language !== 'json' && beforeYaml !== null;
+  const beforeKeys = beforeEnv.language === 'json'
+    ? new Set<string>()
+    : beforeYaml !== null
+      ? new Set(Object.keys(beforeYaml))
+      : topLevelYamlKeys(beforeEnv.block) ?? new Set<string>();
 
-  const parsedBefore = parseMarkdown(before, filePath, parseOpts);
+  const parsedBefore = parseMarkdown(before, filePath, strictBefore || beforeEnv.language === 'json' ? parseOpts : { ...parseOpts, validate: true });
+  if (!strictBefore && beforeEnv.language !== 'json' && classifyImportHold(parsedBefore)) return null;
   const alignedBefore = { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter } };
   const beforeType = stored
     ? importedFileType(alignedBefore, stored, inferred)
@@ -385,7 +410,8 @@ export function preserveMatchedFileFrontmatter(
   const parsedTarget = parseMarkdown(content, filePath, parseOpts);
 
   const edit = buildFrontmatterDiff(
-    beforeYaml ?? {},
+    beforeYaml,
+    beforeKeys,
     targetYaml ?? {},
     diffBefore,
     beforeType,
@@ -402,10 +428,11 @@ export function preserveMatchedFileFrontmatter(
   }
 
   const attempt = (keyEdit: FrontmatterKeyEdit): string | null => {
+    if (!strictBefore && (Object.hasOwn(keyEdit.set, 'slug') || keyEdit.remove.includes('slug'))) return null;
     const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
     if (nextBlock === null) return null;
     const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
-    return verifyPreservedRoundTrip(spliced, nextBlock, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred)
+    return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred, !strictBefore)
       ? spliced
       : null;
   };
@@ -415,7 +442,7 @@ export function preserveMatchedFileFrontmatter(
 
   // If the original file omitted `title:` (relying on an H1 heading) and the new body removed or changed that H1,
   // explicitly splicing `title:` keeps round-trip title parity while preserving the rest of the raw frontmatter.
-  if (!Object.hasOwn(beforeYaml!, 'title') && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
+  if (!beforeKeys.has('title') && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
     return attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
   }
   return null;

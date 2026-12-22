@@ -159,6 +159,29 @@ export async function blobText(root: string, blob: string, signal?: AbortSignal)
 }
 
 /**
+ * #8896 / #13043: whether every line of `published` already exists in HEAD's blob at `path`
+ * or was rendered by gbrain (`rendered`). When true, committing `published` introduces only
+ * gbrain's page write and no uncommitted on-disk frontmatter bytes, so the commit stays
+ * verified for pre-push secret scanning. Fails closed when HEAD has no blob or Git cannot read it.
+ */
+export async function addsOnlyPageWrite(
+  root: string,
+  path: string,
+  published: string,
+  rendered: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const blob = await headBlob(root, path, signal);
+  if (blob === null) return false;
+  const head = await blobText(root, blob, signal);
+  if (head === null) return false;
+  const known = new Set<string>();
+  for (const line of head.split(/\r?\n/)) known.add(line);
+  for (const line of rendered.split(/\r?\n/)) known.add(line);
+  return published.split(/\r?\n/).every(line => known.has(line));
+}
+
+/**
  * The blob id HEAD holds at `path` when the working-tree file there is exactly that blob (`hash-object` applies the
  * path's clean filters, as `git add` would); null when the file differs, is absent, or HEAD has no entry there.
  */

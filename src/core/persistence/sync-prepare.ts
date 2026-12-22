@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { sizeStateField } from '../page-embedding-budget.ts';
-import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
+import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { chunksEmbeddedAsIs } from './noop-kernel.ts';
 import { basename, dirname, join } from 'node:path';
@@ -37,6 +37,7 @@ import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
 import { preserveMatchedFileFrontmatter } from './frontmatter-splice.ts';
+import { addsOnlyPageWrite } from './pending-import.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -725,6 +726,32 @@ async function applyManagedSyncCheckpoint(tx: BrainEngine, row: WriteRequest, p:
  * (#6513: gbrain's own writeback, published before the request that carried it settled); any other newer bytes are
  * refused, and the run holds the file `worktree_dirty` (sync-page-fault.ts `pinnedWorktreeConflict`).
  */
+async function prepareSyncCanonicalOverlay(
+  engine: BrainEngine,
+  row: WriteRequest,
+  p: SyncIntent,
+  root: string,
+  targetPath: string,
+  renderedPage: Page,
+  tags: string[],
+  activePack: ParseOpts['activePack'],
+  basePage: Page | undefined,
+  overlay: boolean,
+  databaseOnlyReason: string | undefined,
+  clock?: ClaimPhaseClock,
+): Promise<{ writeback: true; canonicalFile: string; unverifiedRaw: boolean } | { writeback: false; canonicalFile: null; unverifiedRaw: false }> {
+  const renderedOverlay = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
+  const preservedOverlay = renderedOverlay !== null && p.content ? preserveMatchedFileFrontmatter(p.content, renderedOverlay, row.slug, { activePack }, basePage) : null;
+  const canonicalFile = preservedOverlay !== null && Buffer.byteLength(preservedOverlay, 'utf8') <= PUSH_SCAN_MAX_FILE_BYTES ? preservedOverlay : renderedOverlay;
+  if (!canonicalWritebackNeeded(row, p, p.content ?? '', canonicalFile)) {
+    return { writeback: false, canonicalFile: null, unverifiedRaw: false };
+  }
+  const unverifiedRaw = renderedOverlay !== null && canonicalFile !== renderedOverlay
+    ? !await waitingOnWhile(clock, 'git', () => addsOnlyPageWrite(root, targetPath, canonicalFile, renderedOverlay, clock?.signal))
+    : false;
+  return { writeback: true, canonicalFile, unverifiedRaw };
+}
+
 function canonicalWritebackNeeded(row: WriteRequest, p: SyncIntent, pinned: string, canonicalFile: string | null): canonicalFile is string {
   if (canonicalFile === null) return false;
   if (p.lineEndingOnly || p.rawHash === sha256(pinned)) return true;
@@ -1026,10 +1053,9 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
   const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  const renderedOverlay = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
-  const preservedOverlay = renderedOverlay !== null && p.content ? preserveMatchedFileFrontmatter(p.content, renderedOverlay, row.slug, { activePack }, base?.page) : null;
-  const canonicalFile = preservedOverlay !== null && Buffer.byteLength(preservedOverlay, 'utf8') <= PUSH_SCAN_MAX_FILE_BYTES ? preservedOverlay : renderedOverlay;
-  const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
+  const overlayFile = await prepareSyncCanonicalOverlay(
+    engine, row, p, root, join(root, p.path), renderedPage, tags, activePack, base?.page, overlay, databaseOnlyReason, clock,
+  );
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
@@ -1040,13 +1066,13 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
-    contentUnchanged: ready.noop && !moved && !writeback,
+    contentUnchanged: ready.noop && !moved && !overlayFile.writeback,
     pageUnchanged: ready.noop && !moved,
     ...(renamed ? { additionalPageKeys: [{ sourceId: row.source_id, slug: renamed.slug }] } : {}),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
     ...(ready.afterCommit || renamed ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
-    ...(writeback ? { file: { root, path: join(root, p.path), content: canonicalFile, expectedBeforeHash: p.rawHash, ...(canonicalFile !== renderedOverlay ? { unverifiedRawFrontmatter: true } : {}) } } : {}),
+    ...(overlayFile.writeback ? { file: { root, path: join(root, p.path), content: overlayFile.canonicalFile, expectedBeforeHash: p.rawHash, ...(overlayFile.unverifiedRaw ? { unverifiedRawFrontmatter: true } : {}) } } : {}),
     ...(databaseOnlyReason ? { databaseOnlyReason } : {}),
     apply: async (tx, preimage) => {
       let applied = ready;
@@ -1089,14 +1115,14 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         },
         () => releaseHold(tx),
         async () => { if (final) await recordSyncImportProvenance(tx, { ...importProvenance, page_id: Number(final.page.id), revision: final.revision,
-          ...syncDiskProvenance(writeback ? Buffer.from(canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
+          ...syncDiskProvenance(overlayFile.writeback ? Buffer.from(overlayFile.canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);
       return { status: moved ? 'renamed' : applied.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
         chunks: applied.result.chunks, noop: applied.noop && !moved, imported_file: true, ...(moved ? { renamed_from: moved.slug } : {}), ...writeState,
         ...(recovery?.length ? { recovered_frontmatter: true } : {}), ...(commentValue ? { comment_value: true } : {}),
-        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(writeback ? {} : { fences_database_only: true }) } : {}) };
+        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(overlayFile.writeback ? {} : { fences_database_only: true }) } : {}) };
     } };
   return preparedImport;
 }

@@ -379,4 +379,89 @@ describe('preserveMatchedFileFrontmatter', () => {
     expect(outWithPreStored).toContain('type: company\n');
     expect(parseMarkdown(outWithPreStored!, 'people/alice-example').type).toBe('company');
   });
+
+  test('preserves non-strict YAML readable by parseMarkdown (unquoted colon, bracketed title) across body writes, tag add/remove, and key removal, while failing closed on slug edits or holds', () => {
+    const colonDoc = [
+      '---',
+      '# keep comment',
+      'title: Re: budget for Q3',
+      'type: note',
+      'zip: 02134',
+      'version: 1.10',
+      'tags: [finance]',
+      'extra: drop-me',
+      '---',
+      '',
+      'Old body.',
+      '',
+    ].join('\n');
+
+    const targetCleared = render('notes/colon', {
+      type: 'note',
+      title: 'Re: budget for Q3',
+      compiled_truth: 'Updated body.',
+      frontmatter: { zip: 2134, version: 1.1 },
+    }, []);
+    const out = preserveMatchedFileFrontmatter(colonDoc, targetCleared, 'notes/colon');
+    expect(out).not.toBeNull();
+    expect(out).toContain('# keep comment\n');
+    expect(out).toContain('title: Re: budget for Q3\n');
+    expect(out).toContain('zip: 02134\n');
+    expect(out).toContain('version: 1.10\n');
+    expect(out).not.toContain('tags:');
+    expect(out).not.toContain('extra:');
+    expect(parseMarkdown(out!, 'notes/colon').title).toBe('Re: budget for Q3');
+    expect(parseMarkdown(out!, 'notes/colon').tags).toEqual([]);
+
+    // Bracketed title (#5988 recovery) with CRLF
+    const bracketDoc = [
+      '---',
+      '# keep bracket comment',
+      'title: [Draft] Budget for Q3',
+      'type: note',
+      'zip: 02134',
+      '---',
+      '',
+      'Old body.',
+      '',
+    ].join('\r\n');
+    const targetBracket = render('notes/bracket', {
+      type: 'note',
+      title: '[Draft] Budget for Q3',
+      compiled_truth: 'New body.',
+      frontmatter: { zip: 2134 },
+    }, ['q3']);
+    const outBracket = preserveMatchedFileFrontmatter(bracketDoc, targetBracket, 'notes/bracket');
+    expect(outBracket).not.toBeNull();
+    expect(outBracket).toContain('# keep bracket comment\r\n');
+    expect(outBracket).toContain('title: [Draft] Budget for Q3\r\n');
+    expect(outBracket).toContain('zip: 02134\r\n');
+    expect(outBracket).not.toMatch(/(?<!\r)\n/);
+    expect(parseMarkdown(outBracket!, 'notes/bracket').tags).toEqual(['q3']);
+
+    // Fail closed when a non-strict block would mutate slug or trigger an import hold (ambiguous protected key).
+    const targetWithSlug = render('notes/colon', {
+      type: 'note',
+      title: 'Re: budget for Q3',
+      compiled_truth: 'Updated body.',
+      frontmatter: { zip: 2134, version: 1.1, slug: 'notes/colon' },
+    }, []);
+    expect(preserveMatchedFileFrontmatter(colonDoc, targetWithSlug, 'notes/colon')).toBeNull();
+
+    const hazardous = '---\nvisibility: private: extra\ntitle: Bad\ntype: note\n---\n\nOld.\n';
+    const targetHazard = render('notes/bad', { type: 'note', title: 'Bad', compiled_truth: 'New.', frontmatter: {} });
+    expect(preserveMatchedFileFrontmatter(hazardous, targetHazard, 'notes/bad')).toBeNull();
+
+    // Changing a >2^53 integer by 1 must update the key instead of being masked by IEEE-754 float rounding.
+    const bigDoc = '---\ntitle: IDs\ntype: note\nid_big: 1234567890123456789\n---\n\nBody.\n';
+    const bigEdited = render('notes/ids', {
+      type: 'note',
+      title: 'IDs',
+      compiled_truth: 'Body.',
+      frontmatter: { id_big: '1234567890123456790' },
+    });
+    const outBig = preserveMatchedFileFrontmatter(bigDoc, bigEdited, 'notes/ids');
+    expect(outBig).not.toBeNull();
+    expect(parseMarkdown(outBig!, 'notes/ids').frontmatter.id_big).toBe('1234567890123456790');
+  });
 });

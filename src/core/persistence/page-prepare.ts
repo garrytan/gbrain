@@ -18,7 +18,7 @@ import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-
 import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
-import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
+import { addsOnlyPageWrite, committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -518,7 +518,14 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   const before: Buffer | FileBytes | null = !existsSync(path) ? null
     : piecewise || statSync(path).size > LARGE_FILE_MIN_BYTES ? FileBytes.open(path) : readFileSync(path);
   try {
-    return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    const file = await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    if (file?.unverifiedRawFrontmatter && typeof content === 'string' && typeof file.content === 'string') {
+      const rendered = content, published = file.content;
+      if (await waitingOnWhile(options.clock, 'git', () => addsOnlyPageWrite(root, path, published, rendered, options.clock?.signal))) {
+        delete file.unverifiedRawFrontmatter;
+      }
+    }
+    return file;
   } finally { if (before instanceof FileBytes) before.close(); }
 }
 
