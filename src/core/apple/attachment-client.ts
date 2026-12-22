@@ -12,6 +12,7 @@
 import { randomBytes } from 'node:crypto';
 import { OperationError } from '../ops/contract.ts';
 import type { ConnectorFetch } from '../connectors/client.ts';
+import { directFetch } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 
 export const ATTACHMENT_TRUST = 'external_untrusted';
@@ -102,18 +103,19 @@ export function attachmentHelper(opts: AttachmentHelperOpts) {
   const { port, token } = opts;
   if (port === null) throw notRunning(null);
   if (!token) throw unauthorized('gbrain has no GBrain Helper token.');
-  const fetchImpl = opts.fetchImpl ?? (fetch as unknown as ConnectorFetch);
+  const fetchImpl = opts.fetchImpl ?? directFetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
 
   async function once(path: string, params: Record<string, string>, timeoutMs: number): Promise<Answer> {
     let res: Response;
     let raw: string;
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
       res = await fetchImpl(`http://127.0.0.1:${port}${path}?${new URLSearchParams(params)}`, {
-        method: 'GET', headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+        method: 'GET', headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, redirect: 'manual', signal });
       raw = await readBounded(res, path);
-    } catch (error) {
-      if ((error as { name?: string }).name === 'TimeoutError') return { status: 504, body: { code: 'attachment_timeout', detail: 'GBrain Helper did not answer in time.' } };
+    } catch {
+      if (signal.aborted) return { status: 504, body: { code: 'attachment_timeout', detail: 'GBrain Helper did not answer in time.' } };
       throw notRunning(port);
     }
     let body: unknown;

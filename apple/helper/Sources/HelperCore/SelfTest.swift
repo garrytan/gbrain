@@ -29,15 +29,16 @@ public enum SelfTest {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
-    /// Reads a made-up picture through the worker, then checks that the worker's sandbox holds. Nil when both pass.
+    /// Checks that the worker's sandbox holds, then reads a made-up picture through the worker. Nil when both pass.
     public static func run(executable: String) -> String? {
+        if let failure = confinement(executable: executable) { return failure }
         var limits = ExtractLimits()
         limits.hardSeconds = 180
         guard let image = picture([line]), let data = encode([image], as: .png) else { return "self-test failed: no test picture" }
         do {
             let result = try Extractor(executable: executable, limits: limits).extract(data, page: 1, maxPages: 1)
             guard result.pages.first?.text == line else { return "self-test failed: wrong text" }
-            return confinement(executable: executable)
+            return nil
         } catch {
             return "self-test failed: \((error as? Problem)?.code ?? "error")"
         }
@@ -45,7 +46,7 @@ public enum SelfTest {
 
     static func confinement(executable: String) -> String? {
         let readable = NSHomeDirectory() + "/Library/Caches/gbrain-self-test-\(UUID().uuidString)"
-        guard FileManager.default.createFile(atPath: readable, contents: Data("made up".utf8)) else { return "self-test failed: no test file" }
+        guard FileManager.default.createFile(atPath: readable, contents: Data("made up".utf8)), setxattr(readable, Worker.checkAttribute, "1", 1, 0, 0) == 0 else { return "self-test failed: no test file" }
         defer { for path in [readable, readable + ".written"] { try? FileManager.default.removeItem(atPath: path) } }
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(listener) }
@@ -57,9 +58,9 @@ public enum SelfTest {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) == 0 && listen(listener, 8) == 0 && getsockname(listener, $0, &length) == 0 }
         }
         guard bound else { return "self-test failed: no test port" }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["check-worker-sandbox", readable, String(UInt16(bigEndian: address.sin_port))]
+        guard let process = try? Worker.process(executable: executable, arguments: ["check-worker-sandbox", readable, String(UInt16(bigEndian: address.sin_port))]) else {
+            return "self-test failed: no folder for the attachment process"
+        }
         let output = Pipe()
         process.standardOutput = output
         do { try process.run() } catch { return "self-test failed: the sandbox check did not start" }

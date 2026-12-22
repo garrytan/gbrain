@@ -50,6 +50,20 @@ beforeAll(() => {
 afterAll(() => { server.stop(true); _resetCliExitVerdictForTests(); process.exitCode = 0; });
 beforeEach(() => { seen = []; answers = []; waits = []; _resetCliExitVerdictForTests(); });
 
+test('the command connects straight to the helper', async () => {
+  const elsewhere: string[] = [];
+  const other = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req) { elsewhere.push(req.url); return new Response('{}'); } });
+  const address = `http://127.0.0.1:${other.port}`;
+  answers = [text([page(1, 'GATE 14')], 1)];
+  try {
+    const { body } = await withEnv({ HTTP_PROXY: address, http_proxy: address, HTTPS_PROXY: address, ALL_PROXY: address, all_proxy: address, NO_PROXY: undefined, no_proxy: undefined }, () => read());
+    expect(elsewhere).toEqual([]);
+    expect(body.text).toContain('GATE 14');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.authorization).toBe(`Bearer ${TOKEN}`);
+  } finally { other.stop(true); }
+});
+
 describe('before the helper is set up', () => {
   test('no port, no token and nothing listening each name the next step, with no request or wait', async () => {
     const noPort = await refusal(run(['text', ...IDS], null));

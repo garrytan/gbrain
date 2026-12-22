@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Darwin
 import Foundation
 import ImageIO
@@ -285,11 +286,34 @@ let group = "chat900001"
         #expect(SelfTest.run(executable: workerPath) == nil)
     }
 
-    @Test func workerSandboxAllowsOnlySystemFilesAndItsOwnCache() {
-        let profile = Worker.sandboxProfile(executable: "/Users/someone/bin/helper", home: "/Users/someone", cacheName: "io.example")
-        #expect(profile.contains("(deny file-read-data)\n"))
-        #expect(profile.contains("(allow file-write* (subpath \"/Users/someone/Library/Caches/io.example\"))"))
+    @Test func workerSandboxAllowsOnlySystemFilesAndItsOwnFolder() {
+        let profile = Worker.sandboxProfile(executable: "/Users/someone/bin/helper", home: "/Users/someone/Library/Caches/io.example.attachments")
+        #expect(profile.contains("(deny file*)\n"))
+        #expect(profile.contains("(allow file* (subpath \"/Users/someone/Library/Caches/io.example.attachments\"))"))
         #expect(!profile.contains("Messages"))
+        #expect(Worker.home.hasSuffix("/Library/Caches/io.gbrain.apple-helper.attachments"))
+    }
+
+    @Test(arguments: [CGFloat(0), CGFloat(1)]) func readsTextOnASeeThroughBackground(gray: CGFloat) throws {
+        let context = try #require(CGContext(data: nil, width: 1200, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let attributes: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 60, nil),
+                                                         NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: gray, green: gray, blue: gray, alpha: 1)]
+        context.textPosition = CGPoint(x: 60, y: 180)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Boarding gate fourteen", attributes: attributes)), context)
+        let image = try #require(SelfTest.encode([try #require(context.makeImage())], as: .png))
+        let result = try Extractor(executable: workerPath, limits: patientLimits()).extract(image, page: 1, maxPages: 1)
+        #expect(result.pages.first?.text == "Boarding gate fourteen")
+    }
+
+    @Test func noFileIsParsedWhenTheSandboxDoesNotHold() {
+        let fixture = Fixture.withAttachments()
+        let parsed = fixture.directory.appendingPathComponent("parsed").path
+        for (check, reads) in [("confined", true), ("reads files", false), ("", false)] {
+            try? FileManager.default.removeItem(atPath: parsed)
+            let program = executableScript(fixture, "/usr/bin/touch '\(parsed)'", check: check)
+            #expect(throws: Problem.self) { try Extractor(executable: program).extract(Data([1]), page: 1, maxPages: 1) }
+            #expect(FileManager.default.fileExists(atPath: parsed) == reads)
+        }
     }
 
     @Test func readsOneAttachmentAtATime() {

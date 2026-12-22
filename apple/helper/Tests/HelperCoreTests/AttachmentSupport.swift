@@ -65,9 +65,10 @@ func pdf(_ pages: [PDFPageKind], password: String? = nil) -> Data {
     return data as Data
 }
 
-func executableScript(_ fixture: Fixture, _ body: String) -> String {
+/// A stand-in for the helper: `check` is its answer to the sandbox check, `body` what it does with a file.
+func executableScript(_ fixture: Fixture, _ body: String, check: String = "confined") -> String {
     let path = fixture.directory.appendingPathComponent("worker-\(UUID().uuidString)").path
-    FileManager.default.createFile(atPath: path, contents: Data("#!/bin/sh\n\(body)\n".utf8), attributes: [.posixPermissions: 0o755])
+    FileManager.default.createFile(atPath: path, contents: Data("#!/bin/sh\n[ \"$1\" = check-worker-sandbox ] && { echo '\(check)'; exit 0; }\n\(body)\n".utf8), attributes: [.posixPermissions: 0o755])
     return path
 }
 

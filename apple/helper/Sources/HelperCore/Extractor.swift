@@ -49,6 +49,7 @@ public final class Extractor {
     let executable: String
     let limits: ExtractLimits
     let gate = NSLock()
+    private var isConfined = false
 
     public init(executable: String, limits: ExtractLimits = ExtractLimits()) {
         self.executable = executable
@@ -61,7 +62,12 @@ public final class Extractor {
         return try work()
     }
 
+    /// Before the first file, checks that this macOS holds the worker to its sandbox. A failed check is tried again with the next file.
     func extract(_ data: Data, page: Int, maxPages: Int) throws -> Extraction {
+        if !isConfined {
+            guard SelfTest.confinement(executable: executable) == nil else { throw Problem.attachmentExtractFailed }
+            isConfined = true
+        }
         let run = try runWorker(data, page: page, maxPages: maxPages)
         let lines = run.output.split(separator: UInt8(ascii: "\n")).compactMap { try? JSONDecoder().decode(WorkerLine.self, from: Data($0)) }
         if let failure = lines.lazy.compactMap(\.failure).first { throw Self.problem(failure, limits: limits) }
@@ -84,15 +90,11 @@ public final class Extractor {
     }
 
     func runWorker(_ data: Data, page: Int, maxPages: Int) throws -> (output: Data, timedOut: Bool) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["extract-worker", String(page), String(maxPages), String(limits.softSeconds), String(limits.maxPixels), String(limits.maxPageCharacters)]
-        process.environment = [:]
-        process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        let arguments = ["extract-worker", String(page), String(maxPages), String(limits.softSeconds), String(limits.maxPixels), String(limits.maxPageCharacters)]
+        guard let process = try? Worker.process(executable: executable, arguments: arguments) else { throw Problem.attachmentExtractFailed }
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
         let deadline = Date().addingTimeInterval(limits.hardSeconds)
         do { try process.run() } catch { throw Problem.attachmentExtractFailed }
         let writer = input.fileHandleForWriting

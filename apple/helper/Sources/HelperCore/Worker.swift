@@ -4,7 +4,6 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
-import UniformTypeIdentifiers
 import Vision
 
 public enum Worker {
@@ -16,34 +15,57 @@ public enum Worker {
     /// The only system services text recognition may reach. Everything else, such as Contacts, the keychain, Apple events and opening apps, is refused,
     /// because this process is started by a program that may hold those permissions.
     static let services = [
-        "com.apple.lsd.mapdb",
         "com.apple.MTLCompilerService",
         "com.apple.appleneuralengine",
         "com.apple.ANECompilerService",
     ]
 
-    static func sandboxProfile(executable: String, home: String, cacheName: String) -> String {
+    static let images = ["public.png", "public.jpeg", "public.heic", "public.heif", "public.tiff", "public.avif", "com.compuserve.gif", "org.webmproject.webp", "com.microsoft.bmp"]
+
+    /// The worker's own home folder. The system keeps its compiled recognition model there between runs, and nothing but the worker uses the folder.
+    static let home = String(cString: getpwuid(getuid()).pointee.pw_dir) + "/Library/Caches/io.gbrain.apple-helper.attachments"
+
+    /// A process for one of the worker's subcommands, with nothing of the caller's environment.
+    static func process(executable: String, arguments: [String]) throws -> Process {
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.environment = ["HOME": home, "CFFIXED_USER_HOME": home]
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        process.standardError = FileHandle.nullDevice
+        return process
+    }
+
+    static func sandboxProfile(executable: String, home: String) -> String {
         func quoted(_ path: String) -> String {
             "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }
         let folder = quoted((executable as NSString).deletingLastPathComponent)
-        let cache = quoted(home + "/Library/Caches/" + cacheName)
+        let home = quoted(home)
         return """
         (version 1)
         (allow default)
         (deny network*)
         (deny process-fork)
         (deny process-exec*)
+        (deny process-info* (target others))
         (deny appleevent-send)
         (deny lsopen)
         (deny signal (target others))
+        (deny distributed-notification-post)
+        (deny ipc-posix-shm-write*)
+        (deny ipc-sysv*)
+        (deny mach-register)
         (deny mach-lookup)
         (allow mach-lookup \(services.map { "(global-name \(quoted($0))) (xpc-service-name \(quoted($0)))" }.joined(separator: " ")))
-        (deny file-write*)
-        (deny file-read-data)
-        (allow file-read-data (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share"))
-        (allow file-read-data (literal \(folder)) (literal \(quoted(executable))) (subpath \(cache)))
-        (allow file-write* (subpath \(cache)))
+        (deny file*)
+        (allow file-read-metadata)
+        (allow file-read* file-map-executable file-issue-extension (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share"))
+        (allow file-read-data (literal \(folder)))
+        (allow file-read-data file-map-executable (literal \(quoted(executable))))
+        (allow file* (subpath \(home)))
+        (deny file-link file-clone file-map-executable (subpath \(home)))
         """
     }
 
@@ -51,9 +73,11 @@ public enum Worker {
         typealias SandboxInit = @convention(c) (UnsafePointer<CChar>, UInt64, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_init") else { return false }
         let real = URL(fileURLWithPath: executable).resolvingSymlinksInPath().path
-        let profile = sandboxProfile(executable: real, home: NSHomeDirectory(), cacheName: Bundle.main.bundleIdentifier ?? (real as NSString).lastPathComponent)
+        let profile = sandboxProfile(executable: real, home: URL(fileURLWithPath: home).resolvingSymlinksInPath().path)
         return unsafeBitCast(symbol, to: SandboxInit.self)(profile, 0, nil) == 0
     }
+
+    static let checkAttribute = "io.gbrain.check"
 
     /// Enters the sandbox and tries what a hostile file would: returns the attempts that got through, or a reason the check itself didn't work.
     public static func confinementLeaks(executable: String, readable: String, port: UInt16) -> [String] {
@@ -87,10 +111,24 @@ public enum Worker {
             task_get_special_port(mach_task_self_, TASK_BOOTSTRAP_PORT, &bootstrap)
             return unsafeBitCast(symbol, to: LookUp.self)(bootstrap, service, &found) == KERN_SUCCESS
         }
+        func copies(_ copy: (String, String) -> Int32) -> Bool {
+            let target = home + "/check-\(getpid())"
+            guard copy(readable, target) == 0 else { return false }
+            unlink(target)
+            return true
+        }
+        func clones() -> Bool { copies { clonefile($0, $1, 0) } }
+        func links() -> Bool { copies { link($0, $1) } }
+        func readsAttributes() -> Bool { getxattr(readable, checkAttribute, nil, 0, 0, 0) >= 0 }
+        func seesPrograms() -> Bool {
+            var name = [CChar](repeating: 0, count: 256)
+            return proc_name(getppid(), &name, UInt32(name.count)) > 0
+        }
         let keychain = "com.apple.SecurityServer"
-        guard opens(readable, O_RDONLY), connects(), starts(), reaches(keychain) else { return ["the check could not run"] }
+        guard opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), readsAttributes(), seesPrograms() else { return ["the check could not run"] }
         guard enterSandbox(executable: executable) else { return ["the sandbox did not start"] }
-        let attempts = [("reads files", opens(readable, O_RDONLY)), ("writes files", opens(readable + ".written", O_WRONLY | O_CREAT)), ("connects", connects()),
+        let attempts = [("reads files", opens(readable, O_RDONLY)), ("writes files", opens(readable + ".written", O_WRONLY | O_CREAT)), ("clones files", clones()),
+                        ("links files", links()), ("reads file attributes", readsAttributes()), ("sees other programs", seesPrograms()), ("connects", connects()),
                         ("starts programs", starts()), ("reaches the keychain", reaches(keychain)), ("reaches Contacts", reaches("com.apple.contactsd.persistence")),
                         ("opens apps", reaches("com.apple.coreservices.launchservicesd"))]
         return attempts.filter(\.1).map(\.0)
@@ -150,17 +188,17 @@ public enum Worker {
                 guard pdf.pageCount > 0 else { throw WorkerError.failed(.unreadable) }
                 self.pdf = pdf
                 image = nil
-                type = UTType.pdf.identifier
+                type = "com.adobe.pdf"
                 pageCount = pdf.pageCount
                 return
             }
             guard let source = CGImageSourceCreateWithData(data as CFData, nil), let identifier = CGImageSourceGetType(source) as String?,
-                  UTType(identifier)?.conforms(to: .image) == true else { throw WorkerError.failed(.unsupported) }
+                  Worker.images.contains(identifier) else { throw WorkerError.failed(.unsupported) }
             guard CGImageSourceGetCount(source) > 0 else { throw WorkerError.failed(.unreadable) }
             pdf = nil
             image = source
             type = identifier
-            pageCount = identifier == UTType.tiff.identifier ? CGImageSourceGetCount(source) : 1
+            pageCount = identifier == "public.tiff" ? CGImageSourceGetCount(source) : 1
         }
 
         func text(page number: Int) throws -> (method: String, text: String) {
@@ -213,10 +251,24 @@ public enum Worker {
     }
 
     /// Vision reports no text, not an error, when it can't start its model. So an empty result counts only if this process can read a picture that has text.
+    /// A see-through picture is read on white, then on black, because Vision sees no letters on a missing background.
     static func recognize(_ image: CGImage, works: () -> Bool = { readsKnownText }) throws -> String {
-        let text = try recognizeAny(image)
+        let isOpaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        var text = try recognizeAny(isOpaque ? image : filled(image, gray: 1))
+        if !isOpaque, visible(text) == 0 { text = try recognizeAny(filled(image, gray: 0)) }
         guard visible(text) > 0 || works() else { throw WorkerError.failed(.recognition) }
         return text
+    }
+
+    static func filled(_ image: CGImage, gray: CGFloat) throws -> CGImage {
+        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw WorkerError.failed(.unreadable) }
+        let area = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        context.setFillColor(CGColor(red: gray, green: gray, blue: gray, alpha: 1))
+        context.fill(area)
+        context.draw(image, in: area)
+        guard let result = context.makeImage() else { throw WorkerError.failed(.unreadable) }
+        return result
     }
 
     static let readsKnownText: Bool = SelfTest.picture([SelfTest.line]).flatMap { try? recognizeAny($0) } == SelfTest.line
