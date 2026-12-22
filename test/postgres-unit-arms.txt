@@ -63,6 +63,7 @@ test/auth-create-member-scopes.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
 test/backup-restore-brain-id.test.ts
+test/backup-restore-source-settings.test.ts
 test/behavior-change-notice.test.ts
 test/belief-drift-derived-hidden.test.ts
 test/belief-ledger-append-owner.test.ts
@@ -141,7 +142,6 @@ test/delta-beliefs-link-context-2957.test.ts
 test/derived-facts-coverage-state.test.ts
 test/derived-facts-queue-loss.test.ts
 test/derived-facts-schema-foundation.test.ts
-test/derived-facts-slice-1c.test.ts
 test/derived-link-reconciliation.test.ts
 test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
