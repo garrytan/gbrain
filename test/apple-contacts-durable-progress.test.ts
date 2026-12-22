@@ -128,17 +128,18 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(status.identity_reviews?.map(r => r.needs_human)).toEqual([true]);
   }, 60_000);
 
-  test('a contact the owner matches after a stopped run brings its groups along', async () => {
-    await person('harper', 'harper@example.invalid');
-    await person('harper', 'harper@example.invalid', 'people-b');
+  for (const [how, name] of [['deletes', 'harper'], ['corrects the email of', 'hollis']] as const) test(`a contact that matched two people gets its facts once the owner ${how} one of them`, async () => {
+    await person(name, `${name}@example.invalid`);
+    await person(name, `${name}@example.invalid`, 'people-b');
     const { id, run } = await syncedSource(2);
-    stub.upsert('c-harper', worker('harper'));
+    stub.upsert(`c-${name}`, worker(name));
     stub.upsert('c3', plain(3));
     await stopAfterFirstPage(run);
     await run();
     await run();
     expect(await factsOf(id)).toEqual([]);
-    await engine.executeRaw("DELETE FROM pages WHERE slug='people/harper-example' AND source_id='people-b'");
+    if (how === 'deletes') await engine.executeRaw("DELETE FROM pages WHERE slug=$1 AND source_id='people-b'", [`people/${name}-example`]);
+    else await person(name, `${name}-corrected@example.invalid`, 'people-b');
     await run();
     expect(await factsOf(id)).toEqual(FACTS);
   }, 60_000);
