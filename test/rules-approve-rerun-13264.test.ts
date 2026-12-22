@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { __correctFaults, approveRule, localRulesCtx, runCorrect } from '../src/core/rules/correct.ts';
+import { readApproval } from '../src/core/rules/confirm.ts';
+import { __correctFaults, approveRule, correctStatus, localRulesCtx, runCorrect } from '../src/core/rules/correct.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -49,7 +50,7 @@ for (const backend of testBackends()) describe(`rules approve run again after a 
     expect(await live(right)).toEqual([String(again.receipt!.effect!.new_fact_id)]);
     const [old] = await engine.executeRaw<{ superseded_by: number | null }>('SELECT superseded_by FROM facts WHERE id=$1', [Number(p.wrongId)]);
     expect(String(old!.superseded_by)).toBe(String(again.receipt!.effect!.new_fact_id));
-    expect(await engine.getConfig(`correct.approval.${p.receiptId}`)).toBeNull();
+    expect(await readApproval(engine, p.receiptId)).toBeNull();
   }
 
   beforeAll(async () => {
@@ -106,6 +107,45 @@ for (const backend of testBackends()) describe(`rules approve run again after a 
     await expect(approve(p.ref)).rejects.toThrow(new RegExp(`target_superseded.*#${other}`));
     expect(await status(p.ruleId)).toBe('proposed');
     expect(await live('Alice Example leads Security.')).toEqual([]);
+  }), 60_000);
+
+  const beforeActivation = { before: (step: string) => { if (step === 'activate') throw new Error('stopped before activation'); } };
+
+  test('a fact change the first run did not make is never reported as made', () => inHome(async () => {
+    const p = await propose('Alice Example sings alto.', 'Alice Example sings tenor.');
+    await stopped(p.ref, beforeActivation);
+    expect(await readApproval(engine, p.receiptId)).not.toBeNull();
+    const otherId = await remember('Alice Example plays the cello.');
+    const key = `correct.receipt.${p.receiptId}`;
+    const stored = JSON.parse((await engine.getConfig(key))!);
+    stored.fact = { ...stored.fact, id: otherId, text: 'Alice Example plays the viola.' };
+    await engine.setConfig(key, JSON.stringify(stored));
+    const again = await approve(p.ref);
+    expect(again).toMatchObject({ approved: false, receipt: { effect: { rule: 'proposed', fact: 'unchanged' } } });
+    expect(await status(p.ruleId)).toBe('proposed');
+    expect(await live('Alice Example plays the cello.')).toEqual([otherId]);
+  }), 60_000);
+
+  test('the replacement was itself replaced or withdrawn between the two runs: the rule is not made active', () => inHome(async () => {
+    const replaced = await propose('Alice Example lives in Rome.', 'Alice Example lives in Milan.');
+    const mine = (await stopped(replaced.ref, beforeActivation)).receipt!.effect!.new_fact_id!;
+    const newer = await remember('Alice Example lives in Turin.', String(mine));
+    await expect(approve(replaced.ref)).rejects.toThrow(new RegExp(`target_superseded.*#${newer}`));
+    expect(await status(replaced.ruleId)).toBe('proposed');
+
+    const withdrawn = await propose('Alice Example owns a boat.', 'Alice Example owns a canoe.');
+    const gone = (await stopped(withdrawn.ref, beforeActivation)).receipt!.effect!.new_fact_id!;
+    await handleToolCall(engine, 'forget', { id: String(gone), reason: 'sold' });
+    await expect(approve(withdrawn.ref)).rejects.toThrow(/target_superseded/);
+    expect(await status(withdrawn.ruleId)).toBe('proposed');
+  }), 60_000);
+
+  test('reading the correction afterwards does not make that rule active either', () => inHome(async () => {
+    const p = await propose('Alice Example reports to Dana.', 'Alice Example reports to Erin.');
+    const mine = (await stopped(p.ref, beforeActivation)).receipt!.effect!.new_fact_id!;
+    await remember('Alice Example reports to Farid.', String(mine));
+    expect(await correctStatus(agent() as never, p.receiptId)).toMatchObject({ state: 'conflicted', error: { code: 'target_superseded' } });
+    expect(await status(p.ruleId)).toBe('proposed');
   }), 60_000);
 
   test('an agent\'s receipt that only claims the fact change is its own is still refused', () => inHome(async () => {

@@ -375,6 +375,13 @@ function writesFact(own: { operation: string; source_id: string; intent: Record<
     : own.operation === 'forget' && String(intent.id) === fact.id;
 }
 
+/** How the fact a correction saved stopped being current since (another fact replaced it, or it was withdrawn); null while it is live. */
+async function replacementEnded(engine: BrainEngine, id: string, sourceId: string): Promise<string | null> {
+  if (!(await readForgetTarget(engine, Number(id), sourceId, false, false))?.expired_at) return null;
+  const by = (await engine.readReplacementTarget({ targetId: Number(id), sourceId, ownPage: null }))?.superseded_by;
+  return `fact #${id}, which this correction saved, was ${by == null ? 'withdrawn' : `replaced by fact #${by}`} since`;
+}
+
 /** Runs the steps not yet committed. `owner`: whether this run carries the owner's authority (the fact and activation need it). */
 async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean, proof: OwnerProof | null, approval: PendingApproval | null = null): Promise<CorrectReceipt> {
   const engine = ctx.engine;
@@ -485,6 +492,8 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
           throw new OperationError('write_pending', 'The write is accepted and is still pending.', 'Read the receipt again with correct {receipt_id}; it finishes the step once the write commits.');
         }
         if (own?.state !== 'committed') {
+          const ended = r.fact.action === 'replace' && r.steps.fact?.fact_id ? await replacementEnded(engine, r.steps.fact.fact_id, r.source_id) : null;
+          if (ended) throw new OperationError('invalid_params', `target_superseded: ${ended}, so the rule was left proposed.`);
           retryEnded(own);
           const activate = async (writer: OperationContext) => {
             const who = await requestPrincipalForContext(writer);
@@ -507,7 +516,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
       __correctFaults.after?.(step);
     } catch (e) {
       const rawCode = codeOf(e);
-      const code = step === 'fact' && r.fact.action === 'replace'
+      const code = step !== 'rule' && r.fact.action === 'replace'
         && rawCode === 'invalid_params' && e instanceof Error && e.message.startsWith('target_superseded:')
         ? 'target_superseded' : rawCode;
       const refusedAtStart = step === 'rule' && !tried && (REFUSED_AT_START.has(code) || (!RETRYABLE.has(code) && e instanceof OperationError
@@ -635,10 +644,10 @@ function approvedRun(r: CorrectReceipt, a: PendingApproval): CorrectReceipt {
     steps: { ...submitted, ...recorded, rule: { state: 'committed', request_id: `${r.receipt_id}.rule`, revision: a.revision } } };
 }
 
-/** What an earlier approval of this same proposal recorded, so approving it again after a stop continues from there. */
+/** What an earlier approval of this same proposal (the same rule and fact change) recorded, so approving it again after a stop continues from there. */
 async function earlierApproval(engine: BrainEngine, r: CorrectReceipt): Promise<{ steps?: CorrectReceipt['steps'] }> {
   const a = await readApproval(engine, r.receipt_id);
-  return approvalHolds(r, a) && a.steps ? { steps: a.steps as CorrectReceipt['steps'] } : {};
+  return approvalHolds(r, a) && a.steps && JSON.stringify(a.payload) === JSON.stringify(payloadOf(r)) ? { steps: a.steps as CorrectReceipt['steps'] } : {};
 }
 
 /** Runs fn as the brain host's own CLI writer, outside the remote caller's access, remote mark and writer scope. */
@@ -849,22 +858,29 @@ function staleRevision(id: string, revision: string, current: string | null): Op
 }
 
 /**
- * Whether this correction itself made its fact change, by the write journal: the request an earlier approval of the same
- * proposal recorded, else the one an owner's receipt holds. Another member's receipt is never taken at its word.
+ * The fact this correction itself saved in place of the wrong one, by the write journal: the request an earlier approval
+ * of the same proposal recorded, else the one an owner's receipt holds. Another member's receipt is never taken at its word.
  */
-async function ownFactCommitted(engine: BrainEngine, r: CorrectReceipt): Promise<boolean> {
+async function ownReplacement(engine: BrainEngine, r: CorrectReceipt): Promise<string | null> {
   const s = (await earlierApproval(engine, r)).steps?.fact ?? (r.author.owner ? r.steps.fact : undefined);
-  if (!s?.principal) return false;
+  if (!s?.principal) return null;
   const reqId = parseWriteRequestId(s.request_id || `${r.receipt_id}.fact`);
-  if (!reqId) return false;
+  if (!reqId) return null;
   const own = await getWriteRequest(engine as never, s.principal, reqId);
-  return own?.state === 'committed' && writesFact(own, r.fact, r.source_id, r.fact.entity);
+  if (own?.state !== 'committed' || !writesFact(own, r.fact, r.source_id, r.fact.entity)) return null;
+  const id = writeResponse(own).id;
+  return id === undefined || id === null ? null : String(id);
 }
 
 async function refuseIfSuperseded(engine: BrainEngine, sourceId: string, ruleId: string, receipt: CorrectReceipt): Promise<void> {
   if (receipt.fact.action !== 'replace') return;
   const repl = await engine.readReplacementTarget({ targetId: Number(receipt.fact.id), sourceId, ownPage: null });
-  if (repl?.superseded_by != null && !(await ownFactCommitted(engine, receipt))) {
+  if (repl?.superseded_by == null) return;
+  if (await ownReplacement(engine, receipt) === String(repl.superseded_by)) {
+    const ended = await replacementEnded(engine, String(repl.superseded_by), sourceId);
+    if (ended) throw opError('invalid_params', `target_superseded: ${ended}, so rule ${ruleId} was not approved.`,
+      `Retire ${ruleId} with gbrain rules retire ${ruleId}, and save a new correction if the rule is still right.`);
+  } else {
     throw opError('invalid_params', `target_superseded: fact #${receipt.fact.id} was already replaced by fact #${repl.superseded_by}, so rule ${ruleId} was not approved.`,
       `Recall ${receipt.fact.entity ?? 'the entity'} to check fact #${repl.superseded_by}, retire ${ruleId} with gbrain rules retire ${ruleId}, or save a new correction against fact #${repl.superseded_by}.`);
   }

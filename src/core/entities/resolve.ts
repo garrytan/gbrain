@@ -177,11 +177,10 @@ async function selectLiveSlugs(
 async function referenceText(engine: BrainEngine, source_id: string, raw: string, ctx: NormalizedResolveCtx): Promise<string> {
   const trimmed = raw.trim();
   if (!/^(?:\S*[^/\s])\.mdx?$/i.test(trimmed)) return trimmed;
-  const name = trimmed.replace(/\.mdx?$/i, '');
-  const base = name.replace(/^(?:\.?\/)+/, '');
-  if (base.includes('/')) return name;
-  const token = slugify(base);
-  const own = [base, ...(token.includes('-') ? NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${token}`) : [])];
+  const base = trimmed.replace(/\.mdx?$/i, '').replace(/^(?:\.?\/)+/, '');
+  if (base.includes('/')) return base;
+  const names = [...new Set([slugify(base), fallbackSlugify(base) ?? '', normalizeSlug(base)])].filter(name => name.includes('-'));
+  const own = [base, ...names.flatMap(name => NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${name}`))];
   return (await selectLiveSlugs(engine, source_id, own, ctx)).length > 0 ? base : trimmed;
 }
 
@@ -641,7 +640,7 @@ async function tryAliasExact(engine: BrainEngine, source_id: string, raw: string
  * this gate only fires for short first-name-shaped tokens.
  */
 function isBareName(raw: string): boolean {
-  if (raw.includes('/')) return false;
+  if (raw.includes('/') || /\.mdx?$/i.test(raw)) return false;
   // One-token input. Whitespace-tokenize: "Alice" → 1, "Alice Example" → 2.
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
   if (tokens.length !== 1) return false;

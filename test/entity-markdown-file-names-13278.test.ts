@@ -28,12 +28,12 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
     logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext);
   const write = (run: (tx: BrainEngine) => Promise<unknown>) =>
     engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => run(tx), TEST_WRITE_ATTRIBUTION));
-  const page = (slug: string, title: string, type: string) =>
-    write(tx => tx.putPage(slug, { type, title, compiled_truth: `# ${title}`, frontmatter: {} }, { sourceId }));
+  const page = (slug: string, title: string, type: string, frontmatter: Record<string, unknown> = {}) =>
+    write(tx => tx.putPage(slug, { type, title, compiled_truth: `# ${title}`, frontmatter }, { sourceId }));
   const savedFact = (fact: string, entity_slug: string) => write(tx => tx.insertFact({ fact, entity_slug, kind: 'fact', visibility: 'world',
     source: 'chat 2026-10-21', valid_from: new Date('2026-10-21T00:00:00Z') }, { source_id: sourceId }));
-  const recall = async (entity: string, remote = false) =>
-    ((await operationsByName.recall!.handler(context(remote), { entity })) as { facts: Array<{ fact: string }> }).facts
+  const recall = async (entity: string, remote = false, more: Record<string, unknown> = {}) =>
+    ((await operationsByName.recall!.handler(context(remote), { entity, ...more })) as { facts: Array<{ fact: string }> }).facts
       .map(f => /```text\n([\s\S]*?)\n```/.exec(f.fact)?.[1] ?? f.fact).sort();
   const remember = async (fact: string, entity: string): Promise<{ entity_slug?: string; refused?: string }> => {
     try {
@@ -116,6 +116,39 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
     expect(await resolveEntitySlug(engine, sourceId, 'claude.md')).toBe('claude');
     expect(await resolveEntitySlug(engine, sourceId, 'CLAUDE.md')).toBe('claude-md');
     expect(await recall('CLAUDE.md')).toEqual(['CLAUDE.md stays under 200 lines']);
+  });
+
+  test('a file name with letters beyond ASCII names its page, and with no page lands on nobody', async () => {
+    await page('people/zoë-example', 'Zoë Example', 'person');
+    await page('people/김-예시', '김 예시', 'person');
+    await page('people/md-example', 'MD Example', 'person');
+    await savedFact('Zoë Example plays chess', 'people/zoë-example');
+    await savedFact('MD Example runs the clinic', 'people/md-example');
+    for (const [name, slug] of [['zoë-example.md', 'people/zoë-example'], ['Zoë-Example.md', 'people/zoë-example'], ['김-예시.md', 'people/김-예시']] as const) {
+      expect(await resolveEntitySlug(engine, sourceId, name)).toBe(slug);
+      expect((await resolveEntitySlugWithSource(engine, sourceId, name))?.slug).toBe(slug);
+      expect(await remember(`${name} was renamed`, name)).toMatchObject({ entity_slug: slug });
+    }
+    expect(await recall('zoë-example.md')).toContain('Zoë Example plays chess');
+    expect((await resolveEntitySlugWithSource(engine, sourceId, '設計.md'))?.source).toBe('fallback_slugify');
+    expect(await resolveEntitySlug(engine, sourceId, '設計.md')).not.toBe('people/md-example');
+    expect(await recall('設計.md')).toEqual([]);
+    expect((await remember('設計.md needs a diagram', '設計.md')).entity_slug).not.toBe('people/md-example');
+  });
+
+  test('a page a remote caller cannot read never changes what recall by file name returns', async () => {
+    await savedFact('handbook.md is printed yearly', 'handbook-md');
+    await savedFact('field-guide.md is printed monthly', 'field-guide-md');
+    const reads = async () => {
+      const out: string[][] = [];
+      for (const more of [{}, { since: '2026-01-01' }, { question: 'when is it printed' }]) for (const name of ['handbook.md', 'field-guide.md']) out.push(await recall(name, true, more));
+      return out;
+    };
+    const before = await reads();
+    expect(before).toEqual([...Array(3)].flatMap(() => [['handbook.md is printed yearly'], ['field-guide.md is printed monthly']]));
+    await page('handbook', 'Handbook', 'note', { visibility: 'private' });
+    await page('projects/field-guide', 'Field Guide', 'project', { visibility: 'private' });
+    expect(await reads()).toEqual(before);
   });
 
   test('the bare word still finds the person', async () => {
