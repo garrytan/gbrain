@@ -1046,11 +1046,11 @@ import {
   statSync as fsStatSync,
   lstatSync,
   realpathSync,
-  renameSync,
   chmodSync,
   appendFileSync as fsAppendFileSync,
 } from 'node:fs';
 import { resolve as pathResolve, dirname as pathDirname } from 'node:path';
+import { backUpBeforeUpdate, INSTALL_RECORD_FORMAT, trustworthyRecord, writeInstallRecord, type GbrainSourceJson, type InstalledFileRecord } from './integrations-install-record.ts';
 
 interface ManifestFileEntry {
   src: string;
@@ -1067,25 +1067,6 @@ interface InstallManifest {
   files: ManifestFileEntry[];
   skills: ManifestFileEntry[];
   resolver_rows_to_append?: string[];
-}
-
-interface InstalledFileRecord {
-  src: string;
-  target: string;
-  sha256: string;
-  mode: string;
-}
-
-/** Records carrying this hold hashes of gbrain's files only; see trustworthyRecord for the ones before it. */
-const INSTALL_RECORD_FORMAT = 2;
-
-interface GbrainSourceJson {
-  record_format?: number;
-  recipe: string;
-  gbrain_version: string;
-  install_kind: InstallKind;
-  copied_at: string;
-  files: InstalledFileRecord[];
 }
 
 function sha256OfFile(path: string): string {
@@ -1281,61 +1262,6 @@ function appendRefreshLog(targetVoiceAgentDir: string, event: object) {
 }
 
 /**
- * The install record with every hash safe to compare against. Before INSTALL_RECORD_FORMAT, a refresh that kept an edit
- * recorded the edit's own hash, and one that left a file deleted dropped its entry; only the journal tells. A kept edit
- * gets an empty hash (no file matches it) and a deleted file its entry back. `journaled` is false when an older record
- * has no journal of a refresh, so a kept edit in it could not be recognised.
- */
-function trustworthyRecord(
-  recorded: GbrainSourceJson,
-  manifestEntries: ManifestFileEntry[],
-  journalPath: string,
-): { record: GbrainSourceJson; journaled: boolean } {
-  if ((recorded.record_format ?? 1) >= INSTALL_RECORD_FORMAT) return { record: recorded, journaled: true };
-  const keptEdits = new Set<string>();
-  const leftDeleted = new Set<string>();
-  let journaled = false;
-  for (const line of existsSync(journalPath) ? readFileSync(journalPath, 'utf8').split('\n') : []) {
-    let e: { event?: string; target?: string };
-    try { e = JSON.parse(line) ?? {}; } catch { continue; }
-    if (e.event === 'refresh_started') journaled = true;
-    if (!e.target) continue;
-    if (e.event === 'preserved_local') keptEdits.add(e.target);
-    else if (e.event === 'host_deleted_left_alone') leftDeleted.add(e.target);
-    else if (['updated', 'overwrote_local', 'restored', 'added_new'].includes(e.event ?? '')) {
-      keptEdits.delete(e.target);
-      leftDeleted.delete(e.target);
-    }
-  }
-  const files = (recorded.files || []).map((f) => (keptEdits.has(f.target) ? { ...f, sha256: '' } : f));
-  const known = new Set(files.map((f) => f.target));
-  for (const e of manifestEntries) {
-    if (leftDeleted.has(e.target) && !known.has(e.target)) files.push({ src: e.src, target: e.target, sha256: '', mode: e.mode || '0644' });
-  }
-  return { record: { ...recorded, record_format: INSTALL_RECORD_FORMAT, files }, journaled };
-}
-
-/** Copies every file this refresh would update to a new `.gbrain-source.backup/`: any of them may be an edit an older release kept. */
-function backUpBeforeUpdate(classifications: RefreshClassification[], resolvedTarget: string, targetVoiceAgentDir: string): void {
-  const stale = classifications.filter((c) => c.state === 'unchanged-stale');
-  if (stale.length === 0) return;
-  let backupRoot = pathResolve(targetVoiceAgentDir, '.gbrain-source.backup');
-  for (let n = 2; existsSync(backupRoot); n++) backupRoot = pathResolve(targetVoiceAgentDir, `.gbrain-source.backup-${n}`);
-  for (const c of stale) {
-    const backup = pathResolve(backupRoot, c.target);
-    mkdirSync(pathDirname(backup), { recursive: true });
-    copyFileSync(pathResolve(resolvedTarget, c.target), backup);
-  }
-  console.log(`  ${stale.length} file(s) about to be updated were copied to ${backupRoot}: this install has no refresh journal, so an edit an older gbrain kept cannot be told from an old copy. Compare them if you edited any.`);
-}
-
-function writeInstallRecord(path: string, record: GbrainSourceJson): void {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n');
-  renameSync(tmp, path);
-}
-
-/**
  * Refresh mode: read `.gbrain-source.json`, classify, apply decisions.
  */
 async function refreshRecipeIntoHostRepo(
@@ -1404,7 +1330,7 @@ async function refreshRecipeIntoHostRepo(
   }
 
   if (record !== recorded) {
-    if (!journaled) backUpBeforeUpdate(classifications, resolvedTarget, targetVoiceAgentDir);
+    if (!journaled) backUpBeforeUpdate(classifications.filter((c) => c.state === 'unchanged-stale').map((c) => c.target), resolvedTarget, targetVoiceAgentDir);
     // Before anything is copied or journaled, so a refresh that stops half-way leaves a record the next one can trust.
     writeInstallRecord(sourceFilePath, record);
   }
