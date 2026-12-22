@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { crontabIndicatesAutopilotInstall } from '../src/commands/autopilot/jobs.ts';
+import { crontabIndicatesAutopilotInstall, unclearCronLinesNotice } from '../src/commands/autopilot/jobs.ts';
 import { autopilotArgsRole } from '../src/core/autopilot-args.ts';
 import { crontabFromListing } from '../src/commands/crontab.ts';
 import { classifyGbrainCommand } from '../src/core/upgrade-restart.ts';
@@ -21,61 +21,54 @@ const USER_LINES = [
   '0 1 * * * gbrain autopilot pause --reason nightly-backup',
   '0 5 * * * gbrain autopilot resume',
   '0 5 * * * gbrain autopilot --brain host resume',
-  '0 6 * * * gbrain autopilot status || logger "gbrain autopilot needs attention"',
   '0 7 * * * gbrain autopilot --status --json >> /tmp/health.log 2>&1',
   '30 6 * * 1 gbrain autopilot --retry-global --phase embed',
+  '0 4 * * * /usr/local/bin/backup.sh # keep clear of gbrain autopilot --repo /data/brain',
+  'AUTOPILOT_SCRIPT=/home/alice-example/.gbrain/autopilot-run.sh',
+  '0 7 * * * gbrain autopilot --repo --status',
+  '0 7 * * * gbrain autopilot retry-global',
+];
+
+const UNCLEAR_LINES = [
+  '0 6 * * * gbrain autopilot status || logger "gbrain autopilot needs attention"',
   '0 2 * * * GBRAIN_HOME=/srv/a /usr/local/bin/gbrain autopilot --pause && /usr/local/bin/backup.sh; gbrain autopilot --resume',
   "0 3 * * * bash -lc 'gbrain autopilot pause --reason backup'",
-  '0 4 * * * /usr/local/bin/backup.sh # keep clear of gbrain autopilot --repo /data/brain',
   '0 4 * * 0 cp /home/alice-example/.gbrain/autopilot-run.sh /backup/',
-  'AUTOPILOT_SCRIPT=/home/alice-example/.gbrain/autopilot-run.sh',
   '@daily echo gbrain autopilot is scheduled',
   "*/5 * * * * timeout 30 gbrain autopilot --status || nice logger 'gbrain autopilot'",
   "0 4 * * 0 nice -n 10 cp '/home/alice-example/.gbrain/autopilot-run.sh' /backup/",
   '0 4 * * 0 bash /usr/local/bin/backup.sh /home/alice-example/.gbrain/autopilot-run.sh',
   "0 7 * * * command -v '/home/alice-example/.gbrain/autopilot-run.sh' >/dev/null || logger missing",
   "0 7 * * * bash -n '/home/alice-example/.gbrain/autopilot-run.sh' || logger 'syntax error'",
-  '0 7 * * * gbrain autopilot --repo --status',
-  '0 7 * * * gbrain autopilot retry-global',
+  "0 2 * * * systemd-cat -tbackup cp '/home/alice-example/.gbrain/autopilot-run.sh' /backup/",
   '*/10 * * * * gbrain autopilot --repo $(pwd) --status --json',
-  '*/10 * * * * gbrain autopilot --repo $(dirname $(pwd)) pause',
+  "0 1 * * * gbrain autopilot --repo $(echo ')' x) pause",
   '*/10 * * * * gbrain autopilot --repo `pwd` pause',
+  '0 2 * * * /usr/local/bin/backup.sh && gbrain autopilot --repo /data/brain',
+  "@reboot runuser -l alice-example -c 'gbrain autopilot --repo /data/brain'",
+  '*/5 * * * * sudo -iu alice-example gbrain autopilot --repo /data/brain',
+  '*/5 * * * * GBRAIN_HOME=/srv/a gbrain autopilot --repo /data/brain',
+  '*/5 * * * * flock -n /tmp/ap.lock gbrain autopilot --repo /data/brain',
+  "*/5 * * * * bash -lc 'source ~/.env && gbrain autopilot --repo /data/brain'",
+  '*/5 * * * * [ -x "$HOME/.gbrain/autopilot-run.sh" ] && "$HOME/.gbrain/autopilot-run.sh"',
 ];
 
 const DAEMON_LINES = [
   "*/5 * * * * '/home/alice-example/.gbrain/autopilot-run.sh' >> '/home/alice-example/.gbrain/autopilot.log' 2>&1",
   "*/5 * * * * '/srv/o'\\''brien 100%/.gbrain/autopilot-run.sh' >> '/srv/a.log' 2>&1 # gbrain-autopilot:abc123",
   '*/5 * * * * gbrain autopilot --repo /data/brain >> /tmp/a.log 2>&1',
-  '*/5 * * * * gbrain autopilot --repo /data/status --interval 600',
+  '*/5 * * * * gbrain autopilot --repo "/data/my brain" --interval 600 &>> /tmp/a.log',
   '*/5 * * * * gbrain autopilot --repo status',
   '*/5 * * * * gbrain autopilot start',
   '*/5 * * * * gbrain autopilot --brain host --repo /data/brain --timeout 30s --quiet',
-  '@reboot GBRAIN_HOME=/srv/a /usr/local/bin/gbrain autopilot 2>/dev/null &',
-  '*/5 * * * * cd /data && flock -n /tmp/ap.lock gbrain autopilot --repo /data/brain',
-  "*/5 * * * * bash -lc 'source ~/.env && gbrain autopilot --repo /data/brain'",
-  '*/5 * * * * env -u FOO BAR=1 nice -n 10 timeout -k 5 1h gbrain autopilot --repo /data/brain',
-  '*/5 * * * * bash -l /home/alice-example/.gbrain/autopilot-run.sh',
-  "*/5 * * * * bash -euo pipefail -c 'gbrain autopilot --repo /data/brain'",
-  "@reboot su - alice-example -c 'gbrain autopilot --repo /data/brain'",
-  "*/5 * * * * flock -n /tmp/ap.lock -c 'gbrain autopilot --repo /data/brain'",
-  "*/5 * * * * flock -n /tmp/ap.lock --command 'gbrain autopilot --repo /data/brain'",
-  '*/5 * * * * [ -x "$HOME/.gbrain/autopilot-run.sh" ] && "$HOME/.gbrain/autopilot-run.sh"',
-  '*/5 * * * * gbrain autopilot --repo $(cat /etc/brain-path) --quiet',
-  '*/5 * * * * /usr/local/bin/bun /opt/bin/gbrain autopilot --repo /data/brain',
-  '*/5 * * * * bun run /opt/bin/gbrain autopilot --repo /data/brain',
-  '*/5 * * * * sudo -iu alice-example gbrain autopilot --repo /data/brain',
-  '*/5 * * * * sudo -Hu alice-example gbrain autopilot --repo /data/brain',
-  '*/5 * * * * stdbuf -oL gbrain autopilot --repo /data/brain',
-  '*/5 * * * * runuser -u alice-example -- gbrain autopilot --repo /data/brain',
-  "*/5 * * * * runuser -l alice-example -c 'gbrain autopilot --repo /data/brain'",
-  '*/5 * * * * systemd-cat -t brain gbrain autopilot --repo /data/brain',
-  '*/5 * * * * op run -- gbrain autopilot --repo /data/brain',
-  "*/5 * * * * caffeinate -s '/home/alice-example/.gbrain/autopilot-run.sh'",
+  '@reboot /usr/local/bin/gbrain autopilot 2>/dev/null',
 ];
 
 describe('which crontab lines run the autopilot daemon', () => {
-  for (const line of USER_LINES) test(`user's own: ${line}`, () => expect(crontabIndicatesAutopilotInstall(line)).toBe(false));
-  for (const line of DAEMON_LINES) test(`daemon: ${line}`, () => expect(crontabIndicatesAutopilotInstall(line)).toBe(true));
+  const role = (line: string) => ({ install: crontabIndicatesAutopilotInstall(line), pointedOut: unclearCronLinesNotice(line) !== null });
+  for (const line of USER_LINES) test(`user's own: ${line}`, () => expect(role(line)).toEqual({ install: false, pointedOut: false }));
+  for (const line of UNCLEAR_LINES) test(`left to the user: ${line}`, () => expect(role(line)).toEqual({ install: false, pointedOut: true }));
+  for (const line of DAEMON_LINES) test(`daemon: ${line}`, () => expect(role(line)).toEqual({ install: true, pointedOut: false }));
 
   test('the upgrade census reads the same modes', () => {
     expect(autopilotArgsRole(['--repo', '/data/brain', '--no-worker'])).toBe('daemon');
@@ -137,16 +130,21 @@ cat "$1" > '${table}'
   const install = (env?: Record<string, string>) => run(['autopilot', '--install', '--target', 'linux-cron', '--force', '--yes', '--repo', join(root, 'notes')], env);
 
   test('the user\'s lines are not an install, and survive install and uninstall unchanged', () => {
-    const mine = `${[...USER_LINES, BACKUP].join('\n')}\n`;
+    const mine = `${[BACKUP, ...USER_LINES, "*/5 * * * * API_KEY=example-secret bash -lc 'gbrain autopilot --repo /data/brain'", ...UNCLEAR_LINES].join('\n')}\n`;
+    const pointedOut = `line ${[...Array(UNCLEAR_LINES.length + 1).keys()].map(i => USER_LINES.length + 2 + i).join(', ')}.`;
     writeFileSync(table, mine);
     expect(run(['init', '--pglite', '--no-embedding']).status).toBe(0);
     expect(run(['autopilot', '--status']).stdout).not.toContain('installed (linux-cron)');
 
     const installed = install();
     expect(installed.stdout + installed.stderr).toContain('Installed crontab entry');
+    expect(installed.stdout).toContain(pointedOut);
     expect(readFileSync(table, 'utf-8')).toBe(`${mine}*/5 * * * * '${home}/.gbrain/autopilot-run.sh' >> '${home}/.gbrain/autopilot.log' 2>&1\n`);
 
-    expect(run(['autopilot', '--uninstall']).status).toBe(0);
+    const uninstalled = run(['autopilot', '--uninstall']);
+    expect(uninstalled.status).toBe(0);
+    expect(uninstalled.stdout).toContain(pointedOut);
+    expect(uninstalled.stdout + uninstalled.stderr).not.toContain('example-secret');
     expect(readFileSync(table, 'utf-8')).toBe(mine);
   }, 240_000);
 

@@ -94,6 +94,7 @@ import {
   shellQuote,
   stripBootstrapLines,
   systemdUnitPath,
+  unclearCronLinesNotice,
   unitWrapperPath,
 } from './autopilot/jobs.ts';
 import { autopilotInstallConsent, renderInstallDryRun } from './autopilot/install-consent.ts';
@@ -1306,6 +1307,8 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
     writeUserCrontab((existing.trim() ? existing.trimEnd() + '\n' : '') + cronLine + '\n', join(job.homeDir, 'crontab.tmp'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
+    const unclear = unclearCronLinesNotice(existing);
+    if (unclear) console.log(`  ${unclear}`);
   } catch (e: unknown) {
     console.error(`Failed to install crontab: ${e instanceof Error ? e.message : e}`);
     process.exit(1);
@@ -1426,6 +1429,8 @@ export function uninstallDaemon() {
       console.log('Removed crontab entry for gbrain autopilot');
       removed++;
     }
+    const unclear = unclearCronLinesNotice(filtered.join('\n'));
+    if (unclear) console.log(unclear);
   } catch (e) {
     console.error(`  [warn] ${e instanceof Error ? e.message : e}. If it has a gbrain autopilot line, that line is still there: check with \`crontab -l\`.`);
     if (removed === 0) {

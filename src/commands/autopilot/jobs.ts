@@ -249,137 +249,52 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   return { installed: null, foreign };
 }
 
-/**
- * The simple commands of a shell line, as words: quotes and backslashes
- * resolved, redirections and comments dropped, a command substitution kept as
- * text in the word it stands in.
- */
-function shellCommands(text: string): string[][] {
-  const commands: string[][] = [[]];
-  let word: string | null = null;
-  let redirectTarget = false;
-  const endWord = () => {
-    if (word !== null && !redirectTarget) commands[commands.length - 1]!.push(word);
-    if (word !== null) redirectTarget = false;
-    word = null;
-  };
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === "'" || c === '"') {
-      word ??= '';
-      for (i++; i < text.length && text[i] !== c; i++) {
-        if (c === '"' && text[i] === '\\' && /["\\$`]/.test(text[i + 1] ?? '')) i++;
-        word += text[i];
-      }
-    } else if (c === '\\' && i + 1 < text.length) {
-      word = (word ?? '') + text[++i];
-    } else if (c === '`' || (c === '$' && text[i + 1] === '(')) {
-      const from = i;
-      let open = c === '`' ? 1 : 0;
-      do {
-        i++;
-        if (c === '`' ? text[i] === '`' : text[i] === ')') open -= 1;
-        else if (c === '$' && text[i] === '(') open += 1;
-      } while (open > 0 && i < text.length);
-      word = (word ?? '') + text.slice(from, i + 1);
-    } else if (/\s/.test(c)) {
-      endWord();
-    } else if (c === '#' && word === null) {
-      break;
-    } else if (c === '<' || c === '>' || (c === '&' && text[i + 1] === '>')) {
-      if (word !== null && /^\d+$/.test(word)) word = null;
-      endWord();
-      while (/[<>&]/.test(text[i + 1] ?? '')) i++;
-      redirectTarget = true;
-    } else if (/[;&|()]/.test(c)) {
-      endWord();
-      redirectTarget = false;
-      commands.push([]);
-    } else {
-      word = (word ?? '') + c;
-    }
+const SHELL_WORD = /(?!#)(?:'[^']*'|"(?:[^"\\`$]|\\.)*"|\\.|[^\s'"\\;&|()<>`$])+/.source;
+
+/** The words of the one plain command a crontab line runs, or null when it is anything more: a sequence, a pipe, a variable or a substitution. */
+function plainCronCommand(line: string): string[] | null {
+  const schedule = /^\s*(?:@\S+|(?:\S+\s+){4}\S+)\s+/.exec(line);
+  if (!schedule) return null;
+  const words: string[] = [];
+  const token = new RegExp(`(?:#.*|\\d*(?:&>>?|>&|>>?|<)\\s*${SHELL_WORD}|(${SHELL_WORD}))\\s*`, 'y');
+  token.lastIndex = schedule[0].length;
+  while (token.lastIndex < line.length) {
+    const m = token.exec(line);
+    if (!m) return null;
+    if (m[1] !== undefined) words.push(m[1].replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/g, (_, single, double, escaped) => single ?? double?.replace(/\\(["\\])/g, '$1') ?? escaped));
   }
-  endWord();
-  return commands.filter(command => command.length > 0);
-}
-
-interface CommandLauncher {
-  /** The short options, by letter, that take the next word. */
-  short?: string;
-  /** The long ones, without their dashes: the flag registry would harvest those as gbrain's own flags. */
-  long?: string[];
-  /** Words between the options and the command. */
-  operands?: number;
-  /** A `-c` option's value is shell text. */
-  script?: boolean;
-  /** Options that only look the command up or check its syntax. */
-  lookup?: RegExp;
-}
-
-/** Programs and shell words that run the command after their own options. */
-const COMMAND_LAUNCHERS = new Map<string, CommandLauncher>([
-  ...['nohup', 'setsid', 'chronic', 'cronic', 'bun', 'node', 'op', 'run', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
-  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { short: 'o', script: true, lookup: /^-[a-z]*n/ }] as const),
-  ['command', { lookup: /^-p?[vV]/ }],
-  ['env', { short: 'uC', long: ['unset', 'chdir'] }],
-  ['exec', { short: 'a' }],
-  ['nice', { short: 'n', long: ['adjustment'] }],
-  ['ionice', { short: 'cn', long: ['class', 'classdata'] }],
-  ['time', { short: 'fo', long: ['format', 'output'] }],
-  ['timeout', { short: 'ks', long: ['kill-after', 'signal'], operands: 1 }],
-  ['flock', { short: 'wE', long: ['timeout', 'conflict-exit-code'], operands: 1, script: true }],
-  ['stdbuf', { short: 'ioe', long: ['input', 'output', 'error'] }],
-  ['systemd-cat', { short: 'tp', long: ['identifier', 'priority'] }],
-  ['caffeinate', { short: 'tw' }],
-  ['sudo', { short: 'ugD', long: ['user', 'group', 'chdir'] }],
-  ['runuser', { short: 'ugl', long: ['user', 'group', 'login'], script: true }],
-  ['su', { short: 'sg', long: ['shell', 'group'], operands: Infinity, script: true }],
-]);
-
-function commandRunsDaemon(command: string[]): boolean {
-  const start = command.findIndex(word => !/^\w+=/.test(word));
-  if (start < 0) return false;
-  const words = command.slice(start);
-  const program = basename(words[0]!);
-  if (program === 'autopilot-run.sh') return true;
-  if (program === 'gbrain') return words[1] === 'autopilot' && autopilotArgsRole(words.slice(2)) === 'daemon';
-  const launcher = COMMAND_LAUNCHERS.get(program);
-  if (!launcher) return false;
-  let operands = launcher.operands ?? 0;
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i]!;
-    if (launcher.lookup?.test(word)) return false;
-    if (launcher.script && /^-(?:[a-z]*c[a-z]*|-command)$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
-    if (!word.startsWith('-')) {
-      if (operands-- <= 0) return commandRunsDaemon(words.slice(i));
-    } else if (word.startsWith('--') ? launcher.long?.includes(word.slice(2)) : /^-./.test(word) && launcher.short?.includes(word.at(-1)!)) {
-      i++;
-    }
-  }
-  return false;
-}
-
-function runsAutopilotDaemon(shellText: string): boolean {
-  return shellCommands(shellText).some(commandRunsDaemon);
+  return words;
 }
 
 /**
- * Does this crontab contain an autopilot INSTALL line, one that runs the
- * daemon? The installed line runs the generated wrapper (autopilot-run.sh);
- * older installs ran `gbrain autopilot` directly — match either. Any other
- * line is the user's own schedule, which --status must not report as an
- * install and --uninstall must not delete: a health monitor (`gbrain autopilot
- * --status`), a `pause` and `resume` around a backup (#12798), or a command
- * that only names autopilot in an argument or a comment. Pure.
+ * What a crontab line has to do with autopilot. `daemon`: its one plain
+ * command is the generated wrapper (autopilot-run.sh) or, from older installs,
+ * `gbrain autopilot` as the daemon. Only these are gbrain's to count as an
+ * install, replace or delete. `unclear`: it names autopilot inside anything
+ * else (a sequence, a launcher, `cp` of the wrapper), which may or may not
+ * start it, so gbrain points it out and leaves it alone. Null: not a daemon
+ * line, such as a health monitor or a `pause` and `resume` around a backup (#12798).
  */
+function autopilotCronLine(line: string): 'daemon' | 'unclear' | null {
+  if (/^\s*(?:#|\w+\s*=)/.test(line)) return null;
+  const words = plainCronCommand(line);
+  if (!/autopilot-run\.sh|gbrain\S*\s+autopilot/.test(words?.join(' ') ?? line)) return null;
+  const program = basename(words?.[0] ?? '');
+  if (program === 'autopilot-run.sh') return 'daemon';
+  if (program === 'gbrain' && words![1] === 'autopilot') return autopilotArgsRole(words!.slice(2)) === 'daemon' ? 'daemon' : null;
+  return 'unclear';
+}
+
+/** Does this crontab contain an autopilot INSTALL line, one gbrain wrote to run the daemon? Pure. */
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
-  return crontab.split('\n').some((line) => {
-    if (/^\s*(?:#|\w+\s*=)/.test(line)) return false;
-    // Never claim a line that earlier versions, which matched on this text alone, left to the user.
-    if (!line.includes('autopilot-run.sh') && (!line.includes('gbrain autopilot') || line.includes('--status'))) return false;
-    const command = /^\s*(?:@\S+|(?:\S+\s+){4}\S+)\s+(.*)$/.exec(line)?.[1];
-    return command !== undefined && runsAutopilotDaemon(command);
-  });
+  return crontab.split('\n').some(line => autopilotCronLine(line) === 'daemon');
+}
+
+/** The lines gbrain leaves to the user, by number: their text can hold credentials. Null when there are none. */
+export function unclearCronLinesNotice(crontab: string): string | null {
+  const numbers = crontab.split('\n').flatMap((line, i) => autopilotCronLine(line) === 'unclear' ? [i + 1] : []);
+  if (numbers.length === 0) return null;
+  return `Your crontab also names autopilot on line ${numbers.join(', ')}. gbrain did not write that and left it alone. If it starts autopilot, remove it with \`crontab -e\`.`;
 }
 
 /**
