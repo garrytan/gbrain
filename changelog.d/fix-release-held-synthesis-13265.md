@@ -6,6 +6,6 @@
 - A held atom result is no longer released once its origin page has changed. The next extraction reads the page again.
 
 ### Changed
-- On a brain with atoms from before gbrain kept a record of them, the first release of an origin leaves those atoms live with their old text, because gbrain can't tell whether you edited them. You have to deal with them by hand. The release lists each one under `kept_edited` (add `--json` to see the full list); compare it with the new atoms and run `gbrain delete <slug>` on the ones you don't want.
+- On a brain with atoms from before gbrain kept a record of them, the first release of an origin leaves those atoms live with their old text, because gbrain can't tell whether you edited them. You have to deal with them by hand. The release lists each one under `kept_edited` in its output; compare it with the new atoms and run `gbrain delete <slug>` on the ones you don't want.
 - A release deletes no file. The files of retired synthesis pages move into the folder `gbrain-released` inside the checkout's `.git` directory, and the result names it under `files_moved_to`. gbrain never empties that folder. A file with an edit that is staged, uncommitted or not synced yet stays where it is, listed under `file_holds`, and so does every file outside a Git checkout.
 - A release previewed by an older gbrain must be previewed again before it is applied.
