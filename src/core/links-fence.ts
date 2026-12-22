@@ -184,35 +184,41 @@ function rewritableRows(body: string): LinksFenceRow[] {
   return parsed.rows;
 }
 
+/** `row` with its empty context and dates filled from `other`, or null when `other` states something the result would not. */
+function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | null {
+  const context = row.context || other.context, validFrom = row.validFrom ?? other.validFrom, validUntil = row.validUntil ?? other.validUntil;
+  if ((other.context && other.context !== context) || (other.validFrom && other.validFrom !== validFrom) || (other.validUntil && other.validUntil !== validUntil)) return null;
+  const merged = { ...row, context, ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) };
+  return linksFenceRowProblem(merged) ? null : merged;
+}
+
 /**
  * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
+ * A row under one of the target's old names (`aliases`) is the same link: it is updated when no row has the current
+ * name, and folded into the updated row when that row then states everything it did. One that states another period or
+ * note stays as it is, and so do several old-name rows the new values fit none of.
  * An identical row leaves the body unchanged (`changed` false).
  */
 export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = []): { body: string; changed: boolean; row: LinksFenceRow } {
   const rows = rewritableRows(body);
   const targetSlugs = new Set([row.to, ...aliases]);
   const matches = rows.filter(r => targetSlugs.has(r.to) && r.type === row.type && r.source === row.source);
-  const canonical = matches.find(r => r.to === row.to);
-  const existing = canonical ?? matches[0];
-  let validFrom = row.validFrom ?? existing?.validFrom;
-  let validUntil = row.validUntil ?? existing?.validUntil;
-  let context = row.context || existing?.context || '';
-  for (const other of matches) {
-    if (other === existing) continue;
-    if (!validFrom && other.validFrom && (!validUntil || other.validFrom <= validUntil)) validFrom = other.validFrom;
-    if (!validUntil && other.validUntil && (!validFrom || validFrom <= other.validUntil)) validUntil = other.validUntil;
-    if (!context && other.context) context = other.context;
-  }
-  const next: LinksFenceRow = existing ? {
-    to: row.to, type: row.type, source: row.source,
-    context,
-    ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}),
-  } : row;
+  const existing = matches.find(r => r.to === row.to) ?? (matches.length > 1 ? matches.find(r => absorbRow(row, r)) : matches[0]);
+  const validFrom = row.validFrom ?? existing?.validFrom;
+  const validUntil = row.validUntil ?? existing?.validUntil;
+  let next: LinksFenceRow = { to: row.to, type: row.type, source: row.source, context: row.context || existing?.context || '',
+    ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) };
   const problem = linksFenceRowProblem(next);
   if (problem) throw new LinksFenceRewriteRefusal([`LINKS_ROW_INVALID: ${problem}`]);
-  if (matches.length === 1 && canonical && renderLinksFence([canonical]) === renderLinksFence([next])) return { body, changed: false, row: next };
-  const drop = new Set(matches.filter(r => r !== existing));
-  const updated = existing ? rows.flatMap(r => (r === existing ? [next] : drop.has(r) ? [] : [r])) : [...rows, next];
+  const folded = new Set<LinksFenceRow>();
+  for (const other of matches) {
+    const merged = other === existing ? null : absorbRow(next, other);
+    if (!merged) continue;
+    next = merged;
+    folded.add(other);
+  }
+  if (existing && !folded.size && renderLinksFence([existing]) === renderLinksFence([next])) return { body, changed: false, row: next };
+  const updated = existing ? rows.flatMap(r => (r === existing ? [next] : folded.has(r) ? [] : [r])) : [...rows, next];
   return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next };
 }
 

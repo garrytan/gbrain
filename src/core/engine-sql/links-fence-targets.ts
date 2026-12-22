@@ -37,37 +37,46 @@ async function hasSlugAliasesTable(tx: LinksTargetExecutor): Promise<boolean> {
 }
 
 /**
- * Retire a stale `slug_aliases` row when a brand-new page claims `slug` in
- * `sourceId`, archiving it into `slug_rename_history` first so GBRA-218
- * folder-rule lineage stays intact (matching `recordRenameAlias`).
+ * Retire the `slug_aliases` row under `slug` in `sourceId`, archiving it into
+ * `slug_rename_history` first so GBRA-218 folder-rule lineage stays intact
+ * (matching `recordRenameAlias`).
  */
-export async function retireStaleSlugAlias(
-  tx: LinksTargetExecutor,
-  sourceId: string,
-  slug: string,
-): Promise<void> {
+export async function retireStaleSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: string): Promise<void> {
   const [tables] = await tx.executeRaw<{ aliases: boolean; history: boolean }>(
     `SELECT to_regclass('slug_aliases') IS NOT NULL AS aliases, to_regclass('slug_rename_history') IS NOT NULL AS history`,
   );
-  if (tables?.aliases !== true) return;
-  if (tables.history === true) {
-    await tx.executeRaw(
-      `WITH retired AS (
-         DELETE FROM slug_aliases
-          WHERE source_id = $1 AND alias_slug = $2
-         RETURNING source_id, alias_slug, canonical_slug
-       )
-       INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
-       SELECT source_id, alias_slug, canonical_slug FROM retired
-       ON CONFLICT DO NOTHING`,
-      [sourceId, slug],
-    );
+  if (tables?.aliases) await deleteSlugAlias(tx, sourceId, slug, tables.history);
+}
+
+async function deleteSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: string, archive: boolean): Promise<void> {
+  const params = [sourceId, slug];
+  if (!archive) {
+    await tx.executeRaw(`DELETE FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2`, params);
     return;
   }
   await tx.executeRaw(
-    `DELETE FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2`,
+    `WITH retired AS (
+       DELETE FROM slug_aliases
+        WHERE source_id = $1 AND alias_slug = $2
+       RETURNING source_id, alias_slug, canonical_slug
+     )
+     INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
+     SELECT source_id, alias_slug, canonical_slug FROM retired
+     ON CONFLICT DO NOTHING`,
+    params,
+  );
+}
+
+/** `retireStaleSlugAlias` when a live page owns `slug`; returns that page's id, or null when none does. */
+export async function retireAliasUnderLivePage(tx: LinksTargetExecutor, sourceId: string, slug: string): Promise<number | null> {
+  const [state] = await tx.executeRaw<{ live_id: number | string | null; aliases: boolean; history: boolean }>(
+    `SELECT (SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL) AS live_id,
+            to_regclass('slug_aliases') IS NOT NULL AS aliases, to_regclass('slug_rename_history') IS NOT NULL AS history`,
     [sourceId, slug],
   );
+  if (state?.live_id == null) return null;
+  if (state.aliases) await deleteSlugAlias(tx, sourceId, slug, state.history);
+  return Number(state.live_id);
 }
 
 /**

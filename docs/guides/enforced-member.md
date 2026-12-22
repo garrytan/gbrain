@@ -40,10 +40,11 @@ command, and no command's handler runs for a help request.
 
 Writes: `put`, `link`, `unlink`, `tag`, `untag`, `timeline-add`, `remember`
 and `git commit-push` with named paths (`edit_page` and `append_page` are
-classified writes with no CLI name). `link` and `unlink` follow a renamed
-page's old slug before the check, so both ends must be pages the member reads
-now; a page the member can't read and one that doesn't exist get the same
-refusal. `timeline-add` refuses a gbrain fence
+classified writes with no CLI name). `link` and `unlink` check the page an
+old slug now leads to, so both ends must be pages the member reads now; a page
+the member can't read and one that doesn't exist get the same refusal. After
+the check, `unlink` accepts a renamed page's old slug, while `link` needs its
+current one and answers `page_not_found` otherwise. `timeline-add` refuses a gbrain fence
 marker (`<!--- gbrain:...`) in its summary, detail or source. `remember`
 saves one fact only with `--entity` naming the exact slug of a page the member
 reads; nothing is inferred, and `--replaces` is refused. Without it, the refusal's first line says so and

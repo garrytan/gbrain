@@ -10,8 +10,9 @@
  * replaced by the row that states the same date. While migration v302 has added the column but not yet swapped in the
  * identity index that includes it, statements are written without a source, as before the migration, so a second
  * row's same-date statement is not dropped in place of a stored one. Database-only manual edges
- * (origin_field NULL) and every derived producer are left alone. A row whose
- * target is not a live page in the source, or whose type the active schema
+ * (origin_field NULL) and every derived producer are left alone. A target's old names resolve to it, so several rows can
+ * state one edge, each with its own period; every row's dates are stored. A row whose
+ * target is no page of the source, live or soft-deleted, or whose type the active schema
  * pack does not declare, yields no edge and stays in the file.
  */
 import type { BrainEngine } from './engine.ts';
@@ -24,14 +25,7 @@ import { identityIndexHasSource } from './schema-migrations/v302-link-transition
 import { resolveLinksFenceTargets } from './engine-sql/links-fence-targets.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
-type DesiredFenceEdge = { to_page_id: number; link_type: string; link_source: string; context: string; validFrom?: string; validUntil?: string; rank: number };
-
-/** Merge two fence rows that resolve to the same (to_page_id, link_type, link_source), preferring the lower-rank (canonical) row. */
-function mergeDesiredFenceEdge(primary: DesiredFenceEdge, secondary: DesiredFenceEdge): DesiredFenceEdge {
-  const validFrom = primary.validFrom ?? (secondary.validFrom && (!primary.validUntil || secondary.validFrom <= primary.validUntil) ? secondary.validFrom : undefined);
-  const validUntil = primary.validUntil ?? (secondary.validUntil && (!validFrom || validFrom <= secondary.validUntil) ? secondary.validUntil : undefined);
-  return { ...primary, context: primary.context || secondary.context, validFrom, validUntil };
-}
+type FenceEdge = { to_page_id: number; link_type: string; link_source: string };
 
 /**
  * The rows a page's fence projects, or null when the page has no readable fence (absent or malformed: nothing is
@@ -50,17 +44,21 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
   rows: readonly LinksFenceRow[]): Promise<{ created: number; removed: number }> {
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
-  const targets = rows.length ? await resolveLinksFenceTargets(tx, sourceId, rows.map(row => row.to)) : new Map();
-  const edgeKey = (row: { to_page_id: number; link_type: string; link_source: string }) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
-  const wanted = new Map<string, DesiredFenceEdge>();
-  for (const row of rows) {
+  const targets = rows.length ? await resolveLinksFenceTargets(tx, sourceId, rows.map(row => row.to)) : new Map<string, never>();
+  const edgeKey = (row: FenceEdge) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
+  // Rows under the target's current and old names state one edge. Its dates are every row's; its context is the
+  // current-name row's, else the first old name's that has one, so neither the row order nor a deleted target changes it.
+  const resolved = rows.flatMap(row => {
     const target = targets.get(row.to);
-    if (!target) continue;
-    const next: DesiredFenceEdge = { to_page_id: target.id, link_type: row.type, link_source: row.source,
-      context: sanitizeForJsonb(row.context), validFrom: row.validFrom, validUntil: row.validUntil, rank: target.rank };
-    const key = edgeKey(next);
-    const prev = wanted.get(key);
-    wanted.set(key, !prev ? next : next.rank < prev.rank ? mergeDesiredFenceEdge(next, prev) : mergeDesiredFenceEdge(prev, next));
+    // A page that absorbed another page still names the old one in its rows: that is not a link to itself.
+    if (!target || (target.id === pageId && target.slug !== row.to)) return [];
+    return [{ edge: { to_page_id: target.id, link_type: row.type, link_source: row.source }, row, oldName: Number(target.slug !== row.to) }];
+  });
+  const wanted = new Map<string, FenceEdge & { context: string }>();
+  for (const { edge, row } of [...resolved].sort((a, b) => a.oldName - b.oldName || (a.row.to < b.row.to ? -1 : 1))) {
+    const stated = wanted.get(edgeKey(edge)), context = sanitizeForJsonb(row.context);
+    if (!stated) wanted.set(edgeKey(edge), { ...edge, context });
+    else stated.context ||= context;
   }
   const desired = [...wanted.values()];
   const [existing, existingTransitions] = await Promise.all([
@@ -80,12 +78,12 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
   });
   const transitionKey = (row: { to_page_id: number; link_type: string; link_source: string | null; kind: string; occurred_on: string }) =>
     `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source ?? '\u0001'}\u0000${row.kind}\u0000${row.occurred_on}`;
-  const tagged = (existingTransitions.length > 0 || desired.some(row => row.validFrom || row.validUntil)) && await identityIndexHasSource(tx);
-  const transitions = new Map(desired.flatMap(row => {
-    const link_source = tagged ? row.link_source : null;
+  const tagged = (existingTransitions.length > 0 || resolved.some(({ row }) => row.validFrom || row.validUntil)) && await identityIndexHasSource(tx);
+  const transitions = new Map(resolved.flatMap(({ edge: { to_page_id, link_type, link_source: source }, row }) => {
+    const link_source = tagged ? source : null;
     return [
-      ...(row.validFrom ? [{ to_page_id: row.to_page_id, link_type: row.link_type, link_source, kind: 'start', occurred_on: row.validFrom }] : []),
-      ...(row.validUntil ? [{ to_page_id: row.to_page_id, link_type: row.link_type, link_source, kind: 'end', occurred_on: row.validUntil }] : []),
+      ...(row.validFrom ? [{ to_page_id, link_type, link_source, kind: 'start', occurred_on: row.validFrom }] : []),
+      ...(row.validUntil ? [{ to_page_id, link_type, link_source, kind: 'end', occurred_on: row.validUntil }] : []),
     ];
   }).map(row => [transitionKey(row), row]));
   const haveTransitions = new Set(existingTransitions.map(transitionKey));

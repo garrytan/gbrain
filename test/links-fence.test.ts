@@ -100,7 +100,7 @@ describe('links fence', () => {
     ]);
     // Collapsing pre-existing duplicate alias + canonical rows keeps canonical precedence and compatible dates.
     const dupBody = replaceOrInsertLinksFence('Text.', renderLinksFence([
-      { to: acme.to, type: acme.type, source: acme.source, validFrom: '2024-01-01', context: 'old context' },
+      { to: acme.to, type: acme.type, source: acme.source, validFrom: '2024-01-01', context: '' },
       { to: renamed, type: acme.type, source: acme.source, validUntil: '2026-02-01', context: 'canonical context' },
     ]));
     const collapsed = upsertLinksFenceRow(dupBody, { to: renamed, type: acme.type, source: acme.source, context: '' }, [acme.to]);
@@ -126,6 +126,35 @@ describe('links fence', () => {
     expect(parseLinksFence(chained.body).rows).toEqual([
       { to: 'companies/acme-v3-example', type: acme.type, source: acme.source, validFrom: '2024-01-01', validUntil: '2026-01-01', context: 'v2 note' },
     ]);
+  });
+
+  test('upsert keeps an old-name row whole when its dates or note do not fit the row it updates', () => {
+    const current = 'companies/acme-labs-example';
+    const row = (to: string, validFrom: string | undefined, validUntil: string | undefined, context: string) => ({
+      to, type: acme.type, source: acme.source, ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}), context });
+    const body = (...rows: Parameters<typeof renderLinksFence>[0]) => replaceOrInsertLinksFence('Text.', renderLinksFence(rows));
+    const update = (text: string, validFrom?: string, context = '', aliases = [acme.to]) => upsertLinksFenceRow(text, row(current, validFrom, undefined, context), aliases);
+    const old = row(acme.to, '2019-01-01', '2020-01-01', 'first period');
+
+    const periods = body(old, row(current, '2022-01-01', '2023-01-01', 'second period'));
+    expect(parseLinksFence(update(periods, undefined, 'corrected').body).rows).toEqual([old, row(current, '2022-01-01', '2023-01-01', 'corrected')]);
+    expect(update(periods)).toMatchObject({ body: periods, changed: false });
+
+    const notes = body(row(acme.to, '2022-01-01', undefined, 'old note'), row(current, '2022-01-01', undefined, 'new note'));
+    expect(update(notes)).toMatchObject({ body: notes, changed: false });
+
+    // Nothing is taken from a row that stays: its start would otherwise be stated by both rows.
+    const partial = body(row(acme.to, '2019-01-01', undefined, 'old note'), row(current, undefined, '2023-01-01', 'new note'));
+    expect(update(partial)).toMatchObject({ body: partial, changed: false });
+
+    const same = body(row(acme.to, '2022-01-01', undefined, 'note'), row(current, '2022-01-01', undefined, 'note'));
+    expect(parseLinksFence(update(same).body).rows).toEqual([row(current, '2022-01-01', undefined, 'note')]);
+
+    // Two old names and no current one: the new date updates the row it fits, and is a row of its own when it fits none.
+    const older = row('companies/acme-inc-example', '2015-01-01', undefined, '');
+    const two = body(old, older), names = [acme.to, older.to];
+    expect(parseLinksFence(update(two, '2019-01-01', '', names).body).rows).toEqual([older, row(current, '2019-01-01', '2020-01-01', 'first period')]);
+    expect(parseLinksFence(update(two, '2022-01-01', '', names).body).rows).toEqual([old, older, row(current, '2022-01-01', undefined, '')]);
   });
 
   test('the fence is read from the timeline when only the timeline holds one', () => {

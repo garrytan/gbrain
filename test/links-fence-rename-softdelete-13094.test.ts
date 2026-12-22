@@ -20,6 +20,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { importManagedFile, importManagedFiles } from '../src/core/persistence/import-mutations.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { prepareAutomaticLinks } from '../src/core/persistence/links-preparation.ts';
 import { reconcileSourceLinks } from '../src/core/link-reconciliation.ts';
@@ -400,9 +401,9 @@ for (const backend of testBackends()) {
         expect(await rawEdgesFrom(engine, 'default')).toEqual([{
           to_slug: ALPHA_CO, link_type: 'invested_in', link_source: 'manual', origin_field: 'links_fence', context: 'canonical context',
         }]);
-        expect(await rawTransitionsFrom(engine, 'default')).toEqual([{
-          to_slug: ALPHA_CO, link_type: 'invested_in', kind: 'start', occurred_on: '2025-06-01', producer: 'manual',
-        }]);
+        expect(await rawTransitionsFrom(engine, 'default')).toEqual(['2024-01-01', '2025-06-01'].map(occurred_on => ({
+          to_slug: ALPHA_CO, link_type: 'invested_in', kind: 'start', occurred_on, producer: 'manual',
+        })));
 
         // Update with canonical omitting valid_from while alias supplies compatible valid_from + canonical supplies valid_until.
         const mergedDates = bothRows
@@ -1046,6 +1047,135 @@ for (const backend of testBackends()) {
         await settleManagedGitEffects(engine);
         await expect(engine.transaction(tx => midPrep.validate!(tx))).rejects.toMatchObject({ code: 'page_not_found' });
         void env;
+      });
+    }, 120_000);
+  });
+
+  describe(`${backend}: #13094 several dated rows for one relationship, and redirects under a page that came back`, () => {
+    const NOTE = ['type: person'];
+    const twoPeriods = (rows: string[]) => note('Alice Example', ['Alice works on distributed systems.', '', '## Links', '<!--- gbrain:links:begin -->',
+      '| to | type | source | valid_from | valid_until | context |', '| --- | --- | --- | --- | --- | --- |', ...rows, '<!--- gbrain:links:end -->'].join('\n'), NOTE);
+    const FIRST = `| ${ZEBRA} | works_at | manual | 2019-01-01 | 2020-01-01 | first period |`;
+    const SECOND = `| ${ALPHA_CO} | works_at | manual | 2022-01-01 | 2023-01-01 | second period |`;
+    // expiry-clock-ok: static historical link transition dates round-tripped through the fence
+    const BOTH_PERIODS = ['start 2019-01-01', 'start 2022-01-01', 'end 2020-01-01', 'end 2023-01-01'];
+    const dates = async (engine: BrainEngine) => (await rawTransitionsFrom(engine, 'default')).map(t => {
+      expect(t.to_slug).toBe(ALPHA_CO);
+      return `${t.kind} ${t.occurred_on}`;
+    });
+    const renameZebra = async (git: (...args: string[]) => string, sync: () => Promise<{ renamed?: number }>) => {
+      git('mv', `${ZEBRA}.md`, `${ALPHA_CO}.md`);
+      git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename zebra to alpha');
+      expect((await sync()).renamed).toBe(1);
+    };
+
+    test('two separate periods under the old and the new name both survive projection and add_link, in the file and the database', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
+        await renameZebra(git, sync);
+        await putManagedPage(engine, 'default', ALICE, twoPeriods([FIRST, SECOND]));
+        await settleManagedGitEffects(engine);
+        expect(await dates(engine)).toEqual(BOTH_PERIODS);
+        expect(await rawRelationshipsFrom(engine, 'default')).toMatchObject([{ to_slug: ALPHA_CO, link_type: 'works_at', first_start: '2019-01-01', last_end: '2023-01-01' }]);
+
+        const add = () => addLink.handler(ctxFor(engine), { from: ALICE, to: ALPHA_CO, link_type: 'works_at', context: 'second period, corrected' });
+        for (let i = 0; i < 2; i++) {
+          expect(await add()).toEqual({ status: 'ok' });
+          await settleManagedGitEffects(engine);
+          expect(file(ALICE)).toContain(FIRST);
+          expect(file(ALICE)).toContain(`| ${ALPHA_CO} | works_at | manual | 2022-01-01 | 2023-01-01 | second period, corrected |`);
+          expect(await dates(engine)).toEqual(BOTH_PERIODS);
+        }
+        expect((await rawEdgesFrom(engine, 'default')).map(e => e.context)).toEqual(['second period, corrected']);
+      });
+    }, 120_000);
+
+    test('an unchanged links section keeps its date and note while its page is deleted and after it is restored, whatever the row order', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
+        await renameZebra(git, sync);
+        for (const rows of [[FIRST, SECOND], [SECOND, FIRST]]) {
+          const body = twoPeriods(rows);
+          const check = async () => {
+            expect(await dates(engine)).toEqual(BOTH_PERIODS);
+            expect((await rawEdgesFrom(engine, 'default')).map(e => ({ to: e.to_slug, context: e.context }))).toEqual([{ to: ALPHA_CO, context: 'second period' }]);
+          };
+          await putManagedPage(engine, 'default', ALICE, body);
+          await settleManagedGitEffects(engine);
+          await check();
+          const live = (await engine.readPageSnapshot(ALPHA_CO, { sourceId: 'default' }))!;
+          await deletePage.handler(ctxFor(engine), { slug: ALPHA_CO, expected_revision: live.revision });
+          await settleManagedGitEffects(engine);
+          await putManagedPage(engine, 'default', ALICE, body.replace('distributed systems.', 'distributed systems and storage.'));
+          await settleManagedGitEffects(engine);
+          await check();
+          const gone = (await engine.readPageSnapshot(ALPHA_CO, { sourceId: 'default', includeDeleted: true }))!;
+          await restorePage.handler(ctxFor(engine), { slug: ALPHA_CO, expected_revision: gone.revision });
+          await settleManagedGitEffects(engine);
+          await check();
+          expect(await rawRelationshipsFrom(engine, 'default')).toMatchObject([{ to_slug: ALPHA_CO, first_start: '2019-01-01', last_end: '2023-01-01' }]);
+        }
+      });
+    }, 180_000);
+
+    test('a page brought back by file import, alone or in a batch, or by sync drops its old redirect, so a later delete keeps its dated edge', async () => {
+      await withManagedGitBrain(backend, async ({ engine, root, git, sync, writeAndCommit }) => {
+        const ctx = ctxFor(engine), attribution = await maintenanceAttribution(engine);
+        const IMPORTED = 'companies/revived-import-example', BATCHED = 'companies/revived-batch-example', SYNCED = 'companies/revived-sync-example';
+        const remove = async (slug: string) => {
+          const live = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          await deletePage.handler(ctx, { slug, expected_revision: live.revision });
+          await settleManagedGitEffects(engine);
+        };
+        const redirect = (slug: string) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'rename')", [slug, BETA]), attribution));
+        const redirects = async () => (await engine.executeRaw<{ alias_slug: string }>("SELECT alias_slug FROM slug_aliases WHERE source_id='default'")).map(r => r.alias_slug);
+        for (const slug of [IMPORTED, BATCHED, SYNCED]) writeAndCommit(slug, note('Revived Example', 'First life.', ['type: company']), `add ${slug}`);
+        await sync();
+        await remove(IMPORTED);
+        await remove(BATCHED);
+        git('rm', '-q', `${SYNCED}.md`);
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'remove a page');
+        await sync();
+        for (const slug of [IMPORTED, BATCHED, SYNCED]) await redirect(slug);
+        expect((await redirects()).sort()).toEqual([BATCHED, IMPORTED, SYNCED]);
+
+        const input = join(root, '..', 'input.md');
+        writeFileSync(input, note('Revived Example', 'Second life.', ['type: company']));
+        expect((await importManagedFile(engine, input, `${IMPORTED}.md`, { noEmbed: true })).status).toBe('imported');
+        await settleManagedGitEffects(engine);
+        expect((await redirects()).sort()).toEqual([BATCHED, SYNCED]);
+
+        const batch = await importManagedFiles(engine, [BATCHED, 'companies/other-import-example'].map(slug => ({ filePath: input, sourcePath: `${slug}.md` })), { noEmbed: true });
+        expect(batch.map(entry => entry.status === 'fulfilled' && entry.value.status)).toEqual(['imported', 'imported']);
+        await settleManagedGitEffects(engine);
+        expect(await redirects()).toEqual([SYNCED]);
+
+        writeAndCommit(SYNCED, note('Revived Example', 'Second life.', ['type: company']), 'bring a page back');
+        await sync();
+        expect((await engine.getPage(SYNCED, { sourceId: 'default' }))?.compiled_truth).toContain('Second life.');
+        expect(await redirects()).toEqual([]);
+
+        for (const slug of [IMPORTED, BATCHED, SYNCED]) {
+          expect(await addLink.handler(ctx, { from: ALICE, to: slug, link_type: 'works_at', valid_from: '2021-03-04' })).toEqual({ status: 'ok' });
+          await settleManagedGitEffects(engine);
+          await remove(slug);
+        }
+        expect(await addLink.handler(ctx, { from: ALICE, to: ACME, link_type: 'advises' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect((await rawTransitionsFrom(engine, 'default')).map(t => `${t.to_slug} ${t.kind} ${t.occurred_on}`)).toEqual([
+          `${BATCHED} start 2021-03-04`, `${IMPORTED} start 2021-03-04`, `${SYNCED} start 2021-03-04`]);
+      });
+    }, 120_000);
+
+    test('a row naming a page that was merged into this one makes no link from the page to itself', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
+        await renameZebra(git, sync);
+        const page = (await engine.getPage(ALPHA_CO, { sourceId: 'default' }))!;
+        const attribution = await maintenanceAttribution(engine);
+        const project = (to: string) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
+          () => projectLinksFence(tx, { id: page.id, source_id: 'default' }, [{ to, type: 'works_at', source: 'manual', context: '' }]), attribution));
+        expect(await project(ZEBRA)).toEqual({ created: 0, removed: 0 });
+        expect(await rawEdgesFrom(engine, 'default', ALPHA_CO)).toEqual([]);
+        expect(await project(BETA)).toEqual({ created: 1, removed: 0 });
       });
     }, 120_000);
   });
