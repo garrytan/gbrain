@@ -13,6 +13,7 @@ import { getCliOptions } from './cli-options.ts';
 import { effectiveEnvDatabaseUrl, gbrainPath, loadConfigFileOnly } from './config.ts';
 import { engineKey } from './engine-key.ts';
 import { readGbrainEnvFileValues } from './gbrain-env-file.ts';
+import { isPostgresEngineKind } from './vector-index.ts';
 
 const OPENED_BRAIN = Symbol.for('gbrain.engine.openedBrain');
 
@@ -39,8 +40,9 @@ export function databaseUrlReplacesHostBrain(): boolean {
   const ownUrl = own.GBRAIN_DATABASE_URL?.trim() || own.DATABASE_URL?.trim();
   if (ownUrl) return !sameDatabase(url, ownUrl);
   const file = loadConfigFileOnly();
-  if (file?.database_url && file.engine !== 'pglite' && file.engine !== 'rust') return !sameDatabase(url, file.database_url);
-  return Boolean(file?.database_path || file?.engine === 'pglite' || file?.engine === 'rust');
+  const localEngine = file?.engine !== undefined && !isPostgresEngineKind(file.engine);
+  if (file?.database_url && !localEngine) return !sameDatabase(url, file.database_url);
+  return Boolean(file?.database_path) || localEngine;
 }
 
 /** `replaced`: no other brain was selected, but a database URL in the environment took the host's place. */

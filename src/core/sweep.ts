@@ -754,7 +754,7 @@ async function runCorpusIngestPass(
 
   // #13376: the setting's folder and the one the session hooks write to. #6268: a source-stamped capture lives in the
   // spool subdirectory of either; a top-level file is the legacy, unstamped corpus.
-  const { corpusScans, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
+  const { corpusScans, longestWaitingFirst, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
   const { parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const { corpusHoldProbe, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
@@ -792,16 +792,10 @@ async function runCorpusIngestPass(
   // takes a place only when nothing extractable wants it, or a folder of them would fill every pass.
   // Looking through a large backlog may use half the budget; what is left then waits behind what was looked at.
   const mayLook = () => ctx.budgetLeft() > 0.5;
-  const age = new Map<Candidate, number>();
-  for (let i = 0; i < captures.length && mayLook(); i += 64) {
-    await Promise.all(captures.slice(i, i + 64).map(async c => { age.set(c, (await stat(join(c.base, c.name)).catch(() => null))?.mtimeMs ?? Infinity); }));
-  }
-  const waitingSince = (c: Candidate) => age.get(c) ?? Infinity;
-  captures.sort((x, y) => waitingSince(x) < waitingSince(y) ? -1 : waitingSince(x) > waitingSince(y) ? 1 : 0);
   const candidates: Candidate[] = [];
   const held: Candidate[] = [];
   const isHeld = corpusHoldProbe(engine);
-  for (const candidate of [...captures, ...loose]) {
+  for (const candidate of [...await longestWaitingFirst(captures, mayLook), ...loose]) {
     if (candidates.length >= batchLimit) break;
     const blocked = mayLook() && await isHeld(candidate.root, candidate.name, candidate.location);
     (blocked ? held : candidates).push(candidate);
