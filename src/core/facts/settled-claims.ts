@@ -20,13 +20,13 @@ const claimSubjects = (entitySlug: string | null, originalSubject?: string | nul
   [...new Set([entitySlug, originalSubject].filter((slug): slug is string => !!slug))];
 
 /**
- * The claim's purge tombstones for `entitySlug`: `owner` when a person's purge covers it at `visibility` (that refuses the
+ * The claim's purge tombstones for `entitySlug`: `owner` when a person's purge covers it at one of `visibilities` (that refuses the
  * group), `retention` when the automatic purge of deleted pages recorded it at any visibility.
  */
-export async function readClaimPurges(engine: BrainEngine, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<{ owner: boolean; retention: boolean }> {
+export async function readClaimPurges(engine: BrainEngine, sourceId: string, visibilities: readonly string[], claim: string, entitySlug: string | null): Promise<{ owner: boolean; retention: boolean }> {
   const rows = await engine.executeRaw<{ visibility: string; retention: boolean }>(`SELECT visibility, (request_id IS NULL AND reason='retention purge') AS retention
     FROM fact_purges WHERE source_id=$1 AND fact_hash=gbrain_fact_fingerprint($2) AND (subject='*' OR subject=$3::text)`, [sourceId, claim, entitySlug]);
-  return { owner: rows.some(row => !row.retention && row.visibility === visibility), retention: rows.some(row => row.retention) };
+  return { owner: rows.some(row => !row.retention && visibilities.includes(row.visibility)), retention: rows.some(row => row.retention) };
 }
 
 /**
@@ -41,7 +41,7 @@ export async function readClaimPurges(engine: BrainEngine, sourceId: string, vis
 export async function isClaimReplaced(engine: BrainEngine, sourceId: string, claim: ExtractedClaim, originalSubject: string | null | undefined,
   originPages: readonly string[]): Promise<boolean> {
   if (!originPages.length) return false;
-  const rows = await engine.executeRaw<{ fact: string }>(`WITH RECURSIVE origin AS MATERIALIZED (
+  const rows = await engine.executeRaw<{ fact: string; active: string[] | null }>(`WITH RECURSIVE origin AS MATERIALIZED (
       SELECT CASE WHEN derived_id ~ '^[0-9]{1,18}$' THEN derived_id::bigint END AS id FROM derivation_inputs WHERE derived_table='facts' AND input_table='pages' AND input_id=ANY($5::text[])),
     chain AS (
       SELECT old.fact, old.valid_from, old.superseded_by AS next_id, 1 AS depth
@@ -55,13 +55,15 @@ export async function isClaimReplaced(engine: BrainEngine, sourceId: string, cla
       UNION ALL
       SELECT chain.fact, chain.valid_from, f.superseded_by, chain.depth+1 FROM chain JOIN facts f ON f.id=chain.next_id
       WHERE f.superseded_by IS NOT NULL AND chain.depth<100)
-    SELECT chain.fact FROM chain JOIN facts held ON held.id=chain.next_id AND held.source_id=$1
+    SELECT chain.fact, (SELECT jsonb_agg(again.fact) FROM facts again WHERE again.source_id=$1 AND again.id<>held.id
+        AND again.superseded_by IS NULL AND again.expired_at IS NULL AND (again.valid_until IS NULL OR again.valid_until>now())
+        AND gbrain_fact_fingerprint(again.fact)=gbrain_fact_fingerprint($2) AND (cardinality($3::text[])=0 OR again.entity_slug=ANY($3::text[]))) AS active
+    FROM chain JOIN facts held ON held.id=chain.next_id AND held.source_id=$1
     WHERE held.superseded_by IS NULL AND held.expired_at IS NULL AND (held.valid_until IS NULL OR held.valid_until>now())
       AND gbrain_fact_fingerprint(held.fact)<>gbrain_fact_fingerprint($2)
-      AND ($6::timestamptz IS NULL OR $6::timestamptz<=held.created_at OR $6::timestamptz IS NOT DISTINCT FROM chain.valid_from)
-      AND NOT EXISTS (SELECT 1 FROM facts again WHERE again.source_id=$1 AND again.expired_at IS NULL AND (again.valid_until IS NULL OR again.valid_until>now())
-        AND gbrain_fact_fingerprint(again.fact)=gbrain_fact_fingerprint($2) AND (cardinality($3::text[])=0 OR again.entity_slug=ANY($3::text[])))`, [sourceId, claim.fact, claimSubjects(claim.entity_slug, originalSubject), claim.attributed_to ?? null, originPages, claim.valid_from?.toISOString() ?? null]);
-  return rows.some(row => figures(row.fact) === figures(claim.fact));
+      AND ($6::timestamptz IS NULL OR $6::timestamptz<=held.created_at OR $6::timestamptz IS NOT DISTINCT FROM chain.valid_from)`, [sourceId, claim.fact, claimSubjects(claim.entity_slug, originalSubject), claim.attributed_to ?? null, originPages, claim.valid_from?.toISOString() ?? null]);
+  const same = (fact: string) => figures(fact) === figures(claim.fact);
+  return rows.some(row => same(row.fact) && !row.active?.some(same));
 }
 
 /** The numbers of a claim with their signs, separators and units, without the punctuation of the sentence around them. */
@@ -71,7 +73,7 @@ const figures = (claim: string): string => (claim.match(/[^\s\p{L}]*\d[^\s\p{L}]
 export async function settledClaim(engine: BrainEngine, sourceId: string, claim: ExtractedClaim, originalSubject: string | null, originPages: readonly string[]): Promise<SettledClaimReason | null> {
   if (await isBoundFactWithdrawn(engine, sourceId, null, claim.fact, claim.entity_slug, originalSubject)) {
     for (const subject of [claim.entity_slug, originalSubject]) {
-      const purges = await readClaimPurges(engine, sourceId, '', claim.fact, subject);
+      const purges = await readClaimPurges(engine, sourceId, [], claim.fact, subject);
       if (purges.retention) return 'purged_content';
     }
     return 'fact_withdrawn';

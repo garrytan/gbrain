@@ -99,6 +99,9 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await b.engine.executeRaw('SELECT 1 FROM facts WHERE fact=$1 AND expired_at IS NULL', [down])).toEqual([]);
     await b.note(MARCH, `${up}. ${TRIP}.`, [up, TRIP]);
     expect(await b.recalled()).toEqual([up, 'Alice Example reported break-even results', TRIP].sort());
+    // The other figure being active does not bring the corrected one back.
+    await b.note(MARCH, `${down}. ${TRIP}. Closing line.`, [down, TRIP], { visibility: 'world' });
+    expect(await b.engine.executeRaw('SELECT 1 FROM facts WHERE fact=$1 AND expired_at IS NULL', [down])).toEqual([]);
   });
 
   brain('the correction holds again once another copy of the old claim ran out', async b => {
@@ -157,7 +160,12 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
   if (shape === 'managed') brain('a claim a person purged still refuses the whole group', async b => {
     await b.tombstone(OLD, randomUUID(), 'purge');
     await expect(b.note(JUNE, `${OLD}. ${TRIP}.`, [OLD, TRIP])).rejects.toThrow(/purged/);
+    // The same at the visibility it was purged at, where new facts are private by default.
+    await b.engine.setConfig('facts.default_visibility', 'private');
+    await b.tombstone(HOME, randomUUID(), 'purge', 'world');
+    await expect(b.note(MARCH, `${HOME}. ${TRIP}.`, [HOME, TRIP], { visibility: 'world' })).rejects.toThrow(/purged/);
     expect(await b.recalled()).toEqual([]);
+    expect(await holding(b, MARCH, HOME)).toEqual([]);
   });
 
   if (shape === 'managed') brain('a purge that lands while the group is being saved leaves out its claim only', async b => {
