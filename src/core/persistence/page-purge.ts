@@ -331,9 +331,10 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     if (typeof v.content_hash === 'string') hashes.add(v.content_hash);
     segmented.push({ generation: Number(v.body_generation), meta: meta(v) });
   }
-  for (const body of inline) {
-    hashes.add(contentHash(body));
-    hashes.add(contentHash({ ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }));
+  // #12572: a code page keeps its file's outer blank lines and an import of its exported file does not, so both forms count.
+  for (const body of inline) for (const compiled_truth of new Set([body.compiled_truth, body.compiled_truth.trim()])) {
+    hashes.add(contentHash({ ...body, compiled_truth }));
+    hashes.add(contentHash({ ...body, compiled_truth: await overlaid(compiled_truth), timeline: await overlaid(body.timeline ?? '') }));
   }
   for (const body of segmented) {
     const hash = await rewrittenContentHash(tx, pageId, sourceId, body.generation, overlaid, body.meta);

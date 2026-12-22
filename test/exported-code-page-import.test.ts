@@ -11,6 +11,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -627,6 +628,24 @@ for (const backend of testBackends()) {
         const [snapshot] = await readExportPages(target, [key!], []);
         expect(compareInlineExportFile(Buffer.from(content), 'src-planner-py.md', snapshot!)).toEqual({ state: 'equal' });
       }, 60_000);
+
+      test('a purged code page does not come back from an export made before the purge', async () => {
+        const page = CODE[0]!;
+        const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
+        await managedBrain(async ({ engine, ctx }) => {
+          await performSync(engine, { sourceId: 'default', noEmbed: true, noPull: true, full: true, strategy: 'code' });
+          expect(await structure(engine, page.slug)).toMatchObject({ page_kind: 'code', text: page.text });
+          const dir = tempDir('before-purge');
+          await runExport(engine, ['--dir', dir]);
+          const content = readFileSync(join(dir, `${page.slug}.md`), 'utf8');
+          const { page: { knowledge_revision } } = (await engine.readPageSnapshot(page.slug, { sourceId: 'default' }))!;
+          expect(await operationsByName.delete_page!.handler(ctx, { slug: page.slug, purge: true, request_id: randomUUID(), expected_revision: knowledge_revision })).toMatchObject({ status: 'purged' });
+          expect(await intentCarriesPurgedContent(engine, { source_id: 'default', slug: page.slug, intent: { kind: 'managed_file_import', content, sourcePath: `${page.slug}.md` } }, { facts: false, pages: true })).toBe(true);
+          const imported = await runImport(engine, [join(dir, `${page.slug}.md`), '--no-embed']);
+          expect(imported.failures.map(failure => failure.path)).toEqual([`${page.slug}.md`]);
+          expect(await engine.getPage(page.slug)).toBeNull();
+        }, { ...(databaseUrl ? { databaseUrl } : {}), setup: ({ root }) => { write(root, page.file, page.text); commitAll(root); } });
+      }, 120_000);
 
       test('a private fact a remote edit left out is kept, and no remote read shows it', async () => {
         const load = (content: string, remote: boolean) => importFromContent(target, 'src-planner-py', content, { sourcePath: 'src-planner-py.md', noEmbed: true, restoreCodePages: true, remote });
