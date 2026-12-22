@@ -5,7 +5,7 @@
  * waiting writes listed and resubmitted by `gbrain repair failed-writes`.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -226,6 +226,34 @@ describe('#12976 --retire-lost-owner', () => {
     expect(readFileSync(join(b, 'brain', 'notes', 'waiting.md'), 'utf8')).toContain('Waiting body.');
     expect(await db(b, engine => engine.executeRaw("SELECT count(*)::int AS n FROM persistence_requests WHERE slug='notes/waiting' AND state='committed'"))).toEqual([{ n: 1 }]);
     await ok(b, ['put', 'notes/later', '--json'], page('Later body.'));
+  }, 300_000);
+
+  test.skipIf(process.getuid?.() === 0)('old markers in a folder that cannot be changed are reported, and cleared once it can', async () => {
+    const a = await machineA();
+    const b = moveTo(a);
+    expect((await cli(b, ['put', 'notes/waiting', '--wait', '0', '--json'], page('Waiting body.'))).code).toBe(10);
+    const folder = join(b, 'brain');
+    const markers = () => readdirSync(folder).filter(name => name.startsWith('.gbrain-owner'));
+    const before = markers();
+    expect(before).not.toEqual([]);
+    await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
+    chmodSync(folder, 0o555);
+    try {
+      const moved = await cli(b, ['sources', 'set-path', 'default', folder]);
+      expect({ code: moved.code, markers: markers() }).toEqual({ code: 0, markers: before });
+      for (const name of before) expect(moved.stderr).toContain(join(folder, name));
+      expect(moved.stderr).toContain('run this command again');
+      expect((await cli(b, ['put', 'notes/later', '--json'], page('Later body.'))).stdout).toContain('recovery_required');
+      expect(await db(b, engine => engine.executeRaw("SELECT state, error_code FROM persistence_requests WHERE slug='notes/waiting'"))).toEqual([{ state: 'failed', error_code: 'owner_retired' }]);
+    } finally { chmodSync(folder, 0o755); }
+    const again = await cli(b, ['sources', 'set-path', 'default', folder]);
+    expect({ code: again.code, warned: again.stderr.includes('ownership marker') }).toEqual({ code: 0, warned: false });
+    expect(markers()).toEqual([]);
+    const listed = await ok(b, ['repair', 'failed-writes', '--json']);
+    await ok(b, applyArgs((listed.results?.[0] ?? listed).apply_command));
+    expect(readFileSync(join(folder, 'notes', 'waiting.md'), 'utf8')).toContain('Waiting body.');
+    await ok(b, ['put', 'notes/later', '--json'], page('Later body.'));
+    expect(await db(b, engine => engine.executeRaw("SELECT count(*)::int AS n FROM persistence_requests WHERE slug='notes/waiting' AND state='committed'"))).toEqual([{ n: 1 }]);
   }, 300_000);
 
   test('gbrain serve on the new machine saves pages after the retirement, and refuses to start for the old machine', async () => {

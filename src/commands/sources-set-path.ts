@@ -133,7 +133,7 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   // #12976: a moved brain's fallback folder moves with its source, and the retired owner's markers copied into the new folder go.
   const repoPath = await engine.getConfig('sync.repo_path');
   if (repoPath && (priorPath ? resolvePath(priorPath) === resolvePath(repoPath) : id === 'default')) await engine.setConfig('sync.repo_path', path);
-  await (await import('../core/persistence/deactivation.ts')).cleanupRetiredManagedMarkers(engine);
+  for (const left of (await (await import('../core/persistence/deactivation.ts')).cleanupRetiredManagedMarkers(engine)).pending) console.error(`Warning: an old ownership marker is still at ${left.path} (${left.reason}), so writes here are refused. Fix that and run this command again.`);
   if (priorPath) {
     console.log(`Updated source "${id}" local_path: ${priorPath} -> ${path}`);
   } else {
