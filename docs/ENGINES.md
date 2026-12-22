@@ -114,7 +114,7 @@ psql gbrain -c "CREATE EXTENSION IF NOT EXISTS vector;"
 gbrain init --url postgresql://localhost:5432/gbrain && gbrain doctor
 ```
 
-To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable).
+To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable). If you also set `GBRAIN_DIRECT_DATABASE_URL` (in your shell, `~/.gbrain/env`, or `~/.gbrain/.env`), update or remove it at the same time and restart `gbrain serve` / `gbrain autopilot` — otherwise DDL and the persistence consumer refuse with `direct_database_mismatch` rather than splitting writes across two databases. For moving a Postgres brain to another server, see [Moving between Postgres servers](guides/move-to-postgres.md#moving-between-postgres-servers).
 
 **Harness auto-selection:** `gbrain init --prefer-postgres` tries an env URL, Supabase Management API, a local server (`PG*` env or `--local-postgres`; `--allow-create-db` to create `gbrain`), or with `--allow-docker` gbrain's loopback container `gbrain-postgres` (`pgvector/pgvector:pg16`, port 5434, volume `gbrain-pgdata`) before falling back to PGLite. It refuses over an already-configured brain (use `gbrain db-repair` during outages).
 
@@ -183,7 +183,7 @@ Two engine-free commands diagnose and fix connectivity even while the database i
 
 ### `gbrain engine status [--json] [--probe] [--brain <id>]`
 
-Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging) and prints `brain_ref` (16-char one-way persistence digest).
+Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
 ### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
 

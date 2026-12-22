@@ -62,6 +62,14 @@ function isS3ConditionalConflict(err: unknown): boolean {
     || e.Code === 'ConditionalRequestConflict';
 }
 
+function isS3NotImplementedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.$metadata?.httpStatusCode === 501
+    || e.name === 'NotImplemented'
+    || e.Code === 'NotImplemented';
+}
+
 function extractWriteNonce(metadata: Record<string, string> | undefined): string | undefined {
   if (!metadata) return undefined;
   for (const [k, v] of Object.entries(metadata)) {
@@ -165,18 +173,26 @@ export class S3Storage implements StorageBackend {
         }
         return;
       }
+      let preflightConfirmedAbsent = false;
+      const nonce = exclusive ? randomBytes(16).toString('hex') : undefined;
       if (exclusive) {
         let alreadyExists = false;
         try {
           await this.client.send(new HeadObjectCommand(target));
           alreadyExists = true;
         } catch (err) {
-          if (!isS3NotFoundError(err) && !isS3ForbiddenError(err)) throw err;
+          if (isS3NotFoundError(err)) {
+            preflightConfirmedAbsent = true;
+          } else if (!isS3ForbiddenError(err)) {
+            throw err;
+          }
         }
         if (alreadyExists) throw new StorageAlreadyExistsError(path);
       }
       const created = await this.client.send(new CreateMultipartUploadCommand({
-        ...target, ContentType: mime || 'application/octet-stream',
+        ...target,
+        ContentType: mime || 'application/octet-stream',
+        ...(nonce ? { Metadata: { [WRITE_NONCE_HEADER]: nonce } } : {}),
       }));
       uploadId = created.UploadId;
       if (!uploadId) throw new Error('S3 multipart upload returned no upload ID');
@@ -200,11 +216,50 @@ export class S3Storage implements StorageBackend {
           MultipartUpload: { Parts: parts },
           ...(exclusive ? { IfNoneMatch: '*' } : {}),
         }));
+        uploadId = undefined;
       } catch (err) {
         if (exclusive && (isS3PreconditionFailed(err) || isS3ConditionalConflict(err))) {
           throw new StorageAlreadyExistsError(path);
         }
-        throw err;
+        if (exclusive && isS3NotImplementedError(err) && preflightConfirmedAbsent) {
+          let existsNow = false;
+          try {
+            await this.client.send(new HeadObjectCommand(target));
+            existsNow = true;
+          } catch (probeErr) {
+            if (!isS3NotFoundError(probeErr)) throw err;
+          }
+          if (existsNow) throw new StorageAlreadyExistsError(path);
+          const completeRes = await this.client.send(new CompleteMultipartUploadCommand({
+            ...target,
+            UploadId: uploadId,
+            MultipartUpload: { Parts: parts },
+          }));
+          uploadId = undefined;
+          let headRes;
+          try {
+            headRes = await this.client.send(new HeadObjectCommand(target));
+          } catch (headErr) {
+            if (isS3NotFoundError(headErr)) {
+              throw new Error(`S3 uploadFile(exclusive) verification failed: object ${path} missing on read-back; creation outcome is indeterminate`);
+            }
+            throw headErr;
+          }
+          const completeEtag = normalizeEtag(completeRes?.ETag);
+          const headEtag = normalizeEtag(headRes.ETag);
+          if (completeEtag && headEtag && completeEtag !== headEtag) {
+            throw new StorageAlreadyExistsError(path, 'ETag mismatch on read-back; another writer won');
+          }
+          const storedNonce = extractWriteNonce(headRes.Metadata);
+          if (storedNonce !== undefined && nonce !== undefined && storedNonce !== nonce) {
+            throw new StorageAlreadyExistsError(path, 'write-nonce mismatch on read-back; another writer won');
+          }
+          if (headRes.ContentLength !== undefined && headRes.ContentLength !== size) {
+            throw new StorageAlreadyExistsError(path, 'content length mismatch on read-back; another writer won');
+          }
+        } else {
+          throw err;
+        }
       }
     } catch (error) {
       if (uploadId) {
@@ -227,11 +282,16 @@ export class S3Storage implements StorageBackend {
     const nonce = randomBytes(16).toString('hex');
 
     let alreadyExists = false;
+    let preflightConfirmedAbsent = false;
     try {
       await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
       alreadyExists = true;
     } catch (err) {
-      if (!isS3NotFoundError(err) && !isS3ForbiddenError(err)) throw err;
+      if (isS3NotFoundError(err)) {
+        preflightConfirmedAbsent = true;
+      } else if (!isS3ForbiddenError(err)) {
+        throw err;
+      }
     }
     if (alreadyExists) throw new StorageAlreadyExistsError(path);
 
@@ -264,7 +324,25 @@ export class S3Storage implements StorageBackend {
         if (extractWriteNonce(probeRes.Metadata) === nonce) return;
         throw new StorageAlreadyExistsError(path);
       }
-      throw err;
+      if (isS3NotImplementedError(err) && preflightConfirmedAbsent) {
+        let existsNow = false;
+        try {
+          await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
+          existsNow = true;
+        } catch (probeErr) {
+          if (!isS3NotFoundError(probeErr)) throw err;
+        }
+        if (existsNow) throw new StorageAlreadyExistsError(path);
+        putRes = await this.client.send(new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: path,
+          Body: body,
+          ContentType: contentType || 'application/octet-stream',
+          Metadata: { [WRITE_NONCE_HEADER]: nonce },
+        }));
+      } else {
+        throw err;
+      }
     }
 
     let headRes;
