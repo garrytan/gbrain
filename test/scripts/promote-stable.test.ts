@@ -960,6 +960,18 @@ describe('stable.json bridge for a stable promoted before the evidence record (G
     expect(h.calls.filter(c => c.startsWith('push'))[0]).toContain('--force-with-lease=refs/heads/stable-record:rec-360');
   });
 
+  test('re-promoting the current stable replaces an outdated record of the same release, marks it and warns', async () => {
+    for (const outdated of [{ promotedAt: '2026-10-01T09:00:00Z' }, { version: '0.60.360.0', commit: sha('a'), tree: sha('1'), previous: null }]) {
+      const h = preRecord();
+      h.repo.records = { old: renderRecord({ ...prior, ...outdated }, []) };
+      h.repo.recordBranch = 'old';
+      await promote(h.deps, inputs());
+      expect(JSON.parse(h.repo.records![h.repo.recordBranch!]!)).toMatchObject({ version: '0.60.361.0', promoted_at: prior.promotedAt, history_gap: true });
+      expect(h.logs.filter(l => l.startsWith('::warning::')).join()).toMatch(/pass any withdrawal it is missing/);
+      await refusedAsync(promote(h.deps, inputs()), /already the stable release, and stable\.json on stable-record records it/);
+    }
+  });
+
   test('refuses, writing nothing, when the tag message is missing, names another release or another soak run', async () => {
     const cases: Array<[string | undefined, Partial<PromoteInputs>, RegExp]> = [
       [undefined, {}, /stable tag carries no promotion message .* to write stable\.json from/],

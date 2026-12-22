@@ -102,6 +102,8 @@ export interface PromoteInputs {
   matrixRunUrl?: string;
   /** The open break issue a security or data-loss promotion passes (stable-daily only); the run may fail only on its named from-versions. */
   matrixExcuse?: BreakIssue | null;
+  /** The stable-record head the daily check judged (null: none) before writing the current stable's record; another head at write time is refused. */
+  expectedRecord?: string | null;
   /** A maintainer's reason for promoting a release the install canary failed or has not tested (never the schedule's). */
   canaryWaiver?: string;
 }
@@ -424,7 +426,7 @@ export async function recordMismatch(deps: PromoteDeps, record: Pick<PriorRecord
   if (tag.code !== 0) return `The stable tag's message could not be read (git: ${tag.stderr.trim() || `exit ${tag.code}`}), so the newest record on stable-record cannot be checked against it.`;
   const tagged = /^promoted_at: (\S+)$/m.exec(tag.stdout)?.[1];
   if (record.version === stable && (!tagged || tagged === record.promotedAt)) return null;
-  return `The newest record on stable-record is ${record.version ? `v${record.version}` : 'for an unreadable version'} at ${record.promotedAt ?? 'an unreadable time'}, but the stable tag is v${stable}${tagged ? ` at ${tagged}` : ''}, so the two disagree and the time since stable last moved is unknown. If a promotion just landed, re-run this workflow. If the branch was restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}${record.version === stable ? '' : `. If that commit is lost, promote v${stable} again on its own soak run, which writes its record`} (${DOCS}).`;
+  return `The newest record on stable-record is ${record.version ? `v${record.version}` : 'for an unreadable version'} at ${record.promotedAt ?? 'an unreadable time'}, but the stable tag is v${stable}${tagged ? ` at ${tagged}` : ''}, so the two disagree and the time since stable last moved is unknown. If a promotion just landed, re-run this workflow. If the branch was restored from an outdated copy, push its last commit, which the repository's Activity page names: git push origin <commit>:${RECORD_BRANCH_REF}. If that commit is lost, promote v${stable} again on its own soak run, which writes its record (${DOCS}).`;
 }
 
 /** Refuse a check or a forward move on a record that recordMismatch rejects. */
@@ -507,10 +509,11 @@ async function recordCurrentStable(deps: PromoteDeps, inputs: PromoteInputs, rel
   if (tagged.soakRun !== inputs.soakRunUrl.trim()) throw new Refusal(`${already}, promoted on soak run ${tagged.soakRun}, not ${inputs.soakRunUrl.trim()}; pass the soak run the stable tag names to write its record.`);
 
   const prior = await readPriorRecord(deps);
+  if (inputs.expectedRecord !== undefined && (prior?.commit ?? null) !== inputs.expectedRecord) throw new Refusal('stable-record changed while this check ran, so nothing was written; re-run this workflow, which reads it again.');
   const knownBad = mergeKnownBad(prior?.knownBad ?? [], inputs.withdraw ?? [], version);
   const notPromotable = mergeNotPromotable(prior?.notPromotable ?? [], inputs.notPromotable ?? [], version, inputs.notPromotableRemove ?? []);
   const sameNotPromotable = JSON.stringify(notPromotable) === JSON.stringify(mergeNotPromotable(prior?.notPromotable ?? [], [], version));
-  if (prior && prior.version === version && prior.releaseCommit === commit && knownBad.length === new Set(prior.knownBad).size && sameNotPromotable) {
+  if (prior && prior.version === version && prior.releaseCommit === commit && prior.promotedAt === tagged.promotedAt && knownBad.length === new Set(prior.knownBad).size && sameNotPromotable) {
     throw new Refusal(`${already}, and stable.json on stable-record records it, so there is nothing to promote.`);
   }
   deps.log(`[promote-stable] ${already}; writing its stable.json from the stable tag's message (${prior ? `the record named v${prior.version ?? 'nothing'}` : 'no record was published'}).`);

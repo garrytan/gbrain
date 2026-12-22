@@ -196,7 +196,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     const why = `stable.json ${published ? `names ${published.version ? `v${published.version}` : 'another release'}` : 'is not published'}, not stable v${current.version}`;
     if (deps.dryRun) return { action: 'dry_run', why, would: `backfill the record for v${current.version}` };
     if (!record.soak_run) throw new Refusal(`stable v${current.version}'s tag message names no soak_run, so its stable.json cannot be written from it; write the record by hand (${DOCS}).`);
-    const promotion = await promote(deps, { version: current.version, soakRunUrl: record.soak_run, scoreboardUrl: '', rollback: false, reason: '' });
+    const promotion = await promote(deps, { version: current.version, soakRunUrl: record.soak_run, scoreboardUrl: '', rollback: false, reason: '', expectedRecord: published?.commit ?? null });
     return { action: 'backfilled', why, promotion };
   }
   const promotedAt = Date.parse(record.promoted_at ?? '');
@@ -311,13 +311,15 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
     };
     if (canary.state === 'failure') { skipCanary(); continue; }
     const matrix = await matrixRunFor(rel.version);
-    if (!matrix) {
-      if (activeMatrix) return { action: 'waiting', why: `${reason}; v${rel.version} passed its soak and upgrade matrix run ${activeMatrix.html_url} is still running.`, version: rel.version };
+    const judged = matrix && judgeMatrixRun(matrix.run, matrix.receipt, { version: rel.version, commit: rel.commit, tree: tree! }, breakIssue);
+    if (!judged?.ok && activeMatrix) {
+      return { action: 'waiting', why: `${reason}; v${rel.version} passed its soak and upgrade matrix run ${activeMatrix.html_url} is still running.`, version: rel.version };
+    }
+    if (!judged) {
       if (deps.dryRun) return { action: 'dry_run', why: reason, would: `dispatch the upgrade matrix on v${rel.version}` };
       await dispatchMatrix(rel.version);
       return { action: 'matrix_dispatched', why: `${reason}; v${rel.version} passed its soak and has no upgrade matrix run yet.`, version: rel.version };
     }
-    const judged = judgeMatrixRun(matrix.run, matrix.receipt, { version: rel.version, commit: rel.commit, tree: tree! }, breakIssue);
     if (!judged.ok) {
       deps.log(`::warning::Daily stable check: v${rel.version} is skipped: ${judged.why}; a maintainer decides on it. Docs: docs/RELEASING.md#daily-stable-check`);
       redMatrix ??= `${reason}; ${judged.why}, and no older release qualifies, so stable holds and a maintainer decides.`;

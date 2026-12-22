@@ -568,9 +568,11 @@ describe('daily: the upgrade matrix gates stable (stability plan 3a)', () => {
     expect(dry.r).toMatchObject({ action: 'dry_run', would: expect.stringContaining('promote v1.0.3') });
     expect([...dry.w.pushes, ...dry.w.posts]).toEqual([]);
     expect((await run([red4, redFrom(703, 3, [OLD_UPDATER]), green(2)])).r).toMatchObject({ action: 'promoted', promotion: { version: '1.0.2' } });
-    const waits = await run([active, green(3)]);
-    expect(waits.r).toMatchObject({ action: 'waiting', version: '1.0.4' });
-    expect([...waits.w.pushes, ...waits.w.posts]).toEqual([]);
+    for (const matrix of [[active, green(3)], [active, red4, green(3)]]) {
+      const waits = await run(matrix);
+      expect(waits.r).toMatchObject({ action: 'waiting', version: '1.0.4' });
+      expect([...waits.w.pushes, ...waits.w.posts]).toEqual([]);
+    }
     for (const [matrix, version] of [[[green(3)], '1.0.4'], [[red4], '1.0.3']] as const) {
       const none = await run([...matrix]);
       expect(none.r).toMatchObject({ action: 'matrix_dispatched', version });
@@ -730,6 +732,19 @@ describe('daily: stable.json backfill (GBRA-346)', () => {
         expect([...w.pushes, ...w.posts]).toEqual([]);
       }
     }
+  });
+
+  test('a record branch restored after the check found none is not written over', async () => {
+    const before = world(unrecorded());
+    const after = world(unrecorded({ published: JSON.stringify({ schema: 1, version: '1.0.0', commit: sha(0), promoted_at: '2026-11-01T05:17:00Z', known_bad: [] }) }));
+    let fetches = 0;
+    const git: DailyDeps['git'] = (args, input) => {
+      if (args[0] === 'fetch' && args.join(' ').includes('stable-record')) fetches++;
+      return (fetches < 2 ? before : after).deps.git(args, input);
+    };
+    await expect(daily({ ...before.deps, git })).rejects.toThrow(/stable-record changed while this check ran/);
+    expect(fetches).toBe(2);
+    expect([...before.pushes, ...after.pushes]).toEqual([]);
   });
 
   test('a dry run reports the backfill and writes nothing', async () => {

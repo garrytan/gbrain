@@ -1141,12 +1141,14 @@ and keeps stable between one day and one week behind what matters:
   the newest record names the same version and `promoted_at` as the tag's message. When they
   differ, the daily check stops with an error and writes nothing, and every forward move is
   refused; a rollback to an older release still works. The usual cause is a `stable-record`
-  restored from an outdated copy: push its last commit as above. If that commit is lost and
-  the two name different versions, promote the current stable again with the soak run its tag
-  names. That, like a rollback, writes a new record on top of the outdated one with
+  restored from an outdated copy: push its last commit as above. If that commit is lost,
+  promote the current stable again with the soak run its tag names. That, like a rollback, writes a new record on top of the outdated one with
   `history_gap: true`, and the run warns: pass any `withdraw` and `not_promotable` entries the
   outdated copy lacks. A rollback written that way starts the once-a-day limit from its own
-  time, because the promotion before it is unknown.
+  time, because the promotion before it is unknown. The check cannot see a copy that lacks only
+  a later `withdraw` or `not_promotable` edit, because those edits move no tag. After any
+  restore, compare both lists in `stable.json` with the workflow's past dispatches before the
+  next check.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an
