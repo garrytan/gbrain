@@ -304,7 +304,15 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   },
   {
     id: 'vector_plan', resolution: 'operator', registration: 'wave',
-    count: d => (d.outcome === 'index_unused' || d.outcome === 'legacy_guard' ? 1 : 0),
+    count: d => (
+      d.outcome === 'index_unused'
+      || d.outcome === 'legacy_guard'
+      || d.outcome === 'halfvec_deferred_disk'
+      || d.outcome === 'halfvec_deferred_dsm'
+      || d.outcome === 'halfvec_retry_exhausted'
+      || d.outcome === 'halfvec_fallback'
+      ? 1 : 0
+    ),
     impact: 'Vector search on the active embedding column does not use its HNSW index, so vector candidates can time out and hybrid search falls back to keyword hits',
     instruction: 'Upgrade gbrain on the brain host and rerun `gbrain doctor`; check the HNSW index state doctor reports; remove `search.vector_legacy_guard` / GBRAIN_VECTOR_LEGACY_GUARD unless it rolled back a regression, then restart the owning service (docs/guides/troubleshooting.md#hybrid-search-returns-only-keyword-hits).',
     run: async engine => (await import('./checks/vector-plan.ts')).vectorPlanCheck(engine),
