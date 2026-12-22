@@ -254,6 +254,23 @@ for (const kind of testBackends()) {
       expect(await engine.executeRaw('SELECT synthesis_page_id, take_page_id, take_row_num FROM synthesis_evidence WHERE take_page_id=$1', [to.id])).toEqual([{ synthesis_page_id: to.id, take_page_id: to.id, take_row_num: 100_001 }]);
     });
 
+    test('a take of an owner-only page is marked when it moves, also when a restore lost the note that the brain has owner-only data', async () => {
+      const { from, to, move } = await pages();
+      await engine.addTakesBatch([bet(from.id, 1, 'Private bet')]);
+      await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', $1)", [String(from.id)]);
+      const [note] = await engine.executeRaw<{ text: string | null }>("SELECT obj_description('owner_only_marks'::regclass, 'pg_class') AS text");
+      try {
+        await engine.executeRaw("UPDATE sources SET config = '{}' WHERE config->>'owner_only' = 'true'");
+        await engine.executeRaw('COMMENT ON TABLE owner_only_marks IS NULL');
+        expect(await engine.executeRaw('SELECT gbrain_owner_only_lineage() AS held')).toEqual([{ held: false }]);
+        await move();
+        expect(await engine.executeRaw("SELECT row_id FROM owner_only_marks WHERE row_table = 'takes' AND row_id = $1", [String(await idAt(to.id, 100_001))])).toHaveLength(1);
+      } finally {
+        await engine.executeRaw(`COMMENT ON TABLE owner_only_marks IS ${note?.text ? `'${note.text}'` : 'NULL'}`);
+        await engine.executeRaw("DELETE FROM owner_only_marks WHERE row_table = 'pages' AND row_id = $1", [String(from.id)]);
+      }
+    });
+
     test('the surviving page\'s section is read only when there are takes to move, and a move goes on when it cannot be read', async () => {
       const { from, to } = await pages();
       await engine.executeRaw("UPDATE pages SET body_storage='segmented', compiled_truth=NULL, timeline=NULL, body_bytes=3 WHERE id=$1", [to.id]);

@@ -749,7 +749,7 @@ src/core/page-state/materialize.ts	execute_raw	5
 src/core/page-state/projection-status.ts	execute_raw	1
 src/core/page-state/projections.ts	execute_raw	19
 src/core/page-state/rebuild-estimate.ts	execute_raw	1
-src/core/page-state/carry-page-takes.ts	execute_raw	12	#13003/#12746: moves a page's takes and the rows recorded against them to the surviving page in the caller's transaction, over the executeRaw-only view the rename and twin-merge callers hold
+src/core/page-state/carry-page-takes.ts	execute_raw	13	#13003/#12746: moves a page's takes and the rows recorded against them to the surviving page in the caller's transaction, over the executeRaw-only view the rename and twin-merge callers hold
 src/core/page-state/rename-alias.ts	execute_raw	12	#13212: retires the takes-fence generation the page that had the new slug left there
 src/core/page-state/revision-backfill-schema.ts	execute_raw	12
 src/core/page-state/tags.ts	execute_raw	3

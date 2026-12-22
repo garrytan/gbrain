@@ -211,8 +211,10 @@ async function assertTablesRlsComplete(
 type OwnerOnlyCarry = 'none' | 'exact' | 'closed';
 
 async function resolveOwnerOnlyCarry(tx: RawExec): Promise<OwnerOnlyCarry> {
-  const [present] = await tx.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_lineage() AS held');
-  if (!present?.held) return 'none';
+  const [present] = await tx.executeRaw<{ held: boolean; hidden: boolean }>("SELECT gbrain_owner_only_lineage() AS held, gbrain_owner_only_marks_denied('r') AS hidden");
+  // A restore can lose the note that this brain has held owner-only data; the marks themselves still say so.
+  const marked = async () => (await tx.executeRaw('SELECT 1 FROM owner_only_marks LIMIT 1')).length > 0;
+  if (!present?.held && (present?.hidden !== false || !await marked())) return 'none';
   const [marks] = await tx.executeRaw<{ denied: boolean; mode: string }>(
     "SELECT gbrain_owner_only_marks_denied('r') OR gbrain_owner_only_marks_denied('a') AS denied, gbrain_owner_only_read_mode() AS mode");
   if (marks?.denied !== false) {
