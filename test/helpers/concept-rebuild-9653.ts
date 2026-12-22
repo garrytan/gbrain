@@ -79,10 +79,10 @@ export async function purge(engine: BrainEngine, automatic: boolean): Promise<st
   return unmanagedWhile(engine, false, async () => (await purgeDeletedPagesCoordinated(engine, 72, { automatic })).slugs);
 }
 export async function synthesize(engine: BrainEngine, root: string, ids: number[], opts: { text?: string; unmanaged?: boolean; during?: () => Promise<void>;
-  read?: Record<string, string>; requests?: ChatOpts[]; settle?: boolean } = {}) {
+  read?: Record<string, string>; requests?: ChatOpts[]; settle?: boolean; replaceEdited?: string } = {}) {
   const chat = async (request: ChatOpts): Promise<ChatResult> => { opts.requests?.push(request); await opts.during?.(); return reply(opts.text ?? `${OLD} ${ids.join(', ')}.`); };
   const result = await unmanagedWhile(engine, !!opts.unmanaged, () => runPhaseSynthesizeConcepts(engine, { sourceId: 'default', brainDir: root,
-    _atoms: members(ids).map(m => ({ ...m, revision: opts.read?.[m.slug] })), _chat: chat as never }));
+    _atoms: members(ids).map(m => ({ ...m, revision: opts.read?.[m.slug] })), _chat: chat as never, replaceEdited: opts.replaceEdited }));
   if (opts.settle !== false) await settleManagedGitEffects(engine);
   return result.details as Record<string, any>;
 }

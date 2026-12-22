@@ -41,6 +41,7 @@ import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
+import { conceptNarrativeState, EditedConcepts, publishedNarrativeHash } from './concept-edited.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
@@ -137,6 +138,8 @@ export interface SynthesizeConceptsOpts {
    * before each concept's spend and publication, so an aborted run publishes no further concept page.
    */
   signal?: AbortSignal;
+  /** #13355: refresh only this concept page, also when somebody edited its narrative; the edited text stays in its history. */
+  replaceEdited?: string;
   /** Test seam: alternative chat function. */
   _chat?: typeof gatewayChat;
   /** Test seam: skip DB query; cluster these atoms directly. */
@@ -338,12 +341,14 @@ export async function runPhaseSynthesizeConcepts(
     });
   }
 
+  if (opts.replaceEdited) atomGroups.splice(0, atomGroups.length, ...atomGroups.filter(group => `concepts/${group.conceptSlug}` === opts.replaceEdited));
+
   if (atomGroups.length === 0) {
     return {
       phase: 'synthesize_concepts',
       status: 'skipped',
       duration_ms: 0,
-      summary: `synthesize_concepts: no concept groups with ≥${TIER_T3_MIN} atoms`,
+      summary: `synthesize_concepts: no concept groups with ≥${TIER_T3_MIN} atoms${opts.replaceEdited ? ` for ${opts.replaceEdited}` : ''}`,
       details: { reason: 'no_groups_above_threshold', atoms_seen: atoms.length },
     };
   }
@@ -438,8 +443,10 @@ export async function runPhaseSynthesizeConcepts(
   const driftSkips = await ConceptDriftSkips.load(engine, opts.sourceId ?? 'default', !!maintenance?.binding, !!opts.dryRun);
   const skippedFileDrift = driftSkips.skipped;
   const src = opts.sourceId ?? 'default';
-  const countWritten = () => {
+  const edited = await EditedConcepts.load(engine, src);
+  const countWritten = (write?: ConceptWrite) => {
     conceptsWritten++;
+    if (write?.unproven) edited.unproven.push(write.conceptSlug);
     // v0.41.19.0 (T4): one tick per concept group with running count.
     opts.progress?.tick(1, `${conceptsWritten} concepts`);
   };
@@ -494,6 +501,9 @@ export async function runPhaseSynthesizeConcepts(
       }
       continue;
     }
+    // #13355: text somebody edited is theirs; checked once there is something to publish, and before any spend.
+    const narrativeState = existing && opts.replaceEdited !== conceptSlug ? await conceptNarrativeState(engine, existing) : 'own';
+    if (narrativeState === 'edited') { edited.skip(conceptSlug, memberHash, existing!.compiled_truth); continue; }
     // #6643 (B1): a drifted concept would only add a conflict receipt per publication; checked live before any spend.
     if (!rebuild && !conceptPublishesDatabaseOnly(conceptSlug, existingSnapshot, opts.brainDir) && await driftSkips.skip(conceptSlug, existingSnapshot)) continue;
     const held = existing && conceptPublicationHold(existing); // checked before any spend
@@ -619,6 +629,7 @@ export async function runPhaseSynthesizeConcepts(
         composite_score: group.atomTitles.length,
         synthesis_mode: synthesisMode,
         member_hash: fallbackWriter ? hashFor(fallbackWriter) : memberHash,
+        narrative_hash: publishedNarrativeHash(narrative),
         synthesized_at: synthesizedAt,
         synthesized_by: 'synthesize_concepts-v0.41',
         visibility: pageVisibility, ...(unverifiedClaims.length ? { unverified_claims: unverifiedClaims.map(c => ({ ...c, sources: ['member atoms'], detected_at: synthesizedAt.slice(0, 10) })) } : {}),
@@ -629,7 +640,7 @@ export async function runPhaseSynthesizeConcepts(
       // world, so a strict source never commits an intermediate private page.
       const covered = !rebuild && visibility === 'world' && await conceptProvenanceCovers(engine, src, conceptSlug, group.atomSlugs);
       const write: ConceptWrite = { concept: group.conceptSlug, conceptSlug, atomSlugs: group.atomSlugs, visibility, covered, synthesisMode, synthesized, narrative,
-        revision: rebuild ? null : existingSnapshot?.revision ?? null, baseline: existing?.compiled_truth ?? '', ...(rebuild ? { rebuild: maintenance ? { purgedMembers: rebuild.members } : rebuild } : {}) };
+        revision: rebuild ? null : existingSnapshot?.revision ?? null, baseline: existing?.compiled_truth ?? '', unproven: narrativeState === 'unknown' && !grandfathered, ...(rebuild ? { rebuild: maintenance ? { purgedMembers: rebuild.members } : rebuild } : {}) };
       if (rebuild) rebuilds.push(write);
       // GBRA-60: a managed run's concepts publish in batches (concept-writes.ts), each one publication group on Postgres.
       await stopIfAborted();
@@ -651,7 +662,7 @@ export async function runPhaseSynthesizeConcepts(
   // sees the phase ran.
   const driftActions = await driftSkips.finish();
   const warnings = budgetWarnings(budget.warning, budgetCapped, budgetCap);
-  if (!opts.dryRun) await retries.save(engine);
+  if (!opts.dryRun) { await retries.save(engine); await edited.save(); }
   // Managed brains skip the receipt page (a legacy putPage), like extract_atoms;
   // the rollup row below still records the run for doctor.
   if (!opts.dryRun && !maintenance && conceptsWritten > 0) {
@@ -702,6 +713,7 @@ export async function runPhaseSynthesizeConcepts(
       (rebuildDeferred.length > 0 ? ` (${rebuildDeferred.length} hidden by an input purge left hidden for the next run)` : '') +
       (rebuildKept.length > 0 ? ` (${rebuildKept.length} hidden by an input purge kept hidden: ${rebuildKept.map(keptReason).join('; ')})` : '') +
       (skippedHumanOwned.length > 0 ? ` (${skippedHumanOwned.length} human-owned page(s) left untouched)` : '') +
+      edited.summary() +
       (skippedUnchanged.length > 0 ? ` (${skippedUnchanged.length} unchanged)` : '') +
       (rehashed.length > 0 ? ` (${rehashed.length} rehashed without synthesis)` : '') +
       (keptExistingNarrative.length > 0 ? ` (${keptExistingNarrative.length} existing narrative(s) kept)` : '') +
@@ -720,6 +732,9 @@ export async function runPhaseSynthesizeConcepts(
       link_warnings: linkWarnings,
       warnings,
       skipped_human_owned: skippedHumanOwned,
+      skipped_edited: edited.skipped,
+      ...(edited.named.length ? { edited_named: edited.named, edited_next_actions: edited.named.map(slug => edited.replaceCommand(slug)) } : {}),
+      ...(edited.unproven.length ? { updated_unproven: edited.unproven } : {}),
       skipped_deleted: skippedDeleted,
       rebuilt,
       rebuild_deferred: rebuildDeferred,

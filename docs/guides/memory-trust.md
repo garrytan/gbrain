@@ -340,6 +340,24 @@ it already lifted keep their tier. To lower them anyway, name the source:
 command without `--dry-run`. Doctor names the `--source` flags when it finds
 such rows.
 
+## Concept pages you edited
+
+`gbrain dream` writes a summary on each `concepts/` page and refreshes it when new
+notes arrive. Once you change the words of that summary, the page is yours: later
+runs leave its text alone, make no model call for it, and name it once for each
+change (`skipped_edited` and `edited_named` in `--json`). Frontmatter, spacing,
+facts, takes, the timeline and the `## Facets` / `## Merged` sections do not count
+as edits and are carried over. To take gbrain's version instead, run:
+
+```bash
+gbrain dream --phase synthesize_concepts --source <id> --replace-edited concepts/<slug>
+```
+
+Your text stays in `gbrain history concepts/<slug>`. A page last written before
+gbrain recorded its own text, and with no history that settles who wrote it, is
+refreshed once; its earlier text goes into the page's history first and the run
+names the page.
+
 ## Repair unknown markers
 
 Before v0.60.249.0, an agent edit of a page with no tier yet wrote a

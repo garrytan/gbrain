@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+gbrain dream no longer replaces the text of a concept page that somebody edited. Before, the nightly synthesize_concepts phase wrote its own summary over the edit as soon as new notes arrived for the concept, without saying so; the earlier text is still in the page's history (gbrain history concepts/<slug>). An edited page is now left as it is with no model call, and the run names it once for each change, with the command that takes gbrain's version instead: gbrain dream --phase synthesize_concepts --source <source> --replace-edited concepts/<slug>. An edit means other words in the summary: frontmatter, spacing, facts, takes, the timeline and the Facets and Merged sections do not count and are carried over as before. A page written before this version, with no history that shows whether somebody edited it, is refreshed once, after its earlier text is saved in its history, and the run names it.
