@@ -9,7 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { atTerminal, beforeFence, confirmRetirement, databaseState, expectNothingBeforeConfirmation, gitCheckout, machineCli as cli, machineFiles, machineOk as ok, movedBrainEngine, startMachineCli } from './helpers/moved-brain.ts';
+import { atTerminal, beforeFence, confirmRetirement, databaseState, doctorChecks, expectNothingBeforeConfirmation, gitCheckout, machineCli as cli, machineFiles, machineOk as ok, movedBrainEngine, startMachineCli } from './helpers/moved-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const RETIRE = ['sources', 'writer', 'deactivate', '--retire-lost-owner'];
@@ -137,6 +137,43 @@ describe('#12976 --retire-lost-owner', () => {
       await retire(b, preview);
       expect(await state()).not.toEqual(before);
     }, 300_000);
+
+  test('gbrain doctor names the owner and the next step before, during and after the move', async () => {
+    const a = await machineA();
+    const own = await doctorChecks(a);
+    for (const name of ['owner_host_stale', 'lost_caller_writes', 'connection']) expect({ name, status: own[name].status }).toEqual({ name, status: 'ok' });
+    const b = moveTo(a);
+    expect((await doctorChecks(b)).host_identity_mismatch).toMatchObject({ status: 'warn', message: expect.stringContaining('--retire-lost-owner --dry-run previews taking it over') });
+
+    expect((await cli(b, ['put', 'notes/moved', '--wait', '0', '--json'], page('Waiting.'))).code).toBe(10);
+    expect((await cli(b, ['tag', 'notes/seed', 'kept-tag', '--wait', '0', '--json'])).code).toBe(10);
+    const during = (await doctorChecks(b)).owner_host_stale;
+    expect(during).toMatchObject({ status: 'warn', details: { count: 1, stale: [{ owner_host_id: hostId(a), open_writes: 2 }] } });
+    expect(during.message).toContain('gbrain sources writer deactivate --retire-lost-owner --dry-run');
+    expect(during.message).not.toContain('quiet for over');
+
+    await retire(b, await ok(b, [...RETIRE, '--dry-run', '--json']));
+    const after = await doctorChecks(b);
+    expect(after.owner_host_stale.status).toBe('ok');
+    expect(after.lost_caller_writes).toMatchObject({ status: 'warn', details: { count: 1, retired_review: 1 }, fix: { argv: expect.arrayContaining(['repair', 'failed-writes']) } });
+    expect(after.lost_caller_writes.message).toContain('0 refused by the managed writer guard, 1 waiting for a machine that was retired');
+    expect(after.lost_caller_writes.message).toContain('they are kept here');
+    expect(after.lost_caller_writes.message).toContain('1 more write(s) a retired machine left are never resubmitted');
+
+    // The old machine on this database: told that it was retired, and never sent to repair a healthy store.
+    const old = newHome();
+    cpSync(join(a, '.gbrain'), join(old, '.gbrain'), { recursive: true }); pointAt(old, b);
+    const refused = await doctorChecks(old);
+    expect(refused.connection).toMatchObject({ status: 'fail', details: { reason: 'owner_retired' }, message: expect.stringContaining('no longer owns this brain'), fix: { argv: expect.arrayContaining(['--retire-lost-owner', '--dry-run']) } });
+    expect(Object.keys(refused).filter(name => name.startsWith('pglite_') && refused[name].status !== 'ok')).toEqual([]);
+
+    await ok(b, ['sources', 'set-path', 'default', join(b, 'brain')]);
+    const listed = await ok(b, ['repair', 'failed-writes', '--json']);
+    await ok(b, applyArgs((listed.results?.[0] ?? listed).apply_command));
+    const done = await doctorChecks(b);
+    expect(done.lost_caller_writes).toMatchObject({ status: 'ok', details: { count: 0, retired_review: 1 }, message: expect.stringContaining('gbrain repair failed-writes lists each with its content') });
+    expect(done.owner_host_stale.status).toBe('ok');
+  }, 300_000);
 
   test('a brain older than the fence is previewed as it is, and the state it printed still applies', async () => {
     const b = moveTo(await machineA());

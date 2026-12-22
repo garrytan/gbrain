@@ -1,7 +1,4 @@
-/**
- * The statements behind `gbrain sources writer deactivate --retire-lost-owner` (#12976, persistence/owner-retirement.ts,
- * which holds the rules and texts). The writes run in the retirement's transaction, with the counter rows already locked.
- */
+/** The statements of persistence/owner-retirement.ts (#12976); the writes run in its transaction, with the counter rows locked. */
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 

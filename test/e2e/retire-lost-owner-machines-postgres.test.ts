@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { atTerminal, beforeFence, confirmRetirement, databaseState, expectNothingBeforeConfirmation, gitCheckout, machineCli as cli, machineFiles, machineOk as ok, startMachineCli } from '../helpers/moved-brain.ts';
+import { atTerminal, beforeFence, confirmRetirement, databaseState, doctorChecks, expectNothingBeforeConfirmation, gitCheckout, machineCli as cli, machineFiles, machineOk as ok, startMachineCli } from '../helpers/moved-brain.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
 
@@ -132,6 +132,32 @@ describe.skipIf(!testBackends().includes('postgres'))('#12976 machines sharing o
     const before = await state();
     await confirmRetirement(b, preview.apply_command, hostId(a));
     expect(await state()).not.toEqual(before);
+  }, 300_000);
+
+  test('gbrain doctor names the lost machine before the takeover, the waiting writes after it, and tells the retired machine so', async () => {
+    const { a, b } = await twoOwners();
+    for (const home of [a, b]) expect((await doctorChecks(home)).owner_host_stale.status).toBe('ok');
+    expect((await put(b, 'notes/waiting', 'Waiting.', 'default', '0')).code).toBe(10);
+    await engine.executeRaw("DELETE FROM persistence_consumers WHERE host_id=$1::uuid", [hostId(a)]);
+    await engine.executeRaw("UPDATE persistence_worktrees SET heartbeat_at=now()-interval '2 days' WHERE owner_host_id=$1::uuid", [hostId(a)]);
+    await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+      await tx.executeRaw("UPDATE persistence_requests SET completed_at=completed_at-interval '2 days', published_at=published_at-interval '2 days' WHERE state='committed'");
+    });
+    expect((await doctorChecks(b)).owner_host_stale).toMatchObject({ status: 'warn', message: expect.stringContaining(`--retire-lost-owner --owner-host ${hostId(a)} --dry-run`) });
+
+    const preview = await ok(b, [...RETIRE, '--owner-host', hostId(a), '--dry-run', '--json']);
+    await confirmRetirement(b, preview.apply_command, hostId(a));
+    const here = await doctorChecks(b);
+    expect(here.owner_host_stale.status).toBe('ok');
+    expect(here.lost_caller_writes).toMatchObject({ status: 'warn', details: { count: 1 }, message: expect.stringContaining('1 waiting for a machine that was retired') });
+    expect((await doctorChecks(a)).owner_host_stale).toMatchObject({ status: 'warn', details: { retired: true }, message: expect.stringContaining('gbrain sources writer transfer prepare') });
+
+    await claim(b, 'default');
+    const listed = await ok(b, ['repair', 'failed-writes', '--source', 'default', '--json']);
+    await ok(b, (listed.results?.[0] ?? listed).apply_command.split(' ').slice(1));
+    expect((await doctorChecks(b)).lost_caller_writes).toMatchObject({ status: 'ok', details: { count: 0 } });
+    expect(await page_('notes/waiting')).toEqual(['Waiting.']);
   }, 300_000);
 
   test('a clone that lacks pages only the lost machine had keeps them in the brain when it claims and syncs', async () => {

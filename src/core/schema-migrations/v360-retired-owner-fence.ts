@@ -1,10 +1,6 @@
 import type { Migration } from './types.ts';
 
-// Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
-// ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
-//
-// #12976: `gbrain sources writer deactivate --retire-lost-owner` ends the ownership of a machine a PGLite brain was moved
-// away from, or of a machine lost to a shared Postgres brain. persistence_brain.retired_hosts lists those host ids, and
+// #12976: persistence_brain.retired_hosts lists the machines `sources writer deactivate --retire-lost-owner` retired, and
 // gbrain_guard_retired_owner refuses what such a host needs to write: owning a worktree, and submitting or committing a
 // journaled write (a database-only one included). The one way back in is a transfer the current owner prepared (the worktree
 // is draining); the host then owns a live worktree again. The triggers hold for older builds too, which know no such list.

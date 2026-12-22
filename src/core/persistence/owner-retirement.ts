@@ -1,16 +1,9 @@
 /**
- * #12976: `gbrain sources writer deactivate --retire-lost-owner`. A PGLite brain copied to another machine still names
- * the old machine as the owner of its worktrees, so every write waits for a host that never returns. This is what the
- * deactivation does for such a lost owner, inside its own transaction: the old host's id goes on
- * `persistence_brain.retired_hosts` (the v360 triggers and `assertHostNotRetired` then refuse it), every open write on
- * its worktrees ends `failed` / `owner_retired` with its intent and author kept, and its unfinished follow-up work ends
- * settled. Nothing is written again here: `gbrain repair failed-writes` lists every ended write and resubmits the safe ones.
- * On Postgres other machines may share the brain, so it stays managed and only the lost owner's checkouts are released
- * (`releaseLostOwner`); this machine then claims them. An owner that is still running there must use writer transfer.
- *
- * A write the old host had started publishing (`half_finished`) keeps the path and hashes of each file it touched and is
- * never resubmitted. On PGLite the database cannot reach the separate copy of the brain the old machine still holds
- * (COPY_LIMIT), so applying needs a person who types the old owner's id at a terminal; no flag stands in for that.
+ * #12976: `gbrain sources writer deactivate --retire-lost-owner`, for a brain whose owner is a machine that never returns.
+ * In the deactivation's transaction the old host's id goes on `persistence_brain.retired_hosts` (the v360 triggers and
+ * `assertHostNotRetired` then refuse it), its open writes end `failed` / `owner_retired` with intent and author kept, and
+ * its follow-up work ends settled. `gbrain repair failed-writes` lists those writes and resubmits the safe ones, never one
+ * the old host had started publishing (`half_finished`). A Postgres brain stays managed (`releaseLostOwner`).
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -56,10 +49,7 @@ export interface OwnerRetirement {
 export interface RetirementRequest { copiedIdentity: boolean; ownerHost?: string }
 export interface RetirementPlan { owners: LostOwner[]; worktrees: string[]; copiedIdentity: boolean; shared: boolean }
 
-/**
- * Refuses to open a brain whose ownership moved off this host. PGLite serves one process at a time, so checking at
- * connect also covers a command that writes outside the journal. A transfer the current owner prepared stays open.
- */
+/** Refuses to open a brain whose ownership moved off this host; on PGLite that also covers a write outside the journal. */
 export async function assertHostNotRetired(engine: BrainEngine): Promise<void> {
   const hosts = await readRetiredHosts(engine);
   const host = hosts.length ? existingHostIdFor(engine) : null;
@@ -119,9 +109,8 @@ export function retirementRequest(params: Record<string, unknown>): { retireLost
 }
 
 /**
- * The person's word that the old computer has stopped writing: its id, typed at a terminal (the prompt every owner-only
- * action uses). A pipe, an agent's shell and `--yes` never confirm, and a delegated call has no terminal of its own.
- * Only then is an older brain migrated, for the v360 fence.
+ * The person's word that the old computer has stopped writing: its id, typed at a terminal. A pipe, an agent's shell and
+ * `--yes` never confirm, and a delegated call has no terminal. Only then is an older brain migrated, for the v360 fence.
  */
 export async function confirmOwnerStopped(engine: BrainEngine, request: RetirementRequest, command: string[]): Promise<void> {
   const plan = await planOwnerRetirement(engine, request);

@@ -222,7 +222,7 @@ async function failedWrites(engine: BrainEngine, sourceIds: string[], opts: { id
 type LostReason = 'source_changed' | 'writer_guard' | 'owner_retired';
 export async function lostCallerWrites(engine: BrainEngine, sourceIds: string[]):
 Promise<{ lost: { source_id: string; operation: string; reason: LostReason; count: number }[]; compacted: number;
-  not_replayable: { unpinned_target: number; revision_superseded: number } }> {
+  not_replayable: { unpinned_target: number; revision_superseded: number }; retired_review: number }> {
   type Lost = { id: string; request_id: string; source_id: string; slug: string; operation: string; digest: string; sequence: string; reason: LostReason;
     unpinned: boolean; stale_revision: boolean };
   const caller = `r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')`;
@@ -239,12 +239,14 @@ Promise<{ lost: { source_id: string; operation: string; reason: LostReason; coun
       ORDER BY r.sequence`, [sourceIds, REPLAYABLE]),
     // A compacted receipt keeps no intent, so an owner-produced put_page cannot be told from a caller's; remember and
     // add_timeline_entry are always caller writes.
-    engine.executeRaw<{ count: number }>(
-      `SELECT count(*)::int AS count FROM persistence_requests r
+    engine.executeRaw<{ count: number; review: number }>(
+      `SELECT count(*)::int AS count, (SELECT count(*)::int FROM persistence_requests r WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL
+        AND ${RETIRED_REFUSAL} AND NOT COALESCE(${INTERNAL_INTENT_KIND_SQL('r')}, false) AND (${HALF_FINISHED} OR r.operation <> ALL($3::text[]) OR r.operation='put_page' AND r.intent ? 'kind')) AS review FROM persistence_requests r
       WHERE r.source_id = ANY($1::text[]) AND r.compacted AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}) AND r.operation = ANY($2::text[])`,
-      [sourceIds, REPLAYABLE.filter(operation => operation !== 'put_page')]),
+      [sourceIds, REPLAYABLE.filter(operation => operation !== 'put_page'), REPLAYABLE]),
   ]);
-  if (!rows.length) return { lost: [], compacted: Number(compacted?.count ?? 0), not_replayable: { unpinned_target: 0, revision_superseded: 0 } };
+  const retired_review = Number(compacted?.review ?? 0);
+  if (!rows.length) return { lost: [], compacted: Number(compacted?.count ?? 0), not_replayable: { unpinned_target: 0, revision_superseded: 0 }, retired_review };
   // Attempt rows this command submitted belong to their original (walked below), not to the listing.
   const requestIds = new Set(rows.map(row => row.request_id));
   const replays = new Set<string>();
@@ -302,7 +304,7 @@ Promise<{ lost: { source_id: string; operation: string; reason: LostReason; coun
   }
   const sorted = [...groups.values()].sort((a, b) => a.source_id.localeCompare(b.source_id) || a.operation.localeCompare(b.operation) || a.reason.localeCompare(b.reason));
   return { lost: sorted.map(group => ({ source_id: group.source_id, operation: group.operation, reason: group.reason, count: group.digests.size })), compacted: Number(compacted?.count ?? 0),
-    not_replayable: { unpinned_target: unpinned.size, revision_superseded: stale.size } };
+    not_replayable: { unpinned_target: unpinned.size, revision_superseded: stale.size }, retired_review };
 }
 
 async function pageRevision(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {

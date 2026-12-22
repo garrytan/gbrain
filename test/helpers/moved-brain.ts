@@ -129,3 +129,9 @@ export async function expectNothingBeforeConfirmation(home: string, command: str
     expect({ name, code, changed }).toEqual({ name, code: 3, changed: [] });
   }
 }
+
+/** `gbrain doctor --json` on a machine: its checks by name, whatever the exit code. */
+export async function doctorChecks(home: string): Promise<Record<string, { status: string; message: string; details?: any; fix?: { argv?: string[] } }>> {
+  const run = await machineCli(home, ['doctor', '--json']);
+  return Object.fromEntries(JSON.parse(run.stdout).checks.map((check: { name: string }) => [check.name, check]));
+}
