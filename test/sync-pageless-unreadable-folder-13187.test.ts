@@ -18,7 +18,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, pagelessReason } from '../src/core/pageless-folder.ts';
+import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, isVolumeSystemFolder, pagelessReason } from '../src/core/pageless-folder.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
@@ -256,15 +256,6 @@ for (const backend of testBackends()) {
       expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow("This account cannot open db-data (EACCES), so gbrain cannot tell whether another brain's checkout is inside it.");
     }, 120_000);
 
-    for (const [name, folder, owned] of [["a user's folder spelled like lost+found", 'LOST+FOUND', true], ["a user's own lost+found", 'lost+found', false]] as const) {
-      testChmod(`control: sources add refuses ${name}`, async () => {
-        const b = await brain();
-        _setVolumeRootProbeForTests(dir => dir === b.repo, () => owned);
-        b.lock(folder);
-        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
-      }, 120_000);
-    }
-
     for (const managed of [false, true]) testChmod(`a claim on the host names the folder, and the automatic claim of a remote page write does not (${managed ? 'managed' : 'classic'})`, async () => {
       const b = await brain('db-data/\n');
       b.lock('db-data');
@@ -292,6 +283,59 @@ for (const backend of testBackends()) {
       expect(pagelessReason(b.repo, 'scratch/corpus/notes')).toBe('ignored by Git');
       expect(pagelessReason(b.repo, 'scratch/corpus/notes', { scope: 'scratch/corpus' })).toBeNull();
     }, 120_000);
+
+    testChmod("control: a source that only the operator's own Git settings ignore stops at an unreadable folder of it", async () => {
+      const b = await brain('private/\n'), corpus = join(b.repo, 'scratch', 'corpus'), home = join(work, `home-${seq}`);
+      mkdirSync(join(home, 'git'), { recursive: true });
+      writeFileSync(join(home, 'git', 'ignore'), 'scratch/\n');
+      mkdirSync(corpus, { recursive: true });
+      writeFileSync(join(corpus, 'dana-example.md'), page('Dana Example', 'A synthetic note.'));
+      b.lock('scratch/corpus/private');
+      expect(pagelessReason(b.repo, 'scratch/corpus/private', { scope: 'scratch/corpus' })).toBe('ignored by Git');
+      await withEnv({ XDG_CONFIG_HOME: home, HOME: home }, async () => {
+        expect(pagelessReason(b.repo, 'scratch/corpus/private', { scope: 'scratch/corpus' })).toBeNull();
+        await expectStops(b, null, { srcSubpath: 'scratch/corpus' });
+      });
+    }, 120_000);
+
+    testChmod('control: a committed page counts whatever the case or form of an accented folder name', async () => {
+      const b = await brain('équipe/\n[a]*/\n');
+      for (const folder of ['ÉQUIPE', '[A]*']) {
+        mkdirSync(join(b.repo, folder));
+        writeFileSync(join(b.repo, folder, 'kickoff-example.md'), page('Kickoff Example', 'A synthetic note.'));
+      }
+      git(b.repo, 'add', '-f', '--', 'ÉQUIPE', ':(literal)[A]*');
+      git(b.repo, 'commit', '-qm', 'kickoff');
+      git(b.repo, 'rm', '-rq', '--cached', '--', 'ÉQUIPE');
+      for (const folder of ['équipe', 'équipe'.normalize('NFD')]) expect(pagelessReason(b.repo, folder)).toBeNull();
+    }, 120_000);
+
+    testChmod("control: sync and sources add stop at a user's folder that only looks like one of the system", async () => {
+      const b = await brain();
+      await b.sync();
+      b.addBob();
+      for (const [folder, owned] of [['LOST+FOUND', true], ['lost+found', false], ['lost+found/projects', true]] as const) {
+        _setVolumeRootProbeForTests(dir => dir === b.repo, () => owned);
+        b.lock(folder);
+        expect(pagelessReason(b.repo, folder)).toBeNull();
+        await expectStops(b, b.first);
+        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
+        for (const path of locked.splice(0)) chmodSync(path, 0o755);
+        rmSync(join(b.repo, folder.split('/')[0]!), { recursive: true });
+      }
+    }, 120_000);
+
+    test('each platform has its own system folders', () => {
+      const volume = join(work, 'volume'), kept = (platform: string, owned: boolean, ...folders: string[]) => {
+        _setVolumeRootProbeForTests(dir => dir === volume, () => owned, platform);
+        return folders.filter(folder => isVolumeSystemFolder(volume, folder));
+      };
+      const names = ['lost+found', '.Trashes', '$RECYCLE.BIN', '$Recycle.Bin/S-1-5-18', 'System Volume Information', 'LOST+FOUND', '$RECYCLE.BIN/notes', 'notes/lost+found', 'notes'];
+      expect(kept('win32', true, ...names)).toEqual(['$RECYCLE.BIN', '$Recycle.Bin/S-1-5-18', 'System Volume Information']);
+      expect(kept('darwin', false, ...names)).toEqual(['.Trashes']);
+      expect(kept('linux', true, ...names)).toEqual(['lost+found', '.Trashes', '$RECYCLE.BIN', 'System Volume Information']);
+      expect(kept('linux', false, ...names)).toEqual([]);
+    });
 
     testChmod('control: a page saved into an ignored folder without a recorded file still stops sync', async () => {
       const b = await brain('Media Notes/\n');

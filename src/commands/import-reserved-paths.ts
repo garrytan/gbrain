@@ -1,15 +1,15 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { execFileSync } from '../core/spawn.ts';
-import { GIT_READ_ENV, gitChildEnv } from '../core/git-env.ts';
-import { HARDENED_GIT_ARGS, hardenedGitSync, noLazyFetchEnv } from '../core/hardened-git.ts';
+import { hardenedGitSync } from '../core/hardened-git.ts';
 import { getWorktreeBinding } from '../core/persistence/ownership.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 import { sanitizePathForDisplay } from '../core/sync.ts';
 import type { OperationError } from '../core/ops/contract.ts';
+
+export { gitIgnoresDir } from '../core/git-ignored-dir.ts';
 
 /** `path` relative to `root` when it lies below it, else null (matches importManagedFiles containment). */
 export function relativeInside(root: string, path: string): string | null {
@@ -105,28 +105,6 @@ export function reportMalformedExcluded(excluded: readonly string[]): void {
     excluded.slice(0, 20).map(sanitizePathForDisplay).join(', ') +
     (excluded.length > 20 ? `, … (+${excluded.length - 20} more)` : ''),
   );
-}
-
-/** Whether an enclosing git work tree ignores `dir` itself (false at a repo root or when only `dir/.gitignore` matches inside `dir`). */
-export function gitIgnoresDir(dir: string): boolean {
-  const env = gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C' });
-  try {
-    const out = execFileSync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', dir, 'rev-parse', '--show-toplevel', '--show-prefix'], {
-      env,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const [toplevel, rawPrefix = ''] = out.split(/\r?\n/);
-    const prefix = rawPrefix.replace(/\/+$/, '');
-    if (!toplevel || !prefix) return false;
-    execFileSync('git', [...HARDENED_GIT_ARGS, '-C', toplevel, 'check-ignore', '-q', '--', prefix], {
-      env,
-      stdio: 'ignore',
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** Memoized check for whether any folder between `dir` and `relDir` is a symlink (or unreadable). */

@@ -6,7 +6,7 @@ import { OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { flushDirectory } from '../fs-durable.ts';
-import { insideVolumeSystemFolder, isAccessRefusal, noticeSkippedFolders } from '../pageless-folder.ts';
+import { isVolumeSystemFolder, isAccessRefusal, noticeSkippedFolders } from '../pageless-folder.ts';
 import { sanitizePathForDisplay } from '../sync.ts';
 import { digest, sha256 } from './digest.ts';
 import { canonicalFilesystemPath, relocateManagedRootRecords } from './root-registry.ts';
@@ -207,7 +207,7 @@ export function assertNoPhysicalRootOverlap(root: string): void {
       if (directory !== root && (code === 'ENOENT' || code === 'ENOTDIR')) return;
       if (directory === root || !isAccessRefusal(code)) throw error;
       const path = relative(root, directory).split(sep).join('/');
-      if (insideVolumeSystemFolder(root, path, true)) return noticeSkippedFolders(new Map([[path, 'volume system folder']]));
+      if (isVolumeSystemFolder(root, path)) return noticeSkippedFolders(new Map([[path, 'volume system folder']]));
       throw unreadableFolderError(`${sanitizePathForDisplay(path)} (${code})`);
     }
     for (const entry of entries) {

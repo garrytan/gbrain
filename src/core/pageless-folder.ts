@@ -6,55 +6,63 @@
  * Every failed or doubtful check answers "may hold pages".
  */
 import { realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
+import { gitIgnoresDir } from './git-ignored-dir.ts';
 import { hardenedGitSync, indexMatchesHead } from './hardened-git.ts';
 import { sourceGitScope } from './markdown.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
 import { pathToSlug, sanitizePathForDisplay } from './sync.ts';
 
 const GIT_LIMITS = { timeoutMs: 30_000, maxBytes: 1024 * 1024 };
-const VOLUME_SYSTEM_FOLDERS = ['lost+found', 'System Volume Information', '$RECYCLE.BIN', '.Trashes', '.Spotlight-V100', '.fseventsd', '.DocumentRevisions-V100', '.TemporaryItems'];
-const VOLUME_SYSTEM_FOLDERS_FOLDED = VOLUME_SYSTEM_FOLDERS.map(name => name.toLowerCase());
+const MACOS_VOLUME_FOLDERS = ['.Trashes', '.Spotlight-V100', '.fseventsd', '.DocumentRevisions-V100', '.TemporaryItems'];
+const WINDOWS_VOLUME_FOLDERS = ['System Volume Information', '$RECYCLE.BIN'];
 
 export type PagelessReason = 'volume system folder' | 'ignored by Git';
 
 function onVolumeRoot(directory: string): boolean {
   try {
-    const parent = dirname(directory);
-    return parent === directory || statSync(directory).dev !== statSync(parent).dev;
+    const real = realpathSync(directory), parent = dirname(real);
+    return parent === real || statSync(real).dev !== statSync(parent).dev;
   } catch { return false; }
 }
-/** On Linux root made the folder; a container that cannot map root shows it as 65534. Elsewhere the owner says nothing: a macOS volume may ignore ownership, and Windows reports 0. */
+/** Root made the folder; a container that cannot map root shows it as 65534. */
 function ownedBySystem(directory: string): boolean {
-  if (process.platform !== 'linux') return true;
   try { return [0, 65534].includes(statSync(directory).uid); } catch { return false; }
 }
-let volumeRootProbe = onVolumeRoot, systemOwnerProbe = ownedBySystem;
-/** Test seam: which directories count as the root of a mounted volume, and which the system owns (all, when only the first is given). Pass null to restore. */
-export function _setVolumeRootProbeForTests(probe: ((directory: string) => boolean) | null, owned: (directory: string) => boolean = () => true): void {
-  volumeRootProbe = probe ?? onVolumeRoot;
-  systemOwnerProbe = probe ? owned : ownedBySystem;
+const realVolumeProbe = { root: onVolumeRoot, owned: ownedBySystem, platform: process.platform as string };
+let volumeProbe = realVolumeProbe;
+/** Test seam: which directories are the root of a mounted volume, which the system owns (all by default), and the platform. Pass null to restore. */
+export function _setVolumeRootProbeForTests(root: ((directory: string) => boolean) | null, owned: (directory: string) => boolean = () => true, platform: string = process.platform): void {
+  volumeProbe = root ? { root, owned, platform } : realVolumeProbe;
 }
 
 const slashed = (path: string) => path.split(sep).join('/').replace(/\/+$/, '');
 
-/** `exact` also asks for the system's own spelling and owner, so a user's `LOST+FOUND` does not count. */
-export function insideVolumeSystemFolder(root: string, relPath: string, exact = false): boolean {
-  const names = relPath.split('/');
+/**
+ * Whether the folder that refused is itself one the system keeps at the root of a volume: its exact name and, except on
+ * macOS and Windows, where the owner says nothing, its owner. A folder further down may be a user's own, except another
+ * account's part of the Windows recycle bin.
+ */
+export function isVolumeSystemFolder(root: string, relPath: string): boolean {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath was listed by the caller's own walk below root; the joined path is only stat'ed
-  const at = (count: number) => resolve(root, ...names.slice(0, count));
-  return names.some((name, i) => VOLUME_SYSTEM_FOLDERS_FOLDED.includes(name.toLowerCase()) && volumeRootProbe(at(i))
-    && (!exact || (process.platform === 'win32' || VOLUME_SYSTEM_FOLDERS.includes(name)) && systemOwnerProbe(at(i + 1))));
+  const directory = resolve(root, relPath), parent = dirname(directory), name = basename(directory), { platform } = volumeProbe;
+  if (platform === 'win32') {
+    if (/^S-1-[\d-]+$/i.test(name) && basename(parent).toUpperCase() === '$RECYCLE.BIN') return volumeProbe.root(dirname(parent));
+    return WINDOWS_VOLUME_FOLDERS.some(folder => folder.toLowerCase() === name.toLowerCase()) && volumeProbe.root(parent);
+  }
+  const byName = platform === 'darwin' && MACOS_VOLUME_FOLDERS.includes(name);
+  return (byName || ['lost+found', ...MACOS_VOLUME_FOLDERS, ...WINDOWS_VOLUME_FOLDERS].includes(name) && volumeProbe.owned(directory)) && volumeProbe.root(parent);
 }
 
 /** Nothing in the index or HEAD lies at or below `relPath`; true too when `root` is in no Git repository. */
 function nothingCommitted(root: string, relPath: string): boolean {
   if (sourceGitScope(root) === null) return true;
-  const spellings = [...new Set([relPath, relPath.normalize('NFC'), relPath.normalize('NFD')])];
-  const pathspecs = spellings.map(path => `:(icase,literal)${path}`);
+  // Git folds the case of ASCII letters only, and a disk may spell an accent as one character or two, so any other letter matches anything.
+  const pattern = relPath.normalize('NFC').replace(/[*?[\]\\]/g, '\\$&').replace(/[^\x00-\x7f]+/g, '*');
+  const pathspecs = [`:(icase)${pattern}`, `:(icase)${pattern}/*`];
   const staged = hardenedGitSync(root, ['ls-files', '-z', '--', ...pathspecs], GIT_LIMITS);
   return staged.ok && staged.stdout.length === 0 && indexMatchesHead(root, pathspecs) === true;
 }
@@ -63,6 +71,12 @@ function nothingCommitted(root: string, relPath: string): boolean {
 function ignoredByGit(root: string, path: string): boolean | null {
   const check = hardenedGitSync(root, ['check-ignore', '--', `./${path}`], GIT_LIMITS);
   return check.ok ? true : check.reason === 'exit' && check.status === 1 ? false : null;
+}
+
+/** Import walks all of a source that Git ignores itself. It asks with the operator's own Git settings (a global ignore file), so ask that way too. */
+function importReadsIgnoreRules(root: string, scope: string): boolean {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- scope is the source's registered folder; Git only reads its ignore rules
+  return ignoredByGit(root, scope) === false && !gitIgnoresDir(resolve(root, scope));
 }
 
 /**
@@ -74,8 +88,8 @@ function ignoredByGit(root: string, path: string): boolean | null {
 export function pagelessReason(root: string, relPath: string, opts: { includeGitignored?: boolean; scope?: string } = {}): PagelessReason | null {
   const path = slashed(relPath);
   if (!path || path === '.') return null;
-  const reason = insideVolumeSystemFolder(root, path) ? 'volume system folder'
-    : !opts.includeGitignored && ignoredByGit(root, path) === true && ignoredByGit(root, opts.scope || '.') === false ? 'ignored by Git' : null;
+  const reason = isVolumeSystemFolder(root, path) ? 'volume system folder'
+    : !opts.includeGitignored && ignoredByGit(root, path) === true && importReadsIgnoreRules(root, opts.scope || '.') ? 'ignored by Git' : null;
   return reason && nothingCommitted(root, path) ? reason : null;
 }
 
