@@ -30,10 +30,9 @@ function optNonEmptyString(v: unknown): string | undefined {
 /** Strings are returned exactly as given: a path may begin or end with a space, and trimming it would name another file. */
 function optStringArray(v: unknown): string[] | undefined {
   if (v === undefined || v === null) return undefined;
-  if (typeof v === 'string') return v.trim().length > 0 ? [v] : undefined;
-  if (!Array.isArray(v)) throw opError('invalid_params', 'Expected an array of strings.', 'Pass an array of path or effect strings.');
-  const items = v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
-  return items.length > 0 ? items : undefined;
+  if (typeof v === 'string') return v.length > 0 ? [v] : undefined;
+  if (!Array.isArray(v) || !v.every((x): x is string => typeof x === 'string')) throw opError('invalid_params', 'Expected an array of strings.', 'Pass an array of path or effect strings.');
+  return v.length > 0 ? v : undefined;
 }
 
 function optNonNegInt(v: unknown, name: string): number | undefined {

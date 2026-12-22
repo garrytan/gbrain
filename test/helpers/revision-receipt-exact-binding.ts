@@ -391,7 +391,10 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   ]);
   expect((await receipt(neighbor)).paths.map((p) => p.path).sort()).toEqual([' x.md', 'x.md']);
   expect((await receipt(neighbor, ['x.md '])).paths[0]!.status).toBe('absent');
+  const blank = await receipt(neighbor, ['   ', '', 'x.md']);
+  expect([blank.verdict, blank.paths.map((p) => p.status)]).toEqual(['incomplete', ['absent', 'absent', 'indexed']]);
   await addPage(neighbor, 'elsewhere', 'moved/elsewhere.md');
+  expect((await receipt(neighbor, ['Elsewhere'])).paths[0]!.status).toBe('indexed');
   expect((await receipt(neighbor, ['elsewhere.md'])).paths[0]!.status).toBe('absent');
   expect((await receipt(neighbor, ['elsewhere'])).paths[0]!.status).toBe('indexed');
 
@@ -447,7 +450,7 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   expect([byAuthor.verdict, byAuthor.write_request_id]).toEqual(['pass', author.requestId]);
   const byImpostor = await receipt(claimed, ['claimed.md'], { expected_write_request_id: impostor.id });
   expect([byImpostor.verdict, byImpostor.write_request_id]).toEqual(['fail_closed', null]);
-  for (const ids of [{ expected_write_request_id: author.id }, { write_request_id: author.id, expected_write_request_id: author.id }]) {
+  for (const ids of [{ expected_write_request_id: author.id }, { write_request_id: ` ${author.id} `, expected_write_request_id: author.id }, { write_request_id: author.id, expected_write_request_id: author.id }]) {
     const ambiguous = await receipt(claimed, ['claimed.md'], ids);
     expect([ambiguous.verdict, ambiguous.write_request_id]).toEqual(['fail_closed', null]);
   }
@@ -531,6 +534,11 @@ export async function proveReceiptDescribesReturnedRow(engine: BrainEngine, pref
   let cleanups = 0;
   expect((await receipt(erased, ['gone.md'])).paths[0]!.status).toBe('deleted');
   expect((await receipt(erased, [' gone.md'])).paths[0]!.status).toBe('absent');
+  await addPurge(erased, 'reused', '1 hour');
+  await addResidue(await addPage(erased, 'reused', 'reused.md', 'deleted'));
+  for (const path of ['reused.md', 'reused', 'Reused.md', 'reused.MD', 'Reused']) {
+    expect([path, (await receipt(erased, [path])).verdict]).toEqual([path, 'incomplete']);
+  }
   const cleanup = await replayRevisionEffects(engine, replayLive(erased, ['gone.md']), { executor: async () => void (cleanups += 1) });
   expect([cleanup.refused, cleanup.refusal_reason, cleanup.planned_actions.length, cleanups]).toEqual([true, 'replay_page_missing', 1, 0]);
 }

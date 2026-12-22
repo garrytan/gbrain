@@ -27,7 +27,7 @@ import {
 
 class ReplayTargetChangedError extends Error {}
 
-/** Below Postgres's 1 s deadlock_timeout, so a replay that meets another writer's lock always backs off before that writer is cancelled. */
+/** How long a replay waits for a job row another writer holds before it refuses. */
 const REPLAY_LOCK_TIMEOUT_MS = 250;
 
 export type ReplayEffectExecutor = (action: ReplayEffectAction, tx: WorkLeaseSqlExec) => Promise<void>;
@@ -243,6 +243,9 @@ export async function replayRevisionEffects(
         lease: acq.handle,
         run: (tx) =>
           withDerivedLinkLockTimeout(tx, REPLAY_LOCK_TIMEOUT_MS, async () => {
+            // The job row is the only lock replay waits for, so it comes before the source and page: purge recovery holds a
+            // job while it updates the source, and would deadlock with a replay that held the source and waited for the job.
+            if (!opts.executor) await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
             const current = await lockReplayTargetTxSql(tx, {
               sourceId: receipt.source_id,
               sourceIncarnation: receipt.source_incarnation,
@@ -251,7 +254,6 @@ export async function replayRevisionEffects(
             });
             if (!current) throw new ReplayTargetChangedError();
             if (opts.executor) await opts.executor(action, tx);
-            else await queueReplayProjectionJobTxSql(tx, receipt.source_id, targetPageId!, 'replay_revision_effects');
           }),
       }).catch((err: unknown) => {
         if (err instanceof ReplayTargetChangedError || err instanceof DerivedLinkLockBusyError) return null;

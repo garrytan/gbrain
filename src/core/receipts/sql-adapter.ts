@@ -692,7 +692,7 @@ function resolveBoundWriteRequestId(args: {
     if (!bound) return null;
     return (req.write_request_id ?? req.expected_write_request_id) === reqRow.id ? reqRow.id : reqRow.request_id;
   }
-  const requested = req.write_request_id?.trim();
+  const requested = req.write_request_id;
   return requested && args.described.some(({ row }) => row?.revision_write_request_id === requested) ? requested : null;
 }
 
@@ -702,12 +702,15 @@ interface ReceiptTarget {
   live: PageReceiptRow | undefined;
   /** Tombstones at the path when no live page is there, newest first; all of them must be cleared. */
   deleted: PageReceiptRow[];
+  /** The slug whose purge answers for the target when it has no page row; null when no purge can be tied to it. */
+  purgeSlug: string | null;
 }
 
 /**
  * One target per requested path. The pages whose stored source_path is exactly that path answer for it, live before
  * tombstones. When no page is or was at the path, a request without `.md` names a slug, and `<slug>.md` answers only for a
- * page with no stored path, so a page elsewhere never stands in for the file that was asked about.
+ * page with no stored path, so a page elsewhere never stands in for the file that was asked about. A purge records only a
+ * slug, so it answers for that slug or exactly `<slug>.md`, and never while a page row still holds the slug.
  */
 function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceiptRow[]): ReceiptTarget[] {
   const byPath = new Map<string, PageReceiptRow[]>();
@@ -718,18 +721,21 @@ function resolveRequestedTargets(requestedPaths: string[], pageRows: PageReceipt
   }
   return requestedPaths.map((path) => {
     const slug = pathToSlug(path);
-    const bySlugName = bySlug.get(path.replace(/\.md$/, ''));
-    const named = path.endsWith('.md') && bySlugName?.source_path ? undefined : bySlugName;
+    const isFile = path.endsWith('.md');
+    const name = normalizeSlug(path.replace(/\.md$/, ''));
+    const holder = bySlug.get(name);
+    const named = isFile && holder?.source_path ? undefined : holder;
     const rows = byPath.get(path) ?? (named ? [named] : []);
+    const purgeSlug = holder || (isFile && path !== `${name}.md`) ? null : name;
     const live = rows.find((r) => !r.deleted_at);
-    return { path, slug, live, deleted: live ? [] : rows };
+    return { path, slug, live, deleted: live ? [] : rows, purgeSlug };
   });
 }
 
 /** The slugs whose writes, effects and purges bear on a target: its own pages', or its path's when it has none. */
 function targetSlugs(target: ReceiptTarget): string[] {
   const rows = target.live ? [target.live] : target.deleted;
-  return rows.length > 0 ? rows.map((r) => r.slug) : [target.slug];
+  return rows.length > 0 ? rows.map((r) => r.slug) : [target.slug, ...(target.purgeSlug === null ? [] : [target.purgeSlug])];
 }
 
 /**
@@ -754,8 +760,9 @@ function listSourceTargets(pageRows: PageReceiptRow[], purgedWithResidue: string
       slug: row.slug,
       live: row.deleted_at ? undefined : row,
       deleted: row.deleted_at ? [row] : [],
+      purgeSlug: null,
     })),
-    ...purgedWithResidue.map((slug) => ({ path: claim([`${slug}.md`], `purged-${slug}`), slug, live: undefined, deleted: [] })),
+    ...purgedWithResidue.map((slug) => ({ path: claim([`${slug}.md`], `purged-${slug}`), slug, live: undefined, deleted: [], purgeSlug: slug })),
   ];
 }
 
@@ -787,7 +794,7 @@ async function buildReceiptInSnapshot(
   pageClock: string,
 ): Promise<ReceiptWithPages> {
   const nowIso = new Date().toISOString();
-  const requestedPaths = (req.paths ?? []).filter((path) => path.trim().length > 0);
+  const requestedPaths = req.paths ?? [];
   const requestedRevision = req.revision && req.revision.trim().length > 0 ? req.revision.trim() : 'HEAD';
   const callerPrincipals = req.caller.principals.length > 0 ? [...req.caller.principals] : ['anonymous'];
 
@@ -924,12 +931,11 @@ async function buildReceiptInSnapshot(
     const deletedEntries: Array<{ entry: RevisionReceiptPathEntry; page: DescribedPage }> = [];
     for (const deletedRow of deleted.length > 0 ? deleted : [undefined]) {
       // A purge removes the page row, so one recorded beside a tombstone belongs to an earlier page at that slug.
-      // Purges keep only the slug, so a path spelled differently from its normal form cannot be tied to one.
-      const purgeRow = deletedRow || normalizePath(p) !== p ? undefined : purgeMap.get(slug);
+      const purgeRow = deletedRow || target.purgeSlug === null ? undefined : purgeMap.get(target.purgeSlug);
       if (!deletedRow && !purgeRow) continue;
       const entry = await evaluateDeletedPathEntry(engine, {
         path: p,
-        slug: deletedRow?.slug ?? slug,
+        slug: deletedRow?.slug ?? target.purgeSlug ?? slug,
         sourceId: req.source_id,
         sourceIncarnation: sourceMeta.incarnation,
         resolvedRevision,

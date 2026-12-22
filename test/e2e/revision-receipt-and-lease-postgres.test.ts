@@ -395,7 +395,11 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     for (const hold of holds) {
       const whileHeld = await engine.transaction(async (tx) => {
         expect(await hold(tx)).toHaveLength(1);
-        return Promise.race([replay(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 900))]);
+        const running = Promise.race([replay(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 900))]);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await tx.executeRaw(`SET LOCAL lock_timeout = '40ms'`);
+        await tx.executeRaw(`UPDATE sources SET purge_epoch = purge_epoch WHERE id = 'default'`);
+        return running;
       });
       expect([whileHeld?.refused, whileHeld?.refusal_reason, whileHeld?.executed_count]).toEqual([true, 'replay_target_changed_or_busy', 0]);
     }

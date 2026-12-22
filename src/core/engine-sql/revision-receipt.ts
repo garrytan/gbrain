@@ -173,7 +173,7 @@ export async function readSourcePagesForReceiptSql(
   let slugList: string[] | null = null;
   if (opts.paths && opts.paths.length > 0) {
     pathList = [...new Set(opts.paths)];
-    slugList = [...new Set(opts.paths.map((path) => path.replace(/\.md$/, '')))];
+    slugList = [...new Set(opts.paths.map((path) => normalizeSlug(path.replace(/\.md$/, ''))))];
   }
 
   const [cntRow] = await engine.executeRaw<{ cnt: string }>(
@@ -588,7 +588,7 @@ export async function lockReplayTargetTxSql(tx: WorkLeaseSqlExec, target: Replay
 }
 
 /**
- * Durably enqueue a projection rebuild for a page `lockReplayTargetTxSql` holds, without clobbering active
+ * Durably enqueue a projection rebuild for a page `lockReplayTargetTxSql` checks in the same transaction, without clobbering active
  * segmented_projecting:* or chunk_replacement_continuing:* leases.
  */
 export async function queueReplayProjectionJobTxSql(

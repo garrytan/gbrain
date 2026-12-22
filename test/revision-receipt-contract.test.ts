@@ -1053,6 +1053,8 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     };
     await expect(getOp.handler(localCtx, { source_id: 'BAD SOURCE!!' })).rejects.toThrow(/Invalid source_id/);
     await expect(getOp.handler(localCtx, { limit: -5 })).rejects.toThrow(/non-negative integer/);
+    await expect(getOp.handler(localCtx, { paths: ['a.md', 7] })).rejects.toThrow(/array of strings/);
+    expect(((await getOp.handler(localCtx, { paths: ['   ', ' a.md'] })) as RevisionReceipt).paths.map((p) => p.path)).toEqual(['   ', ' a.md']);
     await expect(replayOp.handler(localCtx, { effects: ['bogus'] })).rejects.toThrow(/Unknown effect/);
 
     // 3. Uppercase/custom-slug source_path: replay enqueues canonical slug without clobbering active continuation lease,
