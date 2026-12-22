@@ -71,3 +71,16 @@ test('no turn inside a transaction its caller opened: another client\'s write is
   await visitor;
   expect((await engine.executeRaw<{ who: string }>('SELECT who FROM seen')).map(r => r.who)).toEqual(['visitor']);
 });
+
+test('no turn just before a caller\'s BEGIN: another client\'s write cannot queue behind it, inside that transaction', async () => {
+  await engine.executeRaw('SELECT 1');
+  await engine.executeRaw('SELECT pg_sleep(0.05)');
+  const visitor = new Promise<void>((resolve, reject) => {
+    setTimeout(() => { engine.executeRaw(`INSERT INTO seen (who) VALUES ('visitor')`).then(() => resolve(), reject); }, 0);
+  });
+  await engine.executeRaw('BEGIN');
+  await engine.executeRaw(`INSERT INTO seen (who) VALUES ('mine')`);
+  await engine.executeRaw('ROLLBACK');
+  await visitor;
+  expect((await engine.executeRaw<{ who: string }>('SELECT who FROM seen')).map(r => r.who)).toEqual(['visitor']);
+});

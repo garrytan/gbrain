@@ -109,7 +109,9 @@ export const PGLITE_PRIVATE_MEMBERS = ['_checkReady', '_runExclusiveQuery', '_ru
 const BROKEN = Symbol('gbrain.pgliteReservationBroken');
 /** Marks a database whose transaction mutex already rechecks the broken state. */
 const GUARDED = Symbol('gbrain.pgliteBrokenRecheck');
-type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanupError; [GUARDED]?: true };
+/** Raw transaction control sent outside a reservation and not settled yet: a turn before a caller's BEGIN would let another caller's statement queue behind it, inside that transaction. */
+const CONTROLLING = Symbol('gbrain.pgliteRawTransactionControl');
+type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanupError; [GUARDED]?: true; [CONTROLLING]?: number };
 
 /**
  * Makes every caller that waits for the database's transaction mutex recheck the broken state once it
@@ -129,7 +131,7 @@ function recheckBrokenUnderMutex(db: GuardedDatabase, owner: object): void {
   if (db[GUARDED]) return;
   db[GUARDED] = true;
   const runExclusive = db._runExclusiveTransaction;
-  const nextTurn = eventLoopTurns(owner, () => db.isInTransaction());
+  const nextTurn = eventLoopTurns(owner, () => db.isInTransaction() || (db[CONTROLLING] ?? 0) > 0);
   db._runExclusiveTransaction = function <T>(this: ExclusiveDatabase, fn: () => Promise<T>): Promise<T> {
     return runExclusive.call(this, () => {
       const broken = db[BROKEN];
@@ -293,10 +295,19 @@ export class PgliteStatementCache {
         // Checked when called, not when read: a method saved before a reservation must not queue behind it.
         return (...args: unknown[]) => {
           const refusal = this.refusal();
-          return refusal ? Promise.reject(refusal) : (value as (...a: unknown[]) => unknown)(...args);
+          if (refusal) return Promise.reject(refusal);
+          const run = () => (value as (...a: unknown[]) => unknown)(...args);
+          return (key === 'query' || key === 'exec') && isTransactionControl(String(args[0])) ? this.controlling(run) : run();
         };
       },
     }) as T;
+  }
+
+  /** Holds back event-loop turns until this raw transaction control settles (CONTROLLING). */
+  private async controlling(run: () => unknown): Promise<unknown> {
+    const db = this.db as GuardedDatabase;
+    db[CONTROLLING] = (db[CONTROLLING] ?? 0) + 1;
+    try { return await run(); } finally { db[CONTROLLING]!--; }
   }
 
   /** The proxied handle's member: query/exec through the cache, everything else from the handle. */
