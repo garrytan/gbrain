@@ -16,9 +16,10 @@ connector run inside a long-lived process such as `gbrain serve` queues its jobs
 only when something will run them. With no job worker registered on this host (or
 on PGLite with `GBRAIN_SWEEP=0`), that process extracts the facts itself.
 Closing it mid-extraction does not lose them. Each page stays recorded as
-pending, and the next `gbrain dream` or a job worker on any host queues it again
-for a worker or the PGLite drain to extract. A later sync of unchanged files
-does not. A PGLite brain has no
+pending, and the next `gbrain dream` or PGLite drain queues it again. A later
+sync of unchanged files does not. Text stored without extraction
+(`gbrain sync --no-extract`, `gbrain import`) is never queued this way. A PGLite
+brain has no
 background worker, so gbrain runs them inside the processes that already own
 the brain:
 
