@@ -21,14 +21,14 @@
  * src/core/serve-service.ts, whose wrapper and escaping helpers this reuses.
  */
 import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
-import { resolveAutopilotJob } from '../core/autopilot-paths.ts';
+import { canonicalDir, resolveAutopilotJob } from '../core/autopilot-paths.ts';
 import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/execution-env.ts';
 import { escapeXml, refuseSymlink, resolveServeGbrainCommand, systemdArg, systemdSpecifierEscape } from '../core/serve-service.ts';
 import { defaultCommandRunner, type CommandRunner } from '../core/tailscale.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../core/consent.ts';
-import { crontabFromListing } from './crontab.ts';
+import { crontabFromListing, linesLeftNotice, splitCronLine, withCronLine } from './crontab.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -146,9 +146,23 @@ export function windowsScheduleCommand(gbrainCommand: string[]): string {
   return `schtasks /Create /SC HOURLY /MO ${SCHEDULE_INTERVAL_HOURS} /TN gbrain-maintain /TR "${run}"`;
 }
 
-/** Whether a cron line is this brain's schedule line: it ends with exactly this marker. */
-export function isScheduleCronLine(line: string, marker: string): boolean {
-  return line.trimEnd().endsWith(marker);
+/**
+ * Whether a cron line is, byte for byte, one a release wrote for this brain: the
+ * only kind gbrain replaces or deletes. A marker with an install id is this
+ * brain's wherever it lived; the bare one only under `dir`, the brain's home.
+ */
+export function isScheduleCronLine(line: string, marker: string, dir?: string): boolean {
+  const command = splitCronLine(line)?.command ?? '';
+  const home = /^'((?:[^']|'\\'')*)\/maintain-run\.sh' >> /.exec(command)?.[1]?.replaceAll("'\\''", "'");
+  if (!home || !isAbsolute(home)) return false;
+  if (dir !== undefined && !marker.includes(':') && canonicalDir(home) !== canonicalDir(dir)) return false;
+  return line === scheduleCronLine({ wrapperPath: join(home, 'maintain-run.sh'), logPath: join(home, 'maintain.log'), marker });
+}
+
+/** Names, by number, the lines that mention the upkeep job and are not `ours`. */
+function upkeepLinesLeft(lines: string[], ours: (line: string) => boolean = () => false): string[] {
+  const notice = linesLeftNotice(lines.join('\n'), (l) => /maintain-run\.sh|# gbrain-maintain|gbrain\S*\s+maintain/.test(l) && !ours(l), 'gbrain maintain');
+  return notice ? [notice] : [];
 }
 
 export interface ScheduleEnv {
@@ -228,19 +242,23 @@ function writeFile(path: string, content: string, mode: number, what: string): v
 
 const describe = (r: { status: number | null; stdout: string; stderr: string }) => (r.stderr || r.stdout).trim() || `exit ${r.status}`;
 
-async function readCrontab(run: CommandRunner): Promise<{ lines: string[] } | { error: string }> {
-  const r = await run(['crontab', '-l'], { timeoutMs: 15_000 });
-  const read = crontabFromListing(r);
-  return 'error' in read ? read : { lines: read.table ? read.table.replace(/\n$/, '').split('\n') : [] };
+async function readCrontab(run: CommandRunner): Promise<{ table: string } | { error: string }> {
+  return crontabFromListing(await run(['crontab', '-l'], { timeoutMs: 15_000 }));
 }
 
-async function writeCrontab(env: ScheduleEnv, lines: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+async function writeCrontab(env: ScheduleEnv, table: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
   const tmp = join(env.dir, 'crontab.tmp');
-  writeFile(tmp, lines.length ? lines.join('\n') + '\n' : '', 0o600, 'the crontab staging file');
+  writeFile(tmp, table, 0o600, 'the crontab staging file');
   try { return await env.run(['crontab', tmp], { timeoutMs: 15_000 }); } finally { try { unlinkSync(tmp); } catch { /* best-effort */ } }
 }
 
-export interface ScheduleResult { written: string[]; notes: string[]; error?: string }
+export interface ScheduleResult {
+  written: string[];
+  notes: string[];
+  /** Uninstall: a crontab line that is not gbrain's own still names the wrapper. */
+  partial?: boolean;
+  error?: string;
+}
 
 export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux-cron', env: ScheduleEnv): Promise<ScheduleResult> {
   const paths = schedulePaths(env);
@@ -271,8 +289,15 @@ export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux
     out.error = current.error;
     return out;
   }
-  const kept = current.lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
-  const write = await writeCrontab(env, [...kept, scheduleCronLine({ wrapperPath: paths.wrapper, logPath: paths.log, marker: env.names.cronMarker })]);
+  const line = scheduleCronLine({ wrapperPath: paths.wrapper, logPath: paths.log, marker: env.names.cronMarker });
+  const lines = current.table.split('\n');
+  const kept = lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker, env.dir));
+  const runsThisBrain = (l: string) => splitCronLine(l)?.command === splitCronLine(line)!.command;
+  out.notes.push(...upkeepLinesLeft(kept, runsThisBrain));
+  const own = kept.findIndex(runsThisBrain);
+  if (own >= 0) out.notes.push(`Your crontab already runs upkeep on line ${own + 1}, with your own schedule, so no line was added.`);
+  if (own >= 0 && kept.length === lines.length) return out;
+  const write = await writeCrontab(env, own >= 0 ? kept.join('\n') : withCronLine(kept.join('\n'), line));
   if (write.status !== 0) out.error = `crontab failed: ${describe(write)}`;
   else out.written.push('crontab: one gbrain-maintain line');
   return out;
@@ -293,11 +318,13 @@ export async function uninstallSchedule(target: ScheduleTarget, env: ScheduleEnv
     await env.run(['systemctl', '--user', 'daemon-reload'], { timeoutMs: 15_000 });
   } else if (target === 'linux-cron') {
     const current = await readCrontab(env.run);
-    const lines = 'error' in current ? [] : current.lines;
+    const lines = 'error' in current ? [] : current.table.split('\n');
     if ('error' in current) out.error = current.error;
-    const kept = lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
+    const kept = lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker, env.dir));
+    out.notes.push(...upkeepLinesLeft(kept));
+    out.partial = kept.some((l) => splitCronLine(l)?.command.includes('maintain-run.sh'));
     if (kept.length !== lines.length) {
-      const write = await writeCrontab(env, kept);
+      const write = await writeCrontab(env, kept.join('\n'));
       if (write.status !== 0) out.error = `crontab failed: ${describe(write)}`;
       else out.written.push('crontab: the gbrain-maintain line');
     }
@@ -347,8 +374,8 @@ export async function runMaintainSchedule(args: string[], env: ScheduleEnv = def
   if (args.includes('--unschedule')) {
     const result = await uninstallSchedule(target, env);
     if (result.error) setCliExitVerdict(1);
-    print(json, { status: result.error ? 'error' : 'removed', target, removed: result.written, ...(result.error ? { error: result.error } : {}) },
-      [result.written.length ? `Removed the free upkeep schedule (${target}): ${result.written.join(', ')}.` : 'No free upkeep schedule was installed.', ...(result.error ? [result.error] : [])]);
+    print(json, { status: result.error ? 'error' : result.partial ? 'partly_removed' : 'removed', target, removed: result.written, ...(result.notes.length ? { notes: result.notes } : {}), ...(result.error ? { error: result.error } : {}) },
+      [result.written.length ? `${result.partial ? 'Removed part of' : 'Removed'} the free upkeep schedule (${target}): ${result.written.join(', ')}.` : 'gbrain found no free upkeep schedule of its own to remove.', ...result.notes, ...(result.error ? [result.error] : [])]);
     return;
   }
   const writes = scheduleWrites(target, paths);

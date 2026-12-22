@@ -96,6 +96,19 @@ describe('generated files (pure)', () => {
     expect(isScheduleCronLine('*/5 * * * * /x/autopilot-run.sh # gbrain-autopilot:abcd1234', '# gbrain-maintain')).toBe(false);
   });
 
+  test('#12798: only a line a release wrote for this brain is its own', () => {
+    const form = (home: string, marker: string) => scheduleCronLine({ wrapperPath: `${home}/maintain-run.sh`, logPath: `${home}/maintain.log`, marker });
+    for (const home of ['/home/u/.gbrain', "/srv/o'brien 100%/.gbrain"]) {
+      const line = form(home, '# gbrain-maintain');
+      expect(isScheduleCronLine(line, '# gbrain-maintain', home)).toBe(true);
+      expect(isScheduleCronLine(line, '# gbrain-maintain', '/home/v/.gbrain')).toBe(false);
+      expect(isScheduleCronLine(form(home, '# gbrain-maintain:abcd1234'), '# gbrain-maintain:abcd1234', '/srv/moved/.gbrain')).toBe(true);
+      for (const edited of [`#${line}`, `${line} `, `${line}\r`, line.replace('17 */6', '30 2'), line.replace('2>&1', '2>&1 && backup'), line.replace('maintain.log', 'other.log'), `0 2 * * * backup ${line}`]) {
+        expect(isScheduleCronLine(edited, '# gbrain-maintain', home)).toBe(false);
+      }
+    }
+  });
+
   test('Windows: the schtasks line to add by hand', () => {
     expect(windowsScheduleCommand(['C:\\gbrain\\gbrain.exe'])).toBe('schtasks /Create /SC HOURLY /MO 6 /TN gbrain-maintain /TR "C:\\gbrain\\gbrain.exe --brain host maintain --unattended --runner schedule"');
   });
@@ -206,6 +219,35 @@ describe('gbrain maintain --schedule', () => {
       expect(calls.filter((c) => c[0] === 'crontab' && c[1] !== '-l')).toEqual([]);
       expect(crontab).toBe(before);
     }
+  });
+
+  test('#12798: --schedule and --unschedule keep every line that is not gbrain\'s own, byte for byte, and name the ones that mention it', async () => {
+    const mine = '# gbrain-maintain\n0 2 * * * /usr/local/bin/backup.sh # gbrain-maintain\n\n0 3 * * * gbrain maintain --unattended\r\n0 4 * * * /usr/bin/last';
+    crontab = mine;
+    await runMaintainSchedule(['--schedule', '--yes', '--json'], env('linux'));
+    expect(json().notes.join()).toContain('crontab lines 2, 4 unchanged');
+    const line = scheduleCronLine({ wrapperPath: join(root, 'home', '.gbrain', 'maintain-run.sh'), logPath: join(root, 'home', '.gbrain', 'maintain.log'), marker: '# gbrain-maintain' });
+    expect(crontab).toBe(`${mine}\n${line}\n`);
+    crontab = `${line}\n${mine}`;
+    out.length = 0;
+    await runMaintainSchedule(['--unschedule', '--json'], env('linux'));
+    expect(json()).toMatchObject({ status: 'removed' });
+    expect(json().notes.join()).toContain('crontab lines 2, 4 unchanged');
+    expect(crontab).toBe(mine);
+  });
+
+  test('#12798: a schedule the user changed is kept, not doubled, and --unschedule says it is still there', async () => {
+    const custom = `30 2 * * * '${join(root, 'home', '.gbrain')}/maintain-run.sh' >> '${join(root, 'home', '.gbrain')}/maintain.log' 2>&1 # gbrain-maintain\n`;
+    crontab = custom;
+    await runMaintainSchedule(['--schedule', '--yes', '--json'], env('linux'));
+    expect(json()).toMatchObject({ status: 'installed' });
+    expect(json().notes.join()).toContain('already runs upkeep on line 1, with your own schedule');
+    expect(crontab).toBe(custom);
+    out.length = 0;
+    await runMaintainSchedule(['--unschedule', '--json'], env('linux'));
+    expect(json()).toMatchObject({ status: 'partly_removed' });
+    expect(json().notes.join()).toContain('crontab line 1 unchanged');
+    expect(crontab).toBe(custom);
   });
 
   test('"no crontab for user" reads as an empty crontab, and an install keeps the other lines exactly, blank ones included', async () => {

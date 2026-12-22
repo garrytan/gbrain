@@ -37,6 +37,23 @@ export function readUserCrontab(): string {
   return read.table;
 }
 
+/** A crontab line that runs something, as its schedule and the rest byte for byte; null for a comment, a blank line or an environment line. */
+export function splitCronLine(line: string): { schedule: string; command: string } | null {
+  const m = /^\s*(@[^\s=]+|[^\s#=@]+(?:\s+[^\s=]+){4})\s+(\S.*)$/.exec(line);
+  return m && { schedule: m[1]!, command: m[2]! };
+}
+
+/** `table` with `line` added at its end, and nothing else changed. */
+export const withCronLine = (table: string, line: string): string => `${table}${table && !table.endsWith('\n') ? '\n' : ''}${line}\n`;
+
+/** Tells the user which lines of `table` gbrain left alone though they mention `what`, by number: their text can hold credentials. Null when none do. */
+export function linesLeftNotice(table: string, mentions: (line: string) => boolean, what: string): string | null {
+  const numbers = table.split('\n').flatMap((line, i) => (!line.trimStart().startsWith('#') && mentions(line) ? [i + 1] : []));
+  if (numbers.length === 0) return null;
+  const [lines, they, mention, them] = numbers.length > 1 ? ['lines', 'they', 'mention', 'them'] : ['line', 'it', 'mentions', 'it'];
+  return `gbrain left crontab ${lines} ${numbers.join(', ')} unchanged: ${they} ${mention} ${what}, but not as the line gbrain writes for this brain. If ${they} should not run, remove ${them} with \`crontab -e\`.`;
+}
+
 /** Replace this user's crontab with `table`, staged at `stagingPath`. Only for a table derived from `readUserCrontab`. */
 export function writeUserCrontab(table: string, stagingPath: string): void {
   mkdirSync(dirname(stagingPath), { recursive: true });
