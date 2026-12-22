@@ -19,9 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::Store;
-use crate::aliases::{read_slug_alias, renamed_to};
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
-use crate::facts::{chronicle_depth, declared_slugs, privacy_allows};
+use crate::facts::{chronicle_depth, declared_slugs, moved_names, origin_name, privacy_allows};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{in_links, no_nul};
@@ -123,9 +122,9 @@ struct PageRef {
     target: String,
 }
 
-/// The references the pages of one source make (`refs`): `source_slug` and each declared lineage slug, with the slugs a
-/// rename alias and the rename history move them to, and the chronicle depth parent. The scan keeps
-/// only the reference fields of each page; the alias and rename lookups run after it.
+/// The references the pages of one source make (`refs`): `source_slug`, the chronicle depth parent and each declared
+/// lineage slug, with every slug the rename records lead to from them. The scan keeps only the reference fields of each
+/// page; the rename lookups run after it.
 fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
     let mut out = Vec::new();
     let mut failure = None;
@@ -150,10 +149,10 @@ fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
                         .get("source_slug")
                         .and_then(jsonb_field_text)
                     {
-                        push(Kind::SourceSlug, slug);
+                        push(Kind::SourceSlug, origin_name(slug));
                     }
                     if let Some(depth) = chronicle_depth(&page) {
-                        push(Kind::Depth, depth);
+                        push(Kind::Depth, origin_name(depth));
                     }
                     for slug in declared_slugs(&page.frontmatter).unwrap_or_default() {
                         push(Kind::Declared, slug);
@@ -168,21 +167,18 @@ fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
         return Err(e);
     }
     let mut moved = Vec::new();
-    for r in out.iter().filter(|r| r.kind != Kind::Depth) {
-        let also = |target| PageRef {
-            id: r.id,
-            source_id: r.source_id.clone(),
-            slug: r.slug.clone(),
-            kind: r.kind,
-            target,
-        };
-        if let Some(alias) = read_slug_alias(read, &r.source_id, &r.target)?
-            && alias.notes.as_deref() == Some("rename")
+    for r in &out {
+        for target in moved_names(read, &r.source_id, r.target.clone())?
+            .into_iter()
+            .skip(1)
         {
-            moved.push(also(alias.canonical_slug));
-        }
-        for to in renamed_to(read, &r.source_id, &r.target)? {
-            moved.push(also(to));
+            moved.push(PageRef {
+                id: r.id,
+                source_id: r.source_id.clone(),
+                slug: r.slug.clone(),
+                kind: r.kind,
+                target,
+            });
         }
     }
     out.extend(moved);
@@ -271,21 +267,16 @@ impl Store {
                 }
             }
         }
-        let mut provenance: Vec<(u64, u64, &str)> = cleared
-            .iter()
-            .map(|(id, source, _)| (*id, *id, *source))
-            .collect();
+        let mut provenance: Vec<(u64, u64)> = cleared.iter().map(|(id, _, _)| (*id, *id)).collect();
         provenance.extend(
             hits.iter()
                 .filter(|(hit, _)| hit.kind == Kind::SourceSlug)
-                .map(|(hit, cleared_id)| (hit.id, *cleared_id, hit.source_id.as_str())),
+                .map(|(hit, cleared_id)| (hit.id, *cleared_id)),
         );
-        for (to, cleared_id, source) in provenance {
+        for (to, cleared_id) in provenance {
             for link in in_links(read, to)? {
                 if link.link_source.as_deref() == Some("concept-provenance")
                     && link.link_type == "synthesized_from"
-                    && read_page_by_id(read, link.from_page_id)?
-                        .is_some_and(|p| p.source_id == source)
                 {
                     ties.insert((link.from_page_id, cleared_id));
                 }

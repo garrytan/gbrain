@@ -6,6 +6,7 @@ mod common;
 use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::label_door::{OriginRef, PrivacyOrigin};
+use gbrain_store::links::AddLinkOptions;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::sources::SourceInput;
 use serde_json::{Value, json};
@@ -278,6 +279,105 @@ fn a_renamed_declared_origin_ties_the_dependent_to_the_moved_page() {
             .collect::<Vec<_>>(),
         vec![(digest, moved)]
     );
+}
+
+/// Two moves join when a page takes a slug another page left: the dependents follow both, and a synthesized concept in
+/// another source follows its input. A removal and a cleared label tie the same pages.
+#[test]
+fn dependents_follow_joined_moves_and_inputs_in_another_source() {
+    let (_dir, store) = brain("label-door-joined-moves");
+    let world = |extra: Value| {
+        let mut fm = json!({ "visibility": "world" });
+        fm.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        fm
+    };
+    let private = put(
+        &store,
+        "default",
+        "notes/b",
+        "note",
+        json!({ "visibility": "private" }),
+    );
+    assert_eq!(
+        store
+            .update_slug("notes/b", "notes/c", Some("default"))
+            .unwrap(),
+        1
+    );
+    put(&store, "default", "notes/a", "note", json!({}));
+    assert_eq!(
+        store
+            .update_slug("notes/a", "notes/b", Some("default"))
+            .unwrap(),
+        1
+    );
+    put(&store, "default", "notes/a", "note", json!({}));
+    let event = json!({ "captured_via": "life-chronicle:x", "event": { "depth": "notes/a" } });
+    let mut tied = vec![
+        put(
+            &store,
+            "default",
+            "notes/digest",
+            "note",
+            json!({ "derived_from": "notes/a" }),
+        ),
+        put(
+            &store,
+            "default",
+            "atoms/claim",
+            "atom",
+            world(json!({ "source_slug": "notes/a.md" })),
+        ),
+        put(&store, "default", "events/call", "event", world(event)),
+        put(
+            &store,
+            "other",
+            "concepts/idea",
+            "concept",
+            world(json!({ "synthesized_by": "test" })),
+        ),
+    ];
+    let provenance = AddLinkOptions {
+        link_type: Some("synthesized_from".into()),
+        link_source: Some("concept-provenance".into()),
+        from_source_id: Some("other".into()),
+        to_source_id: Some("default".into()),
+        ..Default::default()
+    };
+    store
+        .add_link("concepts/idea", "notes/c", &provenance)
+        .unwrap();
+    // One step further, in the other source: hidden through the concept, so only a cleared label names it.
+    let further = put(
+        &store,
+        "other",
+        "notes/report",
+        "note",
+        json!({ "derived_from": "concepts/idea" }),
+    );
+    let removed: Vec<u64> = store
+        .list_origin_dependents(&[origin(private, "default", "notes/c")], false)
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(removed, tied);
+    let cleared: Vec<u64> = store
+        .list_clear_dependents(
+            &serde_json::from_value(
+                json!({ "ids": [private], "sourceIds": ["default"], "slugs": ["notes/c"],
+                "keys": ["visibility"], "honorAliases": false }),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect();
+    tied.push(further);
+    assert_eq!(cleared, tied);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 /**
  * GST-2689: a page that reads as world by its own label but is hidden from remote callers only because its origin is
  * private (a declared derived_from origin, an atom's source_slug origin, a concept whose provenance atom has one) opens
- * once the origin row is gone. So before an origin row is removed, every live same-source page that would gain a reader
+ * once the origin row is gone. So before an origin row is removed, every live page that would gain a reader
  * gets `visibility: private` through the label door (repair/label-write.ts): tighten-only, the trust tier kept, no lowering
  * proposal filed, a managed file changed in that one line, readable_by kept. The dependents are private-labels.ts
  * dependentsSql('remove'): a page already private, pinned or not lineage-dependent is never returned, a page that names

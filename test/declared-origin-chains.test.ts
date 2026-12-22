@@ -160,6 +160,78 @@ for (const backend of testBackends()) {
       expect((await pageOf(s, 'atoms/day')).frontmatter.visibility).toBe('private');
     }, 120_000);
 
+    test('every recorded move is followed, and a purge or a cleared label at the end of the moves names the pages it would open', async () => {
+      const seeded = async (label: string[]) => {
+        const s = await seed(['notes/b', label], ['atoms/md', ['visibility: world', 'source_slug: notes/c.md'], 'atom']);
+        await move(s, 'notes/b', 'notes/c');
+        await put(s, 'notes/a', []);
+        await move(s, 'notes/a', 'notes/b');
+        await put(s, 'notes/a', []);
+        await put(s, 'notes/digest', from('notes/a'));
+        await put(s, 'atoms/claim', ['visibility: world', 'source_slug: notes/a'], 'atom');
+        await put(s, 'events/call', ['visibility: world', 'captured_via: life-chronicle:test', 'event: { depth: notes/a }'], 'event');
+        return s;
+      };
+      const derived = ['notes/digest', 'atoms/claim', 'events/call', 'atoms/md'];
+      const cleared = await seeded(['access: private']);
+      for (const slug of derived) await hidden(cleared, slug);
+      const c = await pageOf(cleared, 'notes/c');
+      const found = await windowDependents(engine, [{ mode: 'clear', page_id: Number(c.id), source_id: cleared, slug: 'notes/c', labels: { access: 'private' } }] as never);
+      expect(found.counts).toEqual({ derived_from: 1, atom: 2, concept: 0, life_chronicle: 1 });
+      const purged = await seeded(PRIVATE);
+      for (const slug of derived) await hidden(purged, slug);
+      await call(false, 'delete_page', { slug: 'notes/c', purge: true, expected_revision: (await pageOf(purged, 'notes/c')).revision }, purged);
+      expect(await pageOf(purged, 'notes/c')).toBeUndefined();
+      for (const slug of derived) {
+        await hidden(purged, slug);
+        expect((await pageOf(purged, slug)).frontmatter.visibility).toBe('private');
+      }
+    }, 120_000);
+
+    test('a Life Chronicle event follows its meeting page across a reused slug and through what the meeting page was made from', async () => {
+      const event = (depth: string) => ['visibility: world', 'captured_via: life-chronicle:test', `event: { depth: ${depth} }`];
+      const s = await seed(['notes/plan', PRIVATE], ['meetings/sync', PRIVATE], ['meetings/open', []],
+        ['atoms/plan', ['visibility: world', 'source_slug: notes/plan'], 'atom'], ['concepts/plan', ['visibility: world', 'synthesized_by: test'], 'concept'],
+        ['events/moved', event('meetings/sync'), 'event'], ['events/atom', event('atoms/plan'), 'event'], ['events/concept', event('concepts/plan'), 'event'],
+        ['events/event', event('events/atom'), 'event'], ['events/open', event('meetings/open'), 'event']);
+      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')`,
+        [(await pageOf(s, 'concepts/plan')).id, (await pageOf(s, 'atoms/plan')).id]);
+      await move(s, 'meetings/sync', 'archive/sync');
+      await put(s, 'meetings/sync', []);
+      for (const slug of ['events/moved', 'events/atom', 'events/concept', 'events/event']) await hidden(s, slug);
+      await open(s, 'events/open');
+      await move(s, 'meetings/open', 'archive/open');
+      await put(s, 'meetings/open', []);
+      await open(s, 'events/open');
+    }, 120_000);
+
+    test('a synthesized concept follows its inputs in another source, and so does everything made from it', async () => {
+      const concept = ['visibility: world', 'synthesized_by: test'];
+      const far = await seed(['notes/plan', PRIVATE], ['notes/label', ['access: private']], ['notes/day', from('notes/plan')], ['notes/pinned', ['pinned_question: true']], ['notes/open', []],
+        ['atoms/day', ['visibility: world', 'source_slug: notes/day'], 'atom']);
+      const s = await seed(...['label', 'day', 'pinned', 'open', 'atom'].map(name => [`concepts/${name}`, concept, 'concept'] as [string, string[], string]), ['notes/digest', from('concepts/label')], ['notes/open-digest', from('concepts/open')]);
+      const link = async (page: string, input: string) => engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')`,
+        [(await pageOf(s, page)).id, (await pageOf(far, input)).id]);
+      for (const name of ['label', 'day', 'pinned', 'open']) await link(`concepts/${name}`, `notes/${name}`);
+      await link('concepts/atom', 'atoms/day');
+      const kept = ['concepts/label', 'concepts/day', 'concepts/pinned', 'concepts/atom', 'notes/digest'];
+      for (const slug of kept) await hidden(s, slug);
+      for (const slug of ['concepts/open', 'notes/open-digest']) await open(s, slug);
+      const label = await pageOf(far, 'notes/label');
+      const found = await windowDependents(engine, [{ mode: 'clear', page_id: Number(label.id), source_id: far, slug: 'notes/label', labels: { access: 'private' } }] as never);
+      expect(found.counts).toEqual({ derived_from: 1, atom: 0, concept: 1, life_chronicle: 0 });
+      const lines: string[] = [];
+      const spy = spyOn(console, 'log').mockImplementation((line: unknown) => { lines.push(String(line)); });
+      try { await runAccess(engine, ['derived', '--source', s, '--json']); } finally { spy.mockRestore(); }
+      const paths = Object.fromEntries((JSON.parse(lines.join('\n')).pages as Array<{ slug: string; path: string[] }>).map(p => [p.slug, p.path]));
+      expect(paths['concepts/atom']).toEqual([`${far}:atoms/day`, `${far}:notes/day`, `${far}:notes/plan`]);
+      expect(paths['notes/digest']).toEqual(['concepts/label', `${far}:notes/label`]);
+      for (const slug of ['notes/label', 'notes/pinned']) await call(false, 'delete_page', { slug, purge: true, expected_revision: (await pageOf(far, slug)).revision }, far);
+      expect(await pageOf(far, 'notes/label')).toBeUndefined();
+      for (const slug of kept) await hidden(s, slug);
+      expect((await pageOf(s, 'concepts/label')).frontmatter.visibility).toBe('private');
+    }, 120_000);
+
     test('gbrain access derived lists each page only the owner reads for this reason, with the way to the private page', async () => {
       const s = await seed(['notes/plan', PRIVATE], ['notes/direct', from('notes/plan', 'notes/open')], ['notes/open', []], ['notes/open-digest', from('notes/open')],
         ['notes/label', ['access: private']], ['notes/from-label', from('notes/label')], ['notes/moved', PRIVATE], ['notes/from-moved', from('notes/moved')], ['notes/week', from('notes/from-moved')],
@@ -199,7 +271,7 @@ for (const backend of testBackends()) {
       const cases = types.flatMap(([type, fm], t) => labels.map((label, l) => ({ slug: `base/k${t}-${l}`, type, fm: [...fm, ...label] })));
       const s = await seed(['base/0', []], ['base/1', PRIVATE], ...cases.map(c => [c.slug, c.fm, c.type] as [string, string[], string]),
         ...cases.map((c, i) => [`up/${i}`, from(c.slug)] as [string, string[]]), ...cases.map((_, i) => [`top/${i}`, from(`up/${i}`, 'base/0')] as [string, string[]]),
-        ...cases.map((_, i) => [`of/${i}`, ['visibility: world', `source_slug: up/${i}`], 'atom'] as [string, string[], string]), ...cases.map((_, i) => [`syn/${i}`, ['visibility: world', 'synthesized_by: test'], 'concept'] as [string, string[], string]));
+        ...cases.map((_, i) => [`of/${i}`, ['visibility: world', `source_slug: up/${i}${i % 2 ? '.md' : ''}`], 'atom'] as [string, string[], string]), ...cases.map((_, i) => [`ev/${i}`, ['captured_via: life-chronicle:test', `event: { depth: up/${i} }`], 'event'] as [string, string[], string]), ...cases.map((_, i) => [`syn/${i}`, ['visibility: world', 'synthesized_by: test'], 'concept'] as [string, string[], string]));
       await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) SELECT c.id, a.id, 'synthesized_from', 'concept-provenance' FROM pages c JOIN pages a ON a.source_id = c.source_id AND a.slug = replace(c.slug, 'syn/', 'of/') WHERE c.source_id = $1 AND c.slug LIKE 'syn/%'`, [s]);
       for (let i = 0; i < cases.length; i += 3) await move(s, `up/${i}`, `moved/${i}`);
       expect(DECLARED_LINEAGE_PRIVATE_SINCE).toBe(v360.version);

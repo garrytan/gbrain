@@ -63,7 +63,7 @@ import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { declaredOriginSlugsSql } from '../search/page-lineage.ts';
+import { declaredOriginSlugsSql, originNameSql } from '../search/page-lineage.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
@@ -232,7 +232,7 @@ export async function planRestore(engine: BrainEngine, scope: RepairScope, selec
 
 /**
  * The pages of a source in `from` (source_id, slug) whose frontmatter can name one of its slugs: `event.depth` alone with
- * `depthOnly`, else also `source_slug` and a `derived_from` string or array entry, with or without `.md`. Each source's
+ * `depthOnly`, else also `source_slug` and a `derived_from` string or array entry, each with or without `.md`. Each source's
  * slugs, 100 at a time, make one jsonpath filter that idx_pages_frontmatter answers in a single scan (every GIN scan reads
  * the index's whole pending list, so a scan per slug and shape cost more than the full read it replaced on a brain with
  * recent writes). A slug that reads as a JSON number or boolean is also matched as that scalar, since `->>` and
@@ -240,8 +240,8 @@ export async function planRestore(engine: BrainEngine, scope: RepairScope, selec
  * since the jsonpath cast of one (`1e999999`) overflows numeric and would fail the whole lookup.
  */
 function namingSql(from: string, depthOnly = false): string {
-  const test = depthOnly ? `'@.event.depth == ' || f.v`
-    : `'@.source_slug == ' || f.v || ' || @.event.depth == ' || f.v || ' || @.derived_from == ' || f.v || ' || @.derived_from == ' || to_jsonb(n.slug || '.md')::text`;
+  const test = (depthOnly ? ['event.depth'] : ['source_slug', 'event.depth', 'derived_from'])
+    .map(field => `'@.${field} == ' || f.v || ' || @.${field} == ' || to_jsonb(n.slug || '.md')::text`).join(` || ' || ' || `);
   return `SELECT p.id, p.source_id, p.slug, p.frontmatter ? 'derived_from' AS declares FROM (
       SELECT n.source_id, ('$ ? (' || string_agg(${test}, ' || ') || ')')::jsonpath AS path
         FROM (SELECT DISTINCT source_id, slug, (dense_rank() OVER (PARTITION BY source_id ORDER BY slug) - 1) / 100 AS part FROM ${from} r) n
@@ -253,9 +253,9 @@ function namingSql(from: string, depthOnly = false): string {
 /**
  * The windowDependents statement: (id, cleared_id, category) for each exposed page and the cleared page it is tied to, from
  * the cleared pages ($1 ids, $2 source ids, $3 slugs, $4 comma-joined label keys). It never pairs every page with every
- * cleared page: one scan of the window's sources lists each page's references (source_slug, event.depth, each
- * derived_from slug without `.md`, and the pages a rename moved a source_slug or derived_from page to: slug_aliases and
- * slug_rename_history), and the ties follow those references and the concept-provenance links from the cleared pages to
+ * cleared page: one scan of the window's sources, and of each source a concept-provenance link leads to from them, lists
+ * each page's references (source_slug, event.depth and each derived_from slug, without `.md`, and every slug the rename
+ * records lead to from it: slug_aliases and slug_rename_history), and the ties follow those references and the concept-provenance links from the cleared pages to
  * every page further down the chain, each pair once, so a loop ends. The postimage is the pages table shadowed with the window's keys
  * removed; its privacy rules read only candidate pages and the pages they name.
  *
@@ -263,7 +263,7 @@ function namingSql(from: string, depthOnly = false): string {
  * them go too), `keys` is unused, and the rename records are read before a purge scrubs them. Only pages one step from a
  * removed page are ties: labelling those private keeps every page further down the chain hidden. Its references are read only from the pages that can name a
  * cleared page, found through idx_pages_frontmatter (a containment probe per reference shape, for each cleared slug and
- * each slug a rename moved to it), and from the events whose `event.depth` names one of those pages, so the statement
+ * each slug the rename records lead from to it), and from the events whose `event.depth` names one of those pages, so the statement
  * costs the same on a large source as on a small one; the probes find a superset and `refs` keeps only exact matches.
  * A page that names readers is judged by the same privacy rules, since readable_by never relaxes them: it is returned
  * when the removal would open it to its listed readers. A soft-deleted page is a candidate too, since a restore brings it
@@ -274,36 +274,35 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
   const remove = mode === 'remove';
   return `WITH RECURSIVE cleared AS MATERIALIZED (
       SELECT * FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, slug, keys)),${remove ? `
-    named AS MATERIALIZED (SELECT c.source_id, c.slug FROM cleared c
-      UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
-      UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
+    named(source_id, slug) AS (SELECT c.source_id, c.slug FROM cleared c
+      UNION SELECT named.source_id, older.slug FROM named CROSS JOIN LATERAL (
+        SELECT a.alias_slug AS slug FROM slug_aliases a WHERE a.source_id = named.source_id AND a.canonical_slug = named.slug AND a.notes = 'rename'
+        UNION ALL SELECT m.old_slug FROM slug_rename_history m WHERE m.source_id = named.source_id AND m.new_slug = named.slug) older),
     naming AS MATERIALIZED (${namingSql('named')}),
-    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : ''}
-    refs AS MATERIALIZED (SELECT p.id, p.source_id, p.slug, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
-      JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.deleted_at, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'pages p'}
-      CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, p.frontmatter->>'source_slug' AS ref
-        UNION ALL SELECT 'depth', p.frontmatter->'event'->>'depth'
-        UNION ALL SELECT 'declared', d.slug FROM (${declaredOriginSlugsSql('p')}) d
-        UNION ALL SELECT 'declared', renamed.canonical_slug FROM (${declaredOriginSlugsSql('p')}) d JOIN slug_aliases renamed
-          ON renamed.source_id = p.source_id AND renamed.alias_slug = d.slug AND renamed.notes = 'rename'
-        UNION ALL SELECT 'declared', moved.new_slug FROM (${declaredOriginSlugsSql('p')}) d JOIN slug_rename_history moved
-          ON moved.source_id = p.source_id AND moved.old_slug = d.slug
-        UNION ALL SELECT 'source_slug', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
-          AND renamed.alias_slug = p.frontmatter->>'source_slug' AND renamed.notes = 'rename'
-        UNION ALL SELECT 'source_slug', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
-          AND moved.old_slug = p.frontmatter->>'source_slug') r
-      WHERE p.source_id = ANY($2::text[]) AND r.ref IS NOT NULL),
+    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : `
+    crossing AS MATERIALIZED (SELECT DISTINCT o.source_id AS made_from, p.source_id FROM links l JOIN pages o ON o.id = l.to_page_id
+      JOIN pages p ON p.id = l.from_page_id AND p.source_id <> o.source_id WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'),
+    span(source_id) AS (SELECT c.source_id FROM cleared c UNION SELECT x.source_id FROM span JOIN crossing x ON x.made_from = span.source_id),`}
+    refs(id, source_id, slug, kind, ref) AS (SELECT p.id, p.source_id, p.slug, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
+      JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'span JOIN pages p ON p.source_id = span.source_id'}
+      CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, ${originNameSql(`(p.frontmatter->>'source_slug')`)} AS ref
+        UNION ALL SELECT 'depth', ${originNameSql(`(p.frontmatter->'event'->>'depth')`)}
+        UNION ALL SELECT 'declared', d.slug FROM (${declaredOriginSlugsSql('p')}) d) r
+      WHERE r.ref IS NOT NULL
+      UNION SELECT refs.id, refs.source_id, refs.slug, refs.kind, newer.slug FROM refs CROSS JOIN LATERAL (
+        SELECT renamed.canonical_slug AS slug FROM slug_aliases renamed WHERE renamed.source_id = refs.source_id AND renamed.alias_slug = refs.ref AND renamed.notes = 'rename'
+        UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = refs.source_id AND moved.old_slug = refs.ref) newer),
 ${remove ? `    hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.kind, c.id AS cleared_id
       FROM refs r JOIN cleared c ON c.source_id = r.source_id AND c.slug = r.ref),
-    provenance AS MATERIALIZED (SELECT l.from_page_id, x.cleared_id, x.source_id
-      FROM (SELECT c.id, c.id AS cleared_id, c.source_id FROM cleared c UNION ALL SELECT h.id, h.cleared_id, h.source_id FROM hits h WHERE h.kind = 'source_slug') x
+    provenance AS MATERIALIZED (SELECT l.from_page_id, x.cleared_id
+      FROM (SELECT c.id, c.id AS cleared_id FROM cleared c UNION ALL SELECT h.id, h.cleared_id FROM hits h WHERE h.kind = 'source_slug') x
       JOIN links l ON l.to_page_id = x.id WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'),
     ties AS (SELECT h.id, h.cleared_id FROM hits h
       UNION ALL SELECT r.id, h.cleared_id FROM hits h JOIN refs r ON r.source_id = h.source_id AND r.kind = 'depth' AND r.ref = h.slug
         WHERE h.kind = 'declared'
-      UNION ALL SELECT p.id, t.cleared_id FROM provenance t JOIN pages p ON p.id = t.from_page_id AND p.source_id = t.source_id),` : `    edges AS MATERIALIZED (SELECT r.id AS from_id, o.id AS to_id FROM refs r JOIN pages o ON o.source_id = r.source_id AND o.slug = r.ref
-      UNION ALL SELECT l.from_page_id, l.to_page_id FROM links l JOIN pages o ON o.id = l.to_page_id JOIN pages p ON p.id = l.from_page_id AND p.source_id = o.source_id
-        WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from' AND o.source_id = ANY($2::text[])),
+      UNION ALL SELECT t.from_page_id, t.cleared_id FROM provenance t),` : `    edges AS MATERIALIZED (SELECT r.id AS from_id, o.id AS to_id FROM refs r JOIN pages o ON o.source_id = r.source_id AND o.slug = r.ref
+      UNION ALL SELECT l.from_page_id, l.to_page_id FROM links l JOIN pages o ON o.id = l.to_page_id
+        WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from' AND o.source_id IN (SELECT source_id FROM span)),
     reach(id, cleared_id) AS (SELECT c.id, c.id FROM cleared c
       UNION SELECT e.from_id, reach.cleared_id FROM reach JOIN edges e ON e.to_id = reach.id),
     ties AS (SELECT t.id, t.cleared_id FROM reach t JOIN pages p ON p.id = t.id WHERE p.deleted_at IS NULL),`}
@@ -327,9 +326,9 @@ type Dependents = { derived_from: number; atom: number; concept: number; life_ch
 
 /**
  * GST-2093: the pages a window's clears expose besides themselves, by category, judged by the remote privacy rules
- * (privacyPartSql) on each page as it is now and as it would be once the window applies. A candidate is a live page of
- * the same source tied to a cleared page the way those rules follow privacy: `derived_from`, an atom's `source_slug`, a
- * life-chronicle event's `event.depth` (or the `derived_from` of the page it names), or a concept-provenance link to a cleared atom or to an atom of a cleared origin.
+ * (privacyPartSql) on each page as it is now and as it would be once the window applies. A candidate is a live page
+ * tied to a cleared page the way those rules follow privacy: `derived_from`, an atom's `source_slug`, a
+ * life-chronicle event's `event.depth`, a concept-provenance link (from any source), or any chain of these.
  * The postimage is the pages table shadowed with the window's keys removed. Also returned, per cleared page id, the
  * exposed page ids tied to it: the preview hash binds them, and apply refuses a window that would expose a page outside them.
  */

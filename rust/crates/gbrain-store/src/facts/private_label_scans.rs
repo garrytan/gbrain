@@ -4,16 +4,16 @@
 //!   alias), with their revision, stored body size and whether their source publishes to Git.
 //! - `listLiveLabelRows`: the live rows a restore rereads.
 //! - `listClearDependents`: `dependentsSql('clear')`, the pages a window of clears exposes besides themselves. A
-//!   candidate is a page of a cleared page's source tied to it the way the remote privacy rules follow privacy: it names
-//!   the cleared page in `source_slug`, `event.depth` or `derived_from` (across a rename of a `source_slug` or
-//!   `derived_from` page), a concept-provenance link reaches it, or it is tied so to another tied page. A candidate is
+//!   candidate is a page tied to a cleared page the way the remote privacy rules follow privacy: it names
+//!   the cleared page of its own source in `source_slug`, `event.depth` or `derived_from` (across renames), a concept-provenance link reaches it, or it is tied so to another tied page. A candidate is
 //!   returned when it is private now (`privacyPartSql`) and public once the window applies, judged on the pages with the window's label keys removed ([`Shadowed`]).
 //!
 //! Texts compare by bytes; rows come back by id (and cleared id), as the statements order them.
 
-use super::privacy::{alias_private, declared_slugs, privacy_allows};
+use super::privacy::{
+    alias_private, chronicle_depth, declared_slugs, moved_names, origin_name, privacy_allows,
+};
 use crate::Store;
-use crate::aliases::{read_slug_alias, renamed_to};
 use crate::error::Result;
 use crate::keys;
 use crate::kv::KvRead;
@@ -95,27 +95,17 @@ impl KvRead for Shadowed<'_> {
     }
 }
 
-/// The slugs a page names as an origin (`refs`): its `source_slug`, its `event.depth`, and each `derived_from` slug without
-/// `.md`; and the slugs a rename moved a `source_slug` or `derived_from` page to.
+/// The slugs a page names as an origin (`refs`): its `source_slug`, its `event.depth` and each `derived_from` slug, all
+/// without `.md`, and every slug the rename records lead to from them.
 fn refs_of(read: &dyn KvRead, page: &PageRecord) -> Result<BTreeSet<String>> {
     let fm = &page.frontmatter;
     let mut named = declared_slugs(fm).unwrap_or_default();
-    named.extend(field(fm, "source_slug"));
+    named.extend(field(fm, "source_slug").map(origin_name));
+    named.extend(chronicle_depth(page).map(origin_name));
     let mut out = BTreeSet::new();
     for slug in named {
-        if let Some(alias) = read_slug_alias(read, &page.source_id, &slug)?
-            && alias.notes.as_deref() == Some("rename")
-        {
-            out.insert(alias.canonical_slug);
-        }
-        out.extend(renamed_to(read, &page.source_id, &slug)?);
-        out.insert(slug);
+        out.extend(moved_names(read, &page.source_id, slug)?);
     }
-    out.extend(
-        fm.get("event")
-            .and_then(|e| e.get("depth"))
-            .and_then(jsonb_field_text),
-    );
     Ok(out)
 }
 
@@ -245,19 +235,15 @@ impl Store {
             })
             .collect();
         let cleared_ids: BTreeSet<u64> = cleared.iter().map(|c| c.0).collect();
-        let sources: BTreeSet<&str> = cleared.iter().map(|c| c.1).collect();
         let pages: Vec<PageRecord> = all_pages(&*read)?;
         let by_id: HashMap<u64, &PageRecord> = pages.iter().map(|p| (p.id, p)).collect();
         let by_slug: HashMap<(&str, &str), u64> = pages
             .iter()
             .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p.id))
             .collect();
-        // edges: from a page of the cleared sources (deleted or not) to each page of its source it names or was synthesized from.
+        // edges: from a page (deleted or not) to each page of its source it names, and to each page it was synthesized from.
         let mut inbound: HashMap<u64, Vec<u64>> = HashMap::new();
-        for page in pages
-            .iter()
-            .filter(|p| sources.contains(p.source_id.as_str()))
-        {
+        for page in &pages {
             for slug in refs_of(&*read, page)? {
                 if let Some(to) = by_slug.get(&(page.source_id.as_str(), slug.as_str())) {
                     inbound.entry(*to).or_default().push(page.id);
@@ -266,9 +252,7 @@ impl Store {
             for link in out_links(&*read, page.id)? {
                 if link.link_source.as_deref() == Some("concept-provenance")
                     && link.link_type == "synthesized_from"
-                    && by_id
-                        .get(&link.to_page_id)
-                        .is_some_and(|to| to.source_id == page.source_id)
+                    && by_id.contains_key(&link.to_page_id)
                 {
                     inbound.entry(link.to_page_id).or_default().push(page.id);
                 }

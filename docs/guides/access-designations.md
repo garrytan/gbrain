@@ -154,7 +154,7 @@ These rules follow the origin, so nobody writes them by hand:
 that page and why it is private (read-only; `--source <id>`, `--limit <n>`, `--json`; `newly_hidden` marks the pages that
 became owner-only when gbrain began to follow origins the whole way). `gbrain doctor` counts them in
 `derived_pages_owner_only`. To open one, check that its text holds nothing from the private
-page, then take that origin out of its `derived_from`. An atom or a synthesized concept has no such field; it opens when its source
+page, then take that origin out of its `derived_from`. An atom, a synthesized concept or a meeting event has no such field; it opens when its source
 page does. `visibility: world` alone does not open any of them.
 
 When you delete a page that keeps others private, gbrain gives each page whose only privacy came from it its own

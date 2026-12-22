@@ -34,16 +34,21 @@ const FIXTURE_HISTORY = `new_slug LIKE 'archive/notes/n-%'`;
 
 const DECLARED_CALL = /gbrain_declared_lineage_private\((\w+)\.source_id, \1\.frontmatter->'derived_from', (?:true|false)\)/g;
 
-/** The declared-lineage test as a subquery in the IN spelling, in place of the function call the rule emits (v360). */
+const EVENT_CALL = /gbrain_declared_lineage_private\((\w+)\.source_id, to_jsonb\(\1\.frontmatter->'event'->>'depth'\), (?:true|false)\)/g;
+
+/** The declared-lineage test of a page and of an event's meeting page as subqueries in the IN spelling, in place of the function calls the rule emits (v360). */
 function inSubqueryForm(fragment: string): string {
-  const out = fragment.replace(DECLARED_CALL, (_call, page: string) => `EXISTS (
+  const declared = (page: string) => `EXISTS (
       SELECT 1 FROM pages declared_origin
       WHERE declared_origin.source_id = ${page}.source_id AND declared_origin.frontmatter->>'visibility' = 'private'
         AND declared_origin.slug IN (
         SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
           CASE jsonb_typeof(${page}.frontmatter->'derived_from') WHEN 'array' THEN ${page}.frontmatter->'derived_from'
-            WHEN 'string' THEN jsonb_build_array(${page}.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)))`);
-  if (out === fragment || /gbrain_declared_lineage_private\(\w+\.source_id, \w+\.frontmatter/.test(out)) throw new Error('declared-lineage spelling changed; update inSubqueryForm');
+            WHEN 'string' THEN jsonb_build_array(${page}.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)))`;
+  const out = fragment.replace(DECLARED_CALL, (_call, page: string) => declared(page))
+    .replace(EVENT_CALL, (_call, page: string) => `EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = ${page}.source_id
+      AND chronicle_origin.slug = ${page}.frontmatter->'event'->>'depth' AND (chronicle_origin.frontmatter->>'visibility' = 'private' OR ${declared('chronicle_origin')}))`);
+  if (!fragment.match(DECLARED_CALL) || !fragment.match(EVENT_CALL)) throw new Error('declared-lineage spelling changed; update inSubqueryForm');
   return out;
 }
 

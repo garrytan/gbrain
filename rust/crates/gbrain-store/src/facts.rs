@@ -142,8 +142,9 @@ pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
     concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page,
-    is_readers_sourced_fact, live_labelled, names_no_readers_or_rules, owner_reads_page,
-    page_hidden, page_hidden_with, privacy_allows, stamped_rules, successor_withholds_reason,
+    is_readers_sourced_fact, live_labelled, moved_names, names_no_readers_or_rules, origin_name,
+    owner_reads_page, page_hidden, page_hidden_with, privacy_allows, stamped_rules,
+    successor_withholds_reason,
 };
 pub use widen::VisibilityWidening;
 use widen::visibility_admits;
