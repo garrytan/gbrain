@@ -548,11 +548,8 @@ and verify a restore into a separate location:
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
   sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
   The restored brain's sources still name the original's content folders, so keep
-  only one of the two brains writing to them. For a planned server cutover using a fresh,
-  quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
-  [Moving between Postgres servers](move-to-postgres.md#moving-between-postgres-servers);
-  for inspecting or rehearsing an older backup copy alongside a live brain, see
-  [embedding migrations](../embedding-migrations.md#postgresql-dump-into-a-separate-newly-created-database).
+  only one of the two brains writing to them. See [embedding migrations](../embedding-migrations.md)
+  for a quiesced dump with service files that keep the password off the command line.
 
 Treat database backups as sensitive. See the [system-of-record contract](../architecture/system-of-record.md).
 
