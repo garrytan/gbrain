@@ -1092,9 +1092,9 @@ describe('GST-5786: generic-plan quarantine anti-join regression guard (listFact
       expect(capturedSql).toContain('elig_qp');
       await db.query(`PREPARE p_gst5786_quar_plan AS ${capturedSql}`);
       try {
-        const sinceIso = new Date(capturedParams[1] as Date | string).toISOString();
-        const excluded = (capturedParams[2] as string[]).map((s) => `'${s.replace(/'/g, "''")}'`).join(',');
-        const execSql = `EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p_gst5786_quar_plan('default', '${sinceIso}'::timestamptz, ARRAY[${excluded}]::text[], 100, 0)`;
+        const literal = (v: unknown): string => Array.isArray(v) ? `ARRAY[${v.map(literal).join(',')}]::text[]` : typeof v === 'number' ? String(v)
+          : v instanceof Date ? `'${v.toISOString()}'::timestamptz` : `'${String(v).replace(/'/g, "''")}'`;
+        const execSql = `EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p_gst5786_quar_plan(${capturedParams.map(literal).join(', ')})`;
         let sixthPlan: unknown;
         for (let i = 1; i <= 6; i++) {
           const res = await db.query(execSql);
