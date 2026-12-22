@@ -19,6 +19,7 @@ import {
   resolveYouTubeChannel,
   resolveYouTubePlaylist,
 } from './url-resolve.ts';
+import { decodeResponseText } from './decode-text.ts';
 import { parseFeedXml } from './feed-parse.ts';
 import { matchesOwnerName, publicLinkableSources, validateOwnerSlug } from './linker.ts';
 import { feedAuthorMismatch, worksAmbiguousFeedFlags, worksOwnerSlugInvalid } from './errors.ts';

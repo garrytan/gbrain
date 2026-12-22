@@ -12,4 +12,3 @@
 - Guests, topics and tags named in an import file are no longer dropped by the next sync (#13360).
 - A video saved before its captions existed, or whose caption request failed, gets its transcript from a later sync (#13360).
 - Feeds, article pages and caption files in ISO-8859-1, Windows-1252, GBK and other character sets keep their accented letters (#13360).
-- On a managed brain, one episode page whose file its owner edited is held by itself, and the rest of the source and of an import file still arrives (#13351).
