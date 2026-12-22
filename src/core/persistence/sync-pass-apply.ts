@@ -89,6 +89,8 @@ export interface PassApplyState {
   priorWithheld: string | null;
   /** Deletes the valve withheld in the newest round. */
   withheldCount: number;
+  /** Deletes the valve took for the old half of a move in the newest round, by Git path. */
+  moving: Set<string>;
   keepDb: { admitted: number; pending: number; paused: number; refused: Record<string, number> };
   /** keep_db paths admitted in this pass: never admitted twice. */
   keepDbTaken: string[];
@@ -111,7 +113,7 @@ export interface PassApplyState {
 
 export function newPassApplyState(priorWithheld: string | null = null): PassApplyState {
   return { markersRetired: 0, holds: { file_gone: 0, tombstone_edited: 0, purged_differs: 0, settle_mismatch: 0, origin_conflict: 0, page_identity_changed: 0, uncommitted: 0 }, settleMismatch: [], adopted: 0,
-    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 } };
+    swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, moving: new Set(), keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 } };
 }
 
 export interface PassApplyInput {
@@ -131,6 +133,8 @@ export interface PassApplyInput {
   screen?: ConvergenceScreen;
   /** GBRA-108: after each committed legacy-sweep slice (the pass saves its row and reports progress). */
   onSwept?: () => Promise<void>;
+  /** The round's confirmed renames of the synced commit range, by new Git path (read once per round, shared with batchEntries); null when there is no range. */
+  committedRenames: () => Promise<Map<string, { from: string }> | null>;
   /** GBRA-133: `sync.apply_held_deletions` is on for the source (read once per pass, sync-held-deletions.ts). */
   heldDeletions?: boolean;
 }
@@ -234,28 +238,38 @@ async function readStoredMarker(exec: Pick<BrainEngine, 'executeRaw'>, level: Sh
  * Design §2.6: the round's deletes through #2828's valve; a trip withholds them all under one source-level record.
  * GBRA-133 rename storm: a delete whose recorded bytes arrive at a new path in the same round is a rename (batchEntries pairs
  * it), not a deletion, so it is neither counted nor withheld; a whole folder moved with git mv stays a move of each page.
+ * #13107: so is one moved and edited at once (`editedMoves`), read only when the round would trip without it. `paired`: the
+ * second look after batchEntries, over the deletes its imports really carry (`withholdUnpairedMoves`).
  */
-async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState): Promise<void> {
+async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, paired?: ReadonlySet<string>): Promise<void> {
+  const leaving = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight);
+  const arrivals = paired ? [] : await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !!entry.state.level);
   const arriving = new Map<string, number>();
-  for (const entry of await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !!entry.state.level)) {
-    arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
-  }
+  for (const entry of arrivals) arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
   const moving = (entry: ShadowPath) => {
+    if (paired) return paired.has(entry.path);
     const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
     return true;
   };
-  const deletes = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && !moving(entry));
+  let deletes = await filterYielding(leaving, entry => !moving(entry));
   // The valve plans over every live page only when the round deletes something (no delete never trips it).
-  const plan = deletes.length ? await (async () => {
-    const deleting = new Set(deletes.map(entry => entry.path));
-    const live = await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug);
-    return planReconcileDeletes(live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
-  })() : null;
+  const live = deletes.length ? await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug) : [];
   // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) withhold too, below the 50% valve.
-  const caps = plan ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  const trip = plan && caps ? (plan.massDelete ? 'mass_ratio' as const : syncDeleteTrip(deletes.length, plan.reconcilableCount, caps)) : null;
+  const caps = deletes.length ? await readSyncDeleteCaps(engine, level.sourceId) : null;
+  const judge = () => {
+    if (!deletes.length || !caps) return { plan: null, trip: null };
+    const deleting = new Set(deletes.map(entry => entry.path));
+    const plan = planReconcileDeletes(live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
+    return { plan, trip: plan.massDelete ? 'mass_ratio' as const : syncDeleteTrip(deletes.length, plan.reconcilableCount, caps) };
+  };
+  let { plan, trip } = judge();
+  if (trip !== null && !paired && arrivals.length) {
+    const moved = await editedMoves(engine, level, input, deletes, arrivals, arriving);
+    if (moved.size) { deletes = deletes.filter(entry => !moved.has(entry.path)); ({ plan, trip } = judge()); }
+  }
+  if (!paired) { const counted = new Set(deletes.map(entry => entry.path)); state.moving = new Set(leaving.filter(entry => !counted.has(entry.path)).map(entry => entry.path)); }
   const tripped = trip !== null && (input.remote || !massReconcileAllowed());
   state.withheldCount = tripped ? deletes.length : 0;
   if (tripped) {
@@ -272,6 +286,58 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
   if (input.remote || !await readDeletesWithheld(engine, level.sourceId, level.incarnation)) return;
   await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });
   state.withheld = null;
+}
+
+/**
+ * #13107: the round's deletes that are the old half of a page moved and edited at once, each vouched for by one arriving
+ * file no other delete claims: a file whose path names the page's own slug (a respelled path, which keeps the page), or the
+ * target of a Git rename the commit range confirms (sync-rename-identity.ts), read from the bytes that arrive, at a slug no
+ * page holds and no other arriving file names. Anything else counts as a deletion.
+ */
+async function editedMoves(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, deletes: ShadowPath[], arrivals: ShadowPath[], arriving: Map<string, number>): Promise<Set<string>> {
+  const moved = new Set<string>();
+  const bySlug = new Map<string, ShadowPath[]>(), slugOf = new Map<string, string>();
+  const step = loopYield();
+  for (const entry of arrivals) {
+    if (step.due()) await step.pause();
+    const slug = resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath);
+    if (!slug || entry.result.settled || entry.result.inFlight) continue;
+    slugOf.set(entry.path, slug);
+    const at = bySlug.get(slug);
+    if (at) at.push(entry); else bySlug.set(slug, [entry]);
+  }
+  const claim = (entry: ShadowPath) => {
+    const left = arriving.get(entry.state.level!) ?? 0;
+    if (left > 0) arriving.set(entry.state.level!, left - 1);
+    return left > 0;
+  };
+  for (const gone of deletes) {
+    const at = gone.slug ? bySlug.get(gone.slug) : undefined;
+    if (at?.length === 1 && claim(at[0]!)) moved.add(gone.path);
+  }
+  const rest = new Set(deletes.filter(entry => !moved.has(entry.path)).map(entry => entry.path));
+  const renames = rest.size ? await input.committedRenames() : null;
+  const pairs = arrivals.flatMap(entry => {
+    const from = renames?.get(entry.path)?.from, slug = slugOf.get(entry.path);
+    return from !== undefined && rest.has(from) && slug && bySlug.get(slug)!.length === 1 && entry.state.level === entry.state.tree ? [{ entry, from, slug }] : [];
+  });
+  if (!pairs.length) return moved;
+  const taken = new Set((await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])', [level.sourceId, pairs.map(pair => pair.slug)])).map(row => row.slug));
+  for (const { entry, from, slug } of pairs) if (!taken.has(slug) && !moved.has(from) && claim(entry)) moved.add(from);
+  return moved;
+}
+
+/**
+ * #13107: a delete the valve took for a move that the round's batch does not carry as one (its new file was held, skipped
+ * or taken by another page) is a deletion after all: the valve judges the round again with it counted. Returns the deletes
+ * it withheld, which the batch must not carry.
+ */
+export async function withholdUnpairedMoves(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, deleting: ShadowPath[]): Promise<ShadowPath[]> {
+  const unpaired = new Set(deleting.filter(entry => state.moving.has(entry.path)).map(entry => entry.path));
+  if (!unpaired.size) return [];
+  await applyDeleteValve(engine, level, input, state, new Set([...state.moving].filter(path => !unpaired.has(path))));
+  if (!input.remote) summarizeRound(level, state);
+  return deleting.filter(entry => entry.result.withheld === true);
 }
 
 /**

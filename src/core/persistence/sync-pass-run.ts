@@ -65,7 +65,7 @@ import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { originMarkerFingerprint, readDeletesWithheld } from './sync-markers.ts';
 import { SYNC_SLICE_OP } from './sync-slices.ts';
 import { passResumeArgs } from './sync-pass-readers.ts';
-import { applyPassRound, sweepLegacy, finishPassApply, holdPassIdentities, newPassApplyState, passApplyCounts, remoteReconcile } from './sync-pass-apply.ts';
+import { applyPassRound, sweepLegacy, withholdUnpairedMoves, finishPassApply, holdPassIdentities, newPassApplyState, passApplyCounts, remoteReconcile } from './sync-pass-apply.ts';
 import { passClosureMemo, passCostDecision, type passEpisodeClosure, readReservedUsd, registerPassCost, unregisterPassCost } from './sync-pass-episode.ts';
 import { currentEmbeddingPricePerMTok } from '../embedding.ts';
 import { unbornHead } from '../hardened-git.ts';
@@ -189,6 +189,16 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
   }
 }
 
+type CommittedDelta = () => Promise<Awaited<ReturnType<typeof confirmedSyncDelta>> | null>;
+
+/** The confirmed renames of the commit range this level syncs, read at most once: the delete valve and `batchEntries` decide from one answer. */
+function committedDeltaOf(engine: BrainEngine, level: ShadowLevel): CommittedDelta {
+  let read: ReturnType<CommittedDelta> | null = null;
+  return () => read ??= level.baselineCommit && level.baselineCommit !== level.head
+    ? confirmedSyncDelta(engine, level.gitRoot, level.baselineCommit, level.head, { sourceId: level.sourceId, sourcePathOf: (path: string) => entryPaths(level, path).sourcePath })
+    : Promise.resolve(null);
+}
+
 /**
  * The round's candidates as batch entries, with the identities discovery resolves (`discoverManagedSync`): a live page
  * at the origin is the import's page; a new origin takes the slug its path names, and the page holding that slug is
@@ -196,7 +206,7 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
  * stays; one new origin whose bytes equal a page leaving at another origin is that page's Git rename (`renameFrom`, the
  * page moves to the new slug). Deletes first, then imports.
  */
-async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void):
+async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], committedDelta: CommittedDelta, signal?: AbortSignal, assertActive?: () => void):
   Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; downgrades: DowngradedRename[];
     identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }>; historyOwed: Map<PassEntry, ShadowPath> }> {
   await faultPoint('sync:batch_entries', { sourceId: level.sourceId });
@@ -283,8 +293,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!deleteEntries.size && !level.heldRenames.length) return null;
     const confirm = { sourceId: level.sourceId, sourcePathOf: (path: string) => entryPaths(level, path).sourcePath };
     const manifests: SyncManifest[] = [];
-    if (level.baselineCommit && level.baselineCommit !== level.head) {
-      const delta = await confirmedSyncDelta(engine, level.gitRoot, level.baselineCommit, level.head, confirm);
+    const delta = await committedDelta();
+    if (delta) {
       if (delta.status === 'ok') manifests.push(delta.manifest);
       else if (level.mode === 'committed') return null;
     }
@@ -1056,7 +1066,9 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         await writeLegacyMarkers(engine, level);
         value.obligations.legacy_markers_at = new Date().toISOString();
       }
-      const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
+      const committedDelta = committedDeltaOf(engine, level);
+      const committedRenames = async () => { const delta = await committedDelta(); return delta?.status === 'ok' ? new Map(delta.manifest.renamed.map(pair => [pair.to, { from: pair.from }])) : null; };
+      const roundInput = { committedRenames, passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
       await applyPassRound(engine, level, roundInput, applied);
       assertActive();
       if (!remote) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
@@ -1101,10 +1113,17 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         return await stampAt(level);
       }
       opts.onProgress?.({ phase: 'managed_sync.round_admit', round: { round, target: head, paths: level.paths.length, imports: imports.length, deletes: deletes.length, in_flight: inFlight.length } });
-      const built = await batchEntries(engine, level, deletes, imports, input.signal, assertActive).catch(async (error: unknown) => {
+      const built = await batchEntries(engine, level, deletes, imports, committedDelta, input.signal, assertActive).catch(async (error: unknown) => {
         if ((error as { code?: string } | null | undefined)?.code === 'page_identity_changed') await save('blocked', 'page_identity_changed');
         throw error;
       });
+      const batched = new Set(built.entries.flatMap(entry => entry.action === 'delete' ? [entry.path] : []));
+      const unpaired = await withholdUnpairedMoves(engine, level, roundInput, applied, deletes.filter(entry => batched.has(entryPaths(level, entry.path).path)));
+      if (unpaired.length) {
+        const withheld = new Set(unpaired.map(entry => entryPaths(level, entry.path).path));
+        built.entries = built.entries.filter(entry => entry.action !== 'delete' || !withheld.has(entry.path));
+        if (!remote) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;
+      }
       collisions.push(...built.collisions);
       if (!remote && built.identity.length) await holdPassIdentities(engine, level, { passId, observedAt: startedAt }, applied, built.identity);
       await consumeRetry(settleUnbatched(level, built, imports, S, counts));
