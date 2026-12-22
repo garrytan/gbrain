@@ -5,7 +5,8 @@
  * Protects, through the tool dispatch agents use (local and remote callers, a brain without managed persistence):
  * - without the confirmation nothing is deleted, and the refusal tells the agent to ask the user and what would be lost;
  * - the preview and the receipt count facts and attachments; a managed brain's preview does too;
- * - a fact saved while the removal runs is not lost.
+ * - a fact saved while the removal runs is not lost, nor is a source that takes the place of the one being removed;
+ * - the refusal's next step keeps `keep_storage`, and files the source committed to its folder count too.
  * Controls: a source with pages still refuses, a confirmed removal and an empty source still go.
  * PGLite always; Postgres too when DATABASE_URL is set.
  */
@@ -14,6 +15,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { assessDestructiveImpact } from '../src/core/destructive-guard.ts';
+import { writeOwnedState } from '../src/core/owned-folder/writer.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
@@ -98,6 +101,59 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     expect([await count('sources'), await count('facts')]).toEqual([1, 1]);
     const [claims] = await engine().executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM episode_source_cleanup_claims WHERE source_id = $1', [SOURCE]);
     expect(claims!.n).toBe(0);
+  });
+
+  test('a source that replaces the one being removed is not deleted unasked', async () => {
+    let locked = false, deleting = false;
+    const during = (tx: BrainEngine): BrainEngine => new Proxy(tx, { get: (target, key) => {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+        if (/^SELECT id FROM sources .* FOR UPDATE$/.test(sql)) { locked = true; await target.executeRaw('DELETE FROM sources WHERE id = $1', [SOURCE]); }
+        if (sql.includes('DELETE FROM sources')) { deleting = true; await target.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [SOURCE]); }
+        return target.executeRaw(sql, params);
+      };
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const racing = new Proxy(engine(), { get: (target, key) => {
+      const value = Reflect.get(target, key, target) as unknown;
+      if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(during(tx)));
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    await expect(removeSource(racing, { id: SOURCE, remote: false })).rejects.toMatchObject({ code: 'not_found' });
+    expect([locked, deleting]).toEqual([true, false]);
+  });
+
+  test('the refusal keeps keep_storage in every command it offers', async () => {
+    await addFacts();
+    const { fix } = (await call(true, { keep_storage: true })).body;
+    expect(fix.mcp.arguments).toEqual({ id: SOURCE, confirm_destructive: true, keep_storage: true });
+    expect([fix.argv.includes('--keep-storage'), fix.preview_argv.includes('--keep-storage')]).toEqual([true, true]);
+    expect((await call(true)).body.fix.mcp.arguments).toEqual({ id: SOURCE, confirm_destructive: true });
+  });
+
+  test('files a source committed to its folder need the confirmation, unless they stay', async () => {
+    await engine().executeRaw(`UPDATE sources SET config = '{"kind":"imessage"}'::jsonb WHERE id = $1`, [SOURCE]);
+    const [{ incarnation }] = await engine().executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [SOURCE]) as [{ incarnation: string }];
+    await writeOwnedState(engine(), SOURCE, 'imessage', { incarnation, push_urls: [], files: { 'chat/2026-01-02.md': 'blob-example' } });
+    const refused = await call(false);
+    expect(await count('sources')).toBe(1);
+    expect(refused.body).toMatchObject({ code: 'confirmation_required' });
+    expect(refused.body.message).toContain('1 files in its folder');
+    expect((await call(false, { keep_storage: true })).isError).toBe(false);
+    expect(await count('sources')).toBe(0);
+  });
+
+  test('attachments count wherever the files table is on the search path', async () => {
+    await addFile();
+    let counted: number | undefined;
+    await engine().transaction(async tx => {
+      await tx.executeRaw('CREATE SCHEMA elsewhere_13493');
+      await tx.executeRaw('ALTER TABLE files SET SCHEMA elsewhere_13493');
+      await tx.executeRaw("SELECT set_config('search_path', current_setting('search_path') || ', elsewhere_13493', true)");
+      counted = (await assessDestructiveImpact(tx, SOURCE))?.fileCount;
+      throw new Error('roll back');
+    }).catch((error: Error) => { if (error.message !== 'roll back') throw error; });
+    expect(counted).toBe(1);
   });
 
   test('a managed brain\'s preview counts facts, and its removal still asks first', async () => {

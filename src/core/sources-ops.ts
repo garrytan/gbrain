@@ -1002,13 +1002,12 @@ export interface RemoveResult {
   dryRun: boolean;
 }
 
-/** What a removal deletes, from the impact preview of `gbrain sources remove`. */
+/** What a removal deletes, from the impact preview of `gbrain sources remove`; a source that is gone was replaced or removed meanwhile, so it is never read as empty. */
 async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: number; counts: Pick<RemoveResult, 'facts_deleted' | 'files_deleted'>; holds: string | null }> {
   const { assessDestructiveImpact } = await import('./destructive-guard.ts');
   const impact = await assessDestructiveImpact(engine, id);
-  const pages = impact?.pageCount ?? 0;
-  const facts = impact?.factCount ?? 0;
-  const files = impact?.fileCount ?? 0;
+  if (!impact) throw new SourceOpError('not_found', `Source "${id}" not found.`);
+  const { pageCount: pages, factCount: facts, fileCount: files } = impact;
   return { pages, counts: { ...(facts ? { facts_deleted: facts } : {}), ...(files ? { files_deleted: files } : {}) },
     holds: [pages && `${pages} pages`, facts && `${facts} facts`, files && `${files} files`].filter(Boolean).join(', ') || null };
 }
@@ -1081,7 +1080,11 @@ export async function removeSource(
   }
 
   const confirmed = opts.confirmDestructive === true || opts.yes === true;
-  if (!confirmed && holds) throw new SourceRemovalUnconfirmedError(opts.id, holds);
+  const refuseUnconfirmed = (stored: string | null, folderFiles = 0) => {
+    const all = [stored, folderFiles && !opts.keepStorage && `${folderFiles} files in its folder`].filter(Boolean).join(', ');
+    if (!confirmed && all) throw new SourceRemovalUnconfirmedError(opts.id, all);
+  };
+  refuseUnconfirmed(holds, ownedFiles);
 
   const remoteUrl = getRemoteUrl(src.config);
   const ghCfg = (typeof src.config === 'string' ? JSON.parse(src.config) : (src.config ?? {})) as Record<string, unknown>;
@@ -1114,17 +1117,20 @@ export async function removeSource(
   const deleted = await withSourceCleanupClaim(
     engine,
     { sourceId: opts.id, operation: 'remove', holder: 'unmanaged:sources-ops' },
-    (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
-      removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, async (activeClaim) => {
+    async (claim) => {
+      const { previewOwnedRemoval, removeOwnedFolderThen } = await import('./owned-folder/remove.ts');
+      // Counted again before the folder cleanup, so a refusal leaves the folder as it was.
+      if (!confirmed) refuseUnconfirmed((await countRemoval(engine, opts.id)).holds, await previewOwnedRemoval(engine, opts.id));
+      return removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, async (activeClaim) => {
         if (confirmed) return deleteSourceRow(engine, opts.id, { claim: activeClaim });
         // Unconfirmed, only an empty source goes: the row lock makes a write into it finish first or fail, so the count is final.
         return engine.transaction(async (tx) => {
           await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [opts.id]);
-          const now = await countRemoval(tx, opts.id);
-          if (now.holds) throw new SourceRemovalUnconfirmedError(opts.id, now.holds);
+          refuseUnconfirmed((await countRemoval(tx, opts.id)).holds);
           return deleteSourceRow(tx, opts.id, { claim: activeClaim });
         });
-      })),
+      });
+    },
   );
 
   if (deleted && opts.remote === false) {

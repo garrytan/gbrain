@@ -322,10 +322,11 @@ const sources_remove: Operation = {
     }).catch((err: unknown) => {
       if (!(err instanceof SourceRemovalUnconfirmedError)) throw err;
       const id = p.id as string;
+      const keep = p.keep_storage === true, keepFlag = keep ? ['--keep-storage'] : [];
       throw opError('confirmation_required', `Source "${id}" holds ${err.holds}, so removing it needs confirm_destructive: true; nothing was changed.`,
         'Relay user_message to the user and stop. Only when they agree, call sources_remove again with confirm_destructive: true.',
-        { fix: { mcp: { tool: 'sources_remove', arguments: { id, confirm_destructive: true } }, argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--confirm-destructive'],
-          preview_argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--dry-run'], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
+        { fix: { mcp: { tool: 'sources_remove', arguments: { id, confirm_destructive: true, ...(keep ? { keep_storage: true } : {}) } }, argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--confirm-destructive', ...keepFlag],
+          preview_argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--dry-run', ...keepFlag], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
           why: `Deletes source '${id}' and everything saved in it from the brain; it cannot be undone.`,
           user_message: `Removing source '${id}' permanently deletes ${err.holds} from the brain. Do you want to go ahead?`,
           verify: { mcp: { tool: 'sources_list', arguments: {} }, argv: ['gbrain', 'sources', 'list', '--json'] } } });

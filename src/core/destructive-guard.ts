@@ -224,13 +224,10 @@ export async function assessDestructiveImpact(
 
   // Count files in storage (if any). PGLite has no `files` table — that
   // surface is Postgres-only (CLAUDE.md: "No files table" for PGLite). Probe
-  // the table existence via information_schema so this works on both engines.
+  // the table the queries reach, whatever its schema (#13493).
   let fileCount = 0;
   const filesTableRows = await engine.executeRaw<{ exists: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM information_schema.tables
-       WHERE table_schema = 'public' AND table_name = 'files'
-     ) AS exists`,
+    `SELECT to_regclass('files') IS NOT NULL AS exists`,
   );
   if (filesTableRows[0]?.exists) {
     const fileRows = await engine.executeRaw<{ n: number }>(
