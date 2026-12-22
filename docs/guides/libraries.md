@@ -139,8 +139,8 @@ error such as `library_range_not_supported`.
   A session that read the library over a token, or for another person, also loses the text once anything that
   let people read then is gone: a grant, a token or client, a person, a group membership or an access setting.
   gbrain doesn't know which of them the session used, so any such loss in this brain counts, even if this host can
-  still read the library. Start a new conversation to use the library again after that. Text first seen more than
-  five minutes after it was read, for example after OpenClaw was offline, is left out as well.
+  still read the library. Start a new conversation to use the library again after that. The same
+  goes for text that wasn't checked right after it was read, for example because no `gbrain serve` answered.
   Claude Code, Codex and other clients own their open chat window: gbrain can't remove text already in it.
 
 ## Writing Third-Party Adapters

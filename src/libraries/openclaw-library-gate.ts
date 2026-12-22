@@ -5,7 +5,7 @@
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
@@ -76,8 +76,6 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
 
   /** What this process saw each session use, for when its folder can't be written or read. */
   const seenHere = new Map<string, Set<string>>();
-  /** What let people read a library when a session first used it, for when that can't be written. */
-  const accessHere = new Map<string, readonly string[]>();
 
   /**
    * One empty file per fact, named `<slug>.<first|conn|lost>.<time>`, and the earliest time wins:
@@ -98,28 +96,22 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   };
   /**
    * Whether everything that let someone read this library when the session first read it over a connection is still
-   * there. Which token or person that was isn't known, so any loss counts. The first check keeps what it finds.
+   * there. Which token or person that was isn't known, so any loss counts. Only the first call that sees the text records
+   * what it finds; without that record the answer is no, because what was allowed then can't be told.
    */
   const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, justRead: boolean): boolean => {
-    const now = [...access[''] ?? [], ...access[slug] ?? []];
-    const key = `${sessionId}\0${slug}`;
-    let before = sessionId === null ? undefined : accessHere.get(key);
-    if (sessionId !== null && !before) {
-      try {
-        const file = join(sessionDir(sessionId), `${slug}.access`);
-        if (justRead && !existsSync(file)) writeFileSync(file, now.join(' '), { mode: 0o600, flag: 'wx' });
-        before = readFileSync(file, 'utf8').split(' ');
-      } catch (err) {
-        // Another process was first, and may still be writing: its record decides on the next call.
-        if ((err as { code?: string } | null)?.code === 'EEXIST') return false;
-        if (justRead) {
-          console.warn(`[gbrain-context] could not save who may read a reference library this session used: ${(err as Error).message}`);
-          accessHere.set(key, now);
-        }
-      }
+    if (sessionId === null) return justRead;
+    const live = new Set([...access[''] ?? [], ...access[slug] ?? []]);
+    try {
+      const file = join(sessionDir(sessionId), `${slug}.access`);
+      if (statSync(file, { throwIfNoEntry: false })) return readFileSync(file, 'utf8').split(' ').every((digest) => live.has(digest));
+      if (!justRead) return false;
+      writeFileSync(file, [...live].join(' '), { mode: 0o600, flag: 'wx' });
+      return true;
+    } catch (err) {
+      console.warn(`[gbrain-context] could not tell who may still read a reference library this session used: ${(err as Error).message}`);
+      return false;
     }
-    const live = new Set(now);
-    return before ? before.every((digest) => live.has(digest)) : justRead;
   };
   /** Access came back. Racing with a new loss only makes the next call record that loss later, which removes more. */
   const clearLoss = (sessionId: string, slug: string): void => {
@@ -186,7 +178,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       const overConnection = connectedAt !== undefined;
       // A serve that doesn't answer who may read over a connection leaves that unknown.
       const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);
-      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, justRead(messages, connected.get(slug), now())))) {
+      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }

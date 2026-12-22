@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
@@ -535,6 +535,20 @@ describe('the library prompt gate', () => {
     expect(await kept('s', conn())).toBe(true);
     answer = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'dd'], 'camp-news': ['cc'] } });
     expect([await kept('s', conn()), await kept('s', consulted('camp-news', 'canvas'))]).toEqual([false, false]);
+    // A first check without an answer is not made up for later: access could have been lost in between.
+    at = T0 + 1000;
+    const answered = answer;
+    answer = new Set(['camp-news']);
+    expect(await kept('missed', conn())).toBe(false);
+    answer = answered;
+    expect(await kept('missed', conn())).toBe(false);
+    // A record that can't be read decides nothing, and is used again once it can.
+    const names = readdirSync(dir).flatMap((folder) => readdirSync(join(dir, folder)).filter((n) => n === 'camp-news.access').map((n) => join(dir, folder, n)));
+    const records = names.map((n) => readFileSync(n, 'utf8'));
+    for (const n of names) { rmSync(n); mkdirSync(n); }
+    expect(await kept('s', conn())).toBe(false);
+    names.forEach((n, i) => { rmSync(n, { recursive: true }); writeFileSync(n, records[i]!); });
+    expect(await kept('s', conn())).toBe(false);
     answer = new Set(['camp-news']);
     expect([await kept('s', conn()), await kept('own', consulted('camp-news', 'canvas'))]).toEqual([false, true]);
     answer = Object.assign(new Set(['camp-news']), { access: { '': ['aa', 'bb'], 'camp-news': ['cc'] } });
