@@ -6,6 +6,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql } from '../core/access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../core/migrate-pending.ts';
 import {
+  ACCESS_RESTRICTIONS_KEY,
   ALIAS_OPT_OUT_VALUES,
   folderRestrictedSql,
   HONOR_ALIASES_KEY,
@@ -14,6 +15,11 @@ import {
   privacyPartSql,
   privateSnapshotFilterFragment,
   remoteReadFloorSql,
+  REQUESTER_SCOPE_ENFORCE_KEY,
+  SERVES_DERIVED_KEY,
+  SERVES_KEY,
+  SERVES_SINCE_KEY,
+  servesPolicyFrom,
   withCallerAccess,
   withoutCallerAccess,
   withSchemaVersion,
@@ -143,40 +149,63 @@ async function readConfigMapNoMutate(
   }
 }
 
+const REMOTE_PRIVACY_EXACT_KEYS: readonly string[] = ['search.remote_private_pages'];
+const READ_POLICY_EXACT_KEYS: readonly string[] = ['search.remote_private_pages', 'room_access'];
+const SERVES_POLICY_KEYS: ReadonlySet<string> = new Set([
+  SERVES_KEY,
+  SERVES_DERIVED_KEY,
+  SERVES_SINCE_KEY,
+  REQUESTER_SCOPE_ENFORCE_KEY,
+]);
+
 function isReadPolicyConfigKey(key: string): boolean {
   return (
     key.startsWith('access.')
     || key.startsWith('visibility.')
-    || key.startsWith('search.remote_')
     || key.startsWith('mcp.stdio_')
-    || key === 'room_access'
+    || READ_POLICY_EXACT_KEYS.includes(key)
   );
 }
 
 /**
- * True when `target` carries any pre-existing read-policy config row (other than
- * `visibility.honor_aliases`, modeled via `targetEffectiveHonor`) that differs from
- * `source`'s DB row — or when either `config` table is unreadable. Because
- * `copyMigrationConfig` never deletes target-only rows and standalone callers may
- * skip config copy, failing closed here prevents stale target policy overrides
- * (`search.remote_private_pages`, `access.owner_member`, `access.owner_reads_restricted`,
- * etc.) from widening reads regardless of `process.env`.
+ * Semantic DB-to-DB read-policy parity check (never reading `process.env`):
+ * - Fails closed if either `config` table is unreadable.
+ * - Compares `servesPolicyFrom()` on current and post-`copyMigrationConfig` target (where
+ *   0 migrated `access_members` makes `config_serves_refresh` rewrite `access.serves_derived`
+ *   to `'one'`), allowing explicit `access.serves='several'` resume and sticky `access.serves_since`.
+ * - Allows target `access.restrictions_present='1'` (tighter-only; stamped automatically when
+ *   `copyMigrationPages` inserts `readable_by` pages).
+ * - Rejects any other pre-existing target read-policy override that differs from source.
  */
 function hasTargetPolicyMismatch(
   sourceCfg: { ok: boolean; map: Map<string, string> },
   targetCfg: { ok: boolean; map: Map<string, string> },
 ): boolean {
   if (!sourceCfg.ok || !targetCfg.ok) return true;
-  let targetHasRemoteSearchKey = false;
+  const sourceObj = Object.fromEntries(sourceCfg.map);
+  const targetObj = Object.fromEntries(targetCfg.map);
+  const sourceServes = servesPolicyFrom(sourceObj);
+  const targetNowServes = servesPolicyFrom(targetObj);
+  const targetAfterServes = servesPolicyFrom({ ...targetObj, ...sourceObj, [SERVES_DERIVED_KEY]: 'one' });
+  if (sourceServes.several && sourceServes.enforce) {
+    if (!targetAfterServes.several || !targetAfterServes.enforce) return true;
+    if (targetCfg.map.has(SERVES_KEY) && !targetNowServes.several) return true;
+  }
+  if (sourceServes.enforce && !targetNowServes.enforce) return true;
+
+  let targetHasRemotePrivacyKey = false;
   for (const [key, targetVal] of targetCfg.map) {
-    if (key === HONOR_ALIASES_KEY || !isReadPolicyConfigKey(key)) continue;
-    if (key.startsWith('search.remote_')) targetHasRemoteSearchKey = true;
+    if (key === HONOR_ALIASES_KEY || SERVES_POLICY_KEYS.has(key) || !isReadPolicyConfigKey(key)) continue;
+    if (key === ACCESS_RESTRICTIONS_KEY && targetVal === '1') continue;
+    if (REMOTE_PRIVACY_EXACT_KEYS.includes(key)) targetHasRemotePrivacyKey = true;
     if (sourceCfg.map.get(key) !== targetVal) return true;
   }
-  if (targetHasRemoteSearchKey) {
-    for (const [key, sourceVal] of sourceCfg.map) {
-      if (key.startsWith('access.') && targetCfg.map.get(key) !== sourceVal) return true;
-    }
+  if (
+    targetHasRemotePrivacyKey
+    && sourceCfg.map.get(ACCESS_RESTRICTIONS_KEY) === '1'
+    && targetCfg.map.get(ACCESS_RESTRICTIONS_KEY) !== '1'
+  ) {
+    return true;
   }
   return false;
 }
@@ -350,15 +379,43 @@ function buildSourceFilesQuery(opts: {
     const hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
     const hasPinned = "COALESCE(sp.frontmatter ? 'pinned_question', FALSE)";
     const ownerOnlySrc = sourceHasSources && pageHasSourceId ? `COALESCE(${ownerOnlySourceSql('sp.source_id')}, FALSE)` : 'FALSE';
-    const hasDerived = `COALESCE((sp.frontmatter ? 'derived_from')${hasTypeCol ? " OR sp.type IN ('atom', 'concept', 'event', 'question')" : ''}, FALSE)`;
+    const isLifeChronicle = hasTypeCol
+      ? "COALESCE(sp.type = 'event' AND sp.frontmatter->>'captured_via' LIKE 'life-chronicle:%', FALSE)"
+      : 'FALSE';
+    const hasDerived = `COALESCE((sp.frontmatter ? 'derived_from')${hasTypeCol
+      ? " OR sp.type IN ('atom', 'question') OR (sp.type = 'concept' AND sp.frontmatter->>'synthesized_by' IS NOT NULL) OR (sp.type = 'event' AND sp.frontmatter->>'captured_via' LIKE 'life-chronicle:%')"
+      : ''}, FALSE)`;
+    const sameSrc = (a: string) => (pageHasSourceId ? `${a}.source_id = sp.source_id AND ` : '');
+    const declaredPrivOrigin = (delCond: string) => (pageHasSlug
+      ? `(jsonb_typeof(sp.frontmatter->'derived_from') IN ('array', 'string') AND EXISTS (
+          SELECT 1 FROM pages do_p
+           WHERE ${sameSrc('do_p')}do_p.frontmatter->>'visibility' = 'private'${delCond}
+             AND do_p.slug = ANY(ARRAY(
+               SELECT regexp_replace(d.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+                 CASE WHEN jsonb_typeof(sp.frontmatter->'derived_from') = 'array' THEN sp.frontmatter->'derived_from'
+                      ELSE jsonb_build_array(sp.frontmatter->'derived_from') END) AS d(slug)))))`
+      : "(sp.frontmatter ? 'derived_from')");
+    const atomPrivOrigin = (delCond: string) => (hasTypeCol && pageHasSlug
+      ? `(sp.type = 'atom' AND EXISTS (
+          SELECT 1 FROM pages ao_p
+           WHERE ${sameSrc('ao_p')}ao_p.frontmatter->>'visibility' = 'private'${delCond}
+             AND ao_p.slug = ANY(ARRAY[NULLIF(sp.frontmatter->>'source_slug', '')]
+               || CASE WHEN jsonb_typeof(sp.frontmatter->'source_slugs') = 'array'
+                       THEN ARRAY(SELECT jsonb_array_elements_text(sp.frontmatter->'source_slugs'))
+                       ELSE ARRAY[]::text[] END)))`
+      : 'FALSE');
+    const softDelPrivOrigin = pageHasDeletedAt
+      ? `(${declaredPrivOrigin(' AND do_p.deleted_at IS NOT NULL')} OR ${atomPrivOrigin(' AND ao_p.deleted_at IS NOT NULL')})`
+      : 'FALSE';
+    const livePrivOrigin = `(${declaredPrivOrigin(pageHasDeletedAt ? ' AND do_p.deleted_at IS NULL' : '')} OR ${atomPrivOrigin(pageHasDeletedAt ? ' AND ao_p.deleted_at IS NULL' : '')})`;
     const snapshotHidden = `((${renderSnapshotPrivacySql(sourceHonor, 'sp', hasTypeCol)}) IS NOT TRUE)`;
-    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN (${hasReadableBy} OR ${hasPinned} OR ${ownerOnlySrc} OR ${hasDerived} OR ${snapshotHidden}) ELSE FALSE END`;
+    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN (${hasReadableBy} OR ${hasPinned} OR ${ownerOnlySrc} OR ${hasDerived} OR ${snapshotHidden}) ELSE (${isLifeChronicle} OR ${softDelPrivOrigin}) END`;
     g.needsReaders = hasReadableBy;
     g.hasReadableBy = hasReadableBy;
     g.readableByJson = "sp.frontmatter->'readable_by'";
     g.needsOwnerOnlySource = ownerOnlySrc;
     g.needsPinned = hasPinned;
-    g.needsPrivacy = `(${snapshotHidden} OR ${hasDerived})`;
+    g.needsPrivacy = `(${snapshotHidden} OR ${livePrivOrigin})`;
   }
 
   const guardObjSql = (alias: string) => `json_build_object(

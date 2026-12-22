@@ -65,6 +65,7 @@ async function resetBrains(): Promise<void> {
     await eng.executeRaw('DELETE FROM pages');
     await eng.executeRaw('DELETE FROM access_rules');
     await eng.executeRaw('DELETE FROM access_pending_coverage');
+    await eng.executeRaw('DELETE FROM access_members');
     await eng.executeRaw("DELETE FROM config WHERE key IN ('visibility.honor_aliases', 'search.remote_private_pages', 'access.owner_member', 'access.owner_reads_restricted', 'access.members_read_lineage', 'access.restrictions_present', 'access.serves', 'access.serves_derived', 'access.serves_since', 'access.requester_scope_enforce', 'mcp.stdio_member', 'mcp.stdio_may_act_for', 'room_access')");
     await eng.executeRaw("DELETE FROM sources WHERE id <> 'default'");
   }
@@ -1155,8 +1156,8 @@ describe('copyMigrationFiles (#13091)', () => {
 
   test('p6/specialist-batched#3 + p6/targeted#3: refuses owner_only, visibility:private, and pinned_question files when target carries stale access.owner_member or mismatched policy config', async () => {
     await resetBrains();
-    await source.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('imessage', 'iMessage', '{}'::jsonb)`);
-    await target.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('imessage', 'iMessage', '{}'::jsonb)`);
+    await source.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('imessage', 'iMessage', '{"kind":"imessage"}'::jsonb)`);
+    await target.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('imessage', 'iMessage', '{"kind":"imessage"}'::jsonb)`);
 
     await source.putPage('messages/im-1', { type: 'note', title: 'DM', compiled_truth: 'dm', frontmatter: {} }, { sourceId: 'imessage' });
     await source.putPage('notes/priv-1', { type: 'note', title: 'Priv', compiled_truth: 'p', frontmatter: { visibility: 'private' } });
@@ -1252,5 +1253,136 @@ describe('copyMigrationFiles (#13091)', () => {
 
     const tgtRows = await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files');
     expect(tgtRows).toEqual([]);
+  }, 60_000);
+
+  test('p7/specialist-batched#1 + p7/red-team#1: pre-v282 readable_by and ordinary concept/event/world-atom pages copy onto v358 target despite trigger-stamped access.restrictions_present=1, while soft-deleted private origins still refuse', async () => {
+    await resetBrains();
+    await source.executeRaw('CREATE SCHEMA IF NOT EXISTS pre282_p7');
+    try {
+      await source.executeRaw('SET search_path TO pre282_p7, public');
+      await source.executeRaw(`CREATE TABLE pre282_p7.pages (
+        id SERIAL PRIMARY KEY,
+        slug TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'note',
+        source_id TEXT NOT NULL DEFAULT 'default',
+        frontmatter JSONB NOT NULL DEFAULT '{}'::jsonb,
+        deleted_at TIMESTAMPTZ
+      )`);
+      await source.executeRaw(`CREATE TABLE pre282_p7.files (
+        id SERIAL PRIMARY KEY,
+        source_id TEXT NOT NULL DEFAULT 'default',
+        page_slug TEXT,
+        page_id INTEGER,
+        filename TEXT NOT NULL,
+        storage_path TEXT NOT NULL,
+        mime_type TEXT,
+        size_bytes BIGINT,
+        content_hash TEXT,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ DEFAULT now()
+      )`);
+      await source.executeRaw(`CREATE TABLE pre282_p7.config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      await source.executeRaw(`INSERT INTO pre282_p7.config (key, value) VALUES ('version', '250')`);
+      await source.executeRaw(`INSERT INTO pre282_p7.pages (id, slug, type, source_id, frontmatter, deleted_at) VALUES
+        (1, 'notes/rb-pre282', 'note', 'default', '{"readable_by":["alice-example"]}'::jsonb, NULL),
+        (2, 'concepts/acme-example', 'concept', 'default', '{}'::jsonb, NULL),
+        (3, 'events/launch', 'event', 'default', '{}'::jsonb, NULL),
+        (4, 'atoms/world-atom', 'atom', 'default', '{"visibility":"world"}'::jsonb, NULL),
+        (5, 'notes/live-priv-orig', 'note', 'default', '{"visibility":"private"}'::jsonb, NULL),
+        (6, 'notes/derived-live', 'note', 'default', '{"visibility":"world","derived_from":["notes/live-priv-orig"]}'::jsonb, NULL),
+        (7, 'notes/del-priv-orig', 'note', 'default', '{"visibility":"private"}'::jsonb, now()),
+        (8, 'notes/derived-del', 'note', 'default', '{"visibility":"world","derived_from":["notes/del-priv-orig"]}'::jsonb, NULL)`);
+      await source.executeRaw(`INSERT INTO pre282_p7.files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata) VALUES
+        ('default', 'notes/rb-pre282', 1, 'rb.pdf', 'notes/rb-pre282/rb.pdf', 10, 'sha256:p7a', '{}'::jsonb),
+        ('default', 'concepts/acme-example', 2, 'concept.pdf', 'concepts/acme-example/concept.pdf', 10, 'sha256:p7b', '{}'::jsonb),
+        ('default', 'events/launch', 3, 'event.pdf', 'events/launch/event.pdf', 10, 'sha256:p7c', '{}'::jsonb),
+        ('default', 'atoms/world-atom', 4, 'atom.pdf', 'atoms/world-atom/atom.pdf', 10, 'sha256:p7d', '{}'::jsonb),
+        ('default', 'notes/derived-live', 6, 'dl.pdf', 'notes/derived-live/dl.pdf', 10, 'sha256:p7e', '{}'::jsonb),
+        ('default', 'notes/derived-del', 8, 'dd.pdf', 'notes/derived-del/dd.pdf', 10, 'sha256:p7f', '{}'::jsonb)`);
+
+      // Copy live pages to v358 target; inserting readable_by fires target's pages_access_mark_restricted trigger (stamps access.restrictions_present='1')
+      await target.putPage('notes/rb-pre282', { type: 'note', title: 'RB', compiled_truth: 'rb', frontmatter: { readable_by: ['alice-example'] } });
+      await target.putPage('concepts/acme-example', { type: 'concept', title: 'Acme', compiled_truth: 'ok', frontmatter: {} });
+      await target.putPage('events/launch', { type: 'event', title: 'Launch', compiled_truth: 'ok', frontmatter: {} });
+      await target.putPage('atoms/world-atom', { type: 'atom', title: 'Atom', compiled_truth: 'ok', frontmatter: { visibility: 'world' } });
+      await target.putPage('notes/live-priv-orig', { type: 'note', title: 'Orig', compiled_truth: 'p', frontmatter: { visibility: 'private' } });
+      await target.putPage('notes/derived-live', { type: 'note', title: 'DL', compiled_truth: 'ok', frontmatter: { visibility: 'world', derived_from: ['notes/live-priv-orig'] } });
+      await target.putPage('notes/derived-del', { type: 'note', title: 'DD', compiled_truth: 'ok', frontmatter: { visibility: 'world', derived_from: ['notes/del-priv-orig'] } });
+      expect(await target.getConfig('access.restrictions_present')).toBe('1');
+
+      const pre250Source = {
+        executeRaw: source.executeRaw.bind(source),
+        getConfig: async (k: string) => (k === 'version' ? '250' : source.getConfig(k)),
+      } as unknown as BrainEngine;
+
+      const res = await copyMigrationFiles(pre250Source, target);
+      expect(res.copied).toBe(5);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]!.code).toBe('target_read_guard_missing');
+
+      const copiedPaths = (await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files ORDER BY storage_path')).map((r) => r.storage_path);
+      expect(copiedPaths).toEqual([
+        'atoms/world-atom/atom.pdf',
+        'concepts/acme-example/concept.pdf',
+        'events/launch/event.pdf',
+        'notes/derived-live/dl.pdf',
+        'notes/rb-pre282/rb.pdf',
+      ]);
+    } finally {
+      await source.executeRaw('SET search_path TO public');
+      await source.executeRaw('DROP SCHEMA IF EXISTS pre282_p7 CASCADE');
+    }
+  }, 60_000);
+
+  test('p7/specialist-batched#2 + p7/red-team#2: handles servesPolicyFrom parity (serves_derived drop, explicit serves=several resume, sticky serves_since) and ignores search.remote_page_cap', async () => {
+    await resetBrains();
+    await source.putPage('notes/serves-doc', { type: 'note', title: 'Doc', compiled_truth: 'ok', frontmatter: {} });
+    const docPage = (await source.getPage('notes/serves-doc'))!;
+    await target.putPage('notes/serves-doc', { type: 'note', title: 'Doc', compiled_truth: 'ok', frontmatter: {} });
+    await source.executeRaw(
+      `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('default', 'notes/serves-doc', $1, 'doc.pdf', 'notes/serves-doc/doc.pdf', 10, 'sha256:p7s', '{}'::jsonb)`,
+      [docPage.id],
+    );
+
+    // Case 1: source relies solely on access.serves_derived='several' from >=2 access_members (no explicit access.serves='several') -> Attempt 1 must refuse
+    await source.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice'), ('bob-example', 'Bob')`);
+    expect(await source.getConfig('access.serves_derived')).toBe('several');
+    const resDerivedOnly = await copyMigrationFiles(source, target);
+    expect(resDerivedOnly.copied).toBe(0);
+    expect(resDerivedOnly.failed).toHaveLength(1);
+    expect(resDerivedOnly.failed[0]!.code).toBe('target_read_guard_missing');
+
+    // Case 2: source sets explicit access.serves='several' -> Attempt 1 copies, and Attempt 2 resumes cleanly even after target has trigger-rewritten serves_derived='one' + sticky serves_since
+    await source.setConfig('access.serves', 'several');
+    const resExplicit1 = await copyMigrationFiles(source, target);
+    expect(resExplicit1.copied).toBe(1);
+    expect(resExplicit1.failed).toEqual([]);
+
+    await target.setConfig('access.serves', 'several');
+    await target.setConfig('access.serves_derived', 'one');
+    await target.setConfig('access.serves_since', '2026-12-21T00:00:00.000Z');
+    const resExplicit2 = await copyMigrationFiles(source, target);
+    expect(resExplicit2.copied).toBe(1);
+    expect(resExplicit2.failed).toEqual([]);
+
+    // Case 3: clean single-user source onto former multi-member target with sticky serves_since + serves_derived='one' + restrictions_present='1'
+    await source.executeRaw('DELETE FROM access_members');
+    await source.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'access.serves_derived', 'access.serves_since')");
+    await target.executeRaw("DELETE FROM config WHERE key = 'access.serves'");
+    await target.setConfig('access.restrictions_present', '1');
+    const resSticky = await copyMigrationFiles(source, target);
+    expect(resSticky.copied).toBe(1);
+    expect(resSticky.failed).toEqual([]);
+
+    // Case 4: matching search.remote_page_cap='50' with source access.owner_member='alice-example' does not false-fail
+    await source.setConfig('search.remote_page_cap', '50');
+    await target.setConfig('search.remote_page_cap', '50');
+    await source.setConfig('access.owner_member', 'alice-example');
+    const resCap = await copyMigrationFiles(source, target);
+    expect(resCap.copied).toBe(1);
+    expect(resCap.failed).toEqual([]);
+    await source.executeRaw("DELETE FROM config WHERE key = 'search.remote_page_cap'");
+    await target.executeRaw("DELETE FROM config WHERE key = 'search.remote_page_cap'");
   }, 60_000);
 });

@@ -1108,8 +1108,8 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
     await tgt.connect({});
     await tgt.initSchema();
     try {
-      await pgP6.engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb), ('imessage', 'iMessage', '{}'::jsonb)`);
-      await tgt.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb), ('imessage', 'iMessage', '{}'::jsonb)`);
+      await pgP6.engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb), ('imessage', 'iMessage', '{"kind":"imessage"}'::jsonb)`);
+      await tgt.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'Other', '{}'::jsonb), ('imessage', 'iMessage', '{"kind":"imessage"}'::jsonb)`);
 
       // Part 1: labelledOnly unbound soft-deleted collision + bound missing live unlabelled sibling
       await pgP6.engine.putPage('notes/p6-soft', { type: 'note', title: 'Soft', compiled_truth: 'ok', frontmatter: {} }, { sourceId: 'other' });
@@ -1219,6 +1219,78 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
     } finally {
       await tgt.disconnect();
       await pgP6.close();
+    }
+  }, 150_000);
+
+  test('p7 blockers on real Postgres 16 -> PGLite: allows trigger-stamped access.restrictions_present=1, enforces servesPolicyFrom across multi-member resume, ignores search.remote_page_cap/sticky serves_since, and copies pre-v282 concept/event pages', async () => {
+    const pgP7 = await pgTemplate.clone();
+    const tgt = new PGLiteEngine();
+    await tgt.connect({});
+    await tgt.initSchema();
+    try {
+      await pgP7.engine.putPage('notes/p7-doc', { type: 'note', title: 'Doc', compiled_truth: 'ok', frontmatter: {} });
+      const docPg = (await pgP7.engine.getPage('notes/p7-doc'))!;
+      await tgt.putPage('notes/p7-doc', { type: 'note', title: 'Doc', compiled_truth: 'ok', frontmatter: {} });
+      await pgP7.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'notes/p7-doc', $1, 'doc.pdf', 'notes/p7-doc/doc.pdf', 10, 'sha256:pg7a', '{}'::jsonb)`,
+        [docPg.id],
+      );
+
+      // Multi-member PG16 source (2 access_members -> serves_derived='several', no explicit access.serves) -> Attempt 1 must refuse
+      await pgP7.engine.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice'), ('bob-example', 'Bob')`);
+      expect(await pgP7.engine.getConfig('access.serves_derived')).toBe('several');
+      const resNoExplicit = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resNoExplicit.copied).toBe(0);
+      expect(resNoExplicit.failed).toHaveLength(1);
+      expect(resNoExplicit.failed[0]!.code).toBe('target_read_guard_missing');
+
+      // Explicit access.serves='several' -> Attempt 1 succeeds, and Attempt 2 resumes after target config trigger stamps serves_derived='one' + serves_since
+      await pgP7.engine.setConfig('access.serves', 'several');
+      const resExp1 = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resExp1.copied).toBe(1);
+      expect(resExp1.failed).toEqual([]);
+      await tgt.setConfig('access.serves', 'several');
+      await tgt.setConfig('access.serves_derived', 'one');
+      await tgt.setConfig('access.serves_since', '2026-12-21T00:00:00.000Z');
+      await tgt.setConfig('access.restrictions_present', '1');
+      await pgP7.engine.setConfig('search.remote_page_cap', '50');
+      await tgt.setConfig('search.remote_page_cap', '50');
+      const resExp2 = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resExp2.copied).toBe(1);
+      expect(resExp2.failed).toEqual([]);
+
+      // Pre-v282 PG16 schema: ordinary concept + event + readable_by copy onto v358 target with access.restrictions_present='1'
+      await pgP7.engine.executeRaw('DELETE FROM files');
+      await pgP7.engine.executeRaw('DELETE FROM access_members');
+      await pgP7.engine.executeRaw("DELETE FROM config WHERE key LIKE 'access.%' OR key = 'search.remote_page_cap'");
+      await tgt.executeRaw("DELETE FROM config WHERE key = 'access.serves' OR key = 'search.remote_page_cap'");
+      await pgP7.engine.putPage('concepts/pg7-acme', { type: 'concept', title: 'Acme', compiled_truth: 'ok', frontmatter: {} });
+      await pgP7.engine.putPage('events/pg7-launch', { type: 'event', title: 'Launch', compiled_truth: 'ok', frontmatter: {} });
+      await pgP7.engine.putPage('notes/pg7-rb', { type: 'note', title: 'RB', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+      await pgP7.engine.executeRaw('ALTER TABLE pages DROP COLUMN folder_rule_ids CASCADE');
+      await pgP7.engine.executeRaw('ALTER TABLE pages DROP COLUMN page_readers CASCADE');
+      await pgP7.engine.executeRaw("UPDATE config SET value = '250' WHERE key = 'version'");
+      const cPg = (await pgP7.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'concepts/pg7-acme'"))[0]!;
+      const ePg = (await pgP7.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'events/pg7-launch'"))[0]!;
+      const rPg = (await pgP7.engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/pg7-rb'"))[0]!;
+      await pgP7.engine.executeRaw(
+        `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, size_bytes, content_hash, metadata)
+         VALUES ('default', 'concepts/pg7-acme', $1, 'c.pdf', 'concepts/pg7-acme/c.pdf', 10, 'sha256:pg7b', '{}'::jsonb),
+                ('default', 'events/pg7-launch', $2, 'e.pdf', 'events/pg7-launch/e.pdf', 10, 'sha256:pg7c', '{}'::jsonb),
+                ('default', 'notes/pg7-rb', $3, 'r.pdf', 'notes/pg7-rb/r.pdf', 10, 'sha256:pg7d', '{}'::jsonb)`,
+        [cPg.id, ePg.id, rPg.id],
+      );
+      await tgt.putPage('concepts/pg7-acme', { type: 'concept', title: 'Acme', compiled_truth: 'ok', frontmatter: {} });
+      await tgt.putPage('events/pg7-launch', { type: 'event', title: 'Launch', compiled_truth: 'ok', frontmatter: {} });
+      await tgt.putPage('notes/pg7-rb', { type: 'note', title: 'RB', compiled_truth: 'ok', frontmatter: { readable_by: ['alice-example'] } });
+
+      const resPre282 = await copyMigrationFiles(pgP7.engine, tgt);
+      expect(resPre282.copied).toBe(3);
+      expect(resPre282.failed).toEqual([]);
+    } finally {
+      await tgt.disconnect();
+      await pgP7.close();
     }
   }, 150_000);
 });
