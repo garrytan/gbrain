@@ -10,7 +10,7 @@ bump: patch
 - Before it writes anything, each of these connections checks that it reached the same database as the brain, and the command stops if it did not.
 - If a brain's Postgres address leaves out its host, port, database or user name, GBrain now remembers the ones it reached first. Before, a `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` or `PGUSERNAME` that changed while GBrain was running could move it to another database when it reconnected, and it wrote there. A program that uses GBrain as a library now gets an error when it joins a main connection that leads to another database.
 - `GBRAIN_DIRECT_DATABASE_URL` must lead to the same Postgres database as the brain. Otherwise `gbrain init`, `gbrain serve`, `gbrain doctor` and `gbrain engine status --probe` say so with `direct_database_mismatch`, and nothing is written over that connection. `gbrain config set database_url` warns when an old value is still set (#13130).
-- If the database role may not read what shows that both addresses lead to the same database, GBrain now uses the main connection instead of `GBRAIN_DIRECT_DATABASE_URL`, and says so. Long schema changes can then hit the time limit of a connection pooler.
+- GBrain also refuses `GBRAIN_DIRECT_DATABASE_URL` when the database role may not run the checks that show it leads to the same database, for example because it may read neither `pg_locks` nor `pg_control_system()`. Remove the variable, or let the role read `pg_locks`.
 - The guides now describe moving a Postgres brain to another server in one way (#13129).
 - Pages that already went to the wrong brain stay there. See #13418.
 

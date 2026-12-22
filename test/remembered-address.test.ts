@@ -61,7 +61,7 @@ describe('rememberAddress', () => {
   test('startup options that pick a server, a schema or a role count', () => {
     const url = 'postgresql://example@db.example.com:5433/notes';
     const config = rememberAddress({ database_url: url }, postgres(url));
-    for (const query of ['options=endpoint%3Dother', 'search_path=other', 'role=other']) {
+    for (const query of ['options=endpoint%3Dother', 'search_path=other', 'SEARCH_PATH=other', 'role=other', 'Role=other']) {
       expect(() => assertSameAddress(config, postgres(`${url}?${query}`))).toThrow('Database connection address mismatch');
     }
     const other = postgres(`${url}?application_name=other`);

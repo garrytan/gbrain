@@ -13,10 +13,10 @@ export function addressOf(pool: Pool): Record<string, unknown> {
   return { host, port, path, database: startup.database ?? database, user: startup.user ?? user };
 }
 
-/** What decides where `pool` reads and writes: its address, and the startup settings that pick a server behind a pooler, a schema or a role. */
+/** What decides where `pool` reads and writes: its address, and the startup settings that pick a server behind a pooler, a schema or a role. Postgres ignores the case of their names. */
 function routeOf(pool: Pool): string {
-  const { options, search_path, role } = (pool.options?.connection ?? {}) as Record<string, unknown>;
-  return JSON.stringify([addressOf(pool), options, search_path, role]);
+  const settings = Object.entries(pool.options?.connection ?? {}).map(([name, value]) => [name.toLowerCase(), value] as const);
+  return JSON.stringify([addressOf(pool), settings.filter(([name]) => ['options', 'search_path', 'role', 'session_authorization'].includes(name))]);
 }
 
 /**

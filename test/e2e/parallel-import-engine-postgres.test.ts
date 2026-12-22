@@ -273,6 +273,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
 
   for (const [name, reopen] of [
     ['an address with an empty ?database=', (url: string) => `${url}?database=`],
+    ['another schema', (url: string) => `${url}?SEARCH_PATH=other`],
     ['another address', () => ownUrl],
   ] as const) {
     test(`engines refuse the main connection after a program opens it again with ${name}`, () => asOwnComputer(async () => {
@@ -324,7 +325,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     }
   }), 180_000);
 
-  test('a direct connection that nothing proves is not used', () => asOwnComputer(async () => {
+  test('a direct connection that nothing proves is refused', () => asOwnComputer(async () => {
     const [named, other] = [await createDatabase(), await createDatabase()];
     const role = `gbrain_test_role_${randomUUID().replaceAll('-', '')}`;
     const team = new PostgresEngine();
@@ -337,11 +338,10 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
       for (const what of ['current_database()', 'pg_control_system()']) await other.engine.executeRaw(`REVOKE EXECUTE ON FUNCTION ${what} FROM PUBLIC`);
       await withEnv({ GBRAIN_DIRECT_DATABASE_URL: withRole(other.url) }, async () => {
         await team.connect({ database_url: withRole(named.url), poolSize: 2 });
-        await team.connectionManager!.verifyDirectRoute({ mutateKillSwitch: false });
-        await team.transactionDirect(tx => tx.executeRaw("INSERT INTO config (key, value) VALUES ('example.direct', 'yes')"));
+        const refusal = await team.transactionDirect(tx => tx.executeRaw("INSERT INTO config (key, value) VALUES ('example.direct', 'yes')")).then(() => null, (err: unknown) => err);
+        for (const { engine } of [named, other]) expect(await engine.getConfig('example.direct')).toBeNull();
+        expect(refusal).toMatchObject({ code: 'direct_database_mismatch', message: expect.stringContaining('could not be shown to reach the same database') });
       });
-      expect(await other.engine.getConfig('example.direct')).toBeNull();
-      expect(await named.engine.getConfig('example.direct')).toBe('yes');
     } finally {
       await team.disconnect();
       for (const { engine } of [named, other]) {

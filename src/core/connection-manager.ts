@@ -45,7 +45,7 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
-import { MainPoolCrossCheckError, isUnprovenRoute, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { MainPoolCrossCheckError, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
 import { addressOf } from './postgres-engine/remembered-address.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
@@ -273,7 +273,6 @@ export class ConnectionManager {
     try {
       await this._directInit;
     } catch (err) {
-      if (isUnprovenRoute(err)) return; // getDirectPool uses the main pool then
       if (err instanceof MainPoolCrossCheckError) throw err.cause;
       throw err;
     }
@@ -405,16 +404,6 @@ export class ConnectionManager {
       if (this._epoch !== epoch) throw err;
       // #13130: never blame the direct route (or trip _killSwitch) when the main read pool failed during cross-check.
       if (err instanceof MainPoolCrossCheckError) throw err.cause;
-      // #13418: a direct route that nothing proves could write to another database, so the main pool does its work.
-      if (isUnprovenRoute(err)) {
-        if (!this._killSwitch) console.error(
-          'gbrain: the database role may not read what shows that the direct connection reaches the same database; ' +
-          'using the main connection for DDL and bulk work instead. ' +
-          'Let the role read pg_locks and run current_database() to use the direct connection again; GBRAIN_DISABLE_DIRECT_POOL=1 silences this.',
-        );
-        this._killSwitch = true;
-        return this.getReadPool();
-      }
       // #1641: the derived direct host (db.<ref>.supabase.co) is IPv6-only
       // without Supabase's IPv4 add-on. On IPv4-only networks the direct
       // pool can never connect — permanently fall back to the read pool
@@ -546,7 +535,7 @@ export class ConnectionManager {
         await verifyPoolsReachSameDatabase(this._readPool, pool, {
           mainTarget: redactPgUrl(this.opts.url),
           directTarget: redactPgUrl(this._directUrl),
-          requireServerProof: true,
+          requireServerProof: !this._directUrlAutoDerived, // a derived address belongs to the same project as the main one
         });
       }
       logConnectionEvent({

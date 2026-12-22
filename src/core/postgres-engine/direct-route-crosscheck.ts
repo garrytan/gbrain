@@ -41,6 +41,17 @@ export function directDatabaseMismatchError(
   );
 }
 
+/** Same refusal, for a role that may not read the proof: the two addresses may well match, but nothing shows it. */
+function directDatabaseUnprovenError(mainTarget: string, directTarget: string): OperationError {
+  const cause = `GBRAIN_DIRECT_DATABASE_URL (${directTarget}) could not be shown to reach the same database as database_url (${mainTarget}), because the database role may not run the checks that show it`;
+  const remedy = 'Remove GBRAIN_DIRECT_DATABASE_URL from your shell environment, ~/.gbrain/env, and ~/.gbrain/.env, or let the role read pg_locks and run current_database() on both addresses; then restart gbrain serve and autopilot and run gbrain engine status --probe.';
+  const err = directDatabaseMismatchError(mainTarget, directTarget);
+  err.message = `${cause}. Nothing was written over the direct connection. ${remedy}`;
+  err.suggestion = remedy;
+  if (err.fix) Object.assign(err.fix, { why: `${cause}.`, user_message: `${cause}. ${remedy}` });
+  return err;
+}
+
 /** Marks errors raised by the main read pool during dual-pool cross-check so direct-host fallback does not blame the direct route. */
 export class MainPoolCrossCheckError extends Error {
   override readonly cause: unknown;
@@ -49,11 +60,6 @@ export class MainPoolCrossCheckError extends Error {
     this.name = 'MainPoolCrossCheckError';
     this.cause = cause;
   }
-}
-
-/** The role may not read what tells the two servers apart: the routes may well match, but nothing proves it. */
-export function isUnprovenRoute(err: unknown): boolean {
-  return (err as { unproven?: unknown } | null)?.unproven === true;
 }
 
 function isPrivilegeDenied(err: unknown): boolean {
@@ -151,7 +157,7 @@ export async function verifyPoolsReachSameDatabase(
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
     }
     if (labels.requireServerProof && (!m.db || !d.db || !m.sysid || !d.sysid)) {
-      throw Object.assign(directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'the database role may not read what tells the two servers apart'), { unproven: true });
+      throw directDatabaseUnprovenError(labels.mainTarget, labels.directTarget);
     }
     if (!m.sysid || !d.sysid) {
       console.error(
