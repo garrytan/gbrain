@@ -591,9 +591,8 @@ export async function addSource(
     throw new SourceOpError(
       'source_id_taken',
       `Source id "${opts.id}" is already registered${pathNote}. ` +
-        `To replace it, run 'gbrain sources remove ${opts.id} --confirm-destructive' ` +
-        `first, then re-add — WARNING: remove permanently deletes every page ` +
-        `imported for this source.`,
+        `Pick another id, or change this source with the 'gbrain sources set-…' commands (gbrain sources --help). ` +
+        `Removing it to add it again permanently deletes every page imported for it.`,
     );
   }
 
