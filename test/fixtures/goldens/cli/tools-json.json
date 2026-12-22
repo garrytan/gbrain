@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 362647,
-    "stdoutSha256": "fd71d8053aa844cdda41affee4ca27dc8124176431386bc8f70a935e96044d6f",
+    "stdoutBytes": 362653,
+    "stdoutSha256": "1f64d0acd4857484976c279ef6045f46ba2b682a9c9f8c9c9c90edf973482e6f",
     "toolNames": [
       "remember",
       "entity",
@@ -7325,7 +7325,7 @@
         "schema": {
           "properties": {
             "confirm_destructive": {
-              "description": "Required when the source has data (pages, chunks). Without it the op refuses.",
+              "description": "Required when the source has data (pages, facts, files). Without it the op refuses.",
               "type": "boolean"
             },
             "dry_run": {
