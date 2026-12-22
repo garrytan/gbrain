@@ -7,6 +7,7 @@ import { CODES } from '../../src/core/error-registry.ts';
 import { classifyItemFailure, CONTENT_ITEM_CODES, ItemRun, RUN_SCOPED_CODES } from '../../src/core/item-failure.ts';
 import { OperationError } from '../../src/core/ops/contract.ts';
 import { PageSourceMissingError } from '../../src/core/page-state/guards.ts';
+import { ExtractorTruncatedError, ExtractorUnparseableError } from '../../src/core/cycle/propose-takes.ts';
 import { AIConfigError, AITransientError } from '../../src/core/ai/errors.ts';
 import { runScopedErrors } from './harness.ts';
 
@@ -39,6 +40,11 @@ describe('classifyItemFailure', () => {
   test('a missing page source (#6808, PageSourceMissingError) is a content failure of the item; an untyped error with its text is not', () => {
     expect(classifyItemFailure(new PageSourceMissingError('ghost-example'))).toMatchObject({ scope: 'item', class: 'content', code: 'unknown_source' });
     expect(classifyItemFailure(new Error('Page source does not exist: ghost-example'))).toMatchObject({ scope: 'item', class: 'transient', code: 'internal' });
+  });
+
+  test('propose_takes truncated and unparseable extractor errors (#13157) classify as content failures', () => {
+    expect(classifyItemFailure(new ExtractorTruncatedError('output truncated'))).toMatchObject({ scope: 'item', class: 'content', code: 'output_truncated' });
+    expect(classifyItemFailure(new ExtractorUnparseableError('no parseable takes JSON'))).toMatchObject({ scope: 'item', class: 'content', code: 'malformed' });
   });
 
   test('the cause chain is walked', () => {

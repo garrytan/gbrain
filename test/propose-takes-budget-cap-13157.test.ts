@@ -1,0 +1,360 @@
+/**
+ * #13157: cycle.propose_takes.budget_usd must price actual prompt/output tokens
+ * and truncation retries, skip single pages pricier than the entire cap without
+ * starving later pages, and hold persistently truncated or unparseable pages
+ * via A-25 instead of re-billing them on every default-ON gbrain dream run.
+ */
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import {
+  __setChatTransportForTests,
+  configureGateway,
+  resetGateway,
+  type ChatOpts,
+  type ChatResult,
+} from '../src/core/ai/gateway.ts';
+import { canonicalLookup } from '../src/core/model-pricing.ts';
+import { runCycle } from '../src/core/cycle.ts';
+import { retryFailedProposals } from '../src/core/cycle/propose-takes-failures.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const MODEL = 'anthropic:claude-sonnet-5-5';
+const RATES = canonicalLookup(MODEL)!;
+const VALID_TAKE_JSON = JSON.stringify([
+  { claim_text: 'Acme Example closes its enterprise pilot before Q3', kind: 'bet', holder: 'brain', weight: 0.75 },
+]);
+
+interface BilledCall {
+  slug: string;
+  inputTokens: number;
+  outputTokens: number;
+  maxTokens: number;
+  usd: number;
+}
+
+type StubReply = {
+  text: string;
+  stopReason?: ChatResult['stopReason'];
+  inputTokens?: number;
+  outputTokens?: number;
+};
+
+const homes: string[] = [];
+
+function makeHome(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-propose-budget-13157-'));
+  homes.push(dir);
+  return dir;
+}
+
+function fillerText(chars: number): string {
+  const sentence = 'Acme Example expands its regional deployment and revises quarterly revenue guidance. ';
+  return sentence.repeat(Math.ceil(chars / sentence.length)).slice(0, chars);
+}
+
+async function seedPage(engine: BrainEngine, slug: string, body: string, ageMinutes = 0): Promise<void> {
+  await engine.putPage(
+    slug,
+    { title: slug, type: 'note' as never, compiled_truth: `slug-marker: ${slug}\n${body}`, frontmatter: {}, timeline: '' },
+    { sourceId: 'default' },
+  );
+  if (ageMinutes > 0) {
+    await engine.executeRaw(
+      `UPDATE pages SET updated_at = now() - ($1::int * interval '1 minute') WHERE source_id = 'default' AND slug = $2`,
+      [ageMinutes, slug],
+    );
+  }
+}
+
+function attachMeteredStub(
+  handler: (slug: string, opts: ChatOpts, callIndex: number) => StubReply,
+): { calls: BilledCall[]; totalUsd: (slug?: string) => number; countFor: (slug?: string) => number } {
+  const calls: BilledCall[] = [];
+  __setChatTransportForTests(async (opts) => {
+    const prompt = opts.messages.map((m) => String(m.content)).join('');
+    const slug = /slug-marker: (\S+)/.exec(prompt)?.[1] ?? 'unknown';
+    const reply = handler(slug, opts, calls.length);
+    const inputTokens = reply.inputTokens ?? Math.ceil(prompt.length / 4);
+    const outputTokens =
+      reply.stopReason === 'length'
+        ? (opts.maxTokens ?? 2048)
+        : (reply.outputTokens ?? Math.max(1, Math.ceil(reply.text.length / 4)));
+    const usd = (inputTokens * RATES.input + outputTokens * RATES.output) / 1_000_000;
+    calls.push({ slug, inputTokens, outputTokens, maxTokens: opts.maxTokens ?? 0, usd });
+    return {
+      text: reply.text,
+      blocks: [{ type: 'text', text: reply.text }],
+      stopReason: reply.stopReason ?? 'end',
+      model: MODEL,
+      providerId: 'anthropic',
+      usage: { input_tokens: inputTokens, output_tokens: outputTokens, cache_read_tokens: 0, cache_creation_tokens: 0 },
+    } as ChatResult;
+  });
+  return {
+    calls,
+    totalUsd: (slug?: string) => {
+      const subset = slug === undefined ? calls : calls.filter((c) => c.slug === slug);
+      return Number(subset.reduce((sum, c) => sum + c.usd, 0).toFixed(6));
+    },
+    countFor: (slug?: string) => (slug === undefined ? calls.length : calls.filter((c) => c.slug === slug).length),
+  };
+}
+
+async function runProposeTakesDream(engine: BrainEngine, home: string): Promise<{
+  status: string;
+  summary: string;
+  details: Record<string, unknown>;
+}> {
+  const report = await withEnv(
+    { GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined },
+    () => runCycle(engine, { brainDir: null, phases: ['propose_takes'] }),
+  );
+  const phase = report.phases.find((p) => p.phase === 'propose_takes');
+  if (!phase) throw new Error('propose_takes phase missing from cycle report');
+  return phase as unknown as { status: string; summary: string; details: Record<string, unknown> };
+}
+
+beforeEach(() => {
+  resetGateway();
+  __setChatTransportForTests(null);
+  configureGateway({ chat_model: MODEL, env: { ANTHROPIC_API_KEY: 'sk-ant-test' } });
+});
+
+afterAll(() => {
+  __setChatTransportForTests(null);
+  configureGateway({
+    embedding_model: 'openai:text-embedding-3-large',
+    embedding_dimensions: 1536,
+    env: { ...process.env },
+  });
+  resetGateway();
+  for (const dir of homes) rmSync(dir, { recursive: true, force: true });
+});
+
+const arms = testBackends().map((backend) => ({
+  backend,
+  databaseUrl: backend === 'pglite' ? undefined : requirePostgresTestDatabase(),
+}));
+
+for (const { backend, databaseUrl } of arms) {
+  describe(`#13157 propose_takes budget cap and retry quarantine (${backend})`, () => {
+    async function withBrain(fn: (engine: BrainEngine, home: string) => Promise<void>): Promise<void> {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const home = makeHome();
+      try {
+        await fn(engine, home);
+      } finally {
+        await close();
+      }
+    }
+
+    test('large prompts honor cycle.propose_takes.budget_usd instead of undercharging at 1500/500 tokens', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub(() => ({ text: '[]' }));
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.50');
+        for (let i = 0; i < 40; i++) {
+          await seedPage(engine, `notes/large-${String(i).padStart(2, '0')}`, fillerText(200_000), i);
+        }
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBeGreaterThan(0);
+        expect(stub.countFor()).toBeLessThan(10);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.5);
+        expect(phase.details.budget_exhausted).toBe(true);
+      }), 120_000);
+
+    test('truncation retries at retry_max_tokens are metered against cycle.propose_takes.budget_usd', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((_slug, opts) =>
+          (opts.maxTokens ?? 2048) <= 2048
+            ? { text: '[{"claim_text":"Acme', stopReason: 'length' }
+            : { text: '[]', outputTokens: 4000 },
+        );
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.50');
+        for (let i = 0; i < 60; i++) {
+          await seedPage(engine, `notes/retry-${String(i).padStart(2, '0')}`, fillerText(6_000), i);
+        }
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBeGreaterThan(0);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.5);
+        expect(phase.details.budget_exhausted).toBe(true);
+      }), 120_000);
+
+    test('actual provider token overage above heuristic estimate reconciles upward so cumulative spend stays bounded', () =>
+      withBrain(async (engine, home) => {
+        // Provider tokenizes this page 4x denser than char/4 (e.g. symbols/punctuation/JSON).
+        const stub = attachMeteredStub(() => ({ text: '[]', inputTokens: 60_000, outputTokens: 10 }));
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.50');
+        for (let i = 0; i < 12; i++) {
+          await seedPage(engine, `notes/dense-tok-${String(i).padStart(2, '0')}`, fillerText(60_000), i);
+        }
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor()).toBeGreaterThan(0);
+        expect(stub.countFor()).toBeLessThanOrEqual(4);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.5);
+        expect(phase.details.budget_exhausted).toBe(true);
+      }), 120_000);
+
+    test('a single page pricier than the entire cap is skipped with a warning and does not starve smaller pages', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub(() => ({ text: '[]' }));
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.05');
+        await seedPage(engine, 'notes/huge', fillerText(200_000), 0); // newest -> listed first
+        for (let i = 0; i < 3; i++) {
+          await seedPage(engine, `notes/small-${i}`, fillerText(400), i + 1);
+        }
+
+        const phase = await runProposeTakesDream(engine, home);
+        expect(stub.countFor('notes/huge')).toBe(0);
+        expect(stub.countFor()).toBeGreaterThanOrEqual(2);
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.05);
+        expect(phase.details.budget_exhausted).toBe(true);
+        expect((phase.details.warnings as string[]).some((w) => w.includes('notes/huge'))).toBe(true);
+      }), 120_000);
+
+    test('a page truncated at both caps is held after 3 counted runs and stops re-billing', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) =>
+          slug === 'notes/always-cut'
+            ? { text: '[{"claim_text":"Acme Ex', stopReason: 'length' }
+            : { text: VALID_TAKE_JSON },
+        );
+        await seedPage(engine, 'notes/healthy', fillerText(2_000), 1);
+        await seedPage(engine, 'notes/always-cut', fillerText(6_000), 0);
+
+        for (let run = 0; run < 8; run++) {
+          await runProposeTakesDream(engine, home);
+        }
+        expect(stub.countFor('notes/healthy')).toBe(1);
+        expect(stub.countFor('notes/always-cut')).toBe(6); // 2 calls x 3 counted runs, then held
+
+        const heldRows = await engine.executeRaw<{ claim_text: string }>(
+          `SELECT claim_text FROM take_proposals WHERE source_id = 'default' AND page_slug = 'notes/always-cut'`,
+        );
+        expect(heldRows.map((r) => r.claim_text)).toEqual(['(extraction failed: output_truncated)']);
+
+        // Releasing with --retry-failed lets a subsequent run re-extract it.
+        const released = await retryFailedProposals(engine, 'default', 'notes/always-cut');
+        expect(released.released).toEqual(['notes/always-cut']);
+      }), 120_000);
+
+    test('a page with an unparseable prose-only reply is held after 3 counted runs and stops re-billing', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) =>
+          slug === 'notes/prose-only'
+            ? { text: 'There are no structured claims to output for this document.' }
+            : { text: VALID_TAKE_JSON },
+        );
+        await seedPage(engine, 'notes/healthy', fillerText(2_000), 1);
+        await seedPage(engine, 'notes/prose-only', fillerText(20_000), 0);
+
+        for (let run = 0; run < 8; run++) {
+          await runProposeTakesDream(engine, home);
+        }
+        expect(stub.countFor('notes/healthy')).toBe(1);
+        expect(stub.countFor('notes/prose-only')).toBe(3); // 1 call x 3 counted runs, then held
+
+        const heldRows = await engine.executeRaw<{ claim_text: string }>(
+          `SELECT claim_text FROM take_proposals WHERE source_id = 'default' AND page_slug = 'notes/prose-only'`,
+        );
+        expect(heldRows.map((r) => r.claim_text)).toEqual(['(extraction failed: malformed)']);
+      }), 120_000);
+
+    test('a truncated page whose retry can never fit budget_usd is held after 3 counted runs', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) =>
+          slug === 'notes/retry-over-cap'
+            ? { text: '[{"claim_text":"Acme Ex', stopReason: 'length' }
+            : { text: VALID_TAKE_JSON },
+        );
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.05');
+        await seedPage(engine, 'notes/healthy', fillerText(400), 1);
+        await seedPage(engine, 'notes/retry-over-cap', fillerText(6_000), 0);
+
+        for (let run = 0; run < 8; run++) {
+          await runProposeTakesDream(engine, home);
+        }
+        expect(stub.countFor('notes/healthy')).toBe(1);
+        expect(stub.countFor('notes/retry-over-cap')).toBe(3); // base call only x 3 runs, retry refused, then held
+        expect(stub.totalUsd('notes/retry-over-cap')).toBeLessThanOrEqual(0.08);
+      }), 120_000);
+
+    test('a retry deferred only by remaining mid-run budget is not counted toward hold and succeeds next run', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug, opts) => {
+          if (slug === 'notes/first-big') return { text: VALID_TAKE_JSON };
+          return (opts.maxTokens ?? 2048) <= 2048
+            ? { text: '[{"claim_text":"Acme', stopReason: 'length' }
+            : { text: VALID_TAKE_JSON };
+        });
+        // $0.10 cap: first-big (~22k tokens -> ~$0.065) runs first and succeeds;
+        // second-retryable base (~$0.024) fits remaining ~$0.035, truncates,
+        // retry (~$0.045) exceeds remaining $0.011 -> deferred (transient, not held).
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0.10');
+        await seedPage(engine, 'notes/first-big', fillerText(88_000), 0); // newest -> runs first
+        await seedPage(engine, 'notes/second-retryable', fillerText(6_000), 1);
+
+        const run1 = await runProposeTakesDream(engine, home);
+        expect(run1.details.budget_exhausted).toBe(true);
+        const failed1 = run1.details.failed_pages as Array<{ slug: string; attempts: number; held: boolean }>;
+        expect(failed1.find((f) => f.slug === 'notes/second-retryable')).toMatchObject({ attempts: 0, held: false });
+        expect(stub.totalUsd()).toBeLessThanOrEqual(0.10);
+
+        // Run 2: first-big is cached, so second-retryable gets the full $0.10 cap and succeeds on retry.
+        const run2 = await runProposeTakesDream(engine, home);
+        expect(run2.details.proposals_inserted).toBe(1);
+        expect(run2.details.failed_pages).toEqual([]);
+      }), 120_000);
+
+    test('controls: normal unchanged/edited pages, zero budget, and systemic truncation breaker', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub(() => ({ text: VALID_TAKE_JSON }));
+        await seedPage(engine, 'notes/normal', fillerText(4_000), 0);
+
+        const r1 = await runProposeTakesDream(engine, home);
+        expect(r1.status).toBe('ok');
+        expect(r1.details.proposals_inserted).toBe(1);
+        await runProposeTakesDream(engine, home);
+        expect(stub.countFor('notes/normal')).toBe(1);
+
+        await seedPage(engine, 'notes/normal', `${fillerText(4_000)}\nNew paragraph with a fresh take.`, 0);
+        await runProposeTakesDream(engine, home);
+        await runProposeTakesDream(engine, home);
+        expect(stub.countFor('notes/normal')).toBe(2);
+
+        // Zero budget spends nothing.
+        await engine.setConfig('cycle.propose_takes.budget_usd', '0');
+        await seedPage(engine, 'notes/blocked-by-zero', fillerText(1_000), 0);
+        const rZero = await runProposeTakesDream(engine, home);
+        expect(stub.countFor('notes/blocked-by-zero')).toBe(0);
+        expect(rZero.details.budget_exhausted).toBe(true);
+      }), 120_000);
+
+    test('systemic truncation across all pages still halts the lane and holds zero pages', () =>
+      withBrain(async (engine, home) => {
+        attachMeteredStub(() => ({ text: '[{"claim_text":"cut', stopReason: 'length' }));
+        for (let i = 0; i < 6; i++) {
+          await seedPage(engine, `notes/all-cut-${i}`, fillerText(2_000), i);
+        }
+        const runs = [];
+        for (let run = 0; run < 4; run++) runs.push(await runProposeTakesDream(engine, home));
+        expect(runs[0]!.status).toBe('fail');
+        expect(runs[0]!.details.aborted_failure_streak).toBe(true);
+        expect(runs[0]!.details.systemic).toMatchObject({ code: 'item_failures_systemic' });
+        for (const phase of runs) {
+          expect(phase.details.failure_tombstones_written).toBe(0);
+          const failed = phase.details.failed_pages as Array<{ attempts: number; held: boolean }>;
+          expect(failed.filter((f) => f.attempts !== 0 || f.held)).toEqual([]);
+        }
+        const rows = await engine.executeRaw<{ page_slug: string }>('SELECT page_slug FROM take_proposals');
+        expect(rows).toEqual([]);
+      }), 120_000);
+  });
+}

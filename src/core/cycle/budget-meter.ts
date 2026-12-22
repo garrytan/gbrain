@@ -355,6 +355,34 @@ export class BudgetMeter {
     return this.cumulativeUsd + priced <= budgetUsd;
   }
 
+  /**
+   * Reconcile a completed call's reported token usage against its pre-call
+   * reservation. Adds only positive overages (e.g., when provider tokenization
+   * exceeds the prompt heuristic or a pricier model answered) so cumulative
+   * spend stays conservatively bounded without crediting below the reservation.
+   */
+  reconcileActual(
+    reserved: BudgetCheckResult,
+    actual: { modelId: string; inputTokens: number; outputTokens: number },
+  ): number {
+    if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
+    if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
+    const priced = this.estimateCost({
+      modelId: actual.modelId,
+      estimatedInputTokens: actual.inputTokens,
+      maxOutputTokens: actual.outputTokens,
+    });
+    if (priced === null && this.opts.allowUnpriced) return 0;
+    const actualCost = priced ?? (
+      (actual.inputTokens / 1_000_000) * FALLBACK_PRICING.input +
+      (actual.outputTokens / 1_000_000) * FALLBACK_PRICING.output
+    );
+    const overage = actualCost - reserved.estimatedCostUsd;
+    if (!Number.isFinite(overage) || overage <= 0) return 0;
+    this.cumulativeUsd += overage;
+    return overage;
+  }
+
   /** Cumulative cost spent so far this cycle. */
   get totalSpent(): number { return this.cumulativeUsd; }
 

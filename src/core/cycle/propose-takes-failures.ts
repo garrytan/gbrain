@@ -7,7 +7,7 @@
  * number of counted runs in a row it failed the same way (`attempts`). The
  * phase retries a recorded page after its fresh candidates, and a page whose
  * content-class failure (a prompt too long for the model, a provider content
- * block) repeats in PROPOSE_TAKES_HOLD_RUNS counted runs at the same hash and
+ * block, a truncated or unparseable reply) repeats in PROPOSE_TAKES_HOLD_RUNS counted runs at the same hash and
  * prompt version gets a failure tombstone in take_proposals: a `rejected` row
  * whose claim text names the code, so the idempotency check skips the page
  * until its content or the prompt version changes, and which stays distinct
