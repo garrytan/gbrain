@@ -44,6 +44,8 @@ export interface WriteAuthority {
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;
+  /** GST-3058 / #13031: direct widened owner raw-fence read access at admission ('all' when unrestricted, 'inline_only' when takesHolders-scoped). */
+  ownerRawFenceReads?: 'all' | 'inline_only';
   /** GST-3058: true when the brain owner's direct non-stdio remote read widening (ownerWidened) was active at admission. */
   ownerWidened?: boolean;
   /** GST-3058: true when ownerWidened held and the caller had no takesHoldersAllowList restriction at admission. */
