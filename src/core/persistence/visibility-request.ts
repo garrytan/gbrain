@@ -40,7 +40,7 @@ function visibilityValues(frontmatter: Record<string, unknown> | null | undefine
 
 /** The writes whose caller-authored frontmatter is checked: derived writers (add_tag, append_page, maintenance publishes) never carry a request. */
 export const privateRequestGuarded = (operation: string, kind: unknown): boolean =>
-  (operation === 'put_page' || operation === 'edit_page' || operation === 'capture') && kind !== 'managed_maintenance_page';
+  operation === 'capture' || ((operation === 'put_page' || operation === 'edit_page') && kind !== 'managed_maintenance_page');
 
 /**
  * The private request `content` carries, with the frontmatter it parses to, or null.
