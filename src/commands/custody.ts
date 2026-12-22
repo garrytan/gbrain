@@ -88,7 +88,7 @@ type Kind = 'flag' | 'value';
 const KEY = { 'recovery-key-file': 'value', 'recovery-key-stdin': 'flag' } as const;
 const OUTPUT = { 'allow-git-destination': 'flag', 'allow-unchecked-destination': 'flag' } as const;
 const PREVIEW = { apply: 'flag', expect: 'value' } as const;
-const COMMANDS: Record<string, { options: Record<string, Kind>; positionals: [number, number] }> = {
+export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; positionals: [number, number] }> = {
   list: { options: {}, positionals: [0, 0] },
   status: { options: { 'require-protected': 'flag' }, positionals: [0, 1] },
   doctor: { options: {}, positionals: [0, 0] },
@@ -114,16 +114,16 @@ export function parseCustodyArgs(args: readonly string[]): Parsed {
   refuseTypedKeys(args);
   const words = [...args];
   let command = '';
-  if (words[0] !== undefined && Object.keys(COMMANDS).some(name => name.split(' ')[0] === words[0])) {
+  if (words[0] !== undefined && Object.keys(CUSTODY_COMMANDS).some(name => name.split(' ')[0] === words[0])) {
     command = words.shift()!;
     if (command === 'recovery' || command === 'machine-key') {
       const full = `${command} ${words[0]}`;
-      if (!(full in COMMANDS)) { if (words.some(word => word === '--help' || word === '-h')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null }; refuse(command === 'recovery' ? 'Use recovery confirm or recovery rotate.' : 'Use machine-key new.', 'command'); }
+      if (!(full in CUSTODY_COMMANDS)) { if (words.some(word => word === '--help' || word === '-h')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null }; refuse(command === 'recovery' ? 'Use recovery confirm or recovery rotate.' : 'Use machine-key new.', 'command'); }
       command = full; words.shift();
     }
   } else if (words.length === 0 || words.some(word => word === '--help' || word === '-h' || word === 'help')) return { command: '', positionals: [], json, help: true, has: () => false, value: () => null };
   else refuse('That is not a gbrain custody command.', 'command');
-  const spec = COMMANDS[command]!;
+  const spec = CUSTODY_COMMANDS[command]!;
   const given = new Map<string, string | true>();
   const positionals: string[] = [];
   let help = false;

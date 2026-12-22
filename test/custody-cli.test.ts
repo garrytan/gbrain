@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { linkSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { custodyEntry } from '../src/commands/doctor/checks/custody.ts';
 import { writeLastKnown } from '../src/commands/doctor/last-known.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
-import { parseCustodyArgs } from '../src/commands/custody.ts';
+import { CUSTODY_COMMANDS, parseCustodyArgs } from '../src/commands/custody.ts';
 import { parseGlobalFlags } from '../src/core/cli-options.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { creationTime } from '../src/core/custody/recognition.ts';
@@ -59,12 +59,31 @@ describe('custody never repeats what was typed', () => {
     expect(parseGlobalFlags(['custody', 'list', '--timeout', '30s', '--quiet']).rest).toEqual(['custody', 'list']);
   });
 
+  test('a key as the value of any option or as an argument is refused before anything is made', async () => {
+    const m = machine();
+    const before = tree(m.root);
+    const keys = ['AGE-SECRET-KEY-PQ-1CANARY', 'age-secret-key-pq-1canary', join(m.root, 'AGE-SECRET-KEY-PQ-1CANARY', 'file'), SECRETS[1]!, ['ghp', 'Canary'.repeat(6)].join('_')];
+    let tried = 0;
+    for (const [command, { options, positionals }] of Object.entries(CUSTODY_COMMANDS)) for (const key of keys) {
+      const values = Object.keys(options).filter(name => options[name] === 'value');
+      for (const more of [...values.flatMap(name => [[`--${name}`, key], [`--${name}=${key}`]]), ...(positionals[1] ? [[key]] : [])]) {
+        const done = await m.run([...command.split(' '), ...more], piped('x'));
+        expect([command, more[0]!.split('=')[0], done.json.code, done.json.changed, /canary/i.test(`${done.out}${done.err}`)]).toEqual([command, more[0]!.split('=')[0], 'custody_input_invalid', 'nothing', false]);
+        tried++;
+      }
+    }
+    expect(tried).toBeGreaterThan(200);
+    expect(tree(m.root)).toBe(before);
+  }, 60_000);
+
   test('the real command refuses them too, starts nothing and says nothing else', () => {
     const m = machine();
-    for (const args of [['--brain', 'CANARY secret', 'custody', 'list'], ['custody', 'list', '--timeout=CANARY'], ['--progress-interval=CANARY', 'custody', 'list', '--json'], ['custody', 'CANARY'], ['--as', 'CANARY', 'custody', 'list']]) {
+    for (const args of [['--brain', 'CANARY secret', 'custody', 'list'], ['custody', 'list', '--timeout=CANARY'], ['--progress-interval=CANARY', 'custody', 'list', '--json'], ['custody', 'CANARY'], ['--as', 'CANARY', 'custody', 'list'],
+      ['custody', 'init', '--recovery-out', join(m.root, 'AGE-SECRET-KEY-PQ-1CANARY')], ['custody', 'get', 'a', '--out=age-secret-key-pq-1canary'], ['--brain=AGE-SECRET-KEY-PQ-1CANARY', 'custody', 'list']]) {
       const done = cli(m, args);
-      expect([args.join(' '), done.exit, done.out.includes('CANARY')]).toEqual([args.join(' '), 2, false]);
+      expect([args.join(' '), done.exit, /canary/i.test(done.out)]).toEqual([args.join(' '), 2, false]);
     }
+    expect(existsSync(m.gbrain)).toBe(false);
     expect(cli(m, ['custody', 'list'])).toEqual({ exit: 0, out: 'No credentials are stored here.\n' });
   }, 60_000);
 });
