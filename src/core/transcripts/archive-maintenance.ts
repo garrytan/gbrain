@@ -11,7 +11,8 @@
  * (transcripts.archive.backfill_days_per_run, newest first, embedding held as archive_backfill) until backfill has
  * nothing left. The backfill state then records how far complete passes reached (ArchiveBackfillState), and a pass whose
  * window starts later than that (the machine was off for longer than the window) runs the same backfill over the days
- * in between (#12354). One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
+ * in between (#12354). The same backfill archives the older days where a Grok session's turns are missing
+ * (daysMissingTurns): the first pass after an upgrade reads every Grok log for them, later ones when a run finds one. One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
  * backfill_days_per_run) and by time (ARCHIVE_MAINTENANCE_BUDGET_MS: no further reader or conversation starts after
  * it once one conversation has been written, so a slow reader still moves forward every pass).
  * On a managed brain each day page is a put_page write request through the write coordinator (submitPageMutation),
@@ -75,11 +76,6 @@ function backfillFrom(state: ArchiveBackfillState | null, today: string, now: st
   if (state.through && state.through <= today) return state.through;
   const finished = state.at.slice(0, 10);
   return validDay(finished) && state.at <= now ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
-}
-
-/** The day a catch-up starts from: no automatic pass reads the days before it again. */
-export async function archiveCatchUpFrom(engine: BrainEngine, today: string, now: string): Promise<string> {
-  return backfillFrom(parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY)), today, now);
 }
 
 /** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
@@ -190,10 +186,10 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.errors.push(...resultErrors(forward));
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
         const from = forward.from && backfillFrom(state, forward.to, at);
-        const behind = !state || from < forward.from;
+        const behind = !state?.through || from < forward.from || forward.deferred_days.length > 0;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
-          const backfill = await run(engine, { mode: 'backfill', catchUp: true, from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
+          const backfill = await run(engine, { mode: 'backfill', catchUp: true, from: from < forward.from ? from : forward.from, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;

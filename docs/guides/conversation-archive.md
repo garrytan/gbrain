@@ -82,20 +82,14 @@ same local identity as `gbrain transcripts archive run` (`local_cli`). Waiting f
 120 seconds; a write it accepted but has not published yet counts as archived, publishes on the coordinator's next turn,
 and is not written again.
 
-## A Grok session with missing turns
+## Grok sessions
 
-Grok records no time per message, so the archive dates its turns from the session's `summary.json`. In two cases a
-session is archived in part or not at all, and no command says so yet:
-
-- an earlier release archived only the last turn of a session created days before;
-- `summary.json` still shows only an old time, for example after a crash, although the session was used later.
-
-The turns are still in Grok's own log for as long as Grok keeps it. Archive them from the day the session was created
-(`created_at` in the session's `summary.json`):
-
-```bash
-gbrain transcripts archive backfill --from 2026-11-01
-```
+Grok records no time per message, so the archive dates its turns from the session's `summary.json`: the last turn to
+the session's last activity, the ones before it to the day the session was created. An archived turn keeps its day as
+the session grows. The creation day can be older than the run window, or `summary.json` can still show only an old
+time (for example after a crash). A pass that finds turns on such a day that are not archived runs the same capped
+backfill for it, and `archive run` names how many days are waiting. The first pass after an upgrade checks every Grok
+log once, so turns an earlier release left out are archived too, for as long as Grok keeps the log.
 
 ## Search
 

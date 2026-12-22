@@ -1,5 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
-import type { ArchiveLedgerEntry } from './archive.ts';
+import type { ArchiveLedgerEntry, ArchiveScanEntry } from './archive.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
 import { transcriptFullId, type ParsedSession } from './types.ts';
 
@@ -7,11 +7,9 @@ import { transcriptFullId, type ParsedSession } from './types.ts';
  * #12639: a session whose format records no time per message (TranscriptMessage.position) is dated as a whole, by times
  * that move while it grows. A message therefore keeps the day and time it was first archived with (its ledger row), and
  * the messages written after the newest archived one get the session's latest time, so nothing archived ever moves to
- * another day. A run, and a catch-up, passes `isBehind`, whether a time falls before every day an automatic pass still
- * reads: a session it sees for the first time (created days ago, first used now) has those messages dated to its last
- * one, or no pass would reach them.
+ * another day. Turns never archived keep the session's own times (daysMissingTurns).
  */
-export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, ArchiveLedgerEntry>, sourceId: string, session: ParsedSession, save: (row: ArchiveLedgerEntry) => Promise<void>, isBehind: (time: string) => boolean): Promise<void> {
+export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, ArchiveLedgerEntry>, sourceId: string, session: ParsedSession, save: (row: ArchiveLedgerEntry) => Promise<void>): Promise<void> {
   const { messages, meta } = session;
   if (messages[0]?.position === undefined) return;
   const prefix = meta.harness + '.' + transcriptFullId(meta.sessionId) + '.';
@@ -43,8 +41,20 @@ export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, Arc
   const latest = last > newestPin ? last : [meta.lastActiveAt ?? '', newestPin].sort().pop()!;
   messages.forEach((m, i) => {
     if (at[i]) m.timestamp = at[i];
-    else if (newest < 0 && last && isBehind(m.timestamp)) m.timestamp = last;
     else if (newest >= 0 && i > newest) m.timestamp = latest;
+  });
+}
+
+/**
+ * The days before `from` where a Grok session's log holds turns the archive does not: a first use long after the session
+ * was created, or an earlier release that archived only its last turn. A run reports them (deferred_days) and the
+ * catch-up archives them. A day whose archived turns are gone from the log keeps its page, so it is not one.
+ */
+export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived: (day: string) => ArchiveLedgerEntry | undefined): string[] {
+  if (entry.harness !== 'grok') return [];
+  return entry.days.filter(day => {
+    const [row, ids] = [archived(day), entry.dayIds?.[day] ?? []];
+    return day < from && (!row?.hash || (!!row.ids && ids.length > row.ids.length && row.ids.every(id => ids.includes(id))));
   });
 }
 

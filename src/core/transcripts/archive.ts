@@ -56,7 +56,6 @@ import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import { ARCHIVE_ENABLED_KEY, resolveArchiveEnabled } from './archive-default.ts';
-import { archiveCatchUpFrom } from './archive-maintenance.ts';
 import { listGroups, listMembers } from '../access/members.ts';
 import { ownerView } from '../access/owner.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -67,7 +66,7 @@ import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
-import { pinLedgerDays } from './archive-day-pins.ts';
+import { daysMissingTurns, pinLedgerDays } from './archive-day-pins.ts';
 import {
   collectDayVoiceLinks,
   upsertPageVoiceRefLinks,
@@ -144,6 +143,7 @@ export interface ArchiveScanOpts {
   snapshotPool?: HermesSnapshotPool;
   /** #12830: opt in to archiving Codex guardian_review approval rollouts (skipped by default). */
   includeGuardian?: boolean;
+  everyGrokLog?: boolean; // read Grok logs of any age (daysMissingTurns)
   /** Dates the messages of a session whose format records no time per message (pinLedgerDays). */
   pinDays?: (session: ParsedSession) => Promise<void>;
 }
@@ -263,7 +263,7 @@ export interface ArchiveRunResult {
 
 export interface ArchiveRunOpts {
   mode: 'run' | 'backfill';
-  catchUp?: boolean; // a backfill of the days since the last pass: a session first seen now is archived whole, like in a run
+  catchUp?: boolean; // a maintenance pass's backfill: also archives the days before `from` where Grok turns are missing
   from?: string;
   to?: string;
   dryRun?: boolean;
@@ -894,8 +894,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     batchBytes = 0;
   };
   try {
-  const settled = opts.mode === 'run' || opts.catchUp ? await archiveCatchUpFrom(engine, today, now.toISOString()) : '';
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool, pinDays: s => pinLedgerDays(engine, ledger, sourceId, s, async row => { if (!dryRun) await writeLedger(engine, row); }, time => dayOf(time) < from && dayOf(time) < settled) }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(opts.catchUp ? { everyGrokLog: true } : {}), ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool, pinDays: s => pinLedgerDays(engine, ledger, sourceId, s, async row => { if (!dryRun) await writeLedger(engine, row); }) }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();
@@ -915,14 +914,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const redactionVersion = sha256(ARCHIVE_REDACTION_RULES + '\u0000' + patterns.map(p => p.source).join('\u0000'));
   const legacy = await legacyCovered(engine, await configuredSource(engine, opts.sourceId));
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
-
   interface Item { entry: ArchiveScanEntry; hash: string; days: string[] }
   const items: Item[] = [];
   const allDays = new Set<string>();
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
     const live: string[] = [];
-    for (const day of entry.days.filter(d => d >= from && d <= to)) {
+    const missing = opts.mode === 'run' || opts.catchUp ? daysMissingTurns(entry, from, d => ledger.get(entry.harness + '.' + hash + '.' + d)).filter(d => !covered(entry.harness, d)) : [];
+    if (opts.mode === 'run') result.deferred_days = [...new Set([...result.deferred_days, ...missing])].sort();
+    for (const day of entry.days.filter(d => (d >= from && d <= to) || (opts.catchUp && missing.includes(d)))) {
       if (covered(entry.harness, day)) {
         result.days.push({ harness: entry.harness, conversation_key_hash: hash, day, status: 'skipped_legacy' });
         result.skipped_legacy++;
@@ -1110,7 +1110,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
   if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);
-  if (result.deferred_days.length) result.info.push(result.deferred_days.length + ' older day(s) wait for the next backfill run (' + ARCHIVE_BACKFILL_CAP_KEY + ' caps one run)');
+  if (result.deferred_days.length) result.info.push(result.deferred_days.length + ' older day(s) ' + (opts.mode === 'run' ? 'miss Grok turns; the next maintenance pass archives them (' : 'wait for the next backfill run (') + ARCHIVE_BACKFILL_CAP_KEY + ' caps one run)');
   return result;
 }
 

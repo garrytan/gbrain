@@ -27,8 +27,8 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     harness: root.format,
     name: root.format + '-files',
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
-    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian, pinDays }) {
-      const floor = minMtimeMs ?? sinceMs;
+    async *scan({ sinceMs, minMtimeMs, everyGrokLog, dayOf, maxBytes, snapshotPool, includeGuardian, pinDays }) {
+      const floor = everyGrokLog && root.format === 'grok' ? undefined : minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {

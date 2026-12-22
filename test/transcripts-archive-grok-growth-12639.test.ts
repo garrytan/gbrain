@@ -12,7 +12,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_TIMEZONE_KEY, type ArchiveRunResult, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -276,18 +276,27 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await statuses('2026-11-17T12:00:00Z')).toEqual([['2026-11-17', 'written', 1]]);
   }, 120_000);
 
+  /** A maintenance pass: a forward run, then a catch-up. Returns what each did. */
+  const maintain = async (now: string) => {
+    const runs: ArchiveRunResult[] = [];
+    const outcome = await runArchiveMaintenance(engine, {
+      runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: sessions, extension: '.jsonl' }]).filter(r => r.harness === 'grok'),
+      run: async (...args) => { const result = await runTranscriptArchive(...args); runs.push(result); return result; },
+    });
+    return { record: outcome.record!, runs };
+  };
+  const pass = async (now: string) => expect((await maintain(now)).record).toMatchObject({ status: 'ok', errors: [] });
+
   test('a session created before the last pass and first used now is archived whole', async () => {
     await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-09T09:00:00.000Z', through: '2026-11-09' }));
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
     summary('2026-11-01T10:00:00Z', '2026-11-10T11:00:00Z');
-    expect(await statuses('2026-11-10T12:00:00Z')).toEqual([['2026-11-10', 'written', 4]]);
-    expect((await backfill('2026-10-01', '2026-11-09', '2026-11-10T12:30:00Z')).days).toEqual([]);
+    await pass('2026-11-10T12:00:00Z');
+    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
+    expect(await page('2026-11-01')).toContain('second question');
+    expect(await page('2026-11-10')).toContain('second answer');
+    expect((await backfill('2026-10-01', '2026-11-09', '2026-11-10T12:30:00Z'))).toMatchObject({ days: [], unchanged: 1 });
   }, 120_000);
-
-  /** A maintenance pass: a forward run, then a catch-up from the day the last pass reached. */
-  const pass = async (now: string) => expect((await runArchiveMaintenance(engine, {
-    runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: sessions, extension: '.jsonl' }]).filter(r => r.harness === 'grok'),
-  })).record).toMatchObject({ status: 'ok', errors: [] });
 
   test('a session created before the last pass and first used in the gap after it is caught up whole', async () => {
     await pass('2026-11-10T09:00:00Z');
@@ -330,16 +339,99 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await page('2026-11-12')).toContain('second question');
   }, 120_000);
 
-  test('a session whose last turn alone was archived gets no turn twice from a catch-up, and the rest from a backfill of its first day', async () => {
+  const HELD = "SELECT p.slug, b.reason FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id WHERE b.state = 'held' AND p.slug LIKE 'conversations/grok/%' ORDER BY p.slug";
+  const FOUR = SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer');
+  const ALL = ['first answer', 'first question', 'second answer', 'second question'];
+
+  test('a session whose last turn alone was archived is caught up on its first day by the next pass', async () => {
     await pass('2026-11-10T09:00:00Z');
-    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+    writeFileSync(log, FOUR);
     summary('2026-11-08T10:00:00Z', '2026-11-12T11:00:00Z');
     await backfill('2026-11-12', '2026-11-12', '2026-11-19T12:00:00Z');
     expect(await turns()).toEqual(['second answer']);
     await pass('2026-11-20T09:00:00Z');
+    expect(await turns()).toEqual(ALL);
+    expect(await page('2026-11-08')).toContain('second question');
+    expect((await maintain('2026-11-20T19:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0]]);
+  }, 120_000);
+
+  test('a session whose last turn alone an earlier release archived is caught up once, however old its log', async () => {
+    writeFileSync(log, FOUR);
+    summary('2026-08-01T10:00:00Z', '2026-09-12T11:00:00Z');
+    await backfill('2026-09-12', '2026-09-12', '2026-09-20T12:00:00Z');
+    await asEarlierRelease([['assistant', '2026-09-12T11:00:00.000Z', 'second answer']]);
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-19T09:00:00.000Z' }));
+    await pass('2026-11-20T09:00:00Z');
+    expect(await turns()).toEqual(ALL);
+    expect(await page('2026-08-01')).toContain('second question');
+    expect(await engine.executeRaw(HELD)).toContainEqual({ slug: expect.stringContaining('conversations/grok/2026-08-01/'), reason: 'archive_backfill' });
+    const caughtUp = await archive();
+    expect((await maintain('2026-11-20T19:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0]]);
+    expect(await archive()).toBe(caughtUp);
+  }, 120_000);
+
+  test('a session whose summary still has only an old time is archived on that day', async () => {
+    await pass('2026-11-10T09:00:00Z');
+    writeFileSync(log, FOUR);
+    summary('2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z');
+    touch('2026-11-10T14:00:00Z');
+    expect((await run('2026-11-10T15:00:00Z')).info).toEqual(['1 older day(s) miss Grok turns; the next maintenance pass archives them (transcripts.archive.backfill_days_per_run caps one run)']);
+    expect(await turns()).toEqual([]);
+    await pass('2026-11-10T16:00:00Z');
+    expect(await turns()).toEqual(ALL);
+    expect(await page('2026-11-01')).toContain('second answer');
+    expect((await maintain('2026-11-10T23:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0]]);
+  }, 120_000);
+
+  test('an older day another archive already covers asks for no catch-up', async () => {
+    await pass('2026-11-10T09:00:00Z');
+    await engine.setConfig('transcripts.archive.legacy.conversations.grok.2026-11-01', '{}');
+    writeFileSync(log, FOUR);
+    summary('2026-11-01T10:00:00Z', '2026-11-10T14:00:00Z');
+    expect((await maintain('2026-11-10T16:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 1]]);
     expect(await turns()).toEqual(['second answer']);
-    await backfill('2026-11-08', '2026-11-12', '2026-11-20T12:00:00Z');
-    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
+  }, 120_000);
+
+  /** A second session next to the first, with its own creation day. */
+  const other = (n: number, createdAt: string, lastActiveAt: string, text: string) => {
+    const id = SESSION.slice(0, -1) + n;
+    const at = join(sessions, encodeURIComponent('/home/alice-example/project'), id);
+    mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, 'chat_history.jsonl'), SYSTEM + user(text) + assistant(text + ' answered'));
+    writeFileSync(join(at, 'summary.json'), JSON.stringify({ info: { id, cwd: '/home/alice-example/project' }, created_at: createdAt, last_active_at: lastActiveAt }));
+    utimesSync(join(at, 'chat_history.jsonl'), new Date(lastActiveAt), new Date(lastActiveAt));
+  };
+
+  test('older days are caught up a few per pass, and a log that was reset asks for no catch-up', async () => {
+    await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer'));
+    summary('2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z');
+    await pass('2026-11-10T09:00:00Z');
+    writeFileSync(log, SYSTEM + user('a different start') + assistant('a different answer') + user('and more'));
+    touch('2026-11-10T10:00:00Z');
+    expect((await maintain('2026-11-10T15:30:00Z')).runs.map(r => r.mode)).toEqual(['run']);
+    other(2, '2026-11-03T10:00:00Z', '2026-11-10T11:00:00Z', 'session two');
+    other(3, '2026-11-05T10:00:00Z', '2026-11-10T11:00:00Z', 'session three');
+    expect((await maintain('2026-11-10T22:00:00Z')).record.backfill).toEqual({ written: 1, deferred: 1, done: false });
+    expect((await maintain('2026-11-11T05:00:00Z')).record.backfill).toEqual({ written: 1, deferred: 0, done: true });
+    expect((await maintain('2026-11-11T12:00:00Z')).runs.map(r => [r.mode, r.written])).toEqual([['run', 0]]);
+    expect(await turns()).toEqual(['first answer', 'first question', 'session three', 'session three answered', 'session two', 'session two answered']);
+  }, 120_000);
+
+  test('a session whose older day is held does not stop other days, and is archived once it can be', async () => {
+    await pass('2026-11-10T09:00:00Z');
+    other(2, '2026-11-03T10:00:00Z', '2026-11-10T11:00:00Z', 'session two');
+    other(3, '2026-11-05T10:00:00Z', '2026-11-10T11:00:00Z', 'session three');
+    const redact = (await import('../src/core/transcripts/render.ts')).redactSession;
+    const refusing = (now: string, refuse: boolean) => runArchiveMaintenance(engine, {
+      runner: 'test', now: new Date(now), readers: fileArchiveReaders([{ format: 'grok', root: sessions, extension: '.jsonl' }]).filter(r => r.harness === 'grok'),
+      run: (e, o) => runTranscriptArchive(e, { ...o, redact: s => { if (refuse && s.meta.sessionId.endsWith('3')) throw new Error('synthetic refusal'); return redact(s); } }),
+    });
+    expect((await refusing('2026-11-10T15:30:00Z', true)).record).toMatchObject({ held: 2, backfill: { written: 1, deferred: 0, done: false } });
+    expect(await page('2026-11-03')).toContain('session two');
+    expect((await refusing('2026-11-10T22:00:00Z', true)).record).toMatchObject({ written: 0, backfill: { written: 0 } });
+    expect((await refusing('2026-11-11T05:00:00Z', false)).record).toMatchObject({ held: 0, errors: [], backfill: { written: 1, done: true } });
+    expect(await turns()).toEqual(['session three', 'session three answered', 'session two', 'session two answered']);
   }, 120_000);
 
   for (const [what, row] of [['a stray tool row', line({ type: 'tool_result', tool_call_id: 'unmatched', content: 'result' })], ['a torn line', '{"type":"assistant","tool_calls":[\n']] as const) test(`${what} Grok removes from its log does not move or repeat a turn`, async () => {
