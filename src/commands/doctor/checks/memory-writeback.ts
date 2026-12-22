@@ -168,6 +168,7 @@ async function openclawCompactionProblem(details: Record<string, unknown>): Prom
 /**
  * Pending corpus files whose named source is no longer in `sources`: a sweep
  * skips them (`corpus_source_missing`), so they are not an extractable backlog.
+ * A file the capture did not write (`captured`, #13401) is never deleted, so it is not one of them.
  * Uses the single batched `knownSourceIds` set and caches session records per id.
  */
 function missingSourceFiles(
@@ -177,6 +178,7 @@ function missingSourceFiles(
   retentionMs: number,
   now: number,
   sessionCache: Map<string, SessionSourceRecord | null>,
+  captured: ReturnType<typeof capturedCorpusFiles>,
 ): { names: Set<string>; pastRetention: number; held: number } {
   const out = { names: new Set<string>(), pastRetention: 0, held: 0 };
   if (!knownSourceIds) return out;
@@ -194,7 +196,7 @@ function missingSourceFiles(
     return sessionCache.get(sid) ?? null;
   };
   for (const name of names) {
-    if (!name.endsWith('.txt')) continue;
+    if (!name.endsWith('.txt') || captured?.(scan, name) === false) continue;
     const full = join(scan, name);
     if (present.has(name + '.ingested') && !corpusFileAwaitsExtraction(full, name)) continue;
     let candidate: string | null = null;
@@ -223,16 +225,12 @@ function missingSourceFiles(
   return out;
 }
 
-function corpusFileNames(dir: string): string[] {
-  try { return readdirSync(dir); } catch { return []; }
-}
-
 /** #10105: computes extractable corpus backlog excluding files whose recorded source was removed (counted separately under source_missing). */
 function filteredCorpusBacklog(
   dir: string,
   retentionMs: number,
   now: number,
-  exclude: ReadonlySet<string>,
+  exclude: Pick<ReadonlySet<string>, 'size' | 'has'>,
 ): ReturnType<typeof corpusBacklog> {
   if (!exclude.size) return corpusBacklog(dir, retentionMs, now);
   const backlog: ReturnType<typeof corpusBacklog> = { pending: 0, oldestPendingMtimeMs: null, pastRetention: 0, held: 0 };
@@ -272,16 +270,14 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   let knownSourceIds: ReadonlySet<string> | null = null;
   try { knownSourceIds = await sourceIds(); } catch { /* silent-read-ok: degraded source lookup preserves on-disk backlog counts */ }
   const sessionCache = new Map<string, SessionSourceRecord | null>();
-  const topGone = missingSourceFiles(knownSourceIds, dir, 'legacy', days * DAY_MS, now, sessionCache);
-  const spoolGone = missingSourceFiles(knownSourceIds, dir, 'spool', days * DAY_MS, now, sessionCache);
-  const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
-  const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
   // #13401: in a folder the user chose, only the files the capture wrote are ever deleted.
   const captured = capturedCorpusFiles(dir, resolveGbrainHome());
-  const own = captured ? [dir, spoolDir].reduce((count, scan) => {
-    const written = new Set(corpusFileNames(scan).filter(name => captured(scan, name)));
-    return count + filteredCorpusBacklog(scan, days * DAY_MS, now, new Set([...written, ...topGone.names, ...spoolGone.names])).pastRetention;
-  }, 0) : 0;
+  const topGone = missingSourceFiles(knownSourceIds, dir, 'legacy', days * DAY_MS, now, sessionCache, captured);
+  const spoolGone = missingSourceFiles(knownSourceIds, dir, 'spool', days * DAY_MS, now, sessionCache, captured);
+  const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
+  const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
+  const own = captured ? [dir, spoolDir].reduce((count, scan) => count
+    + filteredCorpusBacklog(scan, days * DAY_MS, now, { size: 1, has: name => captured(scan, name) }).pastRetention, 0) : 0;
   const sourceMissing = topGone.pastRetention + spoolGone.pastRetention;
   const sourceMissingHeld = topGone.held + spoolGone.held;
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);

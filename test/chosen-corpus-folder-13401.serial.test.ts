@@ -171,6 +171,12 @@ test("doctor doesn't say that the user's own unread files will be deleted", asyn
     expect(own.message).toContain('1 of 1 session file(s) are older than the 30-day corpus retention');
     expect(own.message).toContain('gbrain did not capture them, so it never deletes them');
     expect(own.message).not.toContain('deleted at 90d');
+    mkdirSync(join(chosen, 'sourced'), { recursive: true });
+    const retired = aged(join(chosen, 'sourced', 'interview.src-retired.txt'), 40);
+    const gone = await buildMemoryWritebackCheck(engine);
+    expect(gone.message).toContain('2 of 2 session file(s)');
+    expect(gone.message).not.toContain('deleted at 90d');
+    rmSync(retired);
     aged(join(chosen, `sess-a.wb-${HASH}.txt`), 40);
     const both = await buildMemoryWritebackCheck(engine);
     expect(both.message).toContain('1 of them gbrain did not capture and never deletes; the others are deleted at 90d');
