@@ -293,15 +293,19 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   if (gate?.action === 'reject') throw writeGateRejectedError(gate.assessment);
   if (gate?.action === 'hold') return { observedRevision: snapshot.revision, noop: true, apply: async tx => heldOutcome(gate.assessment, (await recordWriteGateHold(tx, gate.hold!)).holdId) };
   // Rows Tier 1 rewrote are re-indexed with the row this write changes, except one with a stored grade: it keeps what was graded.
-  const normalizedRows=new Set((target?.fixes ?? []).filter(f=>f.fence==='takes' && f.row!==null).map(f=>f.row!));
-  const reindexed=normalizedRows.size?parseTakesFence(next).takes.filter(t=>normalizedRows.has(t.rowNum) && !changed.some(c=>c.rowNum===t.rowNum)):[];
+  const takesFixes=(target?.fixes ?? []).filter(f=>f.fence==='takes');
+  const normalizedRows=new Set(takesFixes.map(f=>f.row));
+  const others=takesFixes.length?republished.takes.filter(t=>!changed.some(c=>c.rowNum===t.rowNum)):[];
+  const reindexed=others.filter(t=>normalizedRows.has(t.rowNum));
+  // A fix to the table itself (its header, columns or markers) can change what any row says.
+  const tidied=normalizedRows.has(null)?others:reindexed;
   let graded=new Set<number>();
   for (const holder of requiredHolders) await authorizeTakeHolder(engine,row.authority,holder);
   const prepared=await preparePageMutation(engine,row,config,{content:next,expectedRevision:snapshot.revision});
   return {...prepared,validate:async tx=>{
     await prepared.validate?.(tx);
     if (changedTake && acceptedRemoval===null) await refuseStoredGrade(tx,row,snapshot.page.id,changedTake,true);
-    graded=await keepGradedRows(tx,row,snapshot.page.id,reindexed);
+    graded=await keepGradedRows(tx,row,snapshot.page.id,tidied);
     if (removedTake) {
       const [now]=await tx.executeRaw<{id:number;claim:string}>('SELECT id,claim FROM takes WHERE page_id=$1 AND row_num=$2 FOR UPDATE',[snapshot.page.id,removedRow]);
       if (now && (Number(now.id)!==Number(removedTake.id) || now.claim!==removedTake.claim)) throw takesRefusal('revision_conflict',`Take row #${removedRow} on ${row.slug} was replaced while this removal was prepared.`,row,

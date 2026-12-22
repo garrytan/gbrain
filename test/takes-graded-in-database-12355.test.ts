@@ -73,9 +73,9 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     return { isError: result.isError ?? false, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
   }
 
-  async function pageWithTake(row = `| 1 | ${CLAIM} | bet | world | 0.8 | 2026-01 | meeting |`): Promise<{ slug: string; pageId: number }> {
+  async function pageWithTake(row = `| 1 | ${CLAIM} | bet | world | 0.8 | 2026-01 | meeting |`, header = '| # | claim | kind | who | weight | since | source |'): Promise<{ slug: string; pageId: number }> {
     const slug = `notes/${randomUUID()}`;
-    const text = ['Note.', '', '## Takes', '', TAKES_FENCE_BEGIN, '| # | claim | kind | who | weight | since | source |', '|---|---|---|---|---|---|---|', row, TAKES_FENCE_END].join('\n');
+    const text = ['Note.', '', '## Takes', '', TAKES_FENCE_BEGIN, header, '|---|---|---|---|---|---|---|', row, TAKES_FENCE_END].join('\n');
     const page = await engine.putPage(slug, { type: 'note', title: 'Note', compiled_truth: text }, { sourceId: 'default' });
     const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
     const file = join(repo, `${slug}.md`);
@@ -85,6 +85,13 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     return { slug, pageId: page.id };
   }
   const grade = (pageId: number) => engine.resolveTake(pageId, 1, { quality: 'correct', resolvedBy: 'gbrain:grade_takes' });
+  async function untilLockWait(failure: string) {
+    const deadline = Date.now() + 20_000;
+    while (!(await engine.executeRaw(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length) {
+      if (Date.now() > deadline) throw new Error(failure);
+      await Bun.sleep(20);
+    }
+  }
   const state = async (slug: string, pageId: number) => ({
     takes: await engine.executeRaw(`SELECT row_num, claim, weight, since_date, source, active, superseded_by, resolved_quality, resolved_by FROM takes WHERE page_id = $1 ORDER BY row_num`, [pageId]),
     text: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.compiled_truth,
@@ -120,16 +127,11 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
 
   test.skipIf(backend !== 'postgres')('a grade another connection commits while the write is being published still stops it', async () => {
     const { slug, pageId } = await pageWithTake();
-    const waiting = () => engine.executeRaw(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
     let write: ReturnType<typeof call>;
     await engine.transaction(async tx => {
       await tx.resolveTake(pageId, 1, { quality: 'correct', resolvedBy: 'gbrain:grade_takes' });
       write = call('takes_update', { slug, row_num: 1, weight: 0.1 });
-      const deadline = Date.now() + 20_000;
-      while (!(await waiting()).length) {
-        if (Date.now() > deadline) throw new Error('the write never waited for the grade');
-        await Bun.sleep(20);
-      }
+      await untilLockWait('the write never waited for the grade');
     });
     const { isError, body } = await write!;
     expect([isError, body.error]).toEqual([true, 'invalid_params']);
@@ -142,7 +144,7 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     installFaultHook(async point => {
       if (point !== 'publication:before_commit' || late) return;
       late = grade(pageId).then(() => 'saved', (error: Error) => error.message);
-      await Bun.sleep(1_000);
+      await untilLockWait('the late grade never waited for the resolution');
     });
     expect((await call('takes_resolve', { slug, row_num: 1, quality: 'incorrect' })).isError).toBe(false);
     expect(await late).toContain('already resolved');
@@ -169,8 +171,10 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
   const TIDIED = 'acme-example opens an office';
   for (const remote of [false, true]) for (const [operation, params] of [['takes_update', { row_num: 2, weight: 0.3 }], ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }]] as const) {
     const where = `${operation} on another row (${remote ? 'remote' : 'local'})`;
-    async function pageWithUntidyRow(claim: string) {
-      const { slug, pageId } = await pageWithTake(`| 1 | ${claim} | prediction | world | 0.8 | 2026-01 | edited |\n| 2 | ${TIDIED} | bet | world | 0.6 | 2026-01 | meeting |`);
+    async function pageWithUntidyRow(claim: string, weight = 0.8, weightLast = false) {
+      const row = (n: number, text: string, kind: string, w: number, source: string) => `| ${[n, text, kind, 'world', ...(weightLast ? ['2026-01', source, w] : [w, '2026-01', source])].join(' | ')} |`;
+      const { slug, pageId } = await pageWithTake(`${row(1, claim, weightLast ? 'bet' : 'prediction', weight, 'edited')}\n${row(2, TIDIED, 'bet', 0.6, 'meeting')}`,
+        weightLast ? '| # | claim | kind | who | since | source | weight |' : undefined);
       await engine.addTakesBatch([{ page_id: pageId, row_num: 2, claim: TIDIED, kind: 'bet', holder: 'world', weight: 0.6, since_date: '2026-01', source: 'meeting' }]);
       await engine.executeRaw("UPDATE takes SET kind = 'fact' WHERE page_id = $1 AND row_num = 1", [pageId]);
       await grade(pageId);
@@ -187,8 +191,12 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
       expect(after.takes).toHaveLength(operation === 'takes_add' ? 3 : 2);
     }, 60_000);
 
-    test(`${where} is refused when a graded take's row says something else`, async () => {
-      const { slug, pageId } = await pageWithUntidyRow('a rewritten claim');
+    test.each([
+      ['another claim', 'a rewritten claim', 0.8, false],
+      ['another probability', CLAIM, 0.2, false],
+      ['another claim in a table with its columns out of order', 'a rewritten claim', 0.8, true],
+    ] as const)(`${where} is refused when a graded take's row states %s`, async (_, claim, weight, weightLast) => {
+      const { slug, pageId } = await pageWithUntidyRow(claim, weight, weightLast);
       const before = await state(slug, pageId);
       const { isError, body } = await call(operation, { slug, ...params }, remote);
       expect([isError, body.error]).toEqual([true, 'invalid_params']);
