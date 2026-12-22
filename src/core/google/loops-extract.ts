@@ -26,6 +26,7 @@
 
 import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
+import type { Page } from '../types.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
 import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
@@ -321,12 +322,23 @@ export interface UnsavedFact { page: string | null; why: string; request_id?: st
  */
 export class LoopsExtractRetryableError extends Error {
   constructor(
-    readonly reason: 'llm_unavailable' | 'truncated' | 'parse_barrier' | 'excluded_label_unresolved' | 'fact_transient',
+    readonly reason: 'llm_unavailable' | 'truncated' | 'parse_barrier' | 'excluded_label_unresolved' | 'fact_transient' | 'stale_revision',
     message: string,
   ) {
     super(message);
     this.name = 'LoopsExtractRetryableError';
   }
+}
+
+function staleExtractionResult(snapshot: Page, current: Page | null): LoopsExtractResult {
+  const messageId = snapshot.frontmatter?.message_id;
+  // A label edit advances the page revision but keeps the newest message and its queue key.
+  // Retry this job so that the extractor reads the new page and checks its labels again.
+  if (current?.id === snapshot.id && typeof messageId === 'string' && messageId.length > 0 &&
+      current.frontmatter?.message_id === messageId) {
+    throw new LoopsExtractRetryableError('stale_revision', 'loops_extract: page changed while reading the same newest message — retryable');
+  }
+  return { status: 'skipped', reason: 'stale_revision', commitments: 0, decisions: 0, loop_ids: [] };
 }
 
 /** #7289: a verbatim quote compared case- and whitespace-insensitively; '' when the item has none. */
@@ -733,7 +745,7 @@ export async function runLoopsExtract(
 
   const latestBeforeWrite = await engine.getPage(payload.slug, { sourceId: payload.sourceId });
   if (!latestBeforeWrite || (latestBeforeWrite.knowledge_revision ?? null) !== snapshotRevision) {
-    return { ...empty, reason: 'stale_revision' };
+    return staleExtractionResult(page, latestBeforeWrite);
   }
 
   const messageDate = typeof fm.date === 'string' ? fm.date : new Date().toISOString();
@@ -842,7 +854,7 @@ export async function runLoopsExtract(
     priorLoops,
     pendingUpserts,
   });
-  if (staleRevision) return { ...empty, reason: 'stale_revision' };
+  if (staleRevision) return staleExtractionResult(page, await engine.getPage(payload.slug, { sourceId: payload.sourceId }));
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
   rethrowIfAborted(signal, 'loops_extract aborted');
