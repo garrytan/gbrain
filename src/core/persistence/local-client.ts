@@ -100,6 +100,18 @@ function delegatedResult(result: unknown, roomSent: boolean, metaSent = false): 
   return { handled: true, result: marked.result, room: { meta: marked.meta, notices: Array.isArray(marked.notices) ? marked.notices : [] } };
 }
 
+/**
+ * #13374: the repair command an `idempotency_conflict` prints (first-write-revision.ts) names the brain this caller
+ * selected. The owner can't: it renders for every caller, and a brain it serves as its host can be another one's mount.
+ */
+function withCallersBrain(error: unknown, brainId: string): unknown {
+  const revision = error instanceof OperationError && error.code === 'idempotency_conflict' ? /^first_write_revision=(\S+)$/.exec(error.detail ?? '')?.[1] : undefined;
+  if (!revision) return error;
+  const conflict = error as OperationError, end = conflict.message.lastIndexOf(` --expected-revision ${revision}`);
+  if (end !== -1) conflict.message = `${conflict.message.slice(0, end)} --brain ${brainId}${conflict.message.slice(end).replace(/ --brain \S+/, '')}`;
+  return conflict;
+}
+
 /** How long a caller waits for a serve that already holds the datastore to bind its owner socket. */
 export const OWNER_STARTUP_WAIT_MS = 3_000;
 
@@ -273,6 +285,6 @@ export async function maybeDelegateLocalOperation(
     const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), options.timeoutMs);
     return requestPersistenceOperation(socketPath,
       capability.write_wait ? { ...request, write_wait_ms: budget.waitMs } : request, budget.timeoutMs);
-  }, waitMs);
+  }, waitMs).catch(error => { throw withCallersBrain(error, brainId); });
   return delegatedResult(result, roomSent);
 }

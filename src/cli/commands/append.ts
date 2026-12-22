@@ -490,14 +490,14 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
  * two-pass streamed reader (spec 3.1) in this process's engine, with put's
  * revision precondition (`expected_revision` / `force` in `params`; a new
  * page needs neither). `head` replaces the file's first `skip` bytes
- * (capture's merged frontmatter). `expect` is checked against the file as it
- * was at `stat`, the version the reader then holds itself to. Returns null when this process cannot be the
+ * (capture's merged frontmatter). `expect` is checked against the bytes the
+ * reader uses, before it writes any. Returns null when this process cannot be the
  * writer: a serve holds the PGLite brain, or the brain is managed (its
  * coordinator takes a file outside the source root only through an upload
  * session).
  */
 async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string, slug: string, source: string | null, params: Record<string, unknown>,
-  content: { head?: { skip: number; bytes: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null } } & { expect?: InputExpectation | null; stat?: Stats } = {}): Promise<ImportResult | null> {
+  content: { head?: { skip: number; bytes: Uint8Array; raw: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null } } & { expect?: InputExpectation | null; stat?: Stats } = {}): Promise<ImportResult | null> {
   const resident = residentPersistenceConfig(tryLoadConfig());
   const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-inspect.ts');
   if (resident?.engine === 'pglite' && typeof resident.database_path === 'string' && !resident.database_url && inspectPgliteDatabasePath(resident.database_path) === null) {
@@ -511,7 +511,6 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   if (await readManagedMode(engine)) return null;
   const policy = await readPageBodyPolicy(engine);
   const { expect, stat = statSync(path), ...body } = content;
-  if (expect) assertExpectedInput(expect, await fileDigest(path), path, params.request_id);
   if (!policy.segmented || stat.size > policy.maxBytes) {
     throw opError('invalid_params', `File too large (${stat.size} bytes, max ${policy.segmented ? policy.maxBytes : PAGE_MAX_BYTES}).`,
       `${path} is over the single-string page ceiling and ${policy.segmented ? 'over pages.max_bytes' : 'segmented page storage (pages.segmented_storage) is off'}, so nothing was written. Split the file into smaller pages.`);
@@ -537,7 +536,8 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
     sourceId, { ...params, slug }, { operation: 'put_page' },
   );
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
-  const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content: body }, stat, policy);
+  const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false,
+    content: { ...body, ...(expect ? { verify: read => assertExpectedInput(expect, read, path, params.request_id) } : {}) } }, stat, policy);
   if (result.status === 'skipped' && result.error) {
     if (result.refusal?.code === 'readers_noncanonical') throw (await import('../../core/persistence/readers-request.ts')).readersNoncanonicalRefusal({ slug, source_id: sourceId }, []);
     if (result.refusal?.code === 'visibility_noncanonical') throw (await import('../../core/persistence/visibility-request.ts')).privateRequestRefusal({ slug, source_id: sourceId }, undefined);
@@ -615,7 +615,7 @@ export async function streamLocalCapture(path: string, input: CaptureUploadInput
     ...Object.fromEntries((['who', 'what', 'where', 'kind', 'depth'] as const).filter(key => input[key] !== undefined).map(key => [key, input[key]])) });
   const result = await streamLocalPage(connect, path, slug, input.source ?? null,
     { ...(input.expected_revision ? { expected_revision: input.expected_revision } : {}), ...(input.force ? { force: true } : {}), ...(input.request_id ? { request_id: input.request_id } : {}) },
-    { stat, expect: input.expect, head: { skip: lineEnd + 1 - bom, bytes: Buffer.from(merged, 'utf8') }, provenance: { source_kind: null, source_uri: 'cli-file', ingested_via: null } });
+    { stat, expect: input.expect, head: { skip: lineEnd + 1 - bom, bytes: Buffer.from(merged, 'utf8'), raw: head.subarray(0, lineEnd + 1) }, provenance: { source_kind: null, source_uri: 'cli-file', ingested_via: null } });
   return result && { slug: result.slug, status: result.status, chunks: result.chunks, content_hash: contentHash, captured_at: capturedAt };
 }
 
