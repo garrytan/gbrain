@@ -405,7 +405,7 @@ async function readLinkEdges(
   const verified = await worldLinkContextsDetailed(ctx.engine, ctx.remote, kept, storedEdge, { allowedSources });
   if (verified.incomplete) ctx.emitNotice?.(linkContextVerificationIncompleteNotice());
   const enriched = enrich ? await enrich(policy, verified.rows) : verified.rows;
-  const fitted = ctx.remote !== false && ctx.thinClient !== true
+  const fitted = ctx.remote !== false && ctx.thinClient !== true && ctx.enforcedMember !== true
     ? trimLinksToCharBudget(enriched, nextId)
     : { rows: enriched, nextId };
   return { links: fitted.rows, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: fitted.rows.length, nextId: fitted.nextId }) };

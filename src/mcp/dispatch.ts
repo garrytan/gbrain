@@ -995,7 +995,7 @@ export function buildOperationContext(
     ...(opts.admissionOrigin ? { admissionOrigin: opts.admissionOrigin } : {}),
     ...(opts.agentLabel ? { agentLabel: opts.agentLabel } : {}),
     ...(opts.resultRows ? { resultRows: opts.resultRows } : {}),
-    ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
+    ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.enforcedMember ? { enforcedMember: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
     ...(opts.includeMeta !== undefined ? { includeMeta: opts.includeMeta } : {}),
     ...(opts.mcpCaller ? { mcpCaller: opts.mcpCaller } : {}),
     ...(opts.roomDeclaration ? { roomDeclared: true } : {}),
@@ -1481,7 +1481,7 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
     if (!batchError && !currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    const budgeted = applyMcpResultBudget(name, result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }, notices);
+    const budgeted = applyMcpResultBudget(name, result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, enforcedMember: opts.enforcedMember, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }, notices);
     let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>

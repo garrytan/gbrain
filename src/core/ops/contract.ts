@@ -709,6 +709,8 @@ export interface OperationContext {
    * or refused, never a window. Shape only, never authority.
    */
   thinClient?: boolean;
+  /** Local CLI enforced-member dispatch (`GBRAIN_ENFORCED_MEMBER`): keeps full remote access/quoting policy while exempting MCP payload/listing caps. Shape only, never authority. */
+  enforcedMember?: true;
   /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
   legacyBridgeCatalog?: boolean;
   /**

@@ -96,7 +96,7 @@ const encodeCursor = (id: number, binding: string) => CURSOR_PREFIX + Buffer.fro
 
 /** Validate limit / cursor / all for one link listing. */
 export function parseLinkListing(ctx: OperationContext, opName: LinkOp, p: Record<string, unknown>, policy: PageReadPolicy): LinkListing {
-  let limit = opName === 'get_backlinks' && ctx.remote !== false ? LINK_READ_REMOTE_DEFAULT_LIMIT : LINK_READ_DEFAULT_LIMIT;
+  let limit = opName === 'get_backlinks' && ctx.remote !== false && ctx.enforcedMember !== true ? LINK_READ_REMOTE_DEFAULT_LIMIT : LINK_READ_DEFAULT_LIMIT;
   if (p.limit !== undefined && p.limit !== null) {
     const n = typeof p.limit === 'string' ? Number(p.limit) : p.limit;
     if (!(typeof n === 'number' && Number.isSafeInteger(n) && n >= 1 && n <= LINK_READ_MAX_LIMIT)) {

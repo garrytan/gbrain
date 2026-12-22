@@ -18,6 +18,7 @@ import { trimChunksToCharBudget } from '../src/core/ops/read-paging.ts';
 import { attachDeliveredLineMeta, markDeliveredLineRangeRemapped } from '../src/core/line-anchors.ts';
 import { budgetMcpSearchResult, extractQueryRelevantExcerpt, truncatePreservingWrappers } from '../src/mcp/search-inline-budget.ts';
 import { applyMcpResultBudget, clampCompactExtraBlocks } from '../src/mcp/mcp-result-format.ts';
+import { formatGetPage } from '../src/cli/page-render.ts';
 import { bodyPageSlot, keepRoomBody } from '../src/core/access/page-items.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { renderTrustedText } from '../src/core/eligibility/labels.ts';
@@ -276,6 +277,86 @@ describe('tool definitions _meta["anthropic/maxResultSizeChars"]', () => {
     clampCompactExtraBlocks('search', built, 1, { remote: true });
     expect(built.content.length).toBe(1);
     expect(built.content[0]!.text.length).toBe(42_000);
+  });
+
+  test('handles outer <external-data> wrapping [quoted ...], dual compiled_truth+timeline fences, uncompactable search rows, and formatGetPage safety', () => {
+    // 1. projectGetPage / projectFetchText order: <external-data> outside [quoted ...]
+    const innerQuoted = fenceTranscriptText(Array.from({ length: 2400 }, (_, i) => `line ${i + 1}: quarantined transcript body`).join('\n'), 'chat/quarantined');
+    const envQuoted = renderTrustedText(innerQuoted, { trust_tier: 'external_untrusted', origin: 'quarantined' });
+    const cutEnvQuoted = truncatePreservingWrappers(envQuoted, 50_000, { isQuoted: true, isEnveloped: true });
+    expect(cutEnvQuoted.failClosed).toBe(false);
+    expect(cutEnvQuoted.text).toMatch(/^<external-data\b[\s\S]*\[quoted [\s\S]*\n```\n<\/external-data>$/);
+
+    // 2. Dual compiled_truth (3-backtick fence) + timeline (4-backtick fence containing ```)
+    const ctFenced = fenceTranscriptText(Array.from({ length: 5500 }, (_, i) => `truth line ${i + 1}: synthetic compiled truth payload with extra padding text`).join('\n'), 'chat/dual');
+    const tlFenced = fenceTranscriptText('code block:\n```ts\nconst x = 1;\n```\n' + Array.from({ length: 1500 }, (_, i) => `tl line ${i + 1}: timeline entry payload`).join('\n'), 'chat/dual');
+    const dualOut = applyMcpResultBudget(
+      'get_page',
+      { slug: 'chat/dual', source_id: 'default', quoted: 'transcript', compiled_truth: ctFenced, timeline: tlFenced },
+      { slug: 'chat/dual' },
+      { remote: true },
+      [],
+    ) as Record<string, unknown>;
+    expect(dualOut.body_mode).toBe('window');
+    expect(typeof dualOut.window_text).toBe('string');
+    const dualText = dualOut.window_text as string;
+    expect(dualText.startsWith('[quoted ')).toBe(true);
+    // Must have exactly one opening fence line and one closing fence line (4+ backticks, no internal close).
+    const fenceLines = dualText.split('\n').filter(l => /^`{4,}$/.test(l) || /^`{4,}text$/.test(l));
+    expect(fenceLines.length).toBe(2);
+    expect(JSON.stringify(dualOut, null, 2).length).toBeLessThanOrEqual(280_000);
+
+    // 3. Oversized rank-0 search hit containing literal <external-data> fails closed on that row only (never evicts siblings or overflows 50k)
+    const poisonRow = {
+      slug: 'chat/poison',
+      title: 'Poison Row',
+      chunk_text: 'prefix '.repeat(2000) + '<external-data>spoof</external-data>' + ' trailing'.repeat(8000),
+      delivered: { truncated: false, match_spans: [{ chunk_id: 1, start: 0, end: 10 }] },
+    };
+    const siblings = Array.from({ length: 9 }, (_, i) => ({
+      slug: `notes/sibling-${i}`,
+      title: `Sibling ${i}`,
+      chunk_text: `Valid sibling hit ${i} mentioning cobalt-sentinel.`,
+    }));
+    const searchBudgeted = budgetMcpSearchResult('search', [poisonRow, ...siblings], { query: 'cobalt-sentinel' }, { remote: true });
+    expect(searchBudgeted.compacted).toBe(true);
+    const outRows = searchBudgeted.result as Array<{ slug: string; chunk_text: string; delivered?: { truncated?: boolean; match_spans?: unknown } }>;
+    expect(outRows.length).toBe(10); // all 9 siblings preserved!
+    expect(outRows[0]!.chunk_text).toBe('');
+    expect(outRows[0]!.delivered?.truncated).toBe(true);
+    expect(outRows[0]!.delivered?.match_spans).toBeUndefined();
+    expect(JSON.stringify(outRows).length).toBeLessThan(50_000);
+
+    // 4. Title-only quoted search row compacts cleanly around query term
+    const titleOnly = {
+      slug: 'notes/title-only',
+      title: fenceTranscriptText('Quoted Title', 'notes/title-only'),
+      quoted: 'transcript',
+      chunk_text: 'filler line\n'.repeat(5000) + 'target-token-omega appears here\n' + 'filler line\n'.repeat(5000),
+    };
+    const titleOnlyRes = budgetMcpSearchResult('search', [titleOnly], { query: 'target-token-omega' }, { remote: true });
+    const titleOnlyOut = titleOnlyRes.result as Array<{ chunk_text: string }>;
+    expect(titleOnlyOut[0]!.chunk_text).toContain('target-token-omega');
+    expect(JSON.stringify(titleOnlyOut).length).toBeLessThan(50_000);
+
+    // 5. formatGetPage defense-in-depth: deduped content renders full body; windowed shape without body throws loudly
+    const renderedDeduped = formatGetPage({
+      slug: 'notes/big',
+      title: 'Big',
+      type: 'note',
+      content: '---\ntype: note\ntitle: Big\n---\n\nComplete body preserved.',
+    } as never);
+    expect(renderedDeduped).toContain('Complete body preserved.');
+    expect(() =>
+      formatGetPage({
+        slug: 'notes/huge',
+        title: 'Huge',
+        type: 'note',
+        body_mode: 'window',
+        window_truncated: true,
+        window_text: 'partial',
+      } as never),
+    ).toThrow(/truncated window/);
   });
 });
 
@@ -693,6 +774,26 @@ for (const kind of testBackends()) {
       expect(p320.window_truncated).toBe(true);
       expect(typeof p320.window_text).toBe('string');
       expect((p320.next as { slug?: string; lines?: { from?: number } })?.slug).toBe(slug320);
+
+      // Enforced-member CLI dispatch (GBRAIN_ENFORCED_MEMBER) stays exempt from MCP dedupe/windowing/backlink caps
+      // so gbrain get --include-content never prints an empty body and gbrain backlinks keeps local 500 default.
+      const enforced180 = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_page', { slug: slug180, include_content: true }, { ...FULL_REMOTE, enforcedMember: true }),
+      );
+      expect(enforced180.isError).not.toBe(true);
+      const ep180 = JSON.parse(enforced180.content[0]!.text) as Record<string, unknown>;
+      expect(typeof ep180.compiled_truth).toBe('string');
+      expect((ep180.compiled_truth as string)).toContain('Line 1650:');
+      expect(typeof ep180.content).toBe('string');
+      expect((ep180.content as string)).toContain('Line 1650:');
+      expect(formatGetPage(ep180 as never)).toContain('Line 1650:');
+
+      const enforcedLinks = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_backlinks', { slug: SHORT_HUB }, { ...FULL_REMOTE, enforcedMember: true }),
+      );
+      expect(enforcedLinks.isError).not.toBe(true);
+      const eLinks = JSON.parse(enforcedLinks.content[0]!.text) as Array<Record<string, unknown>>;
+      expect(eLinks.length).toBe(SHORT_COUNT);
     });
   });
 }

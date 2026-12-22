@@ -11,6 +11,7 @@
  */
 
 import type { Notice, ToolResultShape } from '../core/agent-output.ts';
+import { TIMELINE_SEPARATOR } from '../core/page-window/separator.ts';
 import {
   budgetMcpRecallResult,
   hasExplicitSizingParam,
@@ -20,6 +21,10 @@ import {
   budgetMcpSearchResult,
   MCP_COMPACT_TOTAL_MAX_CHARS,
   truncatePreservingWrappers,
+  truncateUnwrappedText,
+  unwrapProtectedText,
+  widenQuoteFence,
+  type UnwrappedProtectedText,
 } from './search-inline-budget.ts';
 import { WHOLE_READ_MAX_RESULT_CHARS } from './tool-defs.ts';
 
@@ -44,6 +49,7 @@ const COMPACT_CAPPED_OPS: ReadonlySet<string> = new Set([
 export interface McpResultBudgetOpts {
   remote?: boolean;
   thinClient?: boolean;
+  enforcedMember?: true;
   resultRows?: 'lean' | 'full';
   surface?: 'verbs' | 'core' | 'starter' | 'full';
   canGetPage?: boolean;
@@ -53,9 +59,9 @@ export interface McpResultBudgetOpts {
 export function mcpResultFormat(
   name: string,
   params: Record<string, unknown> | undefined,
-  opts: { remote?: boolean; thinClient?: boolean },
+  opts: { remote?: boolean; thinClient?: boolean; enforcedMember?: true },
 ): 'compact' | 'multiline' {
-  if (opts.remote === false || opts.thinClient === true) return 'compact';
+  if (opts.remote === false || opts.thinClient === true || opts.enforcedMember === true) return 'compact';
   if (ALWAYS_MULTILINE_WHOLE_READ_OPS.has(name)) return 'multiline';
   if (name === 'recall' && hasExplicitSizingParam(params)) return 'multiline';
   return 'compact';
@@ -205,21 +211,46 @@ function capGetPageWholeRead(result: unknown): { result: unknown; notice?: Notic
   }
 
   const fromContent = contentText !== undefined;
-  const rawBody = fromContent ? contentText : duplicateParts.filter((v): v is string => Boolean(v)).join('\n\n');
-  if (!rawBody) return { result };
+  const nonEmptyParts = duplicateParts.filter((v): v is string => typeof v === 'string' && v.length > 0);
+  if (!fromContent && nonEmptyParts.length === 0) return { result };
+  if (fromContent && !contentText) return { result };
 
   const metaRest = omitOwnFields(rec, new Set(['content', ...GET_PAGE_DUPLICATE_FIELDS]));
   const slug = typeof rec.slug === 'string' ? rec.slug : '';
   const sourceId = typeof rec.source_id === 'string' && rec.source_id.length > 0 ? rec.source_id : undefined;
   const isQuoted = rec.quoted !== undefined;
   const isEnveloped = Boolean((rec.quarantined as { body_enveloped?: boolean } | undefined)?.body_enveloped);
+
+  // Unwrap compiled_truth and timeline independently when both are present so joining never
+  // embeds an internal closing fence or mismatched backtick lengths, and match TIMELINE_SEPARATOR
+  // line coordinates from src/core/page-window/document.ts.
+  let combinedUnwrapped: UnwrappedProtectedText | null = null;
+  let fallbackTotalLines = 0;
+  if (fromContent) {
+    combinedUnwrapped = unwrapProtectedText(contentText, { isQuoted, isEnveloped });
+    fallbackTotalLines = contentText.split('\n').length;
+  } else if (nonEmptyParts.length === 1) {
+    combinedUnwrapped = unwrapProtectedText(nonEmptyParts[0]!, { isQuoted, isEnveloped });
+    fallbackTotalLines = nonEmptyParts[0]!.split('\n').length;
+  } else {
+    const uTruth = unwrapProtectedText(nonEmptyParts[0]!, { isQuoted, isEnveloped });
+    const uTime = unwrapProtectedText(nonEmptyParts[1]!, { isQuoted, isEnveloped });
+    fallbackTotalLines = nonEmptyParts[0]!.split('\n').length + TIMELINE_SEPARATOR.split('\n').length - 1 + nonEmptyParts[1]!.split('\n').length;
+    if (uTruth && uTime && uTruth.hadFence === uTime.hadFence && uTruth.hadEnvelope === uTime.hadEnvelope) {
+      const joinedBody = uTruth.body + TIMELINE_SEPARATOR + uTime.body;
+      combinedUnwrapped = widenQuoteFence(uTruth, joinedBody);
+    }
+  }
+
   let charBudget = Math.floor(WHOLE_READ_BODY_MAX_CHARS * 0.88);
   let windowed: Record<string, unknown> = metaRest;
   let keptLines = 0;
   let totalLines = 0;
   let failedClosed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
-    const cut = truncatePreservingWrappers(rawBody, charBudget, { isQuoted, isEnveloped });
+    const cut = combinedUnwrapped
+      ? truncateUnwrappedText(combinedUnwrapped, charBudget)
+      : { text: '', keptLines: 0, totalLines: fallbackTotalLines, truncated: false, failClosed: true };
     if (cut.failClosed) {
       failedClosed = true;
       keptLines = 0;
@@ -324,7 +355,7 @@ export function applyMcpResultBudget(
   opts: McpResultBudgetOpts,
   notices: Notice[],
 ): unknown {
-  if (opts.remote === false || opts.thinClient === true) return result;
+  if (opts.remote === false || opts.thinClient === true || opts.enforcedMember === true) return result;
   if (name === 'recall') {
     return hasExplicitSizingParam(params)
       ? capExplicitRecallWholeRead(result, params, opts)
@@ -361,9 +392,9 @@ export function clampCompactExtraBlocks(
   name: string,
   built: ToolResultShape,
   evidenceBlockCount: number,
-  opts: { remote?: boolean; thinClient?: boolean },
+  opts: { remote?: boolean; thinClient?: boolean; enforcedMember?: true },
 ): void {
-  if (opts.remote === false || opts.thinClient === true) return;
+  if (opts.remote === false || opts.thinClient === true || opts.enforcedMember === true) return;
   if (!COMPACT_CAPPED_OPS.has(name) || evidenceBlockCount <= 0) return;
   const total = () => built.content.reduce((sum, b) => sum + b.text.length, 0);
   if (total() <= MCP_COMPACT_TOTAL_MAX_CHARS) return;

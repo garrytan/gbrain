@@ -56,6 +56,7 @@ interface SearchRowLike {
 export interface SearchInlineBudgetOptions {
   remote?: boolean;
   thinClient?: boolean;
+  enforcedMember?: true;
   /** Surface name; gates whether full-surface params like around_chunk_id are advertised. */
   surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** Whether get_page is callable on this connection. */
@@ -308,6 +309,7 @@ function remapOffsetRange(
 export interface ExcerptResult {
   text: string;
   compacted: boolean;
+  failClosed?: boolean;
   /** Verified 1-based line range when a verified baseLineStart was supplied. */
   lineStart?: number;
   lineEnd?: number;
@@ -319,7 +321,7 @@ export interface ExcerptResult {
   remapSpan?: (start: number, end: number) => { start: number; end: number } | null;
 }
 
-const EXTERNAL_DATA_ENVELOPE_RE = /^(?:([^\n]+)\n)?(<external-data\b[^>]*>\n)([\s\S]*?)(\n<\/external-data>)$/i;
+const EXTERNAL_DATA_ENVELOPE_RE = /^((?:[^\n]+\n){0,2})(<external-data\b[^>]*>\n)([\s\S]*?)(\n<\/external-data>)$/i;
 const EXTERNAL_DATA_TAG_RE = /<\/?external-data\b/i;
 
 export interface UnwrappedProtectedText {
@@ -327,17 +329,50 @@ export interface UnwrappedProtectedText {
   body: string;
   close: string;
   hadEnvelope: boolean;
+  hadFence: boolean;
+  fenceTicks?: number;
+}
+
+function hasInternalClosingFence(body: string, closeFence: string): boolean {
+  const ticks = closeFence.trim();
+  if (!/^`{3,}$/.test(ticks)) return false;
+  const re = new RegExp(`(?:^|\n)${ticks}+[ \t]*(?:\n|$)`);
+  return re.test(body);
 }
 
 /**
- * Unwrap outer untrusted-data containment delimiters in canonical order:
- *   1. Transcript quote fence (`splitTranscriptFence`)
- *   2. Optional `[observed ...]` evidence date header
- *   3. Optional `[fence trust: ...]` / guest warning line + `<external-data ...>...</external-data>` envelope
+ * Widen a backtick quote fence inside an unwrapped `open`/`close` pair so its
+ * tick length strictly exceeds any backtick run in `body`.
+ */
+export function widenQuoteFence(unwrapped: UnwrappedProtectedText, body: string): UnwrappedProtectedText {
+  if (!unwrapped.hadFence || !unwrapped.fenceTicks) return { ...unwrapped, body };
+  const runs = body.match(/`+/g);
+  const longest = runs ? runs.reduce((m, s) => Math.max(m, s.length), 0) : 0;
+  const needed = Math.max(unwrapped.fenceTicks, longest + 1);
+  if (needed === unwrapped.fenceTicks) return { ...unwrapped, body };
+  const oldTicks = '`'.repeat(unwrapped.fenceTicks);
+  const newTicks = '`'.repeat(needed);
+  const openIdx = unwrapped.open.lastIndexOf(oldTicks);
+  const closeIdx = unwrapped.close.indexOf(oldTicks);
+  if (openIdx < 0 || closeIdx < 0) return { ...unwrapped, body };
+  return {
+    ...unwrapped,
+    body,
+    fenceTicks: needed,
+    open: unwrapped.open.slice(0, openIdx) + newTicks + unwrapped.open.slice(openIdx + oldTicks.length),
+    close: unwrapped.close.slice(0, closeIdx) + newTicks + unwrapped.close.slice(closeIdx + oldTicks.length),
+  };
+}
+
+/**
+ * Unwrap outer untrusted-data containment delimiters in either nesting order:
+ *   - `<external-data ...>` wrapping `[quoted ...]` (used by `projectGetPage` / `projectFetchText`)
+ *   - `[quoted ...]` wrapping `<external-data ...>` (used by search/recall rows)
+ *   - Optional `[observed ...]` evidence date header and up to 2 leading metadata/guest/fence lines
  *
- * Returns `null` (fail-closed) when `isQuoted` or `isEnveloped` is true or an
- * `<external-data` tag is present without a matching recognizable wrapper, so
- * callers never slice through and strip closing prompt-injection delimiters.
+ * Returns `null` (fail-closed) when `isQuoted` or `isEnveloped` is true without a
+ * matching wrapper, when a quote fence contains an internal closing fence line, or
+ * when an `<external-data` tag remains unmatched inside `body`.
  */
 export function unwrapProtectedText(
   text: string,
@@ -346,34 +381,94 @@ export function unwrapProtectedText(
   let open = '';
   let close = '';
   let body = text;
+  let hadEnvelope = false;
+  let hadFence = false;
+  let fenceTicks: number | undefined;
 
-  const fenced = splitTranscriptFence(body);
-  if (fenced) {
+  const tryEnvelope = (): boolean => {
+    const envMatch = EXTERNAL_DATA_ENVELOPE_RE.exec(body);
+    if (!envMatch) return false;
+    const [, prefixLines, envOpen, inner, envClose] = envMatch;
+    if (EXTERNAL_DATA_TAG_RE.test(inner!)) return false;
+    open += (prefixLines ?? '') + envOpen!;
+    close = envClose! + close;
+    body = inner!;
+    hadEnvelope = true;
+    return true;
+  };
+
+  const tryFence = (): 'matched' | 'corrupt' | 'none' => {
+    const fenced = splitTranscriptFence(body);
+    if (!fenced) return 'none';
+    if (hasInternalClosingFence(fenced.body, fenced.close)) return 'corrupt';
     open += fenced.open;
     close = fenced.close + close;
     body = fenced.body;
-  } else if (opts.isQuoted) {
-    return null;
+    hadFence = true;
+    fenceTicks = fenced.close.trim().length;
+    return 'matched';
+  };
+
+  // Order A: outer <external-data> wrapping optional inner [quoted ...] fence (projectGetPage / projectFetchText).
+  if (tryEnvelope()) {
+    const f = tryFence();
+    if (f === 'corrupt') return null;
+  } else {
+    // Order B: outer [quoted ...] fence wrapping optional [observed ...] header and <external-data>.
+    const f = tryFence();
+    if (f === 'corrupt') return null;
   }
 
   const { header, rest } = stripLeadingDateHeader(body);
   open += header;
   body = rest;
 
-  let hadEnvelope = false;
-  const envMatch = EXTERNAL_DATA_ENVELOPE_RE.exec(body);
-  if (envMatch) {
-    const [, prefixLine, envOpen, inner, envClose] = envMatch;
-    if (EXTERNAL_DATA_TAG_RE.test(inner!)) return null;
-    open += (prefixLine !== undefined ? prefixLine + '\n' : '') + envOpen!;
-    close = envClose! + close;
-    body = inner!;
-    hadEnvelope = true;
-  } else if (opts.isEnveloped || EXTERNAL_DATA_TAG_RE.test(body)) {
-    return null;
+  if (!hadEnvelope) {
+    tryEnvelope();
   }
 
-  return { open, body, close, hadEnvelope };
+  if (opts.isQuoted && !hadFence) return null;
+  if (opts.isEnveloped && !hadEnvelope) return null;
+  if (EXTERNAL_DATA_TAG_RE.test(body)) return null;
+
+  return { open, body, close, hadEnvelope, hadFence, fenceTicks };
+}
+
+/**
+ * Truncate an already-unwrapped protected text at a clean newline + redaction-token +
+ * surrogate-safe boundary while re-applying its outer `open`/`close` wrappers.
+ */
+export function truncateUnwrappedText(
+  unwrapped: UnwrappedProtectedText,
+  maxTotalChars: number,
+  suffix = '',
+): {
+  text: string;
+  keptLines: number;
+  totalLines: number;
+  truncated: boolean;
+  failClosed: boolean;
+} {
+  const { open, body, close } = unwrapped;
+  const full = open + body + close;
+  const totalLines = body.length === 0 ? 0 : body.split('\n').length;
+  if (full.length <= maxTotalChars) {
+    return { text: full, keptLines: totalLines, totalLines, truncated: false, failClosed: false };
+  }
+  const innerBudget = Math.max(120, maxTotalChars - open.length - close.length - suffix.length);
+  const redactionSafe = atomicRedactionSplit(body, innerBudget, { keepLeading: true });
+  const safe = safeSplitIndex(body, redactionSafe);
+  const lastNl = body.lastIndexOf('\n', safe);
+  const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
+  const sliced = body.slice(0, cut);
+  const keptLines = sliced.length === 0 ? 0 : sliced.split('\n').length;
+  return {
+    text: open + sliced + suffix + close,
+    keptLines,
+    totalLines,
+    truncated: true,
+    failClosed: false,
+  };
 }
 
 /**
@@ -398,32 +493,15 @@ export function truncatePreservingWrappers(
     const totalLines = text.length === 0 ? 0 : text.split('\n').length;
     return { text, keptLines: totalLines, totalLines, truncated: false, failClosed: true };
   }
-  const { open, body, close } = unwrapped;
-  const totalLines = body.length === 0 ? 0 : body.split('\n').length;
-  if (text.length <= maxTotalChars) {
-    return { text, keptLines: totalLines, totalLines, truncated: false, failClosed: false };
-  }
-  const suffix = opts.suffix ?? '';
-  const innerBudget = Math.max(120, maxTotalChars - open.length - close.length - suffix.length);
-  const redactionSafe = atomicRedactionSplit(body, innerBudget, { keepLeading: true });
-  const safe = safeSplitIndex(body, redactionSafe);
-  const lastNl = body.lastIndexOf('\n', safe);
-  const cut = lastNl > Math.floor(safe * 0.5) ? lastNl : safe;
-  const sliced = body.slice(0, cut);
-  const keptLines = sliced.length === 0 ? 0 : sliced.split('\n').length;
-  return {
-    text: open + sliced + suffix + close,
-    keptLines,
-    totalLines,
-    truncated: true,
-    failClosed: false,
-  };
+  return truncateUnwrappedText(unwrapped, maxTotalChars, opts.suffix ?? '');
 }
 
 /**
  * Extract a query-relevant compact excerpt from a search/query row's `chunk_text`,
  * keeping any transcript quote fence, `[observed ...]` date header, and
- * `<external-data>` trust envelope intact.
+ * `<external-data>` trust envelope intact. Fails closed (empty text with
+ * `compacted: true`, `failClosed: true`) when an oversized row carries an
+ * unrecognized wrapper so it never evicts sibling hits or overflows 50,000 chars.
  */
 export function extractQueryRelevantExcerpt(
   text: string,
@@ -434,7 +512,7 @@ export function extractQueryRelevantExcerpt(
 ): ExcerptResult {
   if (text.length <= maxTotalChars) return { text, compacted: false };
   const unwrapped = unwrapProtectedText(text, { isQuoted });
-  if (!unwrapped) return { text, compacted: false };
+  if (!unwrapped) return { text: '', compacted: true, failClosed: true };
 
   const { open, body: rest, close, hadEnvelope } = unwrapped;
   const bodyOffset = open.length;
@@ -495,8 +573,29 @@ function compactSearchRow(row: SearchRowLike, query: string, maxChars: number): 
     ? lineMeta.blockLineStart
     : undefined;
 
-  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted), verifiedBaseLine);
+  // Title-only quoted rows (transcript-quote.ts:748) mark row.quoted='transcript' while leaving chunk_text unfenced.
+  const titleOnlyQuoted = Boolean(row.quoted)
+    && typeof row.title === 'string'
+    && splitTranscriptFence(row.title) !== null
+    && !row.chunk_text.startsWith('[quoted ')
+    && !row.chunk_text.startsWith('[fence ')
+    && !row.chunk_text.startsWith('[observed ')
+    && !row.chunk_text.startsWith('<external-data');
+  const res = extractQueryRelevantExcerpt(row.chunk_text, query, maxChars, Boolean(row.quoted) && !titleOnlyQuoted, verifiedBaseLine);
   if (!res.compacted) return { row, changed: false };
+
+  if (res.failClosed) {
+    const { line_start: _oldStart, line_end: _oldEnd, ...baseRow } = row;
+    const { match_spans: _droppedSpans, ...restDelivered } = prevDeliveredObj ?? {};
+    return {
+      changed: true,
+      row: {
+        ...baseRow,
+        chunk_text: '',
+        delivered: { ...restDelivered, truncated: true },
+      },
+    };
+  }
 
   // Remap delivered.match_spans when present so full rows never publish offsets into the old text.
   const nextDelivered: Record<string, unknown> = { ...(prevDeliveredObj ?? {}), truncated: true };
@@ -608,7 +707,7 @@ export function budgetMcpSearchResult(
   opts: SearchInlineBudgetOptions,
 ): SearchInlineBudgetResult {
   if (opName !== 'search' && opName !== 'query') return { result, compacted: false };
-  if (opts.remote === false || opts.thinClient === true) return { result, compacted: false };
+  if (opts.remote === false || opts.thinClient === true || opts.enforcedMember === true) return { result, compacted: false };
   if (!Array.isArray(result) || result.length === 0) return { result, compacted: false };
 
   const rows = result as SearchRowLike[];

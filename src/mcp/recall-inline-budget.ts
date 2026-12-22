@@ -48,6 +48,7 @@ const TRUNCATED_MARKER_TOKEN = '… [truncated ';
 export interface RecallInlineBudgetOptions {
   remote?: boolean;
   thinClient?: boolean;
+  enforcedMember?: true;
   resultRows?: 'lean' | 'full';
   /** Effective MCP surface ('verbs' | 'core' | 'starter' | 'full'); gates advertised parameter hints. */
   surface?: 'verbs' | 'core' | 'starter' | 'full';
@@ -708,7 +709,7 @@ export function budgetMcpRecallResult(
   params: Record<string, unknown> | undefined,
   opts: RecallInlineBudgetOptions,
 ): unknown {
-  if (opts.remote === false || opts.thinClient === true || opts.resultRows === 'full') return result;
+  if (opts.remote === false || opts.thinClient === true || opts.enforcedMember === true || opts.resultRows === 'full') return result;
   if (hasExplicitSizingParam(params) || !isRecallBody(result)) return result;
 
   const maxBytes = opts.maxBytes ?? DEFAULT_RECALL_INLINE_BYTES;
