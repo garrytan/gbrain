@@ -44,7 +44,7 @@ import { afterConnectorPublish, connectorDryRunResult, deleteConnectorPage, publ
 import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { applyContactPage, storedContactPagesSeparate } from '../contact-page-apply.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -189,6 +189,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
     tombstoneSlugs: () => appleTombstoneSlugs(id, cfg.contactsDir),
     render: (disambiguate: boolean) => (render ? renderAppleContactPage(render, disambiguate, cfg.contactsDir) : null),
+    separatePages: (fromSlug: string, toSlug: string) => storedContactPagesSeparate(engine, sourceId, fromSlug, toSlug),
     write: async (relPath: string, markdown: string, movedFrom?: string) => {
       await publishConnectorPage(ctx, { relPath, movedFrom, markdown: connectorRender(markdown, { path: relPath, [APPLE_CONTACT_ID_KEY]: id }),
         commitMessage: `apple-contacts(${sourceId}): ${relPath}`, privateMessage: `apple-contacts(${sourceId}): ${relPath} is private; database only`,

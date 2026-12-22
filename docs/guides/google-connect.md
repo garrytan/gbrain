@@ -310,6 +310,10 @@ title, phone numbers and user-created contact groups:
   refused before anything is written or its old page removed, retried on the
   next sync and held after repeated refusals (`gbrain sources status <id>`).
   Rename one of the two contacts in Google, or remove the other page.
+  A page kept only in the database counts as owned too. When the stored page
+  and the checkout file at one path name different contacts, both are left as
+  they are until you keep one: re-save the stored page, or import the file
+  with `gbrain sync`.
 
 The contacts cursor is bound to the field mask that minted it: the People
 API rejects a sync token reused with different request parameters, so the

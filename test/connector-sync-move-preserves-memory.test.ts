@@ -514,6 +514,79 @@ async function assertRuleReadersKept(engine: BrainEngine, sourceId: string, from
   expect(row!.page_readers).toEqual(['member:alice-example']);
 }
 
+type ContactPageRow = { slug: string; gid: string | null; body: string };
+const contactPages = (engine: BrainEngine, sourceId: string) => engine.executeRaw<ContactPageRow>(
+  `SELECT slug, frontmatter->>'google_contact_id' AS gid, compiled_truth AS body FROM pages
+    WHERE source_id = $1 AND deleted_at IS NULL AND type = 'person' ORDER BY slug`, [sourceId]);
+
+/** A Google contacts source over a mutable list of [contact id, display name]. */
+async function contactsBrain(engine: BrainEngine, sourceId: string, dir: string, managed: boolean) {
+  const cfg = parseGoogleSourceConfig(CONTACTS_CFG, dir);
+  const listed: Array<[string, string]> = [];
+  const fetch = withGoogleAccount(async (url: string) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith('/people/me/connections')) return json({ connections: listed.map(([id, name]) => contact(id, name)), nextSyncToken: 'contacts-token-1' });
+    if (u.pathname.endsWith('/contactGroups')) return json({ contactGroups: [] });
+    throw new Error(`Unexpected Contacts fixture route: ${url}`);
+  }, ACCOUNT);
+  const sync = async (contacts: Array<[string, string]>) => {
+    listed.splice(0, listed.length, ...contacts);
+    const result = await runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, fetch);
+    if (managed) {
+      await settleConnectorWrites(engine, sourceId);
+      await disposePersistenceConsumer(engine);
+    }
+    return result.failedFiles ?? 0;
+  };
+  /** The one live page a contact owns: it carries that contact's address and no other listed contact's. */
+  const pageOf = async (id: string) => {
+    const pages = (await contactPages(engine, sourceId)).filter((p) => p.gid === `people/${id}`);
+    expect(pages.map((p) => p.gid)).toEqual([`people/${id}`]);
+    expect(pages[0]!.body).toContain(`${id}@example.invalid`);
+    for (const [other] of listed) if (other !== id) expect(pages[0]!.body).not.toContain(`${other}@example.invalid`);
+    return pages[0]!.slug;
+  };
+  const remember = async (id: string, fact: string) => {
+    expect((await callOp(engine, sourceId, 'remember', { fact, entity: await pageOf(id), provenance: 'operator-cli-note', visibility: 'world' })).isError).toBe(false);
+    if (managed) {
+      await settleConnectorWrites(engine, sourceId);
+      await disposePersistenceConsumer(engine);
+    }
+  };
+  const factsOf = async (id: string) => (await engine.executeRaw<{ fact: string }>(
+    'SELECT fact FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL ORDER BY fact', [sourceId, await pageOf(id)])).map((r) => r.fact);
+  return { sync, pageOf, remember, factsOf };
+}
+
+async function assertSameNameContactsStayApart(engine: BrainEngine, sourceId: string, dir: string, opts: { managed: boolean; files: boolean }) {
+  const brain = await contactsBrain(engine, sourceId, dir, opts.managed);
+  const onDisk = async (id: string) => expect(existsSync(join(dir, `${await brain.pageOf(id)}.md`))).toBe(opts.files);
+  expect(await brain.sync([['c1', 'Alice Example']])).toBe(0);
+  await brain.remember('c1', 'First contact keeps bees.');
+  expect(await brain.pageOf('c1')).toBe('people/alice-example');
+
+  // A second contact with the same name gets its own page, in either listing order.
+  for (const contacts of [[['c1', 'Alice Example'], ['c2', 'Alice Example']], [['c2', 'Alice Example'], ['c1', 'Alice Example']]] as Array<Array<[string, string]>>) {
+    expect(await brain.sync(contacts)).toBe(0);
+    expect(await brain.pageOf('c1')).toBe('people/alice-example');
+    expect(await brain.pageOf('c2')).not.toBe('people/alice-example');
+    expect(await brain.factsOf('c1')).toEqual(['First contact keeps bees.']);
+    expect(await brain.factsOf('c2')).toEqual([]);
+  }
+  await brain.remember('c2', 'Second contact plays chess.');
+  await onDisk('c1');
+  await onDisk('c2');
+
+  // Renaming one of them moves only its own page and memory.
+  expect(await brain.sync([['c1', 'Alice Example-Chen'], ['c2', 'Alice Example']])).toBe(0);
+  expect(await brain.pageOf('c1')).toBe('people/alice-example-chen');
+  expect(await brain.factsOf('c1')).toEqual(['First contact keeps bees.']);
+  expect(await brain.factsOf('c2')).toEqual(['Second contact plays chess.']);
+  expect((await contactPages(engine, sourceId)).length).toBe(2);
+  await onDisk('c1');
+  await onDisk('c2');
+}
+
 for (const backend of testBackends()) {
   describe(`[${backend}] #13087 unmanaged sync moves preserve brain-added memory and privacy`, () => {
     const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -781,6 +854,145 @@ for (const backend of testBackends()) {
         await assertMemoryPreserved(engine, sourceId, 'people/alice-example-chen', 'people/alice-example', mem, { expectPrivate: true, expectDatedLink: true });
       }), 180_000);
 
+    for (const files of [true, false]) {
+      test(`two google contacts with the same name keep their own pages and memory, and a rename moves only its own (${files ? 'files written' : 'database only'})`, async () =>
+        withUnmanagedBrain(databaseUrl, async (engine, root) => {
+          const sourceId = 'contacts-same-name';
+          const dir = join(root, sourceId);
+          mkdirSync(dir, { recursive: true });
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+            [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+          if (!files) await engine.setConfig('sync.write_through', 'false');
+          _resetWriteThroughCacheForTest();
+          await assertSameNameContactsStayApart(engine, sourceId, dir, { managed: false, files });
+        }), 180_000);
+    }
+
+    test('a database-only google contact rename carries all memory to the new page and leaves no duplicate', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-db-only';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        await engine.setConfig('sync.write_through', 'false');
+        _resetWriteThroughCacheForTest();
+        const brain = await contactsBrain(engine, sourceId, dir, false);
+        expect(await brain.sync([['c1', 'Alice Example']])).toBe(0);
+        const mem = await attachBrainMemory(engine, sourceId, 'people/alice-example', false, 'gdb', { markPrivate: true, addDatedLink: true });
+        expect(await brain.sync([['c1', 'Alice Example-Chen']])).toBe(0);
+        await assertMemoryPreserved(engine, sourceId, 'people/alice-example', 'people/alice-example-chen', mem, { expectPrivate: true, expectDatedLink: true });
+        expect(await brain.pageOf('c1')).toBe('people/alice-example-chen');
+        expect(existsSync(join(dir, 'people'))).toBe(false);
+      }), 180_000);
+
+    test('two pages an earlier version left for the same google contact are both kept, each with its own memory', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-leftover';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        await engine.setConfig('sync.write_through', 'false');
+        _resetWriteThroughCacheForTest();
+        const brain = await contactsBrain(engine, sourceId, dir, false);
+        expect(await brain.sync([['c1', 'Alice Example']])).toBe(0);
+        const old = await engine.getPage('people/alice-example', { sourceId });
+        await engine.putPage('people/alice-example-chen', {
+          type: 'person', title: 'Alice Example-Chen', compiled_truth: old!.compiled_truth, timeline: '', frontmatter: { ...old!.frontmatter, title: 'Alice Example-Chen' },
+        } as never, { sourceId } as never);
+        const mem = await attachBrainMemory(engine, sourceId, 'people/alice-example', false, 'gld');
+        expect((await callOp(engine, sourceId, 'remember', { fact: 'Saved on the newer page.', entity: 'people/alice-example-chen', provenance: 'operator-cli-note' })).isError).toBe(false);
+
+        for (let round = 0; round < 2; round++) {
+          expect(await brain.sync([['c1', 'Alice Example-Chen']])).toBe(0);
+          const facts = await engine.executeRaw<{ fact: string }>(
+            `SELECT f.fact FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL
+              WHERE f.source_id = $1 AND f.expired_at IS NULL AND p.frontmatter->>'google_contact_id' = 'people/c1'`, [sourceId]);
+          expect(facts.map((f) => f.fact).sort()).toEqual(['Saved on the newer page.', mem.localFact, mem.remoteFact].sort());
+          expect((await contactPages(engine, sourceId)).map((p) => [p.slug, p.gid])).toEqual([['people/alice-example', 'people/c1'], ['people/alice-example-chen', 'people/c1']]);
+          const kept = await engine.executeRaw<{ tags: number; entries: number; links: number }>(
+            `SELECT (SELECT count(*)::int FROM tags t WHERE t.page_id IN (SELECT id FROM pages WHERE source_id = $1 AND deleted_at IS NULL) AND t.tag = $2) AS tags,
+                    (SELECT count(*)::int FROM timeline_entries e WHERE e.page_id IN (SELECT id FROM pages WHERE source_id = $1 AND deleted_at IS NULL) AND e.summary = $3) AS entries,
+                    (SELECT count(*)::int FROM links l JOIN pages a ON a.id = l.from_page_id AND a.deleted_at IS NULL JOIN pages b ON b.id = l.to_page_id AND b.deleted_at IS NULL
+                      WHERE a.source_id = $1 AND l.link_type = 'works_at') AS links`, [sourceId, mem.tag, mem.timelineSummary]);
+          expect(kept).toEqual([{ tags: 1, entries: 1, links: 2 }]);
+        }
+      }), 180_000);
+
+    test('an event whose rename was interrupted keeps both pages when each has a fact of its own; a carried fact still moves', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'calendar-interrupted';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CALENDAR_CFG)]);
+        const cfg = parseGoogleSourceConfig(CALENDAR_CFG, dir);
+        const startIso = new Date(Date.now() + 86_400_000).toISOString();
+        const state = { summary: 'Budget Review', startIso, endIso: new Date(Date.parse(startIso) + 3_600_000).toISOString(), description: 'Agenda' };
+        const sync = async () => expect((await runGoogleSync(engine, sourceId, cfg, { ...options, sourceId }, makeCalendarFetch(state))).failedFiles ?? 0).toBe(0);
+        const slugOf = (summary: string) => slugifyPath(calendarRelPath({ id: 'ev13087', startIso, summary } as CalendarEventData));
+        const remember = async (summary: string, fact: string) =>
+          expect((await callOp(engine, sourceId, 'remember', { fact, entity: slugOf(summary), provenance: 'operator-cli-note' })).isError).toBe(false);
+        const facts = async () => (await engine.executeRaw<{ entity_slug: string; fact: string }>(
+          'SELECT entity_slug, fact FROM facts WHERE source_id = $1 AND expired_at IS NULL', [sourceId])).map((r) => `${r.entity_slug}: ${r.fact}`).sort();
+        await sync();
+        await remember('Budget Review', 'Cap is 420 | not 500, *per* `team`.');
+
+        // The carried copy of a fact with fence punctuation is the same fact, so the rename completes.
+        state.summary = 'Budget Review Final';
+        await sync();
+        expect(await liveSlugs(engine, sourceId)).toEqual([slugOf('Budget Review Final')]);
+        expect(await facts()).toEqual([`${slugOf('Budget Review Final')}: Cap is 420 | not 500, *per* \`team\`.`]);
+
+        // Two live pages for one event, each with its own first fact: neither page nor fact is dropped.
+        const current = await engine.getPage(slugOf('Budget Review Final'), { sourceId });
+        await engine.putPage(slugOf('Budget Review Moved'), {
+          type: current!.type, title: 'Budget Review Moved', compiled_truth: 'Agenda', timeline: '', frontmatter: { ...current!.frontmatter, title: 'Budget Review Moved' },
+        } as never, { sourceId } as never);
+        await remember('Budget Review Moved', 'Room changed to B.');
+        const both = await facts();
+        expect(both.length).toBe(2);
+        expect(await retireMovedUnmanagedPage(engine, sourceId, slugOf('Budget Review Final'), slugOf('Budget Review Moved'))).toBe(false);
+        expect(await facts()).toEqual(both);
+        expect(await liveSlugs(engine, sourceId)).toEqual([slugOf('Budget Review Final'), slugOf('Budget Review Moved')].sort());
+      }), 180_000);
+
+    test('a google contact never takes over a page it cannot be shown to own', async () =>
+      withUnmanagedBrain(databaseUrl, async (engine, root) => {
+        const sourceId = 'contacts-unclear';
+        const dir = join(root, sourceId);
+        mkdirSync(dir, { recursive: true });
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)',
+          [sourceId, dir, JSON.stringify(CONTACTS_CFG)]);
+        await engine.setConfig('sync.write_through', 'false');
+        _resetWriteThroughCacheForTest();
+        const brain = await contactsBrain(engine, sourceId, dir, false);
+
+        // A page someone wrote by hand, stored only in the database, is left alone.
+        await engine.putPage('people/bob-example', {
+          type: 'person', title: 'Bob Example', compiled_truth: 'Written by hand.', timeline: '', frontmatter: { title: 'Bob Example', type: 'person' },
+        } as never, { sourceId } as never);
+        expect(await brain.sync([['c3', 'Bob Example']])).toBe(0);
+        expect((await contactPages(engine, sourceId)).map((p) => [p.slug, p.gid, p.body])).toEqual([['people/bob-example', null, 'Written by hand.']]);
+
+        // The stored page and the file at one path name different contacts: neither is rewritten, moved or removed.
+        expect(await brain.sync([['c1', 'Alice Example']])).toBe(0);
+        await brain.remember('c1', 'First contact keeps bees.');
+        const file = join(dir, 'people/alice-example.md');
+        mkdirSync(join(dir, 'people'), { recursive: true });
+        const other = '---\ntype: person\ntitle: Alice Example\ngoogle_contact_id: "people/c2"\n---\n# Alice Example\n\nThe other contact.\n';
+        writeFileSync(file, other);
+        const before = await contactPages(engine, sourceId);
+        for (const contacts of [[['c1', 'Alice Example'], ['c2', 'Alice Example']], [['c1', 'Alice Example-Chen'], ['c2', 'Alice Example']]] as Array<Array<[string, string]>>) {
+          expect(await brain.sync(contacts)).toBeGreaterThan(0);
+          const after = await contactPages(engine, sourceId);
+          expect(after.filter((p) => p.slug === 'people/alice-example')).toEqual(before.filter((p) => p.slug === 'people/alice-example'));
+          expect(readFileSync(file, 'utf8')).toBe(other);
+        }
+        expect(await engine.executeRaw('SELECT entity_slug FROM facts WHERE source_id = $1 AND expired_at IS NULL', [sourceId])).toEqual([{ entity_slug: 'people/alice-example' }]);
+      }), 180_000);
+
     test('apple contacts rename preserves facts (no false retirement), memory, privacy, and A -> B -> A; true delete still retires', async () =>
       withUnmanagedBrain(databaseUrl, async (engine, root) => {
         const stub = new ContactsStub().start();
@@ -989,6 +1201,16 @@ describe('#13087 managed sync moves preserve brain-added memory, trust tiers, an
         await assertMemoryPreserved(engine, f.id, 'people/alice-example-chen', 'people/alice-example', mem, { expectPrivate: true, expectDatedLink: true });
       }
     }), 180_000);
+
+  for (const files of [true, false]) {
+    test(`two google contacts with the same name keep their own pages and memory on managed brain (${files ? 'files written' : 'database only'})`, async () =>
+      withEnv(fixture.env, async () => {
+        for (const engine of fixture.engines) {
+          const f = files ? await fixture.boundSource(engine, CONTACTS_CFG) : await fixture.source(engine, CONTACTS_CFG);
+          await assertSameNameContactsStayApart(engine, f.id, f.dir, { managed: true, files });
+        }
+      }), 180_000);
+  }
 
   test('a page restricted only by an access rule keeps its readers when a contact rename leaves the rule behind on managed brain', async () =>
     withEnv(fixture.env, async () => {

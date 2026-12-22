@@ -23,7 +23,8 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage } from '../contact-page-apply.ts';
+import { applyContactPage, storedContactPagesSeparate } from '../contact-page-apply.ts';
+import { opError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
@@ -296,6 +297,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       collides,
       contactsDir,
     ),
+    separatePages: (fromSlug, toSlug) => storedContactPagesSeparate(deps.engine, deps.sourceId, fromSlug, toSlug),
     write: async (relPath, markdown, movedFrom) => {
       const affectedBefore = sweep.summary.pagesAffected.length;
       let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs, {}, undefined, { movedFrom });
@@ -327,17 +329,24 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * Ownership is keyed on google_contact_id, not path alone: a page owned by
  * a DIFFERENT contact (name collision — two "John Smith"s) must neither be
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
+ * An unmanaged brain can hold the page in the database, in the checkout or in
+ * both; when the two name different contacts the contact is refused, so
+ * neither copy is rewritten, moved or retired.
  */
 async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
-  if (deps.managed) {
-    const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return null;
-    return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
-  }
+  const slug = slugifyPath(relPath);
+  const page = deps.managed ? await deps.managed.page(slug) : await deps.engine.getPage(slug, { sourceId: deps.sourceId });
+  const id = page?.frontmatter?.google_contact_id;
+  const stored = page ? (typeof id === 'string' ? id : 'hand-authored') : null;
   const filePath = join(deps.cfg.dir, relPath);
-  if (!existsSync(filePath)) return null;
+  if (deps.managed || stored === 'hand-authored' || !existsSync(filePath)) return stored;
   const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(?:"([^"]+)"|'([^']+)'|([^\s#]+))/m);
-  return m ? (m[1] ?? m[2] ?? m[3]!) : 'hand-authored';
+  const onDisk = m ? (m[1] ?? m[2] ?? m[3]!) : 'hand-authored';
+  if (stored !== null && onDisk !== 'hand-authored' && onDisk !== stored) {
+    throw opError('contact_page_owned', `Contact page ${relPath} names one contact in the database and another in its checkout file.`,
+      `Neither copy was changed, and the contact is retried on the next sync and held after repeated refusals. Compare the file with gbrain get ${slug}, then keep the right one: re-save the stored page, or import the file with gbrain sync.`);
+  }
+  return onDisk;
 }
 
 /**

@@ -13,10 +13,20 @@
  *   - a rename lands the new page first, then retires the one it owned at the old path, so a run that dies in
  *     between leaves the contact with a page rather than none; the old page is retired only when the import landed a
  *     different slug, so a replacement it skipped (a purge tombstone) or kept on the old slug never deletes the only
- *     page (#10579).
+ *     page (#10579);
+ *   - a contact that already has a live page at the path it renders to and another one elsewhere keeps both (#13087):
+ *     each can hold memory of its own, so neither is folded into the other. Only a move that already carried the
+ *     memory over is finished by retiring the old page.
  */
+import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { slugifyPath } from './sync.ts';
+
+/** `ContactPageIO.separatePages` over the stored pages: a move records its old slug as an alias of the new one when it carries the memory. */
+export async function storedContactPagesSeparate(engine: Pick<BrainEngine, 'getPage' | 'resolveSlugWithAlias'>, sourceId: string, fromSlug: string, toSlug: string): Promise<boolean> {
+  return await engine.getPage(fromSlug, { sourceId }) !== null && await engine.getPage(toSlug, { sourceId }) !== null
+    && await engine.resolveSlugWithAlias(fromSlug, sourceId) !== toSlug;
+}
 
 export interface ContactPageIO {
   /** The source_path of the live page this contact owns, or null. */
@@ -28,6 +38,8 @@ export interface ContactPageIO {
   /** Slugs a deleted contact may own when no page is found by id. */
   tombstoneSlugs(): Array<string | null>;
   render(disambiguate: boolean): { relPath: string; markdown: string } | null;
+  /** Both slugs hold a live page and no finished move from the first to the second carried its memory over. */
+  separatePages?(fromSlug: string, toSlug: string): Promise<boolean>;
   /** Imports the page; returns the slug that landed, or null when the import was skipped and landed nothing. */
   write(relPath: string, markdown: string, movedFrom?: string): Promise<string | null>;
   remove(relPath: string, movedTo?: string): Promise<void>;
@@ -66,9 +78,10 @@ export async function applyContactPage(contactId: string, deleted: boolean, io: 
   const existingSlug = existingPath ? slugifyPath(existingPath) : null;
   const targetSlug = slugifyPath(rendered.relPath);
   const movedFrom = existingSlug && existingSlug !== targetSlug ? existingSlug : undefined;
-  const landed = await io.write(rendered.relPath, rendered.markdown, movedFrom);
+  const separate = movedFrom !== undefined && await io.separatePages?.(movedFrom, targetSlug) === true;
+  const landed = await io.write(rendered.relPath, rendered.markdown, separate ? undefined : movedFrom);
   if (landed === null) return false;
-  if (existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
+  if (!separate && existingPath && landed !== slugifyPath(existingPath) && await io.owner(existingPath) === contactId) {
     await io.remove(existingPath, landed);
   }
   io.applied();

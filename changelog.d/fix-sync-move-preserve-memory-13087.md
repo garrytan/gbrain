@@ -8,3 +8,5 @@ important: data-loss
 - A page restricted only by an access rule keeps that rule's readers when a sync move takes it to a slug the rule does not cover, and the move waits while the rules over the old slug are pending or invalid.
 - Timeline entries saved in the page text are carried into the moved page, so a later extraction no longer retracts them.
 - Private pages stored without a git `source_path` under strict canonical-git mode are now located and carried across contact and calendar moves, while purge tombstones continue to block re-creation of purged content and true contact deletions still retire extracted facts.
+- On a brain that keeps Google Contacts pages only in the database, a second contact with the same name now gets its own page instead of replacing the first contact's, and a renamed contact's memory moves to its new page instead of staying on a duplicate. A page written by hand is left alone, and a contact is refused when the stored page and the file name different contacts.
+- When a contact already has two live pages, or two pages for one synced item each hold a fact of their own, sync keeps both pages instead of folding one into the other.

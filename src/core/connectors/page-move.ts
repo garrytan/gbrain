@@ -402,7 +402,9 @@ export async function migrateMovedConnectorPage(
 /**
  * Atomically migrate brain-added memory and retire the superseded unmanaged page
  * in one transaction under both page keys' advisory locks. Refuses to delete if
- * toSlug is not live inside the transaction.
+ * toSlug is not live inside the transaction, or if it holds a fact of its own in
+ * a fence row fromSlug uses for another one: the move keeps one fact per row
+ * (moveSlugBindings), so both pages stay as they are.
  */
 export async function retireMovedUnmanagedPage(
   engine: BrainEngine,
@@ -417,13 +419,17 @@ export async function retireMovedUnmanagedPage(
       { sourceId, slug: fromSlug },
       { sourceId, slug: toSlug },
     ]);
-    const rows = await tx.executeRaw<{ id: number; slug: string }>(
-      'SELECT id, slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
+    const rows = await tx.executeRaw<{ id: number; slug: string; facts_clash: boolean }>(
+      `SELECT id, slug, EXISTS (
+         SELECT 1 FROM facts s JOIN facts o ON o.source_id = s.source_id AND o.row_num = s.row_num
+          WHERE s.source_id = $1 AND s.source_markdown_slug = ($2::text[])[1] AND o.source_markdown_slug = ($2::text[])[2]
+            AND o.expired_at IS NULL AND gbrain_fact_fingerprint(o.fact) <> gbrain_fact_fingerprint(s.fact)) AS facts_clash
+         FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL`,
       [sourceId, [fromSlug, toSlug]],
     );
     const fromRow = rows.find((r) => r.slug === fromSlug);
     const toRow = rows.find((r) => r.slug === toSlug);
-    if (!fromRow || !toRow) return false;
+    if (!fromRow || !toRow || toRow.facts_clash) return false;
     await assertMoveKeepsReaders(tx, sourceId, fromSlug, toSlug);
     await migrateMovedConnectorPage(tx, sourceId, fromSlug, toSlug, {
       fromPageId: Number(fromRow.id),
