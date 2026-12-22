@@ -58,7 +58,7 @@ describe('#12788 config set of a host connection key with a mount selected', () 
         expect(r.stderr).toContain(`${key} in config.json belongs to the host brain`);
         expect(r.stderr).toContain('brain "team"');
         expect(r.stderr).toContain(`gbrain --brain host config set ${key}`);
-        expect(r.stderr).not.toContain('synthetic-pw');
+        expect(r.stderr).not.toContain('postgres:postgres');
       }
     });
   }
