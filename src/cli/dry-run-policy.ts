@@ -127,6 +127,13 @@ const READS_EACH_FLAG_ONCE: Readonly<Record<string, readonly PreviewForm[]>> = {
   sources: paths('writer'),
 };
 
+/** Where the comment of a pasted line starts. zsh, the shell of macOS, hands `# words` typed at the prompt over as arguments, so a lone `#` ends the command unless it is the value of a flag that git or autopilot take one for. */
+function commentStart(command: string, args: readonly string[]): number {
+  const valued = SCANNED_VALUE_FLAGS[command] ?? [];
+  const at = args.findIndex((a, i) => a === '#' && !valued.includes(args[i - 1] ?? ''));
+  return at < 0 ? args.length : at;
+}
+
 const DRY_RUN = /^[-\u2013\u2014]{1,2}dry[-_]?run(?:=[\s\S]*)?$/i;
 
 /** The dry-run flag as typed: `--dry-run`, or a misspelling every handler would drop (`--dry_run`, `--dryrun`, `--DRY-RUN`, `-dry-run`, or the long dash a document pastes). `late`: it stands only after a bare `--`, where some handlers read it and others do not. */
@@ -176,7 +183,7 @@ function covers(form: PreviewForm, args: readonly string[]): boolean {
 
 /** Whether this invocation is a form that reads `--dry-run` and changes nothing under it. */
 export function previewsDryRun(command: string, args: readonly string[]): boolean {
-  const dispatched = asDispatched(command, args);
+  const dispatched = asDispatched(command, args.slice(0, commentStart(command, args)));
   return (DRY_RUN_PREVIEWS[command] ?? []).some(form => covers(form, dispatched));
 }
 
@@ -197,7 +204,8 @@ function askedText(command: string, args: readonly string[]): string {
  * The refusal for a `--dry-run` this invocation would ignore, or null. The
  * caller runs it before any file, database, service or paid call.
  */
-export function dryRunRefusal(command: string, args: readonly string[]): OperationError | null {
+export function dryRunRefusal(command: string, typedArgs: readonly string[]): OperationError | null {
+  const args = typedArgs.slice(0, commentStart(command, typedArgs));
   const dashboard = command === 'search' && SEARCH_DASHBOARDS.has(args[0] ?? '');
   const legal = CLI_FLAG_REGISTRY[command];
   if (command === 'call' || !dashboard && !legal) return null; // `gbrain call` refuses the flag itself (commands/call.ts)
@@ -238,11 +246,21 @@ export function repeatDryRun(command: string, args: readonly string[]): string[]
   return args.flatMap((a, i) => takable(i) ? [a, a] : [a]);
 }
 
-/** main()'s call, with the whole argv after the global flags: exits 2 on a refusal, else leaves `argv` with a `--dry-run` no other flag can take as its value. */
+/**
+ * The arguments a previewing form runs with. Its pasted comment is cut off, so
+ * the handler reads what the form table judged: `db-repair --dry-run # add --yes`
+ * stays a preview. A line that names `--dry-run` only in its comment is left as typed.
+ */
+export function previewArgs(command: string, args: readonly string[]): string[] {
+  const line = args.slice(0, commentStart(command, args));
+  return dryRunToken(command, line) ? repeatDryRun(command, line) : [...args];
+}
+
+/** main()'s call, with the whole argv after the global flags: exits 2 on a refusal, else leaves `argv` with a `--dry-run` no other flag or comment can take away. */
 export function refuseIgnoredDryRun(argv: string[]): void {
   const [command, ...args] = argv as [string, ...string[]];
   const asked = routeCommand(command === 'ask' ? 'query' : command, args);
   const refusal = dryRunRefusal(asked.command, asked.subArgs);
   if (refusal) exitCliError(refusal, asked.command);
-  if (previewsDryRun(asked.command, asked.subArgs)) argv.splice(1, args.length, ...repeatDryRun(command, args));
+  if (previewsDryRun(asked.command, asked.subArgs)) argv.splice(1, args.length, ...previewArgs(command, args));
 }

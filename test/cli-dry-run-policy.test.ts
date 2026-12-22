@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DRY_RUN_PREVIEWS, SCANNED_VALUE_FLAGS, dryRunRefusal, previewsDryRun, repeatDryRun } from '../src/cli/dry-run-policy.ts';
+import { DRY_RUN_PREVIEWS, SCANNED_VALUE_FLAGS, dryRunRefusal, previewArgs, previewsDryRun, refuseIgnoredDryRun, repeatDryRun } from '../src/cli/dry-run-policy.ts';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { resolveAutopilotPositionals } from '../src/commands/autopilot.ts';
@@ -141,6 +141,33 @@ describe('the preview table', () => {
     expect([...SCANNED_VALUE_FLAGS.autopilot!].sort()).toEqual(autopilot.sort());
   });
 
+  describe('zsh hands the comment of a pasted line over as arguments', () => {
+    const run = (line: string) => { const argv = line.split(' '); refuseIgnoredDryRun(argv); return argv.join(' '); };
+
+    test('what follows a lone # refuses nothing', () => {
+      for (const line of ['auth create ci-example # there is no --dry-run', 'config set k v # --dry-run is refused here', 'bootstrap hooks # a --dry_run typo', 'files clean notes --yes # not -- --dry-run',
+        'embed --stale # not --dry-run=true', 'init --pglite --no-embedding # keyless; no server', 'post-upgrade -- x # --dry-run', 'db-repair --yes # without --dry-run it repairs']) {
+        expect({ line, refused: refused(line) }).toEqual({ line, refused: null });
+        expect(run(line)).toBe(line);
+      }
+    });
+
+    test('a preview is judged and run without its comment, so a flag named there does not undo it', () => {
+      for (const [line, runs] of [['db-repair --dry-run # add --yes to repair', 'db-repair --dry-run'], ['reindex --synopsis --dry-run # then --yes', 'reindex --synopsis --dry-run --dry-run'],
+        ['autopilot install --dry-run # pause or --uninstall later', 'autopilot install --dry-run'], ['repair prune-noisy-mentions --dry-run # not with --apply', 'repair prune-noisy-mentions --dry-run'],
+        ['git commit-push -m x --dry-run -- a.md # preview', 'git commit-push -m x --dry-run -- a.md']] as const) {
+        expect({ line, refused: refused(line) }).toEqual({ line, refused: null });
+        expect(run(line)).toBe(runs);
+      }
+    });
+
+    test('a --dry-run before the # still refuses, and a # that is a flag value is no comment', () => {
+      for (const line of ['auth revoke x --dry-run # preview', 'bootstrap uninstall --delete-brain --yes --dry-run # --help', 'db-repair --yes --dry-run # safe', 'auth --dry-run # rescope']) expect(refused(line)?.code).toBe('invalid_params');
+      expect(refused('git guard -m # --dry-run')?.code).toBe('invalid_params');
+      expect(previewArgs('git', ['commit-push', '--dry-run', '-m', '#', '--', 'a.md'])).toEqual(['commit-push', '--dry-run', '-m', '#', '--', 'a.md']);
+    });
+  });
+
   test('--dry-run before the subcommand refuses and says where it goes', () => {
     expect(refused('pages --dry-run purge-deleted')?.suggestion).toBe('Move --dry-run after the subcommand.');
     expect(refused('sources --dry-run remove notes')?.suggestion).toBe('Move --dry-run after the subcommand.');
@@ -254,6 +281,18 @@ describe('the reported commands change nothing', () => {
     const takes = await cli('takes', 'extract', '--from-pages', '--dry-run');
     expect(takes.stderr).toContain('takes-bootstrap is opt-in'); // past the usage check, which reads the second word by position
     rmSync(pointer);
+  }, 180_000);
+
+  test('a comment after # stops no real command and turns no preview into one', async () => {
+    const created = await cli('auth', 'create', 'comment-example', '#', 'this', 'has', 'no', '--dry-run');
+    expect({ exit: created.exitCode, listed: (await tokens()).includes('comment-example') }).toEqual({ exit: 0, listed: true });
+    await refuses('auth', 'revoke', 'comment-example', '--dry-run', '#', 'look', 'first');
+    const pointer = join(repo, 'comment.redirect');
+    writeFileSync(pointer, 'moved_to: example\n');
+    expect((await cli('files', 'clean', repo, '--dry-run', '#', 'then', '--yes')).exitCode).toBe(0);
+    expect(existsSync(pointer)).toBe(true);
+    rmSync(pointer);
+    expect(await tokens()).not.toContain('REVOKED');
   }, 180_000);
 
   test('the refusal comes before any database is opened, and is one JSON document under --json', async () => {
