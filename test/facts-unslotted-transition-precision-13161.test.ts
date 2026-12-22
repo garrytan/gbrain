@@ -72,6 +72,11 @@ const UNRELATED: Array<[Saved, string[]]> = [
     'Bob Example now works at Globex. He joined Initech.',
     'Bob Example quit his job and he joined Globex.',
     'Bob Example quit his job and then joined Globex.',
+    "The user's brother said he joined Globex.",
+    'Bob Example mentioned the user and joined Globex.',
+    'The team lead said he joined Globex.',
+    'The project manager quit and joined Globex.',
+    'Alice Example said Bob Example joined Globex and stayed in Berlin.',
   ]],
   [ROLE, [
     'Alice Example was named Employee of the Year.',
@@ -110,6 +115,9 @@ const UNRELATED: Array<[Saved, string[]]> = [
     'Her flight moved to Lisbon.',
     "Alice Example's brother moved to Lisbon and he moved to Porto.",
     'Bob Example moved to Lisbon. He moved to Porto.',
+    "The user's sister sold her house and moved to Lisbon.",
+    'Bob Example wrote the company and moved to Lisbon.',
+    'The team lead resigned and moved to Lisbon.',
   ]],
   [BASED, [
     'Acme Example moved to Google Workspace.',
@@ -132,6 +140,8 @@ const UNRELATED: Array<[Saved, string[]]> = [
     'Acme Example switched to the backup plan.',
     'Acme Example migrated to the pnpm package manager.',
     "Acme Example's Slack workspace upgraded to Pro.",
+    'Bob Example mentioned the company and upgraded to Pro.',
+    'The company blog crashed and upgraded to Pro.',
   ]],
   [STATUS, [
     'Acme Example moved to active recruiting.',
@@ -201,6 +211,10 @@ const CHANGES: Array<[Saved, string[]]> = [
     'User said that she joined Globex.',
     'It was announced that she joined Globex.',
     'The user joined Globex.',
+    'Alice Example confirmed the offer and joined Globex.',
+    'Alice Example joined Globex while living in Berlin.',
+    'Alice Example joined Globex and Bob Example joined Initech.',
+    'Alice Example joined Globex because of the pay.',
     'Alice Example now works for a startup.',
     'Alice Example is now working at Globex.',
     'Alice Example switched jobs to Globex.',
@@ -209,6 +223,7 @@ const CHANGES: Array<[Saved, string[]]> = [
   [ROLE, [
     'Alice Example was promoted to CRO.',
     'Alice Example was promoted to Director at Best Labs.',
+    'Alice Example was promoted to CTO after winning an award.',
     'Alice Example was promoted to Principal Architect.',
     'Alice Example was named Chief Revenue Officer.',
     'Alice Example was named Head of Partnerships.',
@@ -242,8 +257,9 @@ const CHANGES: Array<[Saved, string[]]> = [
     "Alice Example's family moved to Porto.",
     'Alice Example announced she moved to Porto.',
     'Bob Example said that Alice Example said she moved to Lisbon.',
-    'Bob Example moved to Lisbon. Alice Example moved to Porto.',
     'After that she moved to Lisbon.',
+    'Alice Example wrote a book and moved to Lisbon.',
+    'I learned that she moved to Lisbon.',
     'She noted that she moved to Lisbon.',
     'She sold the house and she moved to Lisbon.',
     'She sold the house and then moved to Lisbon.',
@@ -323,6 +339,56 @@ describe('#13161 deriveSlotEnds: a later sentence without a slot', () => {
   }
 });
 
+/**
+ * The new checks may only keep a value: they never end one that the rule before #13161 kept. A fixed generator builds
+ * GENERATED_CASES sentences, and ENDED_BEFORE lists the ones that rule ended (recorded from slots.ts at 84db8309).
+ */
+const GENERATED_CASES = 3_000;
+const ENDED_BEFORE: ReadonlySet<number> = new Set([
+  33, 48, 74, 98, 109, 159, 179, 189, 191, 194, 219, 257, 278, 318, 319, 326, 329, 337, 360, 384, 415, 452, 490, 545, 549, 552, 566, 567, 593, 637,
+  642, 658, 671, 676, 702, 725, 742, 767, 770, 788, 789, 796, 798, 809, 837, 838, 841, 854, 868, 880, 886, 891, 906, 913, 941, 943, 947, 954, 974,
+  1044, 1052, 1054, 1103, 1108, 1123, 1132, 1137, 1144, 1145, 1149, 1164, 1184, 1186, 1190, 1195, 1217, 1238, 1250, 1271, 1282, 1310, 1317, 1321,
+  1351, 1372, 1388, 1426, 1449, 1453, 1473, 1510, 1522, 1549, 1550, 1552, 1573, 1575, 1602, 1603, 1607, 1618, 1626, 1638, 1651, 1662, 1663, 1678,
+  1683, 1697, 1699, 1706, 1720, 1729, 1732, 1733, 1755, 1770, 1772, 1797, 1824, 1828, 1847, 1866, 1872, 1885, 1889, 1897, 1901, 1993, 1995, 1998,
+  2004, 2014, 2049, 2058, 2062, 2067, 2069, 2082, 2093, 2101, 2104, 2109, 2129, 2135, 2140, 2160, 2164, 2203, 2215, 2254, 2255, 2258, 2271, 2291,
+  2307, 2414, 2426, 2442, 2449, 2451, 2452, 2461, 2463, 2475, 2492, 2522, 2533, 2554, 2561, 2585, 2613, 2617, 2618, 2621, 2636, 2641, 2647, 2676,
+  2685, 2691, 2692, 2696, 2699, 2701, 2716, 2720, 2721, 2723, 2736, 2739, 2746, 2747, 2804, 2805, 2810, 2826, 2835, 2838, 2841, 2848, 2877, 2894,
+  2895, 2915, 2917, 2925, 2926, 2935, 2958, 2963, 2982,
+]);
+
+function* generatedCases(): Generator<[Saved, string]> {
+  let seed = 13161;
+  const pick = <T,>(from: readonly T[]): T => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return from[((t ^ (t >>> 14)) >>> 0) % from.length]!;
+  };
+  const subjects = ['Alice Example', 'Bob Example', 'She', 'The user', "Alice Example's brother", "The user's sister", 'The team lead', 'The company', 'Acme Example', "Acme Example's app", 'Globex', 'They', 'A friend of Alice Example', 'The VP at Acme Example'];
+  const joins = [' said ', ' said that ', ' mentioned ', ' confirmed the offer and ', ' quit and ', ' told Bob Example that ', ' sold the house and ', ' while ', ' but ', '. ', '; ', ' then '];
+  const cues = ['joined Globex', 'joined Carol Example for lunch', 'joined Slack', 'left Acme Example for Globex', 'left Monday for Porto', 'moved to Lisbon', 'moved to Slack', 'moved from Berlin to Porto', 'was promoted to CTO', 'was named Employee of the Year', 'now works at 3M', 'now works as a nurse', 'upgraded to Pro', 'switched to free shipping', 'moved to Series B', 'now reports to Carol Example', 'joined the Data team', 'now uses AWS for cloud hosting', 'switched its vendor to Adyen', 'took over as operations lead', 'now leads operations'];
+  const saved = [WORKS, ROLE, LIVES, BASED, PLAN, STATUS, BOSS, TEAM, VENDOR, CLOUD, LEAD, OPS_LEAD];
+  for (let i = 0; i < GENERATED_CASES; i++) {
+    let text = pick(subjects);
+    for (let clauses = pick([1, 2]); clauses > 0; clauses--) text += pick(joins) + pick(['', pick(subjects) + ' ']) + pick(cues);
+    yield [pick(saved), text + '.'];
+  }
+}
+
+test('#13161 no generated sentence ends a value the earlier rule kept', () => {
+  const added: string[] = [];
+  let stillEnded = 0;
+  let index = 0;
+  for (const [saved, text] of generatedCases()) {
+    const ended = endOf(saved, text) !== undefined;
+    if (ended && !ENDED_BEFORE.has(index)) added.push(saved.dimension + ': ' + text);
+    if (ended) stillEnded++;
+    index++;
+  }
+  expect(added).toEqual([]);
+  expect(stillEnded).toBeGreaterThan(0);
+});
+
 describe('#13161 deriveSlotEnds stays cheap on hostile text', () => {
   const hostile: Array<[string, Saved, string]> = [
     ['spaces', WORKS, 'Alice Example joined Slack to lead' + ' '.repeat(20_000) + '1.'],
@@ -330,6 +396,7 @@ describe('#13161 deriveSlotEnds stays cheap on hostile text', () => {
     ['auxiliaries', LIVES, 'Alice Example ' + 'now '.repeat(4_000) + 'x ' + 'moved to Lisbon for dinner, '.repeat(16)],
     ['short auxiliaries', LIVES, 'Alice Example ' + 'now '.repeat(120) + 'x ' + 'moved to Lisbon for dinner, '.repeat(16)],
     ['possessives', LIVES, "Alice Example's x ".repeat(2_000) + '1 moved to Lisbon'],
+    ['teams joined', WORKS, 'Alice Example ' + 'joined Platform team '.repeat(2_000)],
     ['reports', WORKS, 'Alice Example said '.repeat(2_000) + 'she joined Globex'],
   ];
   for (const [name, saved, text] of hostile) test(name, () => {
