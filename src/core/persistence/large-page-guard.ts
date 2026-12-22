@@ -11,6 +11,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { pageBodyBytes } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isBlankBody } from '../utils.ts';
 
 /** A replacement under this fraction of the stored body counts as a shrink. */
 export const SHRINK_REFUSE_FRACTION = 0.5;
@@ -66,4 +67,11 @@ export function assertLargePageReplacement(
   const stored = pageBodyBytes(snapshot.page);
   if (stored <= DEFAULT_INLINE_BODY_BYTES || intent.allow_shrink === true) return;
   assertNotShrunk(slug, sourceId, stored, pageBodyBytes(incoming));
+}
+
+/** An edit that leaves no body would trip the engine's blank-body guard mid-publication (an owner exception); refuse it up front like put_page without allow_empty. */
+export function assertEditKeepsBody(slug: string, before: string, after: string): void {
+  if (isBlankBody(before) || !isBlankBody(after)) return;
+  throw new OperationError('invalid_params', `Refusing to edit non-empty page '${slug}' down to an empty body; nothing was written.`,
+    'Keep some body text in the edit, or delete the page with delete_page.');
 }
