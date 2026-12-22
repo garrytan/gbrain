@@ -59,8 +59,14 @@ export interface AppleContactsState extends Record<string, unknown> {
   cursor: string | null;
   /** Each contact's fingerprint as last written (contact id → fingerprint). */
   fps: Record<string, string>;
-  /** Contacts whose person-page facts change waits for a complete run (or failed), decided again on the next run. */
+  /**
+   * Contacts whose identity review and person-page facts are still owed, decided again on the next run: a facts change
+   * waited for a complete run or failed, or the run stopped after it applied the contact (every save before the last
+   * names them, because fps and the cursor are already past the change).
+   */
   deferred?: string[];
+  /** The Contacts groups of each deferred contact and each one waiting in an identity review: its page's frontmatter cannot give them back. */
+  groups?: Record<string, string[]>;
   item_holds?: unknown;
 }
 
@@ -122,6 +128,17 @@ export async function runAppleContactsSync(engine: BrainEngine, sourceId: string
   return result;
 }
 
+/** A contact as its own live page holds it. Import moves `tags` out of the frontmatter, so its groups come from AppleContactsState.groups. */
+async function storedContact(engine: BrainEngine, sourceId: string, id: string): Promise<{ slug: string; emails: string[]; phones: string[]; fields: PersonFields } | null> {
+  const [page] = await engine.executeRaw<{ slug: string; frontmatter: Record<string, unknown> }>(
+    `SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]);
+  if (!page) return null;
+  const fm = typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) as Record<string, unknown> : page.frontmatter;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
+  return { slug: page.slug, emails: list(fm.emails), phones: list(fm.phones), fields: { company: typeof fm.company === 'string' ? fm.company : null,
+    jobTitle: typeof fm.role === 'string' ? fm.role : null, groups: list(fm.tags) } };
+}
+
 async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContactsSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, deps: AppleContactsSyncDeps): Promise<SyncResult> {
   const now = deps.now ?? Date.now;
@@ -148,6 +165,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const factTargets = new Map<string, { person: { source_id: string; slug: string }; fields: PersonFields } | null>();
   const touched = new Set<string>();
   const deferred = new Set(state.deferred ?? []);
+  const groupsOf = new Map(Object.entries(state.groups ?? {}));
   /** Contacts the helper reported deleted whose deletion waits for the end of the run (the delete floor), kept in the database. */
   const pendingRow = await readPendingDeletes(engine, sourceId);
   const pending = new Set(pendingRow.ids);
@@ -156,6 +174,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   let blocked = false;
 
   const save = async (final: boolean) => {
+    if (!final && deferred.size + factTargets.size) state.deferred = [...new Set([...deferred, ...factTargets.keys()])];
+    state.groups = Object.fromEntries([...state.deferred ?? [], ...reviews.keys()].flatMap(id => groupsOf.get(id)?.length ? [[id, groupsOf.get(id)!]] : []));
     if (managed) { await managed.saveState(state, final && summary.status === 'synced'); return; }
     await writeConnectorDbCursor(engine, cursorKey, state, final ? { run_id: runId, finished_at: new Date(now()).toISOString(),
       counts: { added: summary.added, modified: summary.modified, deleted: summary.deleted, failed: summary.failedFiles, identity_reviews: [...reviews.values()].filter(r => !r.decided).length } } : undefined);
@@ -206,6 +226,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
 
   /** Link (or unlink) one contact page and decide its person-page facts from what the page now holds. */
   const decideIdentity = async (id: string, slug: string, emails: string[], phones: string[], fields: PersonFields) => {
+    groupsOf.set(id, fields.groups);
     apart ??= decidedSets(await engine.listIdentityDecisions()).apart;
     const link = await linkContactPage(engine, sourceId, slug, emails, phones, countryCode, { apart });
     if (link.outcome === 'many') reviews.set(id, { contact_id: id, slug, candidates: link.candidates! });
@@ -351,13 +372,9 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     // Reviews and deferred person-page facts this run did not reach are decided again from the contact page itself.
     for (const id of new Set([...reviews.keys(), ...deferred])) {
       if (touched.has(id)) continue;
-      const [page] = await engine.executeRaw<{ slug: string; frontmatter: Record<string, unknown> }>(
-        `SELECT slug, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]);
+      const page = await storedContact(engine, sourceId, id);
       if (!page) { reviews.delete(id); factTargets.set(id, null); continue; }
-      const fm = typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) as Record<string, unknown> : page.frontmatter;
-      const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
-      await decideIdentity(id, page.slug, list(fm.emails), list(fm.phones), { company: typeof fm.company === 'string' ? fm.company : null,
-        jobTitle: typeof fm.role === 'string' ? fm.role : null, groups: list(fm.tags) });
+      await decideIdentity(id, page.slug, page.emails, page.phones, { ...page.fields, groups: groupsOf.get(id) ?? page.fields.groups });
     }
     for (const review of reviews.values()) {
       if (await decidedDifferent(engine, review.candidates)) review.decided = 'different'; else delete review.decided;
@@ -369,12 +386,12 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     // Person-page facts. A page another contact of this source already holds keeps its rows (first writer wins).
     const holderOf = new Map(Object.entries(holders));
     const pageOf = new Map(Object.entries(holders).map(([page, id]) => [id, page]));
-    state.deferred = [];
+    const owed: string[] = [];
     const sync = async (id: string, person: { source_id: string; slug: string }, claims: string[]) => {
       try { return await syncPersonFacts(engine, sourceId, person, claims, log); } catch (error) {
         if (stopsRun(error)) throw error;
         summary.failedFiles++;
-        state.deferred!.push(id);
+        owed.push(id);
         log('[apple-contacts] ' + sourceId + ': the facts on ' + person.slug + ' were not updated: ' + (error instanceof Error ? error.message : String(error)));
         return null;
       }
@@ -384,7 +401,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       const want = target ? holderKey(target.person) : null;
       const claims = target ? personClaims(target.fields) : [];
       if (had && had !== want) {
-        if (!complete) { state.deferred.push(id); continue; }
+        if (!complete) { owed.push(id); continue; }
         const [source_id, slug] = had.split('\t') as [string, string];
         if (await sync(id, { source_id, slug }, []) === null) continue;
         delete holders[had]; holderOf.delete(had); pageOf.delete(id);
@@ -392,14 +409,14 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       if (!target || !want) continue;
       const holder = holderOf.get(want);
       if (holder && holder !== id) { log('[apple-contacts] ' + sourceId + ': ' + target.person.slug + ' already carries the facts of another contact; left as it is'); continue; }
-      if (!claims.length && !complete) { state.deferred.push(id); continue; }
+      if (!claims.length && !complete) { owed.push(id); continue; }
       const result = await sync(id, target.person, claims);
       if (result === null) continue;
       if (claims.length && result !== 'skipped') { holders[want] = id; holderOf.set(want, id); pageOf.set(id, want); }
       else if (!claims.length) { delete holders[want]; holderOf.delete(want); pageOf.delete(id); }
     }
-    if (!state.deferred.length) delete state.deferred;
     await writePersonFactHolders(engine, sourceId, holders);
+    if (owed.length) state.deferred = owed; else delete state.deferred;
 
     if (summary.failedFiles > 0 || blocked || floor.refusal) summary.status = 'partial';
     state.item_holds = holds.finish();

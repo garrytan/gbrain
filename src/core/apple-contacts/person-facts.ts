@@ -17,9 +17,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { canonicalPhone } from '../phone-key.ts';
 import { retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
-
-/** op_checkpoints row (fingerprint = source id): each person page carrying this source's facts, and the contact behind it. */
-export const APPLE_CONTACTS_PERSON_FACTS_OP = 'apple-contacts-person-facts';
+import { APPLE_CONTACTS_PERSON_FACTS_OP } from './review-status.ts';
 
 export const personFactSource = (sourceId: string) => 'apple-contacts:' + sourceId;
 

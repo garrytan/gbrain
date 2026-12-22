@@ -8,6 +8,10 @@ import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
+import { APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_PERSON_FACTS_OP, APPLE_CONTACTS_REVIEW_OP } from './apple-contacts/review-status.ts';
+
+/** Contacts records (fingerprint = source id) that wait for the owner or for a later run: never stale while the source exists. */
+const CONTACTS_OWED_OPS = [APPLE_CONTACTS_REVIEW_OP, APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_PERSON_FACTS_OP];
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
@@ -505,7 +509,9 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
  * deletion record while its tombstone (same page id and deleted_at) exists, and
  * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
- * source incarnation is live and unarchived.
+ * source incarnation is live and unarchived. A contacts source's held deletions,
+ * waiting identity reviews and person-page fact holders (`CONTACTS_OWED_OPS`)
+ * stay while the source exists: its cursor is already past the changes they came from.
  */
 export async function purgeStaleCheckpoints(
   engine: BrainEngine,
@@ -536,6 +542,8 @@ export async function purgeStaleCheckpoints(
              SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'
                AND s.archived IS NOT TRUE))
+           AND NOT (op IN (${CONTACTS_OWED_OPS.map(op => `'${op}'`).join(',')}) AND EXISTS (
+             SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint))
            AND NOT (op IN ('sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
              AND NOT (op='sync-hold-summary' AND COALESCE((completed_keys->0->>'count')::int,0)=0)
              AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.completed_keys->0->>'source_id'

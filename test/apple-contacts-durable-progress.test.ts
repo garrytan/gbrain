@@ -1,0 +1,242 @@
+/**
+ * #13336: an apple-contacts source keeps what its cursor has already passed. A run that stops between two pages of
+ * changes, or while it writes person-page facts, leaves those contacts' facts and identity reviews to the next run; the
+ * weekly checkpoint purge leaves held deletions, waiting reviews and the person-page fact holders of a live source.
+ * Synthetic helper and contacts. Real PGLite, and real Postgres when DATABASE_URL is set.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SyncOpts } from '../src/commands/sync.ts';
+import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-source.ts';
+import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
+import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
+import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
+import { ContactsStub, STUB_TOKEN, type StubContact } from './helpers/apple-contacts-stub.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { completeBaselineSweep, createConnectorFixture, options } from './helpers/connector-fixture.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const plain = (n: number): StubContact => ({ given_name: `Person${n}`, family_name: 'Sample', emails: [{ label: null, value: `person${n}@example.invalid` }] });
+const DOWN = { status: 503, body: { code: 'unavailable' } };
+const STATE_OPS = ['apple-contacts-identity-review', 'apple-contacts-pending-deletes', 'apple-contacts-person-facts'];
+
+for (const backend of testBackends()) describe(`apple-contacts durable progress (${backend})`, () => {
+  let home: string;
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let stub: ContactsStub;
+  let tokenFile: string;
+  let n = 0;
+
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-contacts-progress-'));
+    if (backend === 'postgres') {
+      const isolated = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+      engine = isolated.engine;
+      close = isolated.close;
+    } else {
+      engine = await connectTemplateBrain(join(home, 'database'));
+      close = () => engine.disconnect();
+    }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw("INSERT INTO sources(id,name) VALUES('people-b','people-b') ON CONFLICT DO NOTHING");
+    tokenFile = join(home, 'contacts-token.json');
+    writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+    chmodSync(tokenFile, 0o600);
+  }, 180_000);
+  afterAll(async () => { stub?.stop(); await close(); rmSync(home, { recursive: true, force: true }); });
+
+  /** A source whose first run imported `contacts` plain contacts; later runs read one change per page. */
+  async function syncedSource(contacts: number) {
+    stub?.stop();
+    stub = new ContactsStub().start();
+    for (let i = 1; i <= contacts; i++) stub.upsert(`c${i}`, plain(i));
+    const id = `contacts-${++n}`;
+    const config = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)', [id, JSON.stringify(config)]);
+    const cfg = parseAppleContactsSourceConfig(config);
+    const run = (opts: Partial<SyncOpts> = {}, on: BrainEngine = engine) => runAppleContactsSync(on, id, cfg, { ...options, ...opts } as SyncOpts,
+      { helper: appleContactsHelper({ sourceId: id, cfg, token: STUB_TOKEN, sleep: async () => {} }), log: () => {} });
+    await run();
+    stub.pageSize = 1;
+    return { id, run };
+  }
+  const person = (name: string, email: string, sourceId = 'default') => engine.putPage(`people/${name}-example`,
+    { type: 'person', title: `${name} Example`, compiled_truth: 'Keeps notes here.', timeline: '', frontmatter: { email } } as never, { sourceId } as never);
+  const worker = (name: string): StubContact => ({ given_name: name, family_name: 'Example', organization: 'Orchard Example', job_title: 'Grower', groups: ['Harbor Club'],
+    emails: [{ label: null, value: `${name}@example.invalid` }] });
+  const FACTS = ['Company: Orchard Example', 'Contacts group: Harbor Club', 'Job title: Grower'];
+  const factsOf = async (sourceId: string) => (await engine.executeRaw<{ fact: string }>(
+    'SELECT fact FROM facts WHERE source=$1 AND expired_at IS NULL', [`apple-contacts:${sourceId}`])).map(r => r.fact).sort();
+  const livePages = async (sourceId: string) => (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [sourceId])).length;
+  /** Eight days with no run, then the purge the nightly cycle makes. */
+  const idleWeek = async (sourceId: string) => {
+    await engine.executeRaw("UPDATE op_checkpoints SET updated_at=now() - interval '8 days' WHERE fingerprint=$1", [sourceId]);
+    await purgeStaleCheckpoints(engine);
+  };
+  /** The first page of changes is served; the second is refused through every retry. */
+  const stopAfterFirstPage = async (run: () => Promise<unknown>) => {
+    stub.queue = [null, DOWN, DOWN, DOWN, DOWN];
+    await expect(run()).rejects.toMatchObject({ code: 'apple_contacts_unreachable' });
+    stub.queue = [];
+  };
+
+  test('a run stopped between two pages leaves the first page\'s person facts to the next run', async () => {
+    await person('blair', 'blair@example.invalid');
+    const { id, run } = await syncedSource(5);
+    stub.upsert('c-blair', worker('blair'));
+    stub.upsert('c6', plain(6));
+    await stopAfterFirstPage(run);
+    expect(await factsOf(id)).toEqual([]);
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    stub.remove('c-blair');
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+  }, 60_000);
+
+  test('a run stopped twice keeps what both runs applied', async () => {
+    await person('devon', 'devon@example.invalid');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-devon', worker('devon'));
+    stub.upsert('c3', plain(3));
+    stub.upsert('c4', plain(4));
+    await stopAfterFirstPage(run);
+    await stopAfterFirstPage(run);
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  test('a run stopped between two pages still lists a contact that matches two people', async () => {
+    await person('casey', 'casey@example.invalid');
+    await person('casey', 'casey@example.invalid', 'people-b');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-casey', worker('casey'));
+    stub.upsert('c3', plain(3));
+    await stopAfterFirstPage(run);
+    await run();
+    const status = await readSyncStatus(engine, id);
+    expect(status.identity_reviews?.map(r => r.needs_human)).toEqual([true]);
+  }, 60_000);
+
+  test('a contact the owner matches after a stopped run brings its groups along', async () => {
+    await person('harper', 'harper@example.invalid');
+    await person('harper', 'harper@example.invalid', 'people-b');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-harper', worker('harper'));
+    stub.upsert('c3', plain(3));
+    await stopAfterFirstPage(run);
+    await run();
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+    await engine.executeRaw("DELETE FROM pages WHERE slug='people/harper-example' AND source_id='people-b'");
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  test('a run cancelled while it writes person facts leaves the unwritten ones to the next run', async () => {
+    await person('ellis', 'ellis@example.invalid');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-ellis', worker('ellis'));
+    let stopped = false;
+    const cancelling = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+      return (sql: string, params?: unknown[]) => {
+        if (!stopped && sql.includes('gbrain_fact_fingerprint(c)')) { stopped = true; throw new DOMException('The run was cancelled.', 'AbortError'); }
+        return target.executeRaw(sql, params);
+      };
+    } });
+    await expect(run({}, cancelling)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(stopped).toBe(true);
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  test('deletions the floor holds survive an idle week and apply when allowed', async () => {
+    const { id, run } = await syncedSource(5);
+    for (const c of ['c1', 'c2', 'c3']) stub.remove(c);
+    await expect(run()).rejects.toMatchObject({ code: 'apple_contacts_delete_floor' });
+    await idleWeek(id);
+    expect((await readSyncStatus(engine, id)).held_deletes?.contacts).toBe(3);
+    for (let i = 6; i <= 20; i++) stub.upsert(`c${i}`, plain(i));
+    await run();
+    expect(await livePages(id)).toBe(17);
+  }, 60_000);
+
+  test('a contact deleted after an idle week takes its facts off the person page', async () => {
+    await person('frankie', 'frankie@example.invalid');
+    const { id, run } = await syncedSource(5);
+    stub.upsert('c-frankie', worker('frankie'));
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    await idleWeek(id);
+    stub.remove('c-frankie');
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+  }, 60_000);
+
+  test('a contact waiting for the owner is still listed after an idle week', async () => {
+    await person('gray', 'gray@example.invalid');
+    await person('gray', 'gray@example.invalid', 'people-b');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-gray', worker('gray'));
+    await run();
+    await idleWeek(id);
+    expect((await readSyncStatus(engine, id)).identity_reviews?.length).toBe(1);
+  }, 60_000);
+
+  test('the purge keeps the records of an archived source and drops those of a removed one', async () => {
+    await engine.executeRaw("INSERT INTO sources(id,name,archived) VALUES('contacts-archived','contacts-archived',true)");
+    for (const source of ['contacts-archived', 'contacts-gone']) for (const op of STATE_OPS) {
+      await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,'[{}]'::jsonb,now() - interval '8 days')`, [op, source]);
+    }
+    await purgeStaleCheckpoints(engine);
+    const left = await engine.executeRaw<{ op: string; fingerprint: string }>("SELECT op, fingerprint FROM op_checkpoints WHERE fingerprint IN ('contacts-archived','contacts-gone') ORDER BY op");
+    expect(left).toEqual(STATE_OPS.map(op => ({ op, fingerprint: 'contacts-archived' })));
+  }, 60_000);
+});
+
+describe('apple-contacts durable progress on a managed brain', () => {
+  const fixture = createConnectorFixture();
+  beforeAll(fixture.setup, 180_000);
+  afterAll(fixture.teardown, 60_000);
+
+  for (const [i, backend] of fixture.backends.entries()) test(`a stopped run names what it still owes in the managed cursor, and the next run lists it (${backend})`, async () => {
+    const engine = fixture.engines[i]!;
+    const stub = new ContactsStub().start();
+    try {
+      await withEnv(fixture.env, async () => {
+        const tokenFile = join(fixture.home, `contacts-token-${backend}.json`);
+        writeFileSync(tokenFile, JSON.stringify({ accessToken: STUB_TOKEN }), { mode: 0o600 });
+        const config = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
+        await engine.executeRaw("INSERT INTO sources(id,name) VALUES('people-b','people-b') ON CONFLICT DO NOTHING");
+        const { id } = await fixture.boundSource(engine, config);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        for (const sourceId of ['default', 'people-b']) await engine.putPage('people/indigo-example',
+          { type: 'person', title: 'Indigo Example', compiled_truth: 'Keeps notes here.', timeline: '', frontmatter: { email: 'indigo@example.invalid' } } as never, { sourceId } as never);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const cfg = parseAppleContactsSourceConfig(config);
+        const run = () => runAppleContactsSync(engine, id, cfg, { ...options } as SyncOpts,
+          { helper: appleContactsHelper({ sourceId: id, cfg, token: STUB_TOKEN, sleep: async () => {} }), log: () => {} });
+        stub.upsert('c1', plain(1));
+        await completeBaselineSweep(engine, id, run);
+        stub.pageSize = 1;
+        stub.upsert('c-indigo', { given_name: 'Indigo', family_name: 'Example', groups: ['Harbor Club'], emails: [{ label: null, value: 'indigo@example.invalid' }] });
+        stub.upsert('c2', plain(2));
+        stub.queue = [null, DOWN, DOWN, DOWN, DOWN];
+        await expect(run()).rejects.toMatchObject({ code: 'apple_contacts_unreachable' });
+        stub.queue = [];
+        expect((await readSyncStatus(engine, id)).identity_reviews).toBeUndefined();
+        await completeBaselineSweep(engine, id, run);
+        expect((await readSyncStatus(engine, id)).identity_reviews?.length).toBe(1);
+      });
+    } finally { stub.stop(); }
+  }, 120_000);
+});

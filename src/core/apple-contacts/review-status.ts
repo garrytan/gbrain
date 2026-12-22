@@ -46,6 +46,9 @@ export function identityReviewStatus(sourceId: string, raw: unknown): IdentityRe
 /** op_checkpoints row (fingerprint = source id): the pending deletions and, when the floor held them, why. */
 export const APPLE_CONTACTS_PENDING_DELETES_OP = 'apple-contacts-pending-deletes';
 
+/** op_checkpoints row (fingerprint = source id): each person page carrying this source's facts, and the contact behind it. */
+export const APPLE_CONTACTS_PERSON_FACTS_OP = 'apple-contacts-person-facts';
+
 export interface HeldDeletes { code: 'apple_contacts_delete_floor'; contacts: number; owned: number; since: string }
 
 function decodedRow(raw: unknown): { ids: string[]; held: HeldDeletes | null } {
