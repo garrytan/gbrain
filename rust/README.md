@@ -265,9 +265,8 @@ can reach.
 - gbrain's addon loader (`src/core/rust-engine/addon-loader.ts`) uses `GBRAIN_RUST_ENGINE_ADDON`
   first, then an addon cached under `<gbrain home>/engines/rust/` whose SHA-256 matches this
   release's cached manifest. It does not download anything: with no cached addon it refuses with
-  `rust_engine_addon_missing`, reason `not_installed`. `gbrain engine install rust` downloads, checks
-  and installs the addon a release publishes (ENGINES.md, "Installing the addon"); releases build it
-  with `rust/scripts/release-addon.ts` in `.github/workflows/release.yml`.
+  `rust_engine_addon_missing`, reason `not_installed`. Releases no longer publish an addon: this
+  engine is retired, and `gbrain engine install rust` refuses with `rust_engine_retired`.
 - To go back to the normal gbrain path, `unset GBRAIN_RUST_ENGINE_ADDON`.
 - `GBRAIN_TEST_BACKEND=rust bun test <file>` arrives with the Rust test arm in a later change. It
   does not exist yet.

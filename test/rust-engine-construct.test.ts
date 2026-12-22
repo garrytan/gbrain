@@ -68,14 +68,14 @@ describe('constructEngine with engine: rust', () => {
     expect(readdirSync(home)).toEqual([]);
   });
 
-  test('a development override that is not an addon is rust_engine_addon_mismatch, and no store is created', async () => {
+  test('an override outside this checkout is not opened: rust_engine_addon_missing, and no store is created', async () => {
     const home = tempDir('gbrain-rust-construct-');
     const fake = join(home, 'not-an-addon.node');
     writeFileSync(fake, 'not a real addon');
     const dbPath = join(home, 'brain.rust');
     await withEnv({ GBRAIN_HOME: home, GBRAIN_RUST_ENGINE_ADDON: fake }, async () => {
       const err = await refusal(() => constructEngine({ engine: 'rust', database_path: dbPath }));
-      expect(err.code).toBe('rust_engine_addon_mismatch');
+      expect(err.code).toBe('rust_engine_addon_missing');
     });
     expect(existsSync(dbPath)).toBe(false);
     expect(readdirSync(home)).toEqual(['not-an-addon.node']);

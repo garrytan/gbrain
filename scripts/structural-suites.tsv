@@ -338,11 +338,11 @@ test/reindex-code-recovery.test.ts	CLI help line (#3970 surface 1)	1	source-surf
 test/relay-v2-native-drivers.test.ts	Relay v2 PR 4 — DriverRegistry, End-to-End Worker Daemon, Polish & Security Guards	7	readFileSync
 test/release-mldsa65.test.ts	scripts/release-keygen-mldsa65.ts & scripts/release-sign-mldsa65.ts	2	readFileSync
 test/release-workflow.test.ts	production soak cadence and sizing (GST-5050 / R148)	3	readFileSync
-test/release-workflow.test.ts	release.yml addon_dry_run publishes nothing	4	readFileSync
+test/release-workflow.test.ts	release.yml dry_run publishes nothing	4	readFileSync
 test/release-workflow.test.ts	release.yml publish-template skip is visible (D-10)	1	readFileSync
+test/release-workflow.test.ts	release.yml ships no Rust engine addon	1	readFileSync
 test/release-workflow.test.ts	release.yml ↔ ML-DSA-65 offline release signing (GST-5003)	4	readFileSync
 test/release-workflow.test.ts	release.yml ↔ binary-self-update asset contract	14	readFileSync
-test/release-workflow.test.ts	release.yml ↔ gbrain engine install rust	3	readFileSync
 test/release-workflow.test.ts	which release GitHub calls Latest	3	readFileSync
 test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	5	readFileSync
 test/reranker-default-seam.test.ts	DEFAULT_RERANKER_MODEL seam (#3657, flipped v0.48.2)	3	readFileSync
@@ -351,6 +351,7 @@ test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
 test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is MECE with the query skill (#4292)	5	readFileSync
 test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
+test/rust-engine-addon-install.test.ts	after an upgrade	5	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
 test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper

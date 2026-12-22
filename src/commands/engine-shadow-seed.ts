@@ -674,13 +674,13 @@ export function retireHoldOf(deps: Pick<SeedCommandDeps, 'holdToRetire' | 'openS
 /** The addon refusal by reason, never the loader's text (it can carry an override path or a loader message). */
 const ADDON_REFUSALS: Record<string, string> = {
   override_not_found: 'GBRAIN_RUST_ENGINE_ADDON does not name an existing absolute path to an addon file (its value is not shown). Unset it, or point it at a build from bun run rust:build.',
-  not_installed: 'no Rust engine addon is installed for this gbrain version. Run gbrain engine install rust.',
+  not_installed: 'no Rust engine addon is installed for this gbrain version. The Rust engine is retired and this release ships no addon for it; stop shadow mode with gbrain engine shadow stop.',
   unsupported_target: 'no Rust engine addon is published for this platform.',
-  digest: 'the installed addon does not match the SHA-256 its release names. Run gbrain engine install rust again.',
-  load_failed: 'the addon file did not load (an incompatible binary). Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
-  target: 'the addon was built for another platform. Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
-  engine_abi: 'the addon speaks another engine interface version than this gbrain. Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
-  engine_build: 'the addon is a stale build for this gbrain version. Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  digest: 'the installed addon does not match the SHA-256 its release names. Point GBRAIN_RUST_ENGINE_ADDON at a build from bun run rust:build.',
+  load_failed: 'the addon file did not load (an incompatible binary). Rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  target: 'the addon was built for another platform. Rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  engine_abi: 'the addon speaks another engine interface version than this gbrain. Rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  engine_build: 'the addon is a stale build for this gbrain version. Rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
 };
 export function addonRefusalText(reason: string): string {
   return ADDON_REFUSALS[reason] ?? 'the Rust engine addon did not load. Run gbrain doctor.';
