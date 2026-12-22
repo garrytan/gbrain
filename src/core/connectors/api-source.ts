@@ -313,7 +313,7 @@ async function hasOnlyOwnFactEdits(ctx: ConnectorPublishCtx, git: GitRunner, roo
 
 /** A committed blob as the checkout would hold it at `path`. */
 function blobText(git: GitRunner, root: string, path: string, blob: string): string {
-  const shown = git(root, ['cat-file', '--filters', `--path=${path}`, blob]);
+  const shown = git(root, ['cat-file', '--filters', '--path', path, blob]);
   if (shown.code !== 0) throw gitUnavailable(root, 'cat-file', shown.stderr);
   return shown.stdout;
 }
