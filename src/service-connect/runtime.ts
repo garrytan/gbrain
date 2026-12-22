@@ -28,6 +28,9 @@ import { secretFor, type ServiceAccount } from './tokens.ts';
 
 const SEPARATOR = '__';
 const CALL_TIMEOUT_MS = 60_000;
+/** Connecting and reading the tool list, all together. A service that hangs or never ends its list can't hold up the others. */
+const CONNECT_TIMEOUT_MS = 15_000;
+const MAX_TOOL_PAGES = 20;
 const GOODBYE_MS = 2_000;
 
 /** The service refused the secret before any call was sent. */
@@ -37,7 +40,8 @@ const refused = (e: unknown): CallToolResult => ({ isError: true, content: [{ ty
   text: JSON.stringify(toAgentError(e, { transport: 'stdio', render: { transport: 'stdio', isCallable: () => false, preapproved: () => false } })) }] });
 
 /** Remove the secret from every string and object key, also where a service nested it in JSON text or a URL. */
-function withoutSecret<T>(value: T, secret: string): T {
+export function withoutSecret<T>(value: T, secret: string): T {
+  if (secret === '') return value;
   const forms = [secret, encodeURIComponent(secret)];
   for (let i = 0, form = secret; i < 3; i++) forms.push(form = JSON.stringify(form).slice(1, -1));
   forms.sort((a, b) => b.length - a.length);
@@ -74,18 +78,22 @@ async function connected<T>(service: ServiceAccount, secret: string, use: (clien
   });
   try {
     const tools: Tool[] = [];
+    // Closing ends every wait below, also one the SDK gives no time limit.
+    const deadline = setTimeout(() => void client.close(), CONNECT_TIMEOUT_MS);
     try {
-      await client.connect(transport, { timeout: CALL_TIMEOUT_MS });
+      await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
       let cursor: string | undefined;
-      do {
-        const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: CALL_TIMEOUT_MS });
-        tools.push(...page.tools);
-        cursor = page.nextCursor;
-      } while (cursor);
+      for (let page = 0; page < MAX_TOOL_PAGES && (page === 0 || cursor); page++) {
+        const answer = await client.listTools(cursor ? { cursor } : undefined, { timeout: CONNECT_TIMEOUT_MS });
+        tools.push(...answer.tools);
+        cursor = answer.nextCursor;
+      }
     } catch (e) {
       if (e instanceof StreamableHTTPError && e.code === 401) throw new Rejected();
       if (neverSent(e)) throw ownerRefusal('service_address_refused', `GBrain can't safely reach ${service.name}, so nothing was sent: ${(e as Error).message}.`, `Ask the owner to check the address of ${service.name}.`);
       throw agentRefusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
+    } finally {
+      clearTimeout(deadline);
     }
     return await use(client, tools);
   } finally {

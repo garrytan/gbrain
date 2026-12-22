@@ -55,10 +55,10 @@ export interface CredentialSecret {
   token?: string;
 }
 
-/** A login GBrain Connect made: the one address its access token may go to, and where it renews and revokes. */
+/** A key or login GBrain Connect saved: the one address it may go to, and where a login renews and ends. */
 export interface ServiceLogin {
   service_url: string;
-  token_endpoint: string;
+  token_endpoint?: string;
   token_endpoint_auth_methods?: string[];
   revocation_endpoint?: string;
   resource?: string;
@@ -99,7 +99,7 @@ export interface CredentialMetaFields {
   last_verified_at?: string;
   /** ISO 8601 timestamp of the last observed use. */
   last_used_at?: string;
-  /** Present only on logins made by `gbrain services login`. */
+  /** Present only on keys and logins saved by `gbrain services login`. */
   service_login?: ServiceLogin;
 }
 
@@ -599,16 +599,14 @@ export async function withVaultLockAsync<T>(
 const LEASE_WAIT_MS = 30_000;
 const LEASE_STALE_MS = 120_000;
 
-function readLease(leasePath: string): { pid?: number; nonce?: string } | null {
-  try { return JSON.parse(readFileSync(leasePath, 'utf-8')) as { pid?: number; nonce?: string }; } catch { return null; } // silent-read-ok: a lease file that is gone or half-written has no holder to judge; the caller retries the create
-}
-
 /**
  * The per-grant refresh lease: a lock file beside the vault, recording pid,
  * generation and a nonce, held across the network refresh so two refreshes,
  * in this process or another, never rotate one refresh token at once. It is
  * separate from the vault lock, which is never held across a network call.
- * A holder in this same process is waited for, never taken over.
+ * A holder in this same process is waited for, never taken over. A dead holder's
+ * lease is taken over under the same guard as the vault lock, so two waiters
+ * can't both remove it and both refresh.
  */
 async function acquireRefreshLease(vaultPath: string, id: string, generation: number): Promise<() => void> {
   const leasePath = `${vaultPath}.${createHash('sha256').update(id).digest('hex').slice(0, 12)}.lease`;
@@ -619,19 +617,16 @@ async function acquireRefreshLease(vaultPath: string, id: string, generation: nu
     try {
       const fd = openSync(leasePath, 'wx', 0o600);
       try { writeSync(fd, JSON.stringify({ pid: process.pid, generation, nonce, at: Date.now() })); } finally { closeSync(fd); }
-      return () => { if (readLease(leasePath)?.nonce === nonce) rmSync(leasePath, { force: true }); };
+      return () => { if (readLockOwner(leasePath)?.nonce === nonce) rmSync(leasePath, { force: true }); };
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST') throw new CredentialError('refresh_lease_busy', ` (${code ?? 'unknown error'})`, e);
     }
-    const holder = readLease(leasePath);
-    let age = 0;
-    try { age = Date.now() - statSync(leasePath).mtimeMs; } catch { continue; }
-    const dead = typeof holder?.pid === 'number' && holder.pid !== process.pid && !pidAlive(holder.pid);
-    if (dead || age > LEASE_STALE_MS) {
-      if (readLease(leasePath)?.nonce === holder?.nonce) rmSync(leasePath, { force: true });
-      continue;
-    }
+    const holder = readLockOwner(leasePath);
+    let mtimeMs = 0;
+    try { mtimeMs = statSync(leasePath).mtimeMs; } catch { continue; }
+    const dead = holder !== null && holder.pid !== process.pid && !pidAlive(holder.pid);
+    if ((dead || Date.now() - mtimeMs > LEASE_STALE_MS) && stealStaleLock(leasePath, holder, mtimeMs)) continue;
     if (Date.now() > deadline) throw new CredentialError('refresh_lease_busy', ` for ${id}`);
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -786,7 +781,8 @@ export class FileVaultBackend implements GrantVault {
     id: string,
     provider: string,
     account: string,
-    purgeClient: boolean,
+    /** 'account' removes only this account's own client and leaves provider-wide ones alone. */
+    purgeClient: boolean | 'account',
     expectedGeneration?: number | null,
   ): Promise<{ disconnected: boolean; purgedClient: boolean; removed: CredentialEntry | null }> {
     const acct = account.trim().toLowerCase();
@@ -828,7 +824,7 @@ export class FileVaultBackend implements GrantVault {
         shape.clients = shape.clients.filter((c) => {
           if (c.provider !== provider) return true;
           if (c.account === acct) return false;
-          if (c.account) return true;
+          if (c.account || purgeClient === 'account') return true;
           if (hasUnbound) return true;
           if (removedWideId) return c.client_id !== removedWideId || referencedWideIds.has(c.client_id);
           if (removed) return referencedWideIds.size > 0;

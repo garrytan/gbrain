@@ -8,3 +8,7 @@
 - Logins renew by themselves through the credential vault. Two agents never renew the same login at once, and a login you removed can't come back.
 - GBrain contacts only the addresses you approved, and only over HTTPS on a public network, except for a service on your own computer.
 - [Connected services](docs/guides/connected-services.md) explains the setup and what it doesn't protect against.
+
+### Fixed
+- When GBrain stopped in the middle of renewing a login, two of its processes could both take over and send the same refresh token. Now only one can.
+- On Windows, GBrain opens a sign-in page without going through the command shell.

@@ -33,7 +33,7 @@ const dockerSecrets = join(home, 'docker-secrets.env');
 const env = { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, DOCKER_MCP_IN_CONTAINER: '1', DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS: '1' };
 
 async function saveSecret(): Promise<void> {
-  await vault.put({ id: 'tracker:work', provider: 'tracker', kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: new Date().toISOString() } });
+  await vault.put({ id: 'tracker:work', provider: 'tracker', kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: new Date().toISOString(), service_login: { service_url: tracker.url } } });
   writeFileSync(dockerSecrets, `tracker.token=${TRACKER_TOKEN}\n`, { mode: 0o600 });
 }
 async function removeSecret(): Promise<void> {
@@ -77,7 +77,7 @@ const ROUTES: Route[] = [
     setup: { firstClient: ['install docker-mcp', 'write the catalog entry', 'save the key for Docker', 'add the gateway to the client with its tool list'], nextClient: ['add the gateway to the client with its tool list'], secretCopies: 'one, in Docker’s store' },
     transport: (c: ClientId) => stdio(values['docker-mcp']!, ['gateway', 'run', '--catalog', 'tracker.yaml', '--servers', 'tracker', '--secrets', dockerSecrets, ...CLIENTS[c].flatMap(t => ['--tools', t])]) }] : []),
   { name: 'gbrain-connect', prefix: 'tracker__',
-    setup: { firstClient: ['save the key with gbrain creds set', 'write the service and grant', 'add the server to the client'], nextClient: ['write the grant', 'add the server to the client'], secretCopies: 'one, in GBrain’s vault' },
+    setup: { firstClient: ['save the key with gbrain services login --key-stdin', 'write the service and grant', 'add the server to the client'], nextClient: ['write the grant', 'add the server to the client'], secretCopies: 'one, in GBrain’s vault' },
     transport: c => stdio(process.execPath, [CLI, 'services', 'serve', '--user', 'alice-example', '--brain', 'host', '--client', c]) },
 ];
 

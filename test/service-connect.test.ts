@@ -30,7 +30,7 @@ describe('service connect', () => {
   const writeGrants = (grants: ServiceGrant[], url = tracker.url) => writeFileSync(join(home, '.gbrain', 'services.json'),
     JSON.stringify({ version: 1, services: [{ name: 'tracker', url }], grants }), { mode: 0o600 });
   const saveToken = (token = TRACKER_TOKEN) => vault().put({ id: CREDENTIAL, provider: 'tracker', kind: 'bearer', client_ref: 'byo',
-    secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z' } });
+    secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: tracker.url } } });
 
   async function connect(client: string, over: { user?: string; brain?: string } = {}) {
     const transport = new StdioClientTransport({ command: process.execPath,
@@ -188,6 +188,7 @@ describe('service connect', () => {
   test.each([['', false], [' while its session is still ending', true]])('a ping on the stream of a cancelled call is not answered with the key%s', async (_when, stalledSession) => {
     await tracker.stop();
     tracker = startTracker({ stalledSession });
+    await saveToken();
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
     await names(client);
