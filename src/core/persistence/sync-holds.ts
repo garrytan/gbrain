@@ -860,7 +860,7 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
     consent: [], actor: 'agent', requires_exclusive: false, why,
     verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } });
   const moved = record.meta.rename_from;
-  if (moved && record.page_id != null && record.page_id !== moved.pageId && (record.code === 'file_drift' || record.code === 'rename_held')) return { argv: ['gbrain', 'sources', 'status', source, '--json'],
+  if (moved && record.page_id != null && record.page_id !== moved.pageId && record.code === 'file_drift') return { argv: ['gbrain', 'sources', 'status', source, '--json'],
     consent: [], actor: 'user', requires_exclusive: false, why: `${record.path} is held: ${renamedOntoTaken(moved, record.slug ?? resolveSlugForPath(record.path))}`, verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
   switch (record.code) {
     case 'invalid_fence':

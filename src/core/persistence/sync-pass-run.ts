@@ -329,12 +329,12 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const paths = entryPaths(level, winner.path);
     const base = { ...paths, ...committedOnly, action: 'import' as const, working: working(winner), level: winner.state.level, slug, ...recheckOf(winner), ...legacySlugs.get(winner.path) };
     if (holder && (holder.deleted || holder.source_path === null)) {
-      // #13388: a deleted page, or a stored page without a file, has the name a note was renamed to. The file is held with the
-      // rename on its hold, so the note's own page is not deleted; neither page takes the other's records.
+      // #13388: a stored page without a file, or a deleted page of another file, has the name a note was renamed to. The file is
+      // held with the rename on its hold, so the note's own page is not deleted; neither page takes the other's records.
       const held = await matchHeldRename(winner), matched = held ? null : await matchLiveRename(winner);
       const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
       if (owed) {
-        entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision, renameHeld: owed, ...(holder.deleted ? {} : { drift: 'unknown' as const }) });
+        entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision, renameHeld: owed, drift: 'unknown' });
         if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
         continue;
       }

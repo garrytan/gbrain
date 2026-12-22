@@ -56,7 +56,7 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     await sync(); await check('a sync after the purge');
   };
   /** A note at people/old and a page at people/new that no file holds, each with a graded take, raw data and an identity record. */
-  const arrange = async (text: { old?: string; stored?: string; storedId?: string } = {}) => {
+  const arrange = async (text: { old?: string; stored?: string | null; storedId?: string } = {}) => {
     write('people/old.md', text.old ?? person('Alice Example'));
     write('people/peer.md', person('Peer Example', 'Peer is someone else.'));
     commit();
@@ -66,10 +66,10 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     await writes(true);
     await sync();
     await writes(false);
-    await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => tx.putPage('people/new', { type: 'person', title: text.stored ? 'Alice Example' : 'Another page', compiled_truth: text.stored ?? 'Another page.',
+    if (text.stored !== null) await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => tx.putPage('people/new', { type: 'person', title: text.stored ? 'Alice Example' : 'Another page', compiled_truth: text.stored ?? 'Another page.',
       ...(text.storedId ? { frontmatter: { id: text.storedId } } : {}) }, { sourceId: source }), TEST_WRITE_ATTRIBUTION));
     const ids: number[] = [];
-    for (const slug of ['people/old', 'people/new']) {
+    for (const slug of text.stored === null ? ['people/old'] : ['people/old', 'people/new']) {
       const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug=$2', [source, slug]) as [{ id: number }];
       await engine.executeRaw(`INSERT INTO raw_data(page_id,source,data) VALUES($1,'crm','{"a":1}')`, [id]);
       await engine.executeRaw('INSERT INTO entity_identities(entity_id,source_id,page_id,canonical) VALUES($1,$2,$3,true)', [`${slug}-${source}`, source, id]);
@@ -78,6 +78,11 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     }
     await writes(true);
     return { old: ids[0]!, stored: ids[1]! };
+  };
+  const removeStored = async () => {
+    await writes(false);
+    await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => tx.softDeletePage('people/new', { sourceId: source }), TEST_WRITE_ATTRIBUTION));
+    await writes(true);
   };
   const rename = (to = 'people/new.md', text?: string) => { git('mv', 'people/old.md', to); if (text) write(to, text); commit(); };
 
@@ -132,9 +137,7 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     const { old } = await arrange();
     rename();
     await sync();
-    await writes(false);
-    await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => tx.softDeletePage('people/new', { sourceId: source }), TEST_WRITE_ATTRIBUTION));
-    await writes(true);
+    await removeStored();
     await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } }));
     expect((await holds()).map(hold => hold.message)).toEqual([expect.stringContaining('it was renamed from page people/old')]);
     git('mv', 'people/new.md', 'people/alice.md');
@@ -143,12 +146,54 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect(await holds()).toEqual([]);
   }, 180_000);
 
-  for (const [what, select] of [
+  test('the name of a deleted page whose file had another ending: the note is held the same way, and the same way out moves it', async () => {
+    const { old } = await arrange({ stored: null });
+    write('people/new.mdx', person('Another Example', 'Another page.'));
+    commit();
+    await sync();
+    git('rm', '-q', 'people/new.mdx');
+    commit();
+    await sync();
+    rename();
+    expect(await sync({ dryRun: true })).toMatchObject({ added: 0, deleted: 0, renamed: 0, would_hold_count: 1 });
+    await everyStep(async step => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
+      expect({ step, held: (await holds()).map(hold => [hold.path, hold.code]) }).toEqual({ step, held: [['people/new.md', 'file_drift']] });
+    });
+    const [hold] = await holds();
+    expect(hold!.message).toContain('it was renamed from page people/old');
+    expect(gitHoldFix(hold!)).toMatchObject({ actor: 'user', argv: ['gbrain', 'sources', 'status', source, '--json'] });
+    git('mv', 'people/new.md', 'people/alice.md');
+    commit();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
+  for (const deleted of [false, true]) test(`sync.holds=fail with a ${deleted ? 'deleted' : 'live'} stored page: sync stops and says why, and the note's page stays`, async () => {
+    const { old, stored } = await arrange();
+    if (deleted) await removeStored();
+    await engine.setConfig('sync.holds', 'fail');
+    try {
+      rename();
+      for (const full of [false, true]) {
+        await expect(sync({ full })).rejects.toThrow(expect.objectContaining({ code: 'file_drift', suggestion: expect.stringContaining('it was renamed from page people/old') }));
+        expect({ full, old: await page(old) }).toMatchObject({ full, old: { slug: 'people/old', live: true, ...ROWS } });
+        expect({ full, stored: await page(stored) }).toMatchObject({ full, stored: { slug: 'people/new', live: !deleted, ...ROWS } });
+      }
+      git('mv', 'people/new.md', 'people/alice.md');
+      commit();
+      await sync();
+      expect(await page(old)).toMatchObject({ slug: 'people/alice', live: true, ...ROWS });
+    } finally { await engine.unsetConfig('sync.holds'); }
+  }, 180_000);
+
+  for (const deleted of [false, true]) for (const [what, select] of [
     ['--prefer file', { slugs: ['people/new'], prefer: 'file' }],
     ['--prefer database', { slugs: ['people/new'], prefer: 'database' }],
     ['--held --prefer file', { held: true, side: 'unknown', prefer: 'file' }],
-  ] as const) test(`gbrain repair file-drift ${what} doesn't settle the hold, so the note's page stays`, async () => {
+  ] as const) test(`gbrain repair file-drift ${what} doesn't settle the hold, so the note's page stays${deleted ? ' (stored page deleted)' : ''}`, async () => {
     const { old, stored } = await arrange();
+    if (deleted) await removeStored();
     rename();
     await sync();
     const repair = (expect?: string) => scoped(async () => withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () =>
@@ -159,10 +204,11 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect(preview.affected).toBe(0);
     const whole = await scoped(async () => previewFileDriftClass(engine, await resolveRepairScope(engine, source), { sourceId: source, side: 'unknown', only: [], skip: [] }, { remote: false }));
     expect(whole).toMatchObject({ none: false, class_manifest: { pages: 0 } });
-    await expect(scoped(() => readReconcileState(engine, source, 'people/new', undefined, { adoptSlugPath: true }))).rejects.toMatchObject({ detail: 'renamed_from_another_page', suggestion: expect.stringContaining('Rename the file to a name no page has') });
+    await expect(scoped(() => readReconcileState(engine, source, 'people/new', undefined, { adoptSlugPath: true }))).rejects.toMatchObject(deleted ? { code: 'page_not_found' }
+      : { detail: 'renamed_from_another_page', suggestion: expect.stringContaining('Rename the file to a name no page has') });
     await everyStep(async step => {
       expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
-      expect({ step, stored: await page(stored) }).toMatchObject({ step, stored: { slug: 'people/new', live: true, body: 'Another page.', ...ROWS } });
+      if (!deleted) expect({ step, stored: await page(stored) }).toMatchObject({ step, stored: { slug: 'people/new', live: true, body: 'Another page.', ...ROWS } });
     });
     expect((await holds()).map(hold => hold.path)).toEqual(['people/new.md']);
   }, 180_000);

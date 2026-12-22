@@ -5,5 +5,6 @@ important: data-loss
 
 ### Fixed
 - On a brain where gbrain manages the checkout (the `gbrain init` default), a note renamed in Git to the name of a page stored without a file was held, but its old page was still deleted. The purge then removed that page's takes, grades, raw data and identity record 72 hours later. Sync now records the rename on the held file and keeps both pages as they are. (#13388)
+- The same now holds when the name belonged to a deleted page of a file with another ending, such as `people/new.mdx`, and with `sync.holds=fail`, where sync stops and says why.
 - The hold names both pages and says how to keep both. Rename the file to a name no page has and commit, and the next sync moves the note's page there with everything saved on it.
 - `gbrain repair file-drift` and `gbrain sources reconcile` no longer settle such a held file into the other page, which let the next sync delete the note's page. They refuse and name the page the file belongs to.

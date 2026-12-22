@@ -778,8 +778,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
     const held = holdByPath.get(winner.path)?.meta.rename_from ?? (deletion ? holdByPath.get(deletion.path)?.meta.rename_from : undefined);
     const { rename, owes } = pagesOwedAMove(discovered, winner, identities, deleted, deletion?.pageId, held, originScope);
-    // #13388: a deleted page, or a stored page without a file, has the name a note was renamed to: the file is held and the note's own page stays (batchEntries).
-    if (holder && holderOrigin === null && !company && (owes || rename)) {
+    // #13388: a stored page without a file, or a deleted page of another file, has the name a note was renamed to: the file is held and the note's own page stays (batchEntries).
+    if (holder && (holderOrigin === null || deleted.has(holder.id)) && !company && (owes || rename)) {
       Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision, renameHeld: owes ? held : rename });
       if (deletion) retired.add(deletion);
       continue;
