@@ -151,7 +151,10 @@ pub enum Change {
 
 impl Change {
     pub fn is_purge(&self) -> bool {
-        matches!(self, Self::PurgePage { .. } | Self::PurgeFact { .. })
+        match self {
+            Self::By { change, .. } => change.is_purge(),
+            c => matches!(c, Self::PurgePage { .. } | Self::PurgeFact { .. }),
+        }
     }
 }
 

@@ -404,6 +404,8 @@ pub fn restore(rows: &Path, keys: &Path, dir: &Path) -> Result<Restored> {
         }
         let mut out = store.write(Durability::Immediate, |w| w.follow_keys())?;
         out.rows = store.open_every_row()?;
+        drop(store);
+        Store::open(&tmp, 64 << 20)?;
         Ok(out)
     };
     // redb panics on some kinds of damage.
@@ -491,12 +493,19 @@ impl Writer<'_, '_> {
     fn follow_keys(&mut self) -> Result<Restored> {
         let keys = &self.r.store.keys;
         let (header, room) = (keys.whole_header()?, keys.owners()?);
-        let mut erased = BTreeSet::new();
-        keys.each(room, |o, slot| {
-            if slot == Slot::Erased {
+        let newest = self.counters.get("owner")?.map_or(1, |v| v.value()) - 1;
+        let (mut erased, mut unused) = (BTreeSet::new(), Vec::new());
+        keys.each(room, |o, slot| match slot {
+            Slot::Erased => {
                 erased.insert(o);
             }
+            Slot::Empty | Slot::Damaged if o > newest && o <= room => unused.push(o),
+            _ => {}
         })?;
+        // No row uses these, and an empty place would keep the brain from opening.
+        for o in unused {
+            keys.erase(o)?;
+        }
         // Numbers used since the rows were copied are never given out again: some have no key any more, and the rest have one the original brain uses.
         let warning = (header.purges <= self.counters.get("purges")?.map_or(0, |v| v.value())).then(|| format!("these keys have followed {} purges, no more than the rows had when they were copied. If anything was purged after that, use the copy of the keys that has followed it, or it is back", header.purges));
         let next = self
@@ -553,7 +562,7 @@ impl Writer<'_, '_> {
             BTreeMap::<u64, Vec<Name>>::new(),
             BTreeMap::<u64, BTreeSet<u64>>::new(),
         );
-        let mut taken = BTreeMap::<Name, Vec<u64>>::new();
+        let (mut taken, mut inputs) = (BTreeMap::<Name, Vec<u64>>::new(), Vec::new());
         for item in self.r.lookup.iter()? {
             let (k, v) = item?;
             let (k, n) = (k.value(), |i: usize| number(&k.value()[i..i + 8]));
@@ -588,6 +597,9 @@ impl Writer<'_, '_> {
                     gone.contains(&n(9))
                 }
                 INPUT => {
+                    if gone.contains(&n(1)) {
+                        inputs.push((n(9), n(1)));
+                    }
                     if gone.contains(&n(9)) {
                         made.entry(n(9)).or_default().insert(n(1));
                     }
@@ -639,6 +651,9 @@ impl Writer<'_, '_> {
                     pages,
                 )),
             )?;
+        }
+        for (record, page) in inputs {
+            self.release(record, page)?;
         }
         for id in &gone {
             self.review(*id, 2)?;

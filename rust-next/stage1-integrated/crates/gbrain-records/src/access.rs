@@ -129,6 +129,9 @@ pub struct Rights {
     private_sources: BTreeSet<String>,
 }
 impl Rights {
+    pub fn me(&self) -> Option<&str> {
+        self.me.as_deref()
+    }
     fn meets(&self, readers: &[String]) -> bool {
         self.who
             .iter()
@@ -327,6 +330,19 @@ impl Labels {
                 r.writers.insert(page, w.into());
             }
         }
+    }
+    /// Somebody else's text is on the page now, so its first writer is no longer let in. `None` if nobody was.
+    pub fn end_writer(&self, page: u64, by: Option<&str>) -> Option<Self> {
+        self.record
+            .as_ref()?
+            .writers
+            .get(&page)
+            .filter(|w| by != Some(w))?;
+        let mut new = self.clone();
+        if let Some(r) = &mut new.record {
+            r.writers.remove(&page);
+        }
+        Some(new)
     }
     pub fn release(&mut self, page: u64) {
         if let Some(r) = &mut self.record {
@@ -791,6 +807,7 @@ impl Access {
         &self,
         record: u64,
         p: &Labels,
+        source: &str,
         by: Option<&Caller>,
         was_made: bool,
         pages: &impl Pages,
@@ -808,6 +825,7 @@ impl Access {
                 record,
                 &Labels {
                     live: true,
+                    source: source.into(),
                     ..p.clone()
                 },
                 pages,

@@ -479,6 +479,8 @@ pub struct Writer<'a, 't> {
     access: bool,
     /// Who asked for the change, if it isn't the brain's own.
     by: Option<Caller>,
+    /// Set while a page is saved as a whole: whether its text changed.
+    saved: Option<bool>,
 }
 
 impl<'a> Writer<'a, '_> {
@@ -510,19 +512,43 @@ impl<'a> Writer<'a, '_> {
     /// Writes a page's row, the names it is found under and those it was made from.
     pub(crate) fn put_page(&mut self, id: u64, old: Option<&Page>, new: &Page) -> Result<()> {
         self.put(id, 0, new)?;
-        let new = self.r.labels_of(new);
+        let (page, new) = (new, self.r.labels_of(new));
+        // The brain's own jobs may set a field without taking the page over from its writer. Somebody else's words do.
+        let changed = self.saved == Some(true)
+            || (self.saved.is_some() || self.by.as_ref().is_some_and(|c| !c.local))
+                && old.is_some_and(|o| {
+                    (&o.title, &o.frontmatter) != (&page.title, &page.frontmatter)
+                });
         let old = old.map(|p| self.r.labels_of(p));
         self.index(id, old.as_ref(), Some(&new))?;
         // Records of purged pages that it names, or named until now.
         let mut access = None;
         for n in new.origin_names() {
             for (r, _) in self.r.called(&n)? {
-                let Some(l) = self
-                    .record(r)?
-                    .filter(|l| r != id && l.kept_for().is_some_and(|p| !p.contains(&id)))
-                else {
+                let Some(l) = self.record(r)?.filter(|_| r != id) else {
                     continue;
                 };
+                if l.kept_for().is_some_and(|p| p.contains(&id)) {
+                    let me = self
+                        .by
+                        .as_ref()
+                        .filter(|_| changed)
+                        .map_or(Ok(None), |c| self.r.read_access().map(|a| a.rights(c)))?;
+                    if changed
+                        && let Some(ended) = l.end_writer(id, me.as_ref().and_then(|r| r.me()))
+                    {
+                        self.put_record(r, Some(&l), Some(ended))?;
+                    }
+                    continue;
+                }
+                // It didn't count when the page was saved, and a rename or a new tag doesn't change that.
+                if self.saved.is_none()
+                    && old
+                        .as_ref()
+                        .is_some_and(|o| o.origin_names().any(|m| m == n))
+                {
+                    continue;
+                }
                 let mut was_made = false;
                 for (p, _) in self.r.called(&new.names().next().unwrap().0)? {
                     was_made |= l.kept_for().is_some_and(|k| k.contains(&p));
@@ -533,6 +559,7 @@ impl<'a> Writer<'a, '_> {
                 let Some(unseen_by) = access.as_ref().unwrap().counts_for(
                     r,
                     &l,
+                    &page.source,
                     self.by.as_ref(),
                     was_made,
                     &self.r,
@@ -817,7 +844,7 @@ impl<'a> Writer<'a, '_> {
         Ok(())
     }
     /// A page no longer says that it was made from the purged one.
-    fn release(&mut self, record: u64, page: u64) -> Result<()> {
+    pub(crate) fn release(&mut self, record: u64, page: u64) -> Result<()> {
         let Some(old) = self.record(record)? else {
             return Ok(());
         };
@@ -946,6 +973,7 @@ impl<'a> Writer<'a, '_> {
             c => (None, c),
         };
         self.by = by;
+        self.saved = None;
         let result = match what {
             Change::By { .. } => return refuse("asked_for_twice"),
             Change::PutPage {
@@ -990,6 +1018,7 @@ impl<'a> Writer<'a, '_> {
                     new.owner_only |= old.owner_only;
                     let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
                     new.versions = old.versions + 1;
+                    self.saved = Some(was != *body);
                     if was != *body {
                         let v = Version {
                             revision: old.revision.clone(),
@@ -1007,6 +1036,7 @@ impl<'a> Writer<'a, '_> {
                         self.put(page, 0, body)?;
                     }
                 } else {
+                    self.saved = Some(true);
                     self.put(page, 0, body)?;
                 }
                 let had = self.r.children::<Chunk>(page)?;
@@ -1645,6 +1675,7 @@ impl Store {
             moved: Vec::new(),
             access: false,
             by: None,
+            saved: None,
         };
         let out = change(&mut w)?;
         let moved = std::mem::take(&mut w.moved);
