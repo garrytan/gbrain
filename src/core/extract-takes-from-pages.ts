@@ -22,6 +22,7 @@ import { chat, getChatModel, isAvailable } from './ai/gateway.ts';
 import {
   appendTakesToPageBody,
   appendTakesToPageMdFirst,
+  nextTakeRow,
   materializeTakeResolutions,
   isSafeFenceCellText,
   resolveTakesRepoDir,
@@ -429,9 +430,9 @@ export async function extractTakesFromPages(
       continue;
     }
 
-    // #4473: md-first write through the fence pipeline (row numbers derive
-    // from the fence — max existing + 1 — so the historical row_num=1
-    // collision posture is gone). LLM output is pre-filtered against the
+    // #4473: md-first write through the fence pipeline (row numbers follow
+    // the fence's and the stored rows', so no new row takes a stored take's
+    // number). LLM output is pre-filtered against the
     // fence-cell guards so one garbled claim drops alone instead of sinking
     // the page's other claims.
     // Never append a claim the page's takes fence already holds (a rerun with
@@ -478,7 +479,7 @@ export async function extractTakesFromPages(
           stoppedMidPage = true;
           break;
         }
-        const composed = appendTakesToPageBody(body, rows);
+        const composed = appendTakesToPageBody(body, rows, await nextTakeRow(engine, { id: page.id, slug: page.slug, sourceId: page.source_id }, body));
         const { operations } = await import('./operations.ts');
         const putPage = operations.filter(operation => !operation.localOnly).find(operation => operation.name === 'put_page');
         if (!putPage) throw new Error('put_page operation missing (gbrain build issue)');

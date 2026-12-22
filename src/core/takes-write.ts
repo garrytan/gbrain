@@ -6,8 +6,8 @@
  * extract-takes.ts): the md→DB reconcile upserts ON CONFLICT(page_id,row_num)
  * and the extract rebuild lane deletes+reinserts from md, so any writer that
  * creates DB-only rows gets silently clobbered by the next sync/extract. Every
- * mutation here is therefore md-FIRST — row numbers derive from the fence
- * (takes-fence.ts), the .md file is written before the DB — and the markdown
+ * mutation here is therefore md-FIRST — new rows number past the fence's and the
+ * stored ones (nextTakeRow), the .md file is written before the DB — and the markdown
  * write is REQUIRED: when the page file can't be located the write REFUSES
  * (TakesWriteError 'mirror_unavailable') instead of creating divergence.
  *
@@ -52,6 +52,8 @@ import {
   type TakeQuality,
 } from './takes-fence.ts';
 import { locateOutsideCode } from './fence-scan.ts';
+import { storedFenceRows } from './fence-repair/import-step.ts';
+import { nextFreeRowNum } from './fence-repair/normalize.ts';
 import { withPageLock } from './page-lock.ts';
 import { resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { sanitizeRecordedSourcePath, recordedPathFromFileUri, scannerSlugRootMode } from './write-through.ts';
@@ -573,8 +575,17 @@ export async function withStoredTakesFence(engine: BrainEngine, pageId: number, 
   return next;
 }
 
-/** Compose the same append sequence used by the legacy md-first writer. */
-export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>): { body: string; rowNums: number[] } {
+/**
+ * The number for a take added to `body`, as `takes_add` allocates it: past every fence row and every take and fact row
+ * stored for the page. #12365: the fence alone does not show a take stored only in the database, such as the one an
+ * unmanaged `consolidate` promotes from facts, and a new row with its number replaces it in the mirror upsert.
+ */
+export async function nextTakeRow(engine: BrainEngine, page: { id: number; slug: string; sourceId?: string }, body: string): Promise<number> {
+  return nextFreeRowNum({ compiled_truth: body, timeline: '' }, await storedFenceRows(engine, page.sourceId ?? 'default', page.slug, page.id));
+}
+
+/** Compose the same append sequence used by the legacy md-first writer; the rows number from `firstRow` (`nextTakeRow`). */
+export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>, firstRow: number): { body: string; rowNums: number[] } {
   for (const row of rows) {
     assertHolderAllowed(row.holder, null);
     assertSafeCellText('claim', row.claim);
@@ -587,8 +598,9 @@ export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeI
   assertFenceRoundTrips(parseTakesFence(body));
   let nextBody = body;
   const rowNums: number[] = [];
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     const result = upsertTakeRow(nextBody, {
+      rowNum: firstRow + i,
       claim: row.claim,
       kind: row.kind,
       holder: row.holder,
@@ -633,6 +645,7 @@ export async function addTakeToPage(
     // this version couldn't parse.
     assertFenceRoundTrips(parseTakesFence(body));
     const { body: nextBody, rowNum } = upsertTakeRow(body, {
+      rowNum: await nextTakeRow(target.engine, { id: pageId, slug: target.slug, sourceId: target.sourceId }, body),
       claim: input.claim,
       kind: input.kind,
       holder: input.holder,
@@ -677,8 +690,8 @@ export async function addTakeToPage(
  *     divergence at scale (#3605's stray-twin lesson) — a missing file is a
  *     per-page 'mirror_unavailable' skip, never a create.
  *
- * Row numbers derive from the fence (max existing + 1, appended in order),
- * so the historical (page_id, row_num=1) collision posture is gone.
+ * Row numbers follow the fence's and the stored rows' (`nextTakeRow`, appended in order),
+ * so no new row takes the number of a stored take.
  */
 export async function appendTakesToPageMdFirst(
   target: Omit<TakesWriteTarget, 'brainDir'> & { brainDir: string | null },
@@ -701,7 +714,8 @@ export async function appendTakesToPageMdFirst(
     // Unlike addTakeToPage, a missing file REFUSES (readPageBody's
     // mirror_unavailable) — see the contract note above.
     const body = await withStoredTakesFence(target.engine, pageId, readPageBody(path));
-    const { body: nextBody, rowNums } = appendTakesToPageBody(body, rows);
+    const { body: nextBody, rowNums } = appendTakesToPageBody(body, rows,
+      await nextTakeRow(target.engine, { id: pageId, slug: target.slug, sourceId: target.sourceId }, body));
     writePageBody(path, nextBody, writeRoot, target.slug);
     // Mirror md→DB with the reconcile primitive, exactly as the fence now
     // states the appended rows.
@@ -819,7 +833,7 @@ export async function supersedeTakeOnPage(
       weight,
       sinceDate: input.sinceDate,
       source: input.source,
-    });
+    }, await nextTakeRow(target.engine, { id: pageId, slug: target.slug, sourceId: target.sourceId }, body));
     writePageBody(path, nextBody, writeRoot, target.slug);
     // Mirror BOTH affected rows exactly as the fence now states them:
     // old → inactive + superseded_by pointer, new → active append.
