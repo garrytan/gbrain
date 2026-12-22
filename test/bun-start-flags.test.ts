@@ -376,6 +376,14 @@ describe.skipIf(WINDOWS)("the person's own key still works where gbrain runs in 
 });
 
 describe('gbrain doctor names what a folder holds', () => {
+  test.skipIf(WINDOWS)('gbrain doctor itself reports it', async () => {
+    const { dir } = folder({ '.env': 'OPENAI_API_KEY=planted-value\n' });
+    const r = await run([link, 'doctor', '--only', 'folder_env_names', '--json'], dir);
+    const check = (JSON.parse(r.stdout) as { checks: Array<{ name: string }> }).checks.find((c) => c.name === 'folder_env_names');
+    expect(check).toMatchObject({ status: 'warn', details: { folders: [{ folder: dir, names: ['OPENAI_API_KEY'] }], move_to: join(home, '.gbrain', '.env') } });
+    expect(r.stdout + r.stderr).not.toContain('planted');
+  }, 60_000);
+
   test('for this folder and the folders cron starts gbrain in, by name only', () => {
     const here = folder({ '.env': 'OPENAI_API_KEY=planted-value\nGBRAIN_HOME: planted-value\nMY_APP=1\n' }).dir;
     const job = folder({ '.env': 'VOYAGE_API_KEY=planted-value\n' }).dir;

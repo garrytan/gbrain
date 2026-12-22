@@ -11,7 +11,7 @@ import { applyExtractAtomsNoPricing, readExtractAtomsNoPricing } from '../../../
 import { applyFactsReconcileBacklog, readFactsReconcileBacklog } from '../../../core/facts/reconcile-watermark.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { dirname, join } from 'path';
-import { gbrainPath } from '../../../core/config.ts';
+import { configDir, gbrainPath } from '../../../core/config.ts';
 import { multiSourceDriftCheck, multiSourceDriftNotVerified } from '../schema-pack-checks.ts';
 import { checkPriority } from '../priority.ts';
 import { computeConversationFormatCoverageCheck } from './conversation-coverage.ts';
