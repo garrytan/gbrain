@@ -3,13 +3,13 @@
  * Every call to the helper goes through here, never through the global `fetch`.
  * On a Mac, a request to the Mac itself is sent only when a program of the current user is listening at that address.
  */
-import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:http';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
+import { execFile } from '../spawn.ts';
 
 const THIS_MAC = { platform: process.platform as string, lsof: '/usr/sbin/lsof' };
 
