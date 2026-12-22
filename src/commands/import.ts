@@ -1259,7 +1259,7 @@ export async function runImport(
  * subvolume that returns a fresh inode for the same content). Override
  * via `GBRAIN_MAX_WALK_DEPTH`.
  */
-function resolveMaxWalkDepth(): number {
+export function resolveMaxWalkDepth(): number {
   const raw = process.env.GBRAIN_MAX_WALK_DEPTH;
   if (raw) {
     const n = Number(raw);

@@ -231,10 +231,6 @@ function metadataOf(manifest: ArchiveManifest): BackupMetadata {
   return value;
 }
 
-/**
- * `purgeMirror` names a copy of the original brain's purge mirror when its root is gone (default:
- * `<original_root>/.gbrain/purge-events.jsonl`); the restore replays the purges recorded there after the archive.
- */
 /** True for an archive `gbrain backup create` made of a brain on the retired first Rust engine. Reads its manifest only. */
 function isRetiredRustArchive(archive: string): boolean {
   try { return readBackupManifest(archive).kind === 'gbrain-rust'; }
@@ -242,6 +238,10 @@ function isRetiredRustArchive(archive: string): boolean {
   catch { return false; }
 }
 
+/**
+ * `purgeMirror` names a copy of the original brain's purge mirror when its root is gone (default:
+ * `<original_root>/.gbrain/purge-events.jsonl`); the restore replays the purges recorded there after the archive.
+ */
 export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
   reconnect_required: string[]; shared_skills: SharedSkillRestore | null; purge_replay: PurgeReplayResult }> {
   const mode = validateSharedSkillRestoreMode(options);

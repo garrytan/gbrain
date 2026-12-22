@@ -92,7 +92,7 @@ export class RedbError extends Error {
 type Pair = [key: Buffer, value: Buffer];
 interface PageRef { page: bigint; checksum: bigint }
 const MAGIC = Buffer.from([0x72, 0x65, 0x64, 0x62, 0x1A, 0x0A, 0xA9, 0x0D, 0x0A]);
-const PRIMARY_IS_SLOT_1 = 1, TWO_PHASE_COMMIT = 4;
+const PRIMARY_IS_SLOT_1 = 1, NOT_CLOSED = 2, TWO_PHASE_COMMIT = 4;
 
 /** One table of byte keys and byte values at one commit of a redb file. `length` is the entry count redb stored. */
 export interface RedbTable {
@@ -167,13 +167,19 @@ export function openRedbTable(path: string, name: string): RedbTable {
     return open(walk);
 
     function open(read: typeof walk): RedbTable {
-      const primary = flags & PRIMARY_IS_SLOT_1;
+      const primary = flags & PRIMARY_IS_SLOT_1, slotAt = (index: number): Buffer => header.subarray(64 + 128 * index, 192 + 128 * index);
+      const intact = (slot: Buffer): boolean => xxh3(slot.subarray(0, 112)) === u128(slot, 112);
+      // As redb's repair: in a file that was not closed, a whole slot with a higher transaction number is the newer save,
+      // even when a stop left the header pointing at the older one. A damaged slot has no number to trust, so the primary is
+      // then tried first and its damage reported.
+      const other = slotAt(1 - primary), otherIsNewer = (flags & NOT_CLOSED) !== 0 && intact(slotAt(primary)) && intact(other) && u64(other, 104) > u64(slotAt(primary), 104);
+      const order = otherIsNewer ? [1 - primary, primary] : [primary, 1 - primary];
       let failure: unknown;
-      for (const slotIndex of flags & TWO_PHASE_COMMIT ? [primary] : [primary, 1 - primary]) {
-        const slot = header.subarray(64 + 128 * slotIndex, 192 + 128 * slotIndex);
+      for (const slotIndex of flags & TWO_PHASE_COMMIT ? [primary] : order) {
+        const slot = slotAt(slotIndex);
         try {
           if (slot[0] !== 3) throw new RedbError('redb_version', `the file has redb file format ${slot[0]}; this reader knows format 3`);
-          if (xxh3(slot.subarray(0, 112)) !== u128(slot, 112)) throw new RedbError('corrupt', 'the commit slot failed its checksum');
+          if (!intact(slot)) throw new RedbError('corrupt', 'the commit slot failed its checksum');
           const tables = slot[1] ? [...read({ page: u64(slot, 8), checksum: u128(slot, 16) }, true)] : [];
           const found = tables.find(([key]) => key.toString() === name)?.[1];
           if (!found) throw new RedbError('no_table', `the file has no table ${JSON.stringify(name)}`);
