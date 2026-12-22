@@ -5893,7 +5893,7 @@ More: [docs/guides/repair.md#slug-spelling](../../docs/guides/repair.md#slug-spe
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A renamed file is held because the page it was renamed from changed after the rename was recorded, or because another file has its new page name. | Moving the page now could carry the newer edit to the wrong file, so the rename waits for an explicit re-bind. | If another file has the page name, rename one of the two files and commit. Otherwise preview the frontmatter repair with --include-ambiguous to re-bind the rename to the current page, and approve it. | agent | `repeat the read that failed` | 1 | no |
+| A renamed file is held because the page it was renamed from changed after the rename was recorded, or because another file has its new page name. A skipped file is held the same way while its page name belongs to another file's deleted page. | Moving the page now could carry the newer edit to the wrong file, so the rename waits for an explicit re-bind. | If another file has the page name, rename one of the two files and commit. Otherwise preview the frontmatter repair with --include-ambiguous to re-bind the rename to the current page, and approve it. | agent | `repeat the read that failed` | 1 | no |
 
 Reasons: `rename_source_changed`, `page_name_taken`.
 

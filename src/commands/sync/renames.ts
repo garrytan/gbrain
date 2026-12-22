@@ -238,9 +238,12 @@ async function applyRename(
   // could otherwise return a DIFFERENT source's row sharing this
   // source_path, licensing the wrong (or a foreign) slug for a
   // default-scoped rename.
-  const oldSlug = outsideSource(from) ? undefined : opts.sourceId
+  const fromSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
     : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, path => sourceFileRemains(syncImportRoot, path));
+  // #12522: the deleted page of another file at that name is not this file's: this file was skipped and has no page.
+  const named = fromSlug === undefined ? null : await engine.getPage(fromSlug, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, includeDeleted: true });
+  const oldSlug = named?.deleted_at && named.source_path && named.source_path !== from ? undefined : fromSlug;
   // The new path doesn't yet have a row, so resolve from path only.
   const newSlug = resolveSlugForPath(to);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `to` is a git-diff rename path; the joined path is read only after the same isPathSafe(filePath, gitContextRoot) realpath containment check the import below applies

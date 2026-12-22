@@ -39,17 +39,19 @@ export async function skippedForSlug(engine: BrainEngine, sourceId: string, file
 
 /**
  * #12509: no later Git delta names a skipped file. So a run that deletes or renames away a page's file also adds the
- * source's other files with that page name, unless a file that stays has the page.
+ * source's other files with that page name (`added`), unless a file that stays has the page. `edited` are such files the
+ * delta already names. Neither may take over what is saved on the gone file's page (`holdWaitingFile`).
  */
-export async function skippedFilesOfFreedSlugs(engine: BrainEngine, sourceId: string, filtered: SyncManifest, files: () => string[]): Promise<string[]> {
+export async function skippedFilesOfFreedSlugs(engine: BrainEngine, sourceId: string, filtered: SyncManifest, files: () => string[]): Promise<{ added: string[]; edited: string[] }> {
   const gone = new Set([...filtered.deleted, ...filtered.renamed.map(rename => rename.from)]);
   const freed = pathsBySlug(gone);
-  if (freed.size === 0) return [];
+  if (freed.size === 0) return { added: [], edited: [] };
   const named = new Set([...gone, ...filtered.added, ...filtered.modified, ...filtered.renamed.map(rename => rename.to)]);
   const waiting = [...pathsBySlug(files().filter(path => !named.has(path)))].filter(([slug]) => freed.has(slug));
   const recorded = await recordedFiles(engine, sourceId, waiting.map(([slug]) => slug));
-  return waiting.flatMap(([slug, paths]) => {
+  const added = waiting.flatMap(([slug, paths]) => {
     const file = recorded.get(slug);
     return file === undefined || (file !== null && gone.has(file)) ? paths : [];
   });
+  return { added, edited: [...pathsBySlug(filtered.modified)].flatMap(([slug, paths]) => freed.has(slug) ? paths : []) };
 }

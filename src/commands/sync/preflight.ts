@@ -1332,7 +1332,9 @@ async function computeFilteredDelta(
   }
 
   if (!company) {
-    filtered.added.push(...await skippedFilesOfFreedSlugs(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, filtered, pageFiles));
+    const waiting = await skippedFilesOfFreedSlugs(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, filtered, pageFiles);
+    filtered.added.push(...waiting.added);
+    for (const path of [...waiting.added, ...waiting.edited]) holds?.waiting.add(path);
   }
 
   const totalChanges = filtered.added.length + filtered.modified.length +

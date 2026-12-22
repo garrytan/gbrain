@@ -16,6 +16,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { importFromFile } from '../src/core/import-file.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -58,6 +59,8 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       performSync(engine, { repoPath: root, sourceId: id, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', concurrency: 1, ...extra }));
     const pages = () => engine.executeRaw<{ id: number; slug: string; source_path: string; body: string }>(
       `SELECT id::int AS id, slug, source_path, compiled_truth AS body FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY slug`, [id]);
+
+    const purge = () => maintenanceTransaction(engine, async tx => { await tx.purgeDeletedPages(0); });
 
     beforeEach(async () => {
       id = `code-${randomUUID().slice(0, 8)}`;
@@ -148,7 +151,10 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
 
       rmSync(join(root, FLAT));
       write(literal, 'export const literal = 22;\n');
-      commit('the backslash name takes the page over');
+      commit('the backslash name waits for the deleted page, then takes the name');
+      await sync();
+      expect(await pages()).toEqual([]);
+      await purge();
       await sync();
       const taken = await pages();
       expect(taken).toEqual([expect.objectContaining({ slug: SLUG, source_path: literal, body: 'export const literal = 22;\n' })]);
@@ -214,7 +220,9 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
 
       rmSync(join(root, NESTED));
       write(literal, 'export const literal = 4;\n');
-      commit('the copy takes the page over');
+      commit('the copy waits for the deleted page, then takes the name');
+      await sync();
+      await purge();
       await sync();
       const taken = (await pages()).filter(page => page.slug === SLUG);
       expect(taken).toEqual([expect.objectContaining({ source_path: literal, body: 'export const literal = 4;\n' })]);
