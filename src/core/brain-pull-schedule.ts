@@ -47,9 +47,8 @@ export function claimCronLines(table: string, commands: string[], marker: string
   return { kept: lines.filter(l => !isOurs(l)), edited: lines.flatMap((l, n) => (isAbout(l) && !isOurs(l) ? [n + 1] : [])) };
 }
 
-/** Why `sources harden` schedules nothing beside such lines, and what the user can do. `line` is gbrain's own, without its comment. */
-export const editedCronNote = (edited: number[], sourceId: string, line: string): string =>
+/** Why `sources harden` schedules nothing beside such lines, and what the user can do. */
+export const editedCronNote = (edited: number[], sourceId: string): string =>
   `nothing was scheduled and your crontab was not changed, because line ${edited.join(' and line ')} of it already names this source's pull, but not the way gbrain writes it here. ` +
-  'If it is your own schedule, keep it. ' +
-  `If it belongs to another brain that has a source with the same id, keep it and add this line with crontab -e: ${line}\n` +
+  'If it is your own schedule, keep it. If it belongs to another brain that has a source with the same id, keep it, and add this source under another id if you want both pulled. ' +
   `If you no longer need it, delete it with crontab -e and run gbrain sources harden ${sourceId} again`;

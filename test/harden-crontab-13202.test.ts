@@ -127,6 +127,15 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     expect(lines.filter((l) => /# com\.gbrain\.brain-pull\.(notes|blog)$/.test(l))).toHaveLength(2);
   }, 60_000);
 
+  test('installs its line when HOME is read-only and only GBRAIN_HOME can be written', async () => {
+    const readOnly = join(root, 'read-only-home');
+    mkdirSync(readOnly, { mode: 0o500 });
+    writeFileSync(table, mine);
+    const result = await withEnv(env({ HOME: readOnly }), async () => install());
+    expect(result).toEqual({ status: 'fixed', detail: 'crontab every 30m' });
+    expect(readFileSync(table, 'utf8')).toBe(mine + "*/30 * * * * '" + wrapper + "' # com.gbrain.brain-pull.notes\n");
+  });
+
   test('finds its own line again: harden twice, or after an older gbrain, leaves one line, and removal takes it out', async () => {
     for (const older of ['', '*/30 * * * * ' + wrapper + ' # com.gbrain.brain-pull.notes\n', "*/15 * * * * '" + wrapper + "' # com.gbrain.brain-pull.notes\n"]) {
       writeFileSync(table, mine + older);
@@ -166,7 +175,7 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     });
   }
 
-  test('two brains with the same source id: the second is told that it got no schedule, and the line it is given works', async () => {
+  test('two brains with the same source id: the second is told that it got no schedule, and the first keeps its own', async () => {
     writeFileSync(table, mine);
     const second = join(root, 'second-brain');
     const harden = (home: string) => withEnv(env({ GBRAIN_HOME: home }), async () => install());
@@ -176,15 +185,9 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     expect(result.status).toBe('needs_attention');
     expect(result.detail).toContain('If it belongs to another brain that has a source with the same id, keep it');
     expect(readFileSync(table, 'utf8')).toBe(first);
-
-    const offered = result.detail.split('add this line with crontab -e: ')[1]!.split('\n')[0]!;
-    expect(offered).toBe("*/30 * * * * '" + join(second, '.gbrain', 'brain-pull-notes.sh') + "'");
-    expect(existsSync(join(second, '.gbrain', 'brain-pull-notes.sh'))).toBe(true);
-    writeFileSync(table, first + offered + '\n');
-    expect((await harden(second)).status).toBe('needs_attention');
-    expect(readFileSync(table, 'utf8')).toBe(first + offered + '\n');
+    expect(result.detail).toContain('add this source under another id if you want both pulled');
     expect((await harden(root)).status).toBe('fixed');
-    expect(readFileSync(table, 'utf8').trim().split('\n').sort()).toEqual([mine.trim(), line, offered].sort());
+    expect(readFileSync(table, 'utf8')).toBe(first);
     rmSync(second, { recursive: true, force: true });
   });
 

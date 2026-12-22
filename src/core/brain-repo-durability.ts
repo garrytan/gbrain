@@ -40,7 +40,7 @@ import {
 } from './git-remote.ts';
 import { findResolverFile, RESOLVER_FILENAMES } from './resolver-filenames.ts';
 import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
-import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
+import { ensureGbrainHome, ensureUserGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
@@ -1044,13 +1044,13 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
   throw new Error(`crontab -l failed (${why}), so the crontab was left unchanged`);
 }
 
-/** Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
+/**
+ * Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
  * just read (#13202), and one lock per user, whatever the brain, keeps two gbrain processes from dropping each other's line.
- * The environment is passed explicitly: Bun otherwise finds `crontab` on the PATH the process started with. */
+ * The environment is passed explicitly: Bun otherwise finds `crontab` on the PATH the process started with.
+ */
 export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string): void {
-  const userHome = env.HOME ? join(env.HOME, '.gbrain') : ensureGbrainHome();
-  mkdirSync(userHome, { recursive: true, mode: 0o700 });
-  const lock = acquireNativeLockSync(join(userHome, 'crontab.lock'), { timeoutMs: 30_000 });
+  const lock = acquireNativeLockSync(join(ensureUserGbrainHome(env), 'crontab.lock'), { timeoutMs: 30_000 });
   if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
   try {
     const table = readCrontab(env);
@@ -1107,7 +1107,7 @@ export function installDurabilityCron(
       edited = claimed.edited;
       return edited.length > 0 ? table : [...claimed.kept, `${line} ${marker}`, ''].join('\n');
     });
-    return edited.length > 0 ? { status: 'needs_attention', detail: editedCronNote(edited, sourceId, line) } : { status: 'fixed', detail: `crontab every ${minutes}m` };
+    return edited.length > 0 ? { status: 'needs_attention', detail: editedCronNote(edited, sourceId) } : { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
   }
