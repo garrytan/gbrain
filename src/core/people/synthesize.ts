@@ -14,7 +14,9 @@
  * label is stored: a label whose evidence changed meanwhile (a withdrawal or purge in between) is deleted.
  * Spend: a shared daily amount on the durable ledger (`cycle.synthesize_people.max_daily_cost_usd`, default 0.25),
  * reserved before each call, retries included, priced at the output cap the gateway sends (a model that keeps reasoning
- * with thinking off gets the reasoning headroom). `cycle.synthesize_people.route batch` asks for the batch lane, which this
+ * with thinking off gets the reasoning headroom). An answer that cannot be read is bought at most UNREADABLE_LIMIT times for
+ * the same evidence and consent (#12154); the candidate is then held, and the phase warns, until its notes change or the
+ * owner enables the check again (which a model change needs too). `cycle.synthesize_people.route batch` asks for the batch lane, which this
  * build does not have, so the phase skips with `batch_unavailable` instead of calling.
  */
 import type { BrainEngine } from '../engine.ts';
@@ -26,6 +28,8 @@ import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import { dailyLedger, estimateChatCallUsd, meteredCall, settleChatCallUsd, settleFailedChatCallUsd, type LedgerKey } from '../budget/daily-ledger.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { fingerprint, loadOpCheckpoint, recordCompleted } from '../op-checkpoint.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { evidenceHash, listCandidates, readCandidateFacts, type PeopleCandidate } from './candidates.ts';
@@ -43,6 +47,8 @@ const MAX_ALIASES = 3;
 const MAX_OUTPUT_TOKENS = 200;
 /** Candidates one run labels per source. */
 const PER_SOURCE = 50;
+/** Unreadable answers bought for one candidate's evidence before it is held. */
+const UNREADABLE_LIMIT = 3;
 
 export interface PeopleLabelConsent { provider: string; model: string; sources: Array<{ id: string; incarnation: string }>; at: string }
 interface SourceRow { id: string; incarnation: string; archived: boolean | null; guest: boolean }
@@ -116,6 +122,24 @@ export function parseLabelAnswer(text: string): { label: typeof PEOPLE_LABELS[nu
   } catch { return null; }
 }
 
+/**
+ * The unreadable answers bought so far for one source, under the consent that bought them: one
+ * `<candidate>:<evidence hash>:<n>` key per answer, in op_checkpoints. Loading drops the keys of candidates or evidence
+ * that are gone and writes the rest back, so the 7-day checkpoint purge never releases a held candidate a cycle still sees.
+ */
+async function unreadableAnswers(engine: BrainEngine, sourceId: string, consent: PeopleLabelConsent, candidates: PeopleCandidate[], dryRun: boolean) {
+  const checkpoint = { op: 'people-labels-unreadable', fingerprint: fingerprint({ source: sourceId, consent: consent.at }) };
+  const live = new Set(candidates.map(c => `${c.candidate_id}:${c.evidence_hash}`));
+  const keys = (await loadOpCheckpoint(engine, checkpoint)).filter(k => live.has(k.slice(0, k.lastIndexOf(':'))));
+  const count = (c: PeopleCandidate) => keys.filter(k => k.startsWith(`${c.candidate_id}:${c.evidence_hash}:`)).length;
+  if (keys.length && !dryRun) await recordCompleted(engine, checkpoint, keys);
+  return {
+    held: (c: PeopleCandidate) => count(c) >= UNREADABLE_LIMIT,
+    /** Returns false when the count was not saved, so the run stops instead of paying for answers it cannot count. */
+    add: (c: PeopleCandidate) => { keys.push(`${c.candidate_id}:${c.evidence_hash}:${count(c) + 1}`); return recordCompleted(engine, checkpoint, keys); },
+  };
+}
+
 const skipped = (summary: string, reason: string): PhaseResult => ({ phase: 'synthesize_people', status: 'skipped', duration_ms: 0, summary, details: { reason } });
 
 export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dryRun: boolean): Promise<PhaseResult> {
@@ -132,13 +156,16 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
   const cap = Number.isFinite(capUsd) && capUsd >= 0 ? capUsd : DEFAULT_MAX_USD;
   const ledger = dailyLedger(engine, PEOPLE_LABELS_LEDGER);
   const overrides = dryRun ? undefined : await loadPricingOverrides(engine);
-  const counts = { sources: 0, candidates: 0, labelled: 0, would_label: 0, discarded: 0, unparsed: 0, spent_usd: 0 };
+  const counts = { sources: 0, candidates: 0, labelled: 0, would_label: 0, discarded: 0, unparsed: 0, held: 0, spent_usd: 0 };
   let stop: string | null = null;
   for (const sourceId of await eligibleSources(engine, consent)) {
     counts.sources++;
     const labelled = new Map((await engine.executeRaw<{ candidate_id: string; evidence_hash: string }>(
       'SELECT candidate_id, evidence_hash FROM people_candidate_labels WHERE source_id = $1', [sourceId])).map(r => [r.candidate_id, r.evidence_hash]));
-    const todo = (await listCandidates(engine, sourceId)).candidates.filter(c => labelled.get(c.candidate_id) !== c.evidence_hash).slice(0, PER_SOURCE);
+    const unlabelled = (await listCandidates(engine, sourceId)).candidates.filter(c => labelled.get(c.candidate_id) !== c.evidence_hash);
+    const unreadable = await unreadableAnswers(engine, sourceId, consent, unlabelled, dryRun);
+    const todo = unlabelled.filter(c => !unreadable.held(c)).slice(0, PER_SOURCE);
+    counts.held += unlabelled.filter(unreadable.held).length;
     counts.candidates += todo.length;
     if (dryRun) { counts.would_label += todo.length; continue; }
     for (const c of todo) {
@@ -149,7 +176,12 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
       const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides);
       if (outcome.kind === 'stop') { stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
-      if (outcome.kind === 'unparsed') { counts.unparsed++; continue; }
+      if (outcome.kind === 'unparsed') {
+        counts.unparsed++;
+        if (!(await unreadable.add(c))) { stop = 'unreadable_count_not_saved'; break; }
+        if (unreadable.held(c)) counts.held++;
+        continue;
+      }
       if (!(await eligibleSources(engine, consent)).includes(sourceId)
         || evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) { counts.discarded++; continue; }
       await engine.executeRaw(`INSERT INTO people_candidate_labels (source_id, candidate_id, evidence_hash, label, model, suggested_aliases, fact_ids)
@@ -166,9 +198,12 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     }
     if (stop) break;
   }
-  const status: PhaseResult['status'] = stop === 'budget_exhausted' ? 'warn' : stop && stop !== 'consent_changed' ? 'fail' : 'ok';
+  const status: PhaseResult['status'] = stop && stop !== 'consent_changed' && stop !== 'budget_exhausted' ? 'fail'
+    : stop === 'budget_exhausted' || counts.unparsed + counts.held > 0 ? 'warn' : 'ok';
+  const unread = (counts.unparsed ? `; ${counts.unparsed} unreadable answer(s)` : '')
+    + (counts.held ? `; ${counts.held} held after ${UNREADABLE_LIMIT} unreadable answers, asked again when their notes change or after gbrain config set ${PEOPLE_LABELS_ENABLED_KEY} true` : '');
   return { phase: 'synthesize_people', status, duration_ms: 0,
-    summary: dryRun ? `${counts.would_label} people candidate(s) would be labelled` : `${counts.labelled} people candidate(s) labelled${stop ? `; stopped: ${stop}` : ''}`,
+    summary: dryRun ? `${counts.would_label} people candidate(s) would be labelled${unread}` : `${counts.labelled} people candidate(s) labelled${unread}${stop ? `; stopped: ${stop}` : ''}`,
     details: { ...counts, spent_usd: Number(counts.spent_usd.toFixed(4)), cap_usd: cap, model, ...(stop ? { stopped: stop } : {}) } };
 }
 
@@ -178,7 +213,7 @@ async function labelOne(ledger: ReturnType<typeof dailyLedger>, c: PeopleCandida
   const notes = c.facts.slice(-MAX_FACTS).map(f => `- ${f.fact}`).join('\n');
   const prompt = `Name: ${c.name || c.key}\nNotes:\n${notes}`;
   const budget = {
-    inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3),
+    inputTokens: Math.max(Math.ceil((SYSTEM.length + prompt.length) / 3), estimateTokens(SYSTEM + prompt)),
     maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS),
   };
   const quote = estimateChatCallUsd({ model, ...budget, capSource: 'user', overrides });

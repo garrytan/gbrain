@@ -1,0 +1,92 @@
+/**
+ * The dream cycle counts Japanese, Chinese and Korean text at its real size (#12678, #12685).
+ *
+ * Protects: the spend caps price a CJK prompt with the shared script-aware estimate and at the long-prompt rate it
+ * reaches, a CJK transcript chunk stays inside the model's token budget, and English prices and splits as before.
+ * Fails when: a phase counts four characters per token, so a cap is passed or a chunk overflows the model.
+ * Seams: the queue's claim is stubbed so no job runs; no provider is called.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createHash } from 'node:crypto';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { computeChunkCharBudget, runPhaseSynthesize, splitTranscriptByBudget, TRIAGE_VERSION } from '../src/core/cycle/synthesize.ts';
+import { estimateTokens } from '../src/core/search/token-budget.ts';
+import { TIER_DEFAULTS } from '../src/core/model-config.ts';
+
+const JA = 'ユーザー：来期の予算について確認したいです。\nアシスタント：承知しました。資料を確認します。\n';
+const EN = 'User: please confirm the budget for next year.\nAssistant: understood, checking the sheet.\n';
+const fill = (line: string, chars: number) => line.repeat(Math.ceil(chars / line.length));
+
+describe('transcript chunks (#12685)', () => {
+  const HASH = 'cafebabedeadbeef';
+  const budget = 180_000;
+  const maxChars = computeChunkCharBudget('anthropic:claude-sonnet-4-6', null);
+  const half = fill(EN, 500_000);
+  for (const [name, content] of [
+    ['Japanese', fill(JA, 400_000)],
+    ['half English, half Japanese', fill(EN + JA, 700_000)],
+    ['English first, then Japanese', half + fill(JA, 400_000)],
+    ['Japanese first, then English', fill(JA, 400_000) + half],
+  ] as const) {
+    test(`${name}: every chunk fits the token budget and the chunks rejoin`, () => {
+      const chunks = splitTranscriptByBudget(content, HASH, maxChars);
+      expect(Math.max(...chunks.map(estimateTokens))).toBeLessThanOrEqual(budget);
+      expect(chunks.join('')).toBe(content);
+      expect(splitTranscriptByBudget(content, HASH, maxChars)).toEqual(chunks);
+    });
+  }
+  test('English splits as before: two chunks of at most the character budget', () => {
+    const chunks = splitTranscriptByBudget(fill(EN, 1_000_000), HASH, maxChars);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]!.length).toBeLessThanOrEqual(maxChars);
+  });
+});
+
+describe('dream.synthesize.budget_usd (#12678)', () => {
+  let engine: PGLiteEngine;
+  let schemaVersion: string;
+  beforeAll(async () => {
+    engine = new PGLiteEngine(); await engine.connect({ database_url: '' }); await engine.initSchema();
+    schemaVersion = (await engine.getConfig('version')) ?? '7';
+  }, 60_000);
+  afterAll(async () => { await engine.disconnect(); });
+  beforeEach(async () => { await resetPgliteState(engine); await engine.setConfig('version', schemaVersion); });
+
+  async function synthesize(content: string) {
+    const [brainDir, corpusDir, home] = ['brain', 'corpus', 'home'].map(n => fs.mkdtempSync(path.join(os.tmpdir(), `gbrain-cjk-${n}-`))) as [string, string, string];
+    for (const [k, v] of Object.entries({ 'dream.synthesize.enabled': 'true', 'dream.synthesize.session_corpus_dir': corpusDir, 'models.dream.synthesize': 'anthropic:claude-haiku-5-5',
+      'dream.synthesize.mode': 'oneshot', 'agent.max_output_tokens': '8192', 'dream.synthesize.budget_usd': '0.03' })) await engine.setConfig(k, v);
+    const file = path.join(corpusDir, '2026-12-10-session.txt');
+    fs.writeFileSync(file, content);
+    await engine.putDreamVerdict(file, createHash('sha256').update(content, 'utf8').digest('hex'), { worth_processing: true, reasons: ['seed'], score: 0.9,
+      content_type: null, segments: [], entities: [], model: TIER_DEFAULTS.utility, triage_version: TRIAGE_VERSION });
+    const claim = MinionQueue.prototype.claim;
+    MinionQueue.prototype.claim = async () => {
+      await engine.executeRaw("UPDATE minion_jobs SET status = 'cancelled', finished_at = now() WHERE name = 'subagent' AND status = 'waiting'");
+      return null;
+    };
+    try {
+      const result = await withEnv({ ANTHROPIC_API_KEY: undefined, GBRAIN_HOME: home }, () => runPhaseSynthesize(engine, { brainDir, dryRun: false }));
+      const jobs = await engine.executeRaw("SELECT id FROM minion_jobs WHERE name = 'subagent'");
+      return { submitted: jobs.length, skips: ((result.details as { skips?: Array<{ reason: string }> }).skips ?? []).map(s => s.reason) };
+    } finally {
+      MinionQueue.prototype.claim = claim;
+      for (const d of [brainDir, corpusDir, home]) fs.rmSync(d, { recursive: true, force: true });
+    }
+  }
+
+  test('a Japanese transcript that costs more than the cap is not submitted', async () => {
+    const run = await synthesize(fill(JA, 150_000));
+    expect(run.submitted).toBe(0);
+    expect(run.skips.join()).toContain('over_budget_alone');
+  }, 60_000);
+  test('an English transcript of the same length is still submitted', async () => {
+    expect(await synthesize(fill(EN, 150_000))).toEqual({ submitted: 1, skips: [] });
+  }, 60_000);
+});

@@ -96,6 +96,7 @@ import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
 import { PAGE_SLUG_SEG } from '../cjk.ts';
+import { estimateTokens, sliceToTokens } from '../search/token-budget.ts';
 import { withChatPhase, estimateChatCostUsd } from '../ai/chat-usage.ts';
 import { verifyAndRepairDreamPages, normForGrounding, readVerifyEpoch, loadChildWriteEpochs, isDreamOwnedPage, type QuoteVerifyStats, type TranscriptForVerify } from './synthesize-verify.ts';
 import { loadDreamBreaker, synthBreakerRefusal } from './dream-breaker.ts';
@@ -232,8 +233,10 @@ function warnUnknownModelOnce(model: string): void {
 // ── Hash-deterministic transcript chunker (D9) ────────────────────────
 
 /**
- * Split content into chunks at most maxChars long, picking boundaries via a
- * 3-tier ladder lifted from PR #748:
+ * Split content into chunks at most maxChars long and at most the tokens that
+ * budget stands for (maxChars / CHARS_PER_TOKEN, by estimateTokens), so a chunk
+ * of Japanese, Chinese or Korean text, about one token per character, is
+ * shorter (#12685). Boundaries come from a 3-tier ladder lifted from PR #748:
  *   1. `## Topic:` separators (matches the daily-aggregated transcript shape)
  *   2. `---` markdown HR markers
  *   3. nearest `\n` newline
@@ -267,22 +270,28 @@ export function splitTranscriptByBudget(
   if (maxChars <= 0) {
     throw new Error(`splitTranscriptByBudget: maxChars must be > 0, got ${maxChars}`);
   }
-  if (content.length <= maxChars) return [content];
-
   const hashInt = parseHashOffset(contentHash);
-  // Jitter window is the next 10% of budget after the 50% midpoint.
-  const jitterRange = Math.max(1, Math.floor(maxChars * 0.1));
-  const searchStart = Math.floor(maxChars * 0.5) + (hashInt % jitterRange);
-
   const out: string[] = [];
   let remaining = content;
-  while (remaining.length > maxChars) {
-    const split = findBoundary(remaining, maxChars, searchStart);
+  for (;;) {
+    const limit = chunkCharLimit(remaining, maxChars);
+    if (remaining.length <= limit) break;
+    // Jitter window is the next 10% of budget after the 50% midpoint.
+    const jitterRange = Math.max(1, Math.floor(limit * 0.1));
+    const searchStart = Math.floor(limit * 0.5) + (hashInt % jitterRange);
+    const split = findBoundary(remaining, limit, searchStart);
     out.push(remaining.slice(0, split));
     remaining = remaining.slice(split);
   }
   if (remaining.length > 0) out.push(remaining);
   return out;
+}
+
+/** maxChars, or fewer when the next maxChars of `text` hold more tokens than the budget stands for. */
+function chunkCharLimit(text: string, maxChars: number): number {
+  const window = text.slice(0, maxChars);
+  const maxTokens = Math.max(1, Math.ceil(maxChars / CHARS_PER_TOKEN));
+  return estimateTokens(window) <= maxTokens ? maxChars : Math.max(1, sliceToTokens(window, maxTokens).length);
 }
 
 function parseHashOffset(contentHash: string): number {
@@ -901,7 +910,7 @@ async function runPhaseSynthesizeInner(
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
       const spend = synthMeter.check(buildBatchSubmitEstimate(
         subagentModel,
-        prompts.map(p => ({ estimatedInputTokens: Math.ceil(p.length / 4), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
+        prompts.map(p => ({ estimatedInputTokens: estimateTokens(p), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
         `synthesize:${basename(t.filePath)}`,
       ));
       if (!spend.allowed) {

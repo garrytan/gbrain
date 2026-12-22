@@ -1,0 +1,14 @@
+---
+bump: patch
+---
+
+**Take grades now stick only to the claim that was judged, and four ways the dream cycle overspent are closed.**
+
+### Fixed
+- `grade_takes` no longer puts a verdict on a take that was edited, superseded or graded by its owner while the judge was replying. That verdict is dropped, and an edited claim is judged again on the next run (#12738).
+- Rewriting a take's claim in place clears the old claim's verdict, so the new claim gets judged and `gbrain takes grades` and the forecast journal stop showing the old one beside it (#12739).
+- `grade_takes` no longer pays to judge `fact` takes, which no scorecard, calibration report or forecast journal reads, so bets are no longer held up behind them (#12366).
+- Dream cycle spend caps count Japanese, Chinese and Korean text at about one token per character instead of a quarter of one, in `synthesize`, `drift`, `edge_contradictions` and `grade_takes`. No cap changed, so a run on that text now stops at the cap you set (#12678).
+- Dream synthesis splits a Japanese, Chinese or Korean transcript by its tokens, so a chunk no longer overflows the model. English transcripts split as before (#12685).
+- The people check stops buying an answer it cannot read. After three unreadable answers for the same notes it holds that candidate, and the step reports `warn` instead of `ok`. New notes, or turning the check on again, ask again (#12154).
+- Removing a source also removes its pinned questions and their evidence. The `standing_questions` step skips questions left behind by an earlier removal and questions on an archived source (#12599).

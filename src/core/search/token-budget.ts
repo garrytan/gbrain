@@ -51,7 +51,7 @@ export function estimateTokens(text: string | null | undefined): number {
  * Longest prefix of `text` whose `estimateTokens` cost is <= `maxTokens`,
  * cut on a code-point boundary (never a lone surrogate).
  */
-function sliceToTokens(text: string, maxTokens: number): string {
+export function sliceToTokens(text: string, maxTokens: number): string {
   let cjk = 0;
   let other = 0;
   let end = 0;

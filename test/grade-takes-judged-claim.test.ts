@@ -1,0 +1,108 @@
+/**
+ * grade_takes grades only the claim its judge read (#12738, #12739) and only takes a score reads (#12366).
+ *
+ * Protects: on a brain without managed persistence, a take that is edited in place, superseded or graded by its owner
+ * while the judge call is running does not get that verdict, and no unapplied verdict stays cached as applied; a claim
+ * rewritten after grading is graded again instead of keeping the old claim's verdict; `fact` takes cost no judge call.
+ * Fails when: the verdict is applied by row number alone, or the window holds takes that no score reads.
+ * Seams: the phase's injected judge and evidence retriever. PGLite, and Postgres through testBackends().
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine, Take, TakeBatchInput } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/operations.ts';
+import { runPhaseGradeTakes, type GradeTakesOpts, type JudgeFn, type JudgeVerdict } from '../src/core/cycle/grade-takes.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const CLAIM = 'Acme ships the widget by 2021';
+const EDITED = 'Acme never ships the widget';
+
+for (const kind of testBackends()) {
+  describe(`grade_takes grades the claim it judged (${kind})`, () => {
+    let engine: BrainEngine;
+    let close: () => Promise<void>;
+    let pageId = 0;
+    let n = 0;
+
+    beforeAll(async () => {
+      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      else {
+        engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+        close = () => engine.disconnect();
+      }
+    }, 120_000);
+    afterAll(async () => { await close?.(); });
+    beforeEach(async () => {
+      await engine.executeRaw('DELETE FROM take_grade_cache');
+      await engine.executeRaw('DELETE FROM takes');
+      pageId = (await engine.putPage(`notes/judged-claim-${++n}`, { type: 'note', title: 'Judged claim', compiled_truth: 'Seed page.', timeline: '' })).id;
+    });
+
+    const row = (over: Partial<TakeBatchInput> = {}): TakeBatchInput => ({ page_id: pageId, row_num: 1, claim: CLAIM, kind: 'bet', holder: 'alice-example', weight: 0.7, since_date: '2020-01-01', ...over });
+    const grade = async (during: (take: Take) => Promise<unknown> = async () => {}, verdict: Partial<JudgeVerdict> = {}, opts: GradeTakesOpts = {}) => {
+      const judged: string[] = [];
+      const judge: JudgeFn = async ({ take }) => { judged.push(take.claim); await during(take); return { verdict: 'correct', confidence: 0.99, reasoning: 'stub', ...verdict }; };
+      const ctx: OperationContext = { engine, config: {} as never, logger: { info() {}, warn() {}, error() {} } as never, dryRun: false, remote: false, sourceId: 'default' };
+      const result = await runPhaseGradeTakes(ctx, { judge, evidenceRetriever: async () => 'the same evidence', autoResolve: true, autoResolveThreshold: 0.95, model: 'anthropic:claude-sonnet-4-6', ...opts });
+      return { judged, details: result.details as { auto_applied: number; warnings: string[] } };
+    };
+    const takes = () => engine.executeRaw<{ row_num: number; claim: string; active: boolean; q: string | null; by: string | null }>(
+      'SELECT row_num, claim, active, resolved_quality AS q, resolved_by AS by FROM takes ORDER BY row_num');
+    const cached = () => engine.executeRaw<{ verdict: string; applied: boolean }>('SELECT verdict, applied FROM take_grade_cache');
+
+    test('control: an unchanged take gets the verdict', async () => {
+      await engine.addTakesBatch([row()]);
+      expect((await grade()).details.auto_applied).toBe(1);
+      expect(await takes()).toEqual([{ row_num: 1, claim: CLAIM, active: true, q: 'correct', by: 'gbrain:grade_takes' }]);
+      expect(await cached()).toEqual([{ verdict: 'correct', applied: true }]);
+    });
+
+    test('#12738: a claim edited in place during the judge call does not get the old claim\'s grade', async () => {
+      await engine.addTakesBatch([row()]);
+      const first = await grade(() => engine.addTakesBatch([row({ claim: EDITED })]));
+      expect(first.details.auto_applied).toBe(0);
+      expect(await takes()).toEqual([{ row_num: 1, claim: EDITED, active: true, q: null, by: null }]);
+      expect(await cached()).toEqual([]);
+      expect(first.details.warnings.join('\n')).toContain('changed during grading');
+      const second = await grade(undefined, { verdict: 'incorrect' });
+      expect(second.judged).toEqual([EDITED]);
+      expect((await takes())[0]!.q).toBe('incorrect');
+    });
+
+    test('#12738: a take superseded during the judge call is not resolved', async () => {
+      await engine.addTakesBatch([row()]);
+      const run = await grade(() => engine.supersedeTake(pageId, 1, { claim: EDITED, kind: 'bet', holder: 'alice-example', weight: 0.4 }));
+      expect(run.details.auto_applied).toBe(0);
+      expect((await takes()).map(t => [t.row_num, t.active, t.q])).toEqual([[1, false, null], [2, true, null]]);
+      expect(await cached()).toEqual([]);
+    });
+
+    test('#12738: a grade the owner records during the judge call stays, and no verdict is cached as applied', async () => {
+      await engine.addTakesBatch([row()]);
+      const run = await grade(() => engine.resolveTake(pageId, 1, { quality: 'incorrect', resolvedBy: 'alice-example' }));
+      expect(run.details.auto_applied).toBe(0);
+      expect((await takes()).map(t => [t.q, t.by])).toEqual([['incorrect', 'alice-example']]);
+      expect(await cached()).toEqual([]);
+    });
+
+    test('#12739: a claim rewritten after it was graded is graded again and drops the old verdict', async () => {
+      await engine.addTakesBatch([row()]);
+      await grade(undefined, {}, { autoResolve: false });
+      expect(await cached()).toHaveLength(1);
+      await engine.addTakesBatch([row({ claim: EDITED })]);
+      expect(await cached()).toEqual([]);
+      expect((await grade(undefined, { verdict: 'incorrect' }, { autoResolve: false })).judged).toEqual([EDITED]);
+      await engine.addTakesBatch([row({ claim: EDITED, weight: 0.5 })]);
+      expect(await cached()).toEqual([{ verdict: 'incorrect', applied: false }]);
+    });
+
+    test('#12366: fact takes are never judged, cached or resolved, and do not take a bet\'s place', async () => {
+      await engine.addTakesBatch([1, 2, 3].map(i => row({ row_num: i, claim: `Fact ${i}`, kind: 'fact', holder: 'self', since_date: `2018-01-0${i}` })).concat(row({ row_num: 4 })));
+      const run = await grade(undefined, {}, { takeLimit: 2 });
+      expect(run.judged).toEqual([CLAIM]);
+      expect((await takes()).map(t => t.q)).toEqual([null, null, null, 'correct']);
+      expect(await cached()).toHaveLength(1);
+    });
+  });
+}

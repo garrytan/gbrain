@@ -27,6 +27,7 @@ import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } 
 import { resolveSynthMaxOutputTokens } from './synthesize-concepts.ts';
 import { resolveCycleDate, shiftCalendarDate } from './cycle-date.ts';
 import { resolveModel } from '../model-config.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import type { DreamPhaseResult } from './auto-think.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
 import { serializeMarkdown } from '../markdown.ts';
@@ -349,7 +350,7 @@ export async function runPhaseDrift(
     const check = meter.check({
       modelId,
       // ~4 chars per token over the prompt the judge actually sends.
-      estimatedInputTokens: Math.ceil(buildDriftPrompt(candidate, evidence).length / 4),
+      estimatedInputTokens: estimateTokens(buildDriftPrompt(candidate, evidence)),
       maxOutputTokens,
       label: `drift:${candidate.pageSlug}#${candidate.rowNum}`,
     });
