@@ -98,6 +98,8 @@ describe('a Gemini CLI chat that compressed itself', () => {
     const twice = [say('m7', 7, 'user', 'Tell Bob.'), say('m8', 8, 'user', 'Tell Bob.')];
     expect(await turns([...live([...early, ...twice]), { $patch: { removeIds: ['m7'] } }, tick(8)])).toEqual(said([...early, ...twice]));
     expect(await turns([...live(twice), { $patch: { removeIds: ['m7'] } }, tick(8)])).toEqual(said(twice));
+    const chat = [...early.slice(0, 2), ...early.slice(0, 2).map((m, i) => ({ ...m, id: `n${i}`, timestamp: at(7 + i) }))];
+    expect(await turns([...live(chat), { $patch: { removeIds: ['m1', 'm2'] } }, tick(9)])).toEqual(said(chat));
     const retried = [...live([...early, twice[0]!]), { $set: { messages: [...early, twice[1]!] } }];
     expect(await turns(retried)).toEqual(said([...early, ...twice]));
     expect(await turns([...retried, { $rewindTo: 'm8' }])).toEqual(said([...early, twice[0]!]));
@@ -127,8 +129,8 @@ describe('a Gemini CLI chat that compressed itself', () => {
 
   test('a message that mentions a snapshot, or is answered like one, survives a cancelled request before it', async () => {
     const asked = say('m7', 7, 'user', 'Draft the announcement.');
-    for (const later of [[say('m8', 8, 'user', 'Explain the <state_snapshot> tag in this log.')], [say('m8', 8, 'user', 'We ship on Mondays.'), ack('m9', 9)]])
-      for (const cancel of [{ $patch: { removeIds: ['m7'] } }, { $set: { messages: [...early, ...later] } }]) {
+    for (const later of [[say('m8', 8, 'user', 'Explain the <state_snapshot> tag in this log.')], [say('m8', 8, 'user', 'We ship on Mondays.'), ack('m9', 8)], [summary('m8', 8), ack('m9', 9)]])
+      for (const cancel of [{ $patch: { removeIds: ['m7'] } }, { $set: { messages: [...early, ...later] } }, { $patch: { removeIds: ['m5', 'm6'] } }, { $set: { messages: [...early.slice(0, 4), ...later] } }]) {
         const log = [...live([...early, asked, ...later]), cancel];
         expect(await turns(log)).toEqual(said([...early, asked, ...later]));
       }

@@ -401,9 +401,10 @@ function saidBy(msg: GeminiMessage | undefined): string {
 const saysMore = (msg: GeminiMessage, than: GeminiMessage | undefined) => saidBy(msg).length > saidBy(than).length;
 
 const isSummaryAck = (msg: GeminiMessage | undefined) => msg?.type === 'gemini' && extractMessageText(msg) === SUMMARY_ACK;
-const holdsSnapshot = (msg: GeminiMessage | undefined) => msg?.type === 'user' && extractMessageText(msg).includes('<state_snapshot>');
-/** Gemini CLI writes the two together. A user message that only mentions a snapshot is a turn. */
-const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => msg?.type === 'user' && isSummaryAck(after);
+const holdsSnapshot = (msg: GeminiMessage | undefined) => msg?.type === 'user' && /<state_snapshot>[^]*<\/state_snapshot>/.test(extractMessageText(msg));
+/** Gemini CLI gives a history it writes anew one time, to the millisecond or two; an answer is not that quick. */
+const sameWrite = (a: GeminiMessage | undefined, b: GeminiMessage | undefined) => Math.abs(Date.parse(String(a?.timestamp)) - Date.parse(String(b?.timestamp))) <= 50;
+const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefined) => holdsSnapshot(msg) && isSummaryAck(after) && sameWrite(msg, after);
 
 /**
  * The messages of one Gemini CLI log, in the order they were said (#13408). The log records two things alike: what was
@@ -523,11 +524,11 @@ class GeminiLog {
     const sent = new Set(left);
     const later = ids.slice(end).filter((id) => sent.has(id));
     const summary = later.findLastIndex((id, i) => isSummary(this.messages.get(id), this.messages.get(later[i + 1] ?? '')));
+    const together = later.slice(Math.max(summary, 0)).filter((id, _, [first]) => sameWrite(this.messages.get(id), this.messages.get(first!)));
+    if (summary >= 0) return together;
     const said = (list: string[]) => list.map((id) => this.sentText(id)).filter(Boolean);
     const before = said([...removed]);
-    // One message is what a cancelled request takes out, so then the summary has to look like one too.
-    if (summary >= 0 && (before.length > 1 || holdsSnapshot(this.messages.get(later[summary]!)))) return later.slice(summary);
-    return before.length > 1 && !ids.slice(0, end).some((id) => sent.has(id)) && said(later).join('\n') === before.join('\n') ? later : [];
+    return before.length > 1 && !ids.slice(0, end).some((id) => sent.has(id)) && together.length === later.length && said(later).join('\n') === before.join('\n') ? later : [];
   }
 
   /** What the model is sent for a turn, a summary or its acknowledgement. */
@@ -547,8 +548,7 @@ class GeminiLog {
     const found = new Map<string, string | null>();
     // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
     for (let i = added.length - 1; i >= 0; i--) {
-      const ack = isSummaryAck(news[i]) && news[i - 1]?.type === 'user';
-      const original = isSummary(news[i], news[i + 1]) || ack ? null : said.get(saidBy(news[i]))?.pop();
+      const original = isSummary(news[i], news[i + 1]) || isSummary(news[i - 1], news[i]) ? null : said.get(saidBy(news[i]))?.pop();
       if (original !== undefined) found.set(added[i]!, original);
     }
     for (const id of added) {
@@ -594,7 +594,7 @@ class GeminiLog {
   /** With the turns it replaced no longer in the log, a summary is all that is left of them: kept, but not as the user's words. */
   loneSummaries(): Set<GeminiMessage> {
     const all = [...this.messages.values()];
-    return new Set(all.filter((msg, i) => holdsSnapshot(msg) && isSummary(msg, all[i + 1])));
+    return new Set(all.filter((msg, i) => isSummary(msg, all[i + 1])));
   }
 }
 
