@@ -99,6 +99,12 @@ describe('a body of any size, read in chunks', () => {
       expect(await holdsReadQuote('notes/other', chunks(quoted, size))).toBe(false);
       expect(await holdsReadQuote(slug, chunks(`${marker} ${marker}\n\n\`\`\`text\nx\n\`\`\`\n${marker}\n\`\`\`js\nx\n\`\`\``, size))).toBe(false);
     }
+    const unclosed = (line: string) => `${marker}\n${/^`+/.exec(fenceTranscriptText('Body with ``````` ticks.', slug).split('\n')[1]!)![0]}text\nNo end.\n${line}\nMore.`;
+    const fence = '`'.repeat(8);
+    for (const size of [1 << 16, 1 << 20, 1 << 23]) {
+      expect(await holdsReadQuote(slug, chunks(unclosed(`${fence}${' '.repeat(3 << 20)}`), size))).toBe(true);
+      expect(await holdsReadQuote(slug, chunks(unclosed(`${fence}${' '.repeat(3 << 19)}x${' '.repeat(3 << 19)}`), size))).toBe(false);
+    }
   });
 
   test('a call or summary where a large text is divided is never lost', async () => {
@@ -521,6 +527,10 @@ for (const backend of testBackends()) {
           'an unclosed quote where the head ends in a code block': `${marker}\n\`\`\`text\nNo end.\n${'x'.repeat(Math.max(0, 256 * 1024 - Buffer.byteLength(doc(`${marker}\n\`\`\`text\nNo end.\n\n\`\`\``)) + 1))}\n\`\`\`js\nx\n`,
           'its marker line in prose': `Reads add ${marker} above the text.\n\n${marker}\n\n\`\`\`js\nexample();\n\`\`\``,
         })) expect({ name, ...await streamed(slug, [doc(body)]) }).toMatchObject({ name, ok: true });
+        const bare = `Notes on quotes.\n\n${marker}\n\`\`\`text\nNo end.\n`;
+        const cutLine = `${bare}${'x'.repeat(256 * 1024 - Buffer.byteLength(bare) - 4)}\n\`\`\`js\nx\n`;
+        expect(cutLine.slice(0, 256 * 1024)).toEndWith('\n```');
+        expect({ slug, ...await streamed(slug, [cutLine]) }).toMatchObject({ slug, ok: true });
       }
     }, 180_000);
 
