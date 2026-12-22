@@ -5,7 +5,7 @@
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
 import { brainShared } from '../access/serves.ts';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
-import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
+import { OWNER_MEMBER_KEY, SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
 import { classifyBrainAudience } from './writeback-audience.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -19,7 +19,7 @@ import {
 import { redactFindings } from '../secret-scan.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
-import { saveScopedCorrection } from './rule-resolution.ts';
+import { ownerCorrectionTransaction, saveScopedCorrection } from './rule-resolution.ts';
 import {
   classifyRuleAuthority,
   normalizeScopeIdentifier,
@@ -108,6 +108,7 @@ export interface NaturalCaptureResult {
   status: 'created' | 'superseded' | 'proposed' | 'ambiguous_supersession_target' | 'approval_pending' | 'permission_denied';
   fact_id?: number;
   superseded_fact_id?: number | null;
+  superseded_rule_ref?: string | null;
   rule_ref?: string;
   visibility?: FactVisibility;
   candidates?: Array<{ fact_id: number; claim: string; disposition: string }>;
@@ -634,6 +635,7 @@ async function executeCaptureLocked(
   normEntity: string | null,
   normAction: string,
   generatedRuleRef: string,
+  preview: boolean,
 ): Promise<NaturalCaptureResult> {
   const { rows: rawRows, truncated } = await scanPreferenceFacts(engine, sourceId, { activeOnly: true });
   if (truncated) {
@@ -729,6 +731,16 @@ async function executeCaptureLocked(
   }
 
   const targetParsed = targetRow ? parseRuleContext(targetRow.context) : null;
+  if (preview) {
+    if (await engine.isFactWithdrawn(sourceId, requestedVis, normalizedInput.claim, normEntity, null)) {
+      return { status: 'permission_denied', error_code: 'claim_withdrawn', message: 'This exact correction was withdrawn earlier.' };
+    }
+    return {
+      status: targetRow ? 'superseded' : 'created',
+      superseded_fact_id: targetRow?.id ?? null,
+      ...(targetRow ? { candidates: [{ fact_id: targetRow.id, claim: sanitizeRuleText(targetRow.fact), disposition: targetParsed?.disposition ?? 'unknown' }] } : {}),
+    };
+  }
   const ruleRef = canonicalRuleRef(normalizedInput.rule_ref) ?? targetParsed?.rule_ref ?? generatedRuleRef;
   const level: RuleScopeDescriptor['level'] = normEntity
     ? 'entity'
@@ -764,6 +776,7 @@ async function executeCaptureLocked(
       status: targetRow ? 'superseded' : 'created',
       fact_id: saved.id,
       superseded_fact_id: targetRow ? targetRow.id : null,
+      superseded_rule_ref: targetParsed?.rule_ref ?? null,
       rule_ref: ruleRef,
       visibility: requestedVis,
     };
@@ -801,9 +814,11 @@ async function executeCaptureLocked(
   }
 }
 
+/** Saves one owner-confirmed correction; `preview` runs every check and names what it would replace, and writes nothing. */
 export async function captureScopedCorrection(
   engine: BrainEngine,
   input: NaturalCaptureInput,
+  opts: { preview?: boolean } = {},
 ): Promise<NaturalCaptureResult> {
   const untrusted = isUntrustedCaptureCaller(input);
   const generatedRuleRef =
@@ -887,8 +902,7 @@ export async function captureScopedCorrection(
     };
   }
 
-  const { withScopedCaptureLease } = await import('../rules/correct.ts');
-  return withScopedCaptureLease(engine, sourceId, () =>
+  const run = (preview: boolean) =>
     executeCaptureLocked(
       engine,
       normalizedInput,
@@ -900,8 +914,11 @@ export async function captureScopedCorrection(
       normEntity,
       normAction,
       generatedRuleRef,
-    ),
-  );
+      preview,
+    );
+  if (opts.preview) return run(true);
+  const { withScopedCaptureLease } = await import('../rules/correct.ts');
+  return withScopedCaptureLease(engine, sourceId, () => run(false));
 }
 
 function claimFingerprintKey(text: string): string {
@@ -996,11 +1013,11 @@ async function withdrawSingleScopedRowUnlocked(
       claimFingerprintKey(other.fact) === rowFp,
   );
   if (hasOtherActiveSameClaim) {
-    const expired = row.expired_at ? [] : await engine.expireFactsByIds(sourceId, [row.id]);
+    const expired = row.expired_at ? [] : await ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_undo', entity: row.entity_slug ?? null }, (tx) => tx.expireFactsByIds(sourceId, [row.id]));
     const marked = await recordScopedWithdrawnIdUnlocked(engine, sourceId, row.id);
     return expired.length > 0 || marked;
   }
-  const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
+  const res = await ownerCorrectionTransaction(engine, sourceId, null, (tx) => recordFactWithdrawal(tx, row.id, sourceId, false));
   return res.withdrawn;
 }
 
@@ -1165,35 +1182,57 @@ export async function withdrawScopedFactsByRuleRef(
   );
 }
 
+/** The live fact a rule page's correction was saved as, or null. */
+export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: string, ruleRef: string): Promise<number | null> {
+  const ref = canonicalRuleRef(ruleRef);
+  const { rows } = await scanPreferenceFacts(engine, sourceId, { activeOnly: true, ruleMetaOnly: true });
+  return rows.find((r) => !r.expired_at && canonicalRuleRef(parseRuleContext(r.context)?.rule_ref ?? undefined) === ref)?.id ?? null;
+}
+
 type TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked' | 'personal_tenancy_lookup_failed';
 
-async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyCheckDiagnostic | null> {
-  // Verify DB-authoritative single-user personal tenancy via typed config reads (zero executeRaw; fileCfg=null ignores ambient host config.json).
+export type BrainEligibility =
+  | { eligible: true }
+  | { eligible: false; diagnostic: TenancyCheckDiagnostic; reason: string; why: string };
+
+/** Whether this brain has one owner and no one else a private correction could reach, and if not, what says so. */
+export async function personalBrainEligibility(engine: BrainEngine): Promise<BrainEligibility> {
+  // Typed config reads only (zero executeRaw); fileCfg=null ignores an ambient host config.json.
+  const no = (reason: string, why: string, diagnostic: TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked'): BrainEligibility => ({ eligible: false, diagnostic, reason, why });
   try {
-    const [explicitServes, derivedServes, shared, declaredAudience, classified] = await Promise.all([
+    const [explicitServes, derivedServes, shared, declaredAudience, owner, classified] = await Promise.all([
       engine.getConfig(SERVES_KEY),
       engine.getConfig(SERVES_DERIVED_KEY),
       brainShared(engine),
       engine.getConfig('brain.audience'),
+      engine.getConfig(OWNER_MEMBER_KEY),
       classifyBrainAudience(engine, null),
     ]);
-    const servesPolicy = servesPolicyFrom({
+    const serves = servesPolicyFrom({
       [SERVES_KEY]: explicitServes ?? undefined,
       [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
     });
     const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-    const explicitlyShared =
-      servesPolicy.several ||
-      shared ||
-      (audNorm !== '' && audNorm !== 'personal') ||
-      classified.audience === 'shared';
-    if (explicitlyShared) return 'non_personal_brain_private_ceiling_blocked';
-    if (classified.audience !== 'personal' || classified.unproven) return 'personal_tenancy_lookup_failed';
-    return null;
-  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when personal tenancy lookup errors
+    if (serves.several) {
+      return serves.from === 'config' ? no('serves_several', 'access.serves is set to several') : no('several_members', 'two or more people are enabled as members');
+    }
+    if (shared) {
+      return owner?.trim() ? no('other_member', 'someone other than the owner is a member or holds a live access token')
+        : no('owner_not_named', 'it has a member but no owner is named, so that member may not be the owner');
+    }
+    if (audNorm !== '' && audNorm !== 'personal') return no('audience_declared', 'brain.audience is not set to personal');
+    if (classified.audience === 'shared') return no('shared_use', 'several different clients used it in the last 30 days, so it looks shared, and brain.audience is not set');
+    if (classified.audience !== 'personal' || classified.unproven) return no('unproven', 'gbrain could not read who uses it', 'personal_tenancy_lookup_failed');
+    return { eligible: true };
+  } catch (err) { // silent-read-ok: fail closed to not eligible when a tenancy read errors
     rethrowCapabilityRefusal(err);
-    return 'personal_tenancy_lookup_failed';
+    return no('unproven', 'gbrain could not read who uses it', 'personal_tenancy_lookup_failed');
   }
+}
+
+async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyCheckDiagnostic | null> {
+  const e = await personalBrainEligibility(engine);
+  return e.eligible ? null : e.diagnostic;
 }
 
 async function preCheckAndScanRules(

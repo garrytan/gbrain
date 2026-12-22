@@ -4683,6 +4683,66 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "save_scoped_correction",
+    "mutating": true,
+    "idempotent": true,
+    "writeInference": "none",
+    "outputRedaction": "no_stored_text",
+    "description": "Propose a correction the user should never have to repeat (\"draft only, never auto-send\"). Once the owner approves it in their own terminal, later Claude Code and Codex prompts on that subject show it. Relay next.user_message.",
+    "params": {
+      "correction": {
+        "type": "string",
+        "required": true,
+        "description": "The user's own words, one sentence."
+      },
+      "entity": {
+        "type": "string",
+        "description": "Page slug, when it applies to one subject only."
+      },
+      "provenance": {
+        "type": "string",
+        "description": "Where the user said it."
+      },
+      "content_origin": {
+        "type": "string",
+        "enum": [
+          "user_said",
+          "tool_output",
+          "inferred"
+        ],
+        "description": "user_said only; tool_output and inferred are refused.",
+        "fullSurfaceOnly": true
+      },
+      "keep_existing": {
+        "type": "boolean",
+        "description": "Keep an earlier correction on the same subject instead of replacing it.",
+        "fullSurfaceOnly": true
+      },
+      "source_id": {
+        "type": "string",
+        "description": "Write source.",
+        "fullSurfaceOnly": true
+      },
+      "request_id": {
+        "type": "string",
+        "description": "Reuse only to retry.",
+        "fullSurfaceOnly": true
+      }
+    },
+    "callShape": "{\"correction\":\"Prepare the weekly update as a draft only, never send it automatically.\"}",
+    "scope": "write",
+    "cliHints": {
+      "hidden": true
+    },
+    "annotations": {
+      "title": "save_scoped_correction",
+      "destructiveHint": false,
+      "idempotentHint": true
+    },
+    "effect": "brain",
+    "destructive": false
+  },
+  {
     "name": "correct_explain",
     "mutating": false,
     "idempotent": true,

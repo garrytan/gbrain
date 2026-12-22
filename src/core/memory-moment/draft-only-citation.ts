@@ -119,7 +119,7 @@ export async function resolveDraftOnlyCorrectionLines(
       .slice(0, MAX_DRAFT_ONLY_CORRECTION_LINES);
     return matched.map(
       (item) =>
-        `- [${item.disposition}] ${neutralizeForPrompt(item.claim).text} — source: ${neutralizeForPrompt(item.provenance_display).text}`,
+        `- ${item.action_class === 'guidance' ? '' : `[${item.disposition}] `}${neutralizeForPrompt(item.claim).text} — source: ${neutralizeForPrompt(item.provenance_display).text}`,
     );
   } catch (err) { // silent-read-ok: draft_only citation arm degrades silently on transient lookup failure unless capability refusal fires
     rethrowCapabilityRefusal(err);

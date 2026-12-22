@@ -245,6 +245,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   memory_conversation_mode: { mode: 'all' },
   household_add: { kind: 'supply', title: 'Sweep supply', cadence: '7d' },
   correct: { rule: 'Sweep rule: call the sweep page by its title.', scope: 'team' },
+  save_scoped_correction: { correction: 'Prepare the sweep digest as a draft only.', provenance: 'sweep chat' },
   household_mark: { slug: 'household/supplies/sweep-missing', event: 'bought' },
 };
 
@@ -478,6 +479,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   at_risk: 'ok',
   // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
   correct: 'ok',
+  // Remote callers only ever propose a private correction, so the call succeeds and shows it to no agent.
+  save_scoped_correction: 'ok',
   household_mark: 'error',
   loops_mute: 'error',
   loops_unmute: 'error',

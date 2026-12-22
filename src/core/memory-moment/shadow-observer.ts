@@ -24,6 +24,7 @@ import {
   type HookHeartbeatEntry,
 } from '../context/hook-heartbeat.ts';
 import {
+  personalBrainEligibility,
   resolveOwnerDirectRules,
   type ActiveScopedRuleItem,
   type ScopedSessionContext,
@@ -113,8 +114,13 @@ export interface CorrectExplainResult {
   mode: CorrectionMode;
   source_id: string;
   personal_tenancy_ok: boolean;
+  /** False when a private correction could reach someone other than the owner; `ineligible_why` says what shows that. */
+  eligible: boolean;
+  ineligible_reason: string | null;
+  ineligible_why: string | null;
   diagnostic: string | null;
-  active_rule_count: number;
+  /** Null when the brain is not eligible: nothing was counted, which is not the same as none saved. */
+  active_rule_count: number | null;
   active_rules: Array<{
     fact_id: number;
     disposition: string;
@@ -130,6 +136,8 @@ export interface CorrectExplainResult {
   }>;
   shadow_telemetry: ShadowHeartbeatSummary;
 }
+
+const CADENCE_RE = /\b(?:daily|weekly|biweekly|monthly|quarterly|yearly|annual)\b/g;
 
 export const SHADOW_STOPWORDS = new Set([
   'the', 'a', 'an', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'are', 'be', 'do', 'does',
@@ -310,6 +318,12 @@ export function matchRuleRelevanceForShadow(prompt: string, item: ActiveScopedRu
     if (claimStems.has(st)) shared += 1;
   }
   if (shared >= 2) return true;
+  if (shared === 1 && claimStems.size === 1) {
+    // "The weekly update" leaves one salient word; the cadence it names is the second.
+    const cadence = (text: string) => new Set(text.toLowerCase().match(CADENCE_RE) ?? []);
+    const claimed = cadence(item.claim);
+    if ([...cadence(promptClean)].some((w) => claimed.has(w))) return true;
+  }
 
   const scopeTokens: string[] = [];
   if (item.project_id) scopeTokens.push(...item.project_id.split(/[^a-z0-9]+/i));
@@ -579,9 +593,7 @@ export async function runCorrectExplain(
   });
 
   const tail = await readCorrectionShadowTail(limit);
-  const personalOk =
-    resolved.internal_diagnostic !== 'non_personal_brain_private_ceiling_blocked' &&
-    resolved.internal_diagnostic !== 'personal_tenancy_lookup_failed';
+  const eligibility = await personalBrainEligibility(ctx.engine);
   const activeRules = resolved.wire.outcome === 'items'
     ? resolved.wire.items.map((it) => ({
         fact_id: it.fact_id,
@@ -601,9 +613,12 @@ export async function runCorrectExplain(
   return {
     mode,
     source_id: sourceId,
-    personal_tenancy_ok: personalOk,
+    personal_tenancy_ok: eligibility.eligible,
+    eligible: eligibility.eligible,
+    ineligible_reason: eligibility.eligible ? null : eligibility.reason,
+    ineligible_why: eligibility.eligible ? null : eligibility.why,
     diagnostic: resolved.internal_diagnostic,
-    active_rule_count: resolved.active_rule_count,
+    active_rule_count: eligibility.eligible ? resolved.active_rule_count : null,
     active_rules: activeRules,
     shadow_telemetry: summarizeShadowHeartbeats(tail),
   };

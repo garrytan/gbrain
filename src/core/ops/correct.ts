@@ -35,6 +35,32 @@ const correct: Operation = {
   handler: async (ctx, p) => (await import('../rules/correct.ts')).runCorrect(ctx, p),
 };
 
+const save_scoped_correction: Operation = {
+  name: 'save_scoped_correction',
+  mutating: true,
+  idempotent: true,
+  writeInference: 'none',
+  outputRedaction: 'no_stored_text',
+  description: 'Propose a correction the user should never have to repeat ("draft only, never auto-send"). Once the owner approves it in their own terminal, later Claude Code and Codex prompts on that subject show it. Relay next.user_message.',
+  params: {
+    correction: { type: 'string', required: true, description: 'The user\'s own words, one sentence.' },
+    entity: { type: 'string', description: 'Page slug, when it applies to one subject only.' },
+    provenance: { type: 'string', description: 'Where the user said it.' },
+    content_origin: { ...CONTENT_ORIGIN_PARAM, description: 'user_said only; tool_output and inferred are refused.' },
+    keep_existing: { type: 'boolean', description: 'Keep an earlier correction on the same subject instead of replacing it.', fullSurfaceOnly: true },
+    source_id: { type: 'string', description: 'Write source.', fullSurfaceOnly: true },
+    request_id: { ...WRITE_REQUEST_PARAM, fullSurfaceOnly: true },
+  },
+  callShape: '{"correction":"Prepare the weekly update as a draft only, never send it automatically."}',
+  scope: 'write',
+  cliHints: { hidden: true },
+  annotations: { title: 'save_scoped_correction', destructiveHint: false, idempotentHint: true },
+  handler: async (ctx, p) => {
+    const { correction, keep_existing, ...rest } = p;
+    return (await import('../rules/correct.ts')).runCorrect(ctx, { ...rest, rule: correction }, { scoped: { keep_existing: keep_existing === true } });
+  },
+};
+
 const correct_explain: Operation = {
   name: 'correct_explain',
   mutating: false,
@@ -57,4 +83,4 @@ const correct_explain: Operation = {
   handler: async (ctx, p) => (await import('../memory-moment/shadow-observer.ts')).runCorrectExplain(ctx, p),
 };
 
-export const correctOperations: Operation[] = [correct, correct_explain];
+export const correctOperations: Operation[] = [correct, save_scoped_correction, correct_explain];

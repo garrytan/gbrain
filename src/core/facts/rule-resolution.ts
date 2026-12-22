@@ -20,8 +20,10 @@ import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readMemoryMomentEnvRaw } from '../memory-moment/contract-envelope.ts';
 import { opError } from '../ops/contract.ts';
-import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { currentWriteTrust, withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
+import { lockedBeliefBatch } from '../belief/writers.ts';
+import { maintenanceAttribution, maintenanceTransaction } from '../persistence/attribution.ts';
+import { currentWriteTrust, withCoordinatedWrite, withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { effectiveWriteTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -124,6 +126,18 @@ export async function purgeDerivedRuleState(
 
 
 /**
+ * One transaction for the owner's own scoped-correction write. On a managed brain only a coordinated write may change
+ * facts, so it runs as one, for this source only; callers establish the owner's confirmation first. `beliefs` names the
+ * belief-ledger batch, or null when `fn` opens its own.
+ */
+export async function ownerCorrectionTransaction<T>(engine: BrainEngine, sourceId: string, beliefs: { op: string; entity: string | null } | null, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+  if ((engine.capabilities && !engine.capabilities.has('raw_sql')) || !(await managedPersistenceEnabled(engine))) return maintenanceTransaction(engine, fn);
+  const attribution = await maintenanceAttribution(engine);
+  return engine.transaction((tx) => withCoordinatedWrite(tx, [sourceId], () => beliefs
+    ? lockedBeliefBatch(tx, { sourceId, slugs: beliefs.entity ? [beliefs.entity] : [], op: beliefs.op, remote: false }, () => fn(tx)) : fn(tx), attribution));
+}
+
+/**
  * Persists a scoped rule/correction directly to `facts` with zero embeddings required.
  * Enforces speaker-authority precedence and atomic compare-and-set replacement so
  * concurrent writers cannot corrupt supersession chains or silently apply last-write-wins.
@@ -181,7 +195,7 @@ export async function saveScopedCorrection(
 
   const replacesId = input.replaces ?? null;
 
-  const result = await maintenanceTransaction(engine, async (tx) => {
+  const write = async (tx: BrainEngine): Promise<SaveScopedCorrectionResult> => {
     // Respect any enclosing transaction's write-trust ceiling (withWriteTrust nests via min)
     // before checking replacement authority or returning the saved authority.
     const enclosingTrust = await currentWriteTrust(tx);
@@ -274,7 +288,7 @@ export async function saveScopedCorrection(
       attributed_to: input.attributed_to ?? null,
     };
 
-    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId }));
+    const doInsert = () => withWriteTrust(tx, writeTrust, () => tx.insertFact(newFact, { source_id: sourceId })); // gbrain-allow-direct-insert: a scoped correction has no page fence; the owner's confirmed save runs inside one coordinated transaction
     const inserted = writeTrust.tier === 'user_confirmed' && input.owner_confirmed === true
       ? await withTrustPromotion(tx, 'user_confirmed', doInsert)
       : await doInsert();
@@ -301,9 +315,10 @@ export async function saveScopedCorrection(
       valid_until: validUntil ? validUntil.toISOString() : null,
       embedding_present: false as const,
     };
-  });
-
-  return result;
+  };
+  return input.owner_confirmed === true
+    ? ownerCorrectionTransaction(engine, sourceId, { op: 'scoped_correction_save', entity: input.entity_slug ?? null }, write)
+    : maintenanceTransaction(engine, write);
 }
 
 
