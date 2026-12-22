@@ -42,7 +42,7 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, keepPageAsPrivateAs, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
@@ -61,8 +61,6 @@ import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
-import { slugifyPath } from '../sync.ts';
-import { storedPagesSeparate } from '../connectors/page-move.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -308,14 +306,8 @@ async function processThread(
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
-  const rawMarkdown = markdown;
   if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
-  const targetSlug = slugifyPath(rendered.relPath);
-  const movedFrom = priorPages.map((p) => p.slug).filter((s) => s !== targetSlug).sort()[0];
-  const importOut: { pendingWriteId?: string; movedFrom?: string; rawPurgeCheckMarkdown?: string } = {
-    ...(movedFrom ? { movedFrom } : {}),
-    ...(rawMarkdown !== markdown ? { rawPurgeCheckMarkdown: rawMarkdown } : {}),
-  };
+  const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
   seen.slug = slug;
@@ -327,21 +319,15 @@ async function processThread(
   }
   const movedPages = priorPages.filter((p) => p.slug !== slug);
   let movedStillPending = false;
-  const retireMoved = async () => {
-    const retired = await retireMovedEmailPages(deps, movedPages, slug, summary);
-    seen.deletedSlugs = new Set(retired.map((p) => p.slug));
-    for (const p of movedPages) {
-      if (!retired.includes(p)) await keepPageAsPrivateAs(deps, p.source_path ?? `${p.slug}.md`, markdown, (relPath) => importRendered(deps, relPath, markdown, activePack, summary, countedSlugs,
-        { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }));
-    }
-  };
   if (importOut.pendingWriteId) seen.pendingWriteId = importOut.pendingWriteId;
   if (movedPages.length > 0) {
     if (importOut.pendingWriteId && deps.managed) {
       await deps.managed.drainPending({ slugs: new Set([slug]), signal: deps.opts.signal });
       const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
       if (outcome === 'committed') {
-        await retireMoved();
+        await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
+        summary.deleted += await deleteEmailPages(deps, movedPages);
+        seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
         if (outcome === 'pending') {
@@ -352,7 +338,9 @@ async function processThread(
         }
       }
     } else {
-      await retireMoved();
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
+      summary.deleted += await deleteEmailPages(deps, movedPages);
+      seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
     }
   }
   for (const message of thread.messages) {
@@ -847,7 +835,8 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     }
     rewritten++;
     if (moved.length > 0) {
-      await retireMovedEmailPages(deps, moved, seen.slug, g.summary);
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
+      g.summary.deleted += await deleteEmailPages(deps, moved);
     }
   }
   if (rewritten > 0) {
@@ -1036,16 +1025,6 @@ async function reconcileGmailDeletes(
     return;
   }
   summary.deleted += await deleteEmailPages(deps, stale);
-}
-
-/** #13087: removes what the thread's move to `slug` left behind. A page whose memory did not move is kept, with its open loops; returns the others. */
-async function retireMovedEmailPages<T extends { slug: string; source_path: string | null }>(deps: GoogleSyncDeps, pages: T[], slug: string, summary: GoogleSyncSummary): Promise<T[]> {
-  const retired: T[] = [];
-  for (const p of pages) if (!await storedPagesSeparate(deps.engine, deps.sourceId, p.slug, slug, !!deps.managed)) retired.push(p);
-  await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, retired.map((p) => p.slug), slug);
-  const removed = await deleteEmailPages(deps, retired);
-  if (deps.managed) summary.deleted += removed;
-  return retired;
 }
 
 async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: string; source_path: string | null }>): Promise<number> {

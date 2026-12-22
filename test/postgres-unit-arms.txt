@@ -107,8 +107,8 @@ test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
 test/concurrency-and-timezone-integrity.test.ts
 test/concurrent-facts-consistency.test.ts
+test/connector-fixed-page-names-13087.test.ts
 test/connector-replacement-retire.test.ts
-test/connector-sync-move-preserves-memory.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
 test/consolidate-undated-chain-gst4049.test.ts

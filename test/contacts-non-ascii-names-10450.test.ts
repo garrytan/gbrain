@@ -84,22 +84,38 @@ for (const provider of ['google', 'apple'] as const) {
   describe(`${provider} contact apply with a non-ASCII name (#10450)`, () => {
     const id = provider === 'google' ? 'people/c10450' : 'apple-10450';
 
-    test('lands on the id path, retires the page it owned before, and a repeat changes nothing', async () => {
+    test('updates the page it owned before where it is (#13087), and a repeat changes nothing', async () => {
       const d = directory(provider, id);
       d.pages.set(`${DIR}/old-name.md`, { owner: id, body: 'old' });
       await applyContactPage(id, false, d.io);
-      expect([...d.pages.keys()]).toEqual([d.path]);
-      expect(d.pages.get(d.path)!.body).toContain('张三');
+      expect([...d.pages.keys()]).toEqual([`${DIR}/old-name.md`]);
+      expect(d.pages.get(`${DIR}/old-name.md`)!.body).toContain('张三');
       await applyContactPage(id, false, d.io);
       expect(d.pages.size).toBe(1);
       await applyContactPage(id, true, d.io);
       expect(d.pages.size).toBe(0);
     });
 
-    test('refuses a path another contact owns before writing or retiring anything', async () => {
+    test('lands on the id path when it has no page', async () => {
+      const d = directory(provider, id);
+      await applyContactPage(id, false, d.io);
+      expect([...d.pages.keys()]).toEqual([d.path]);
+      expect(d.pages.get(d.path)!.body).toContain('张三');
+    });
+
+    test('a contact with a page of its own never touches the path another contact owns (#13087)', async () => {
       const d = directory(provider, id);
       d.pages.set(d.path, { owner: 'someone-else', body: 'keep this' });
       d.pages.set(`${DIR}/old-name.md`, { owner: id, body: 'old' });
+      await applyContactPage(id, false, d.io);
+      expect(d.pages.get(d.path)).toEqual({ owner: 'someone-else', body: 'keep this' });
+      expect(d.writes).toEqual([`${DIR}/old-name.md`]);
+      expect(d.removes).toEqual([]);
+    });
+
+    test('refuses a path another contact owns before writing or retiring anything', async () => {
+      const d = directory(provider, id);
+      d.pages.set(d.path, { owner: 'someone-else', body: 'keep this' });
       const before = structuredClone([...d.pages]);
       const refused = await applyContactPage(id, false, d.io).then(() => null, (e: unknown) => e);
       expect(String(refused)).toContain('belongs to another contact');
@@ -110,11 +126,10 @@ for (const provider of ['google', 'apple'] as const) {
       expect(d.removes).toEqual([]);
     });
 
-    test('refuses a disambiguated path another contact also owns, keeping both pages and its own', async () => {
+    test('refuses a disambiguated path another contact also owns, keeping both pages', async () => {
       const d = directory(provider, id, 'Alice Example');
       d.pages.set(`${DIR}/alice-example.md`, { owner: 'alice-one', body: 'first Alice' });
       d.pages.set(d.io.render(true)!.relPath, { owner: 'alice-two', body: 'second Alice' });
-      d.pages.set(`${DIR}/old-name.md`, { owner: id, body: 'old' });
       const before = structuredClone([...d.pages]);
       await expect(applyContactPage(id, false, d.io)).rejects.toThrow(/belongs to another contact/);
       expect([...d.pages]).toEqual(before);

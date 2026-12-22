@@ -64,7 +64,9 @@ written without a country code are read as `identity.phone_country_code` (defaul
 
 ## How changes and deletions are applied
 
-- A changed contact rewrites its page; an unchanged one writes nothing.
+- A changed contact rewrites its page; an unchanged one writes nothing. The page keeps the name it was created with when the
+  contact is renamed or `ac_contacts_dir` changes, so everything added to it stays
+  ([page names](google-connect.md#page-names)).
 - A contact deleted in Contacts soft-deletes its page, which `gbrain restore <slug> --source-id <id>` can bring back during the purge
   window. Its identity link is removed and its rows on the person page are retired (struck in the Facts section; a
   retirement is not a `forget`, so the rows come back when the contact does). A lost match or a group left retires

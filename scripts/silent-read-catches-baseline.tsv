@@ -1118,8 +1118,6 @@ src/core/google/loops-extract.ts#runLoopsExtract	catch_empty	1
 src/core/google/loops-reciprocity.ts#ownerWroteToFor	catch_empty	1
 src/core/google/loops-spend.ts#loopsSpendGate	catch_empty	1
 src/core/google/loops-spend.ts#readLoopsExtractDailyCap	catch_empty	1
-src/core/google/people-calendar-sweep.ts#calendarPageRelPathByEventId	capability_refusal_swallowed	1
-src/core/google/people-calendar-sweep.ts#contactPageRelPathByContactId	capability_refusal_swallowed	1
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
 src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1

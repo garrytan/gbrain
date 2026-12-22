@@ -22,13 +22,10 @@ import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
-import type { Page } from '../types.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { carryStoredFences } from './fence-carry.ts';
-import { readersLeftBehind } from '../access/policy.ts';
-import { carryPrivacyIntoMarkdown, renameUnmanagedPage, withReadersLeftBehind } from './page-move.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -42,8 +39,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fe
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { folderRestricted, isDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
-import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
+import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
@@ -288,8 +284,6 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
-  /** #13087: live slug this item moved from, whose brain-added memory and privacy carry over. */
-  movedFrom?: string;
   /** Optional stage callback for staged unmanaged-Git mode. */
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
@@ -376,48 +370,35 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
-  let moved = false;
-  const movedFrom = page.movedFrom && page.movedFrom !== slug ? page.movedFrom : undefined;
-  const carrySource = async (existing: Page | null): Promise<Page | null> => {
-    const moved = !existing && movedFrom ? await engine.getPage(movedFrom, { sourceId }) : null;
-    return moved ? withReadersLeftBehind(engine, sourceId, moved, moved.slug, slug) : existing;
-  };
   let unchangedContent = false;
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
-    if (movedFrom) await readersLeftBehind(engine, sourceId, movedFrom, slug);
-    const result = await managed.importMarkdown(relPath, markdown, { carryFrom: movedFrom });
+    const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
-    // page() waits for this run's own outstanding write, so the facts are retired where the move put them.
-    moved = created && movedFrom !== undefined && await managed.page(slug) !== null;
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
-    if (await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
-      return 'unchanged';
-    }
     const existing = await engine.getPage(slug, { sourceId });
-    const carryPage = await carrySource(existing);
-    if (carryPage) assertInlineBody(carryPage, `${ctx.tag} staged connector publish`);
-    markdown = await carryStoredFences(engine, sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
+    if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
+    markdown = await carryStoredFences(engine, sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
-      || (carryPage ? (hasPrivateFactsRow(carryPage.compiled_truth) || hasPrivateFactsRow(carryPage.timeline)) : false);
+      || (existing ? (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)) : false);
     const isPrivate = hasPrivateFence
       || isDerivationPrivate({ type: parsed.type, frontmatter: parsed.frontmatter, folder_restricted: folderRestr })
-      || (carryPage ? isDerivationPrivate({ type: carryPage.type, frontmatter: carryPage.frontmatter, folder_restricted: folderRestr }) : false);
+      || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
 
     const { importFromContent } = await import('../import-file.ts');
-    const carryFm = (carryPage?.frontmatter ?? {}) as Record<string, unknown>;
-    if (carryPage && isPrivate) {
+    const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
+    if (existing && isPrivate) {
       const mergedFm: Record<string, unknown> = { ...parsed.frontmatter };
       for (const key of ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const) {
-        if (carryFm[key] !== undefined) mergedFm[key] = carryFm[key];
+        if (existingFm[key] !== undefined) mergedFm[key] = existingFm[key];
       }
       // A privacy alias counts only while `visibility` is absent, so the render's `visibility: world` must not appear on a page that had none.
-      if (carryFm.visibility === undefined) delete mergedFm.visibility;
+      if (existingFm.visibility === undefined) delete mergedFm.visibility;
       markdown = serializePageToMarkdown({
-        ...carryPage,
+        ...existing,
         type: parsed.type,
         title: parsed.title,
         compiled_truth: parsed.compiled_truth,
@@ -489,18 +470,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       await page.onStage?.('imported');
     }
   } else {
-    const rawMarkdown = markdown;
-    if (await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: rawMarkdown } }, { facts: false, pages: true })) {
-      return 'unchanged';
-    }
     const existing = await engine.getPage(slug, { sourceId });
-    const carryPage = await carrySource(existing);
-    markdown = carryPrivacyIntoMarkdown(carryPage, markdown);
-    markdown = await carryStoredFences(engine, sourceId, slug, relPath, carryPage, markdown, `${ctx.tag} connector fence carry`);
-    if (markdown !== rawMarkdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
-      return 'unchanged';
-    }
-    const isPrivate = isPrivacyPrivatePage(parseMarkdown(markdown, relPath));
+    markdown = await carryStoredFences(engine, sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
@@ -549,8 +521,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         }
       }
     }
-    if (!existing && carryPage) moved = await renameUnmanagedPage(engine, sourceId, carryPage.slug, relPath, markdown);
-    if (moved) summary.deleted++;
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
@@ -562,13 +532,13 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   }
   if (status !== 'imported') return 'unchanged';
   summary.pagesAffected.push(slug);
-  if (created) summary.added++;
-  else summary.modified++;
-  if (moved || (!created && !unchangedContent)) {
-    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, ...(moved ? { movedFrom } : {}) });
+  if (created) { summary.added++; return 'added'; }
+  summary.modified++;
+  if (!unchangedContent) {
+    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
     summary.factsRetired += retired.retired;
   }
-  return created ? 'added' : 'modified';
+  return 'modified';
 }
 
 /**
@@ -675,81 +645,63 @@ export async function flushStagedConnectorGit(
 }
 
 /**
- * Removes a retired page's checkout file in one commit. A file with uncommitted local edits is kept: returns true then.
- * `existing` is the page the file was written for, as stored.
- */
-async function removeCheckoutFile(ctx: ConnectorPublishCtx, relPath: string, existing: Page | null, commitMessage: string): Promise<boolean> {
-  if (ctx.record !== 'git') return false;
-  const { sourceId } = ctx;
-  if (!ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
-  const root = await gitCheckoutOf(ctx.dir);
-  if (!root) throw connectorBindingMissing(ctx.label, sourceId);
-  const filePath = join(ctx.dir, relPath);
-  if (!isWriteTargetContained(filePath, ctx.dir)) return false;
-  const disk = readWorkingFile(filePath);
-  if (!disk) return false;
-  try {
-    await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, null, existing);
-    const [{ commitPathsLocked }, { git }] = await Promise.all([import('../git/commit-push.ts'), import('../git/git-run.ts')]);
-    const relCheckout = checkoutPath(root, ctx.dir, relPath);
-    let removed = false;
-    commitPathsLocked(ctx.dir, [relCheckout], commitMessage, {
-      lockWaitMs: 30_000,
-      notePendingOnError: false,
-      beforeCommit: () => {
-        if (sha256FileIfExists(filePath) !== disk.sha) {
-          throw new OperationError(
-            'revision_conflict',
-            `Working-tree file ${relPath} changed before removal could commit.`,
-            `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
-          );
-        }
-        rmSync(filePath);
-        removed = true;
-      },
-      onCommitError: () => {
-        if (removed && !existsSync(filePath) && git(root, ['cat-file', '-e', `HEAD:${relCheckout}`]).code === 0) {
-          atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
-        }
-      },
-    });
-    return false;
-  } catch (error) {
-    if (!(error instanceof OperationError) || error.code !== 'revision_conflict') throw error;
-    return true;
-  }
-}
-
-/**
  * Deletes one page whose item was deleted upstream, after retiring its facts. `soft` (apple-contacts) soft-deletes the
- * database row, so `gbrain restore` brings it back within the purge window; the default removes it. With `movedTo` the
- * item lives on at that slug and publishConnectorPage moved the page there, so only what is left at the old path is removed (#13087).
+ * database row, so `gbrain restore` brings it back within the purge window; the default removes it.
  */
-export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean; movedTo?: string } = {}): Promise<void> {
+export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
-  const movedTo = opts.movedTo && opts.movedTo !== slug ? opts.movedTo : undefined;
   if (managed) {
-    // A moved page's extracted facts were retired with its new content (publishConnectorPage).
-    if (!movedTo) {
-      const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: true });
-      summary.factsRetired += retired.retired;
-    }
+    const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: true });
+    summary.factsRetired += retired.retired;
     if (await managed.delete(slug, relPath)) summary.deleted++;
     return;
   }
-  if (movedTo) {
-    if (await engine.getPage(slug, { sourceId })) return;
-    const existing = ctx.record === 'git' ? await engine.getPage(movedTo, { sourceId }) : null;
-    if (await removeCheckoutFile(ctx, relPath, existing, commitMessage)) {
-      process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} moved upstream; its page moved to ${movedTo}, while the old file was kept because it has uncommitted local edits\n`);
-    }
-    return;
-  }
-  const existing = ctx.record === 'git' ? await engine.getPage(slug, { sourceId }) : null;
   try {
-    if (await removeCheckoutFile(ctx, relPath, existing, commitMessage)) {
-      process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} was removed upstream; its page and facts were removed from the brain, while the file was kept because it has uncommitted local edits\n`);
+    if (ctx.record === 'git') {
+      if (!ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
+      const root = await gitCheckoutOf(ctx.dir);
+      if (!root) throw connectorBindingMissing(ctx.label, sourceId);
+      const filePath = join(ctx.dir, relPath);
+      let keepUncommittedFile = false;
+      if (isWriteTargetContained(filePath, ctx.dir)) {
+        const disk = readWorkingFile(filePath);
+        if (disk) {
+          const existing = await engine.getPage(slug, { sourceId });
+          try {
+            await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, null, existing);
+            const [{ commitPathsLocked }, { git }] = await Promise.all([import('../git/commit-push.ts'), import('../git/git-run.ts')]);
+            const relCheckout = checkoutPath(root, ctx.dir, relPath);
+            let removed = false;
+            commitPathsLocked(ctx.dir, [relCheckout], commitMessage, {
+              lockWaitMs: 30_000,
+              notePendingOnError: false,
+              beforeCommit: () => {
+                if (sha256FileIfExists(filePath) !== disk.sha) {
+                  throw new OperationError(
+                    'revision_conflict',
+                    `Working-tree file ${relPath} changed before removal could commit.`,
+                    `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
+                  );
+                }
+                rmSync(filePath);
+                removed = true;
+              },
+              onCommitError: () => {
+                if (removed && !existsSync(filePath) && git(root, ['cat-file', '-e', `HEAD:${relCheckout}`]).code === 0) {
+                  atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+                }
+              },
+            });
+          } catch (error) {
+            if (!(error instanceof OperationError) || error.code !== 'revision_conflict') throw error;
+            keepUncommittedFile = true;
+          }
+        }
+      }
+      if (keepUncommittedFile) {
+        process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} was removed upstream; its page and facts were removed from the brain, while the file was kept because it has uncommitted local edits\n`);
+      }
     }
   } finally {
     const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: false });

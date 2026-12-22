@@ -69,10 +69,10 @@ describe('planCalendarPage', () => {
     expect(planCalendarPage('after', 'calendar/new.md', null, 'x')).toEqual({ kind: 'ignore' });
   });
 
-  test('inside the window: write, then retire a copy at another path', () => {
-    expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/old.md', 'x')).toEqual({ kind: 'write', retireAfter: 'calendar/old.md' });
-    expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/new.md', 'x')).toEqual({ kind: 'write', retireAfter: null });
-    expect(planCalendarPage('inside', 'calendar/new.md', null, 'x')).toEqual({ kind: 'write', retireAfter: null });
+  test('inside the window: write, to the page the event already has when there is one', () => {
+    expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/old.md', 'x')).toEqual({ kind: 'write', relPath: 'calendar/old.md' });
+    expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/new.md', 'x')).toEqual({ kind: 'write', relPath: 'calendar/new.md' });
+    expect(planCalendarPage('inside', 'calendar/new.md', null, 'x')).toEqual({ kind: 'write', relPath: 'calendar/new.md' });
   });
 });
 

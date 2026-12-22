@@ -119,8 +119,9 @@ src/core/connectors/api-source.ts	afterConnectorPublish	field	INLINE	moved from 
 src/core/connectors/api-source.ts	markdownContentHash	call:contentHash	INLINE	GST-5495: hashes a working-tree Markdown file (parsed text, never a stored page) to tell the indexed or incoming render from dirty local edits; the staged publish calls assertInlineBody on the stored page first
 src/core/connectors/api-source.ts	publishConnectorPage	call:serializePageToMarkdown	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before preserving private/readable_by frontmatter into an inline DB-only page
 src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before scanning existing compiled_truth/timeline for private fences
-src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
-src/core/connectors/fence-carry.ts	carryStoredFences	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/connectors/fence-carry.ts	withStoredAdditions	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/connectors/fence-carry.ts	withStoredAdditions	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/connectors/fence-carry.ts	withFrontmatter	call:serializePageToMarkdown	INLINE	#13087: serializes the provider's render, not the stored body; both callers assert the stored page inline first
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	
 src/core/content-sanity.ts	assessContentSanity	field	STREAM	
 src/core/context/proactive-brief.ts	editItem	field	INLINE	reads the body only at or under 64 KiB, below the segmented threshold; a segmented page's NULL body skips the edit arm
@@ -395,6 +396,7 @@ src/core/generations/fence.ts	readFenceBlocks	field	INLINE	a segmented page read
 src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
+src/core/google/people-calendar-sweep.ts	hidePage	call:serializePageToMarkdown	INLINE	#13087: asserts inline (assertInlineBody) before the page is saved again as private
 src/core/google/sweep-shared.ts	withStoredFactsFence	field	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/guests/promote.ts	promoteGuestNote	call:serializeMarkdown	INLINE	assertInlineBody refuses a guest note stored in segments (page_body_segmented) before its body is copied into the owner page
 src/core/guests/promote.ts	promoteGuestNote	field	INLINE	assertInlineBody before the body is read
@@ -540,9 +542,9 @@ src/core/persistence/canonical-projections.ts	safeBody	field	STREAM	per-page pro
 src/core/persistence/concept-rebuild.ts	STATED_SQL	sql	INLINE	reads only an inline page timeline for emptiness; a segmented page counts as unread and stays hidden
 src/core/persistence/connector-google-receipts.ts	prepareGoogleReceiptPatch	call:contentHash	META	
 src/core/persistence/connector-google-receipts.ts	prepareGoogleReceiptPatch	call:serializePageToMarkdown	SEGW	
-src/core/persistence/connector-sync-move.ts	prepareMovedConnectorContent	field	SEGW	peeled from connector-sync.ts prepareConnectorMutation; reads materializedSnapshot
 src/core/persistence/connector-sync.ts	ManagedConnectorSync.page	call:serializePageToMarkdown	SEGW	
 src/core/persistence/connector-sync.ts	prepareConnectorMutation	call:serializePageToMarkdown	SEGW	
+src/core/persistence/connector-sync.ts	prepareConnectorMutation	field	SEGW	
 src/core/persistence/content-author-schema.ts	text	sql	STREAM	trigger DDL: the content-author trigger compares the body columns of inline rows (both NULL on a segmented row) and body_generation for segmented rows (GST-4056)
 src/core/persistence/core-guard.ts	prepareCoreGuard	field	INLINE	
 src/core/persistence/effect-facts.ts	bodyAlreadyOffered	field	META	

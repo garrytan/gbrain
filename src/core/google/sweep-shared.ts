@@ -15,8 +15,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
-import { carryPrivacyIntoMarkdown, carryTagsIntoMarkdown, readNonFrontmatterTags, readPrivacySourceForMove, renameUnmanagedPage, storedPagesSeparate } from '../connectors/page-move.ts';
+import { carryStoredFences, hasFence, withAddedTags } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
@@ -247,6 +246,18 @@ function withStoredFactsFence(fileBytes: string, state: StoredBody): string | nu
   return block === null || hasFence(fileBytes) ? null : replaceOrInsertFactsFence(fileBytes, block);
 }
 
+/**
+ * The page's tags the provider's render does not own. A tag stored before gbrain recorded who added it (#1621) is claimed
+ * first: carried unclaimed, it would become the render's own tag and be pruned by the next one.
+ */
+async function tagsAddedOnBrain(deps: GoogleSyncDeps, slug: string, pageId: number, rendered: readonly string[]): Promise<string[]> {
+  const rows = (await deps.engine.executeRaw<{ tag: string; tag_source: string | null }>(
+    `SELECT tag, tag_source FROM tags WHERE page_id = $1 AND tag_source IS DISTINCT FROM 'frontmatter' ORDER BY tag`, [pageId]))
+    .filter(row => !rendered.includes(row.tag));
+  for (const row of rows) if (row.tag_source === null) await deps.engine.addTag(slug, row.tag, { sourceId: deps.sourceId });
+  return rows.map(row => row.tag);
+}
+
 export async function importRendered(
   deps: GoogleSyncDeps,
   relPath: string,
@@ -256,34 +267,28 @@ export async function importRendered(
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
   legacyPurgeCheckMarkdown?: string,
-  out?: { pendingWriteId?: string; movedFrom?: string; rawPurgeCheckMarkdown?: string },
+  out?: { pendingWriteId?: string },
 ): Promise<string | null> {
-  const rawRendered = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
-  const rawPurgeBase = out?.rawPurgeCheckMarkdown
-    ? connectorRender(out.rawPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity })
-    : rawRendered;
-  markdown = rawRendered;
+  markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
-  const movedFrom = out?.movedFrom && out.movedFrom !== slug ? out.movedFrom : undefined;
-  const labels = await readPrivacySourceForMove(deps.engine, deps.sourceId, slug, movedFrom);
-  if (labels && isPrivatePage(labels)) markdown = carryPrivacyIntoMarkdown(labels, markdown);
+  const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
+    'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
+  if (labels && isPrivacyPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
+  const purged = async (content: string) => {
+    if (!await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content } }, { facts: false, pages: true, activePack })) return false;
+    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
+    return true;
+  };
   if (legacyPurgeCheckMarkdown) {
     let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
     if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
-    for (const candidate of legacyVariants) {
-      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
-        deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
-        return null;
-      }
-    }
+    for (const candidate of legacyVariants) if (await purged(candidate)) return null;
   }
   if (deps.managed) {
-    const result = await deps.managed.importMarkdown(relPath, markdown, {
-      carryFrom: movedFrom,
-      ...(rawPurgeBase !== markdown ? { rawPurgeContent: rawPurgeBase } : {}),
-    });
+    const result = await deps.managed.importMarkdown(relPath, markdown);
     if (result.purged) return null;
     if (result.pending && result.writeId && out) out.pendingWriteId = result.writeId;
     if (result.status === 'imported') {
@@ -298,29 +303,19 @@ export async function importRendered(
   }
   const filePath = join(deps.cfg.dir, relPath);
   assertContained(deps.cfg.dir, filePath);
-  // #8644 / #13087: screen the pre-carry render before carrying fences or privacy from a moved page.
-  for (const candidate of new Set([rawPurgeBase, rawRendered, markdown])) {
-    if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
-      deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
-      return null;
-    }
-  }
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
-  const movedPage = !existing && movedFrom ? await deps.engine.getPage(movedFrom, { sourceId: deps.sourceId }) : null;
-  const fenceSource = existing ?? movedPage;
-  if (fenceSource) assertInlineBody(fenceSource, 'Google connector materialization');
-  markdown = await carryStoredFences(deps.engine, deps.sourceId, slug, relPath, fenceSource, markdown, 'Google connector fence carry');
-  if (movedPage) {
-    const addedTags = await readNonFrontmatterTags(deps.engine, Number(movedPage.id));
-    markdown = carryTagsIntoMarkdown(addedTags, markdown);
-  }
-  // #8644: also screen the carried render in case a tombstone was recorded with the carried fences.
-  if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
-    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
-    return null;
-  }
+  if (existing) assertInlineBody(existing, 'Google connector materialization');
+  if (await purged(markdown)) return null;
+  const rendered = markdown;
+  markdown = await carryStoredFences(deps.engine, deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  if (markdown !== rendered && await purged(markdown)) return null;
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredFactsFence : undefined);
+  const tags = existing && !databaseOnly ? await tagsAddedOnBrain(deps, slug, Number(existing.id), parseMarkdown(markdown, relPath).tags) : [];
+  const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? (bytes, state) => {
+    const tagged = withAddedTags(existing, tags, bytes, relPath);
+    return withStoredFactsFence(tagged, state) ?? tagged;
+  } : undefined);
+  if (existing) markdown = withAddedTags(existing, tags, markdown, relPath);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
@@ -334,7 +329,6 @@ export async function importRendered(
     writePrivateTemp(tmpPath, markdown);
   }
   try {
-    if (movedPage && await renameUnmanagedPage(deps.engine, deps.sourceId, movedPage.slug, relPath, markdown)) summary.deleted++;
     const { importFile, importFromContent } = await import('../import-file.ts');
     const opts = {
       noEmbed: true, // embeds handled by the size gate below, like sync
@@ -368,28 +362,15 @@ export async function importRendered(
   }
 }
 
-/** A page kept beside its item's current one (storedPagesSeparate) turns private when the item does: `write` puts the item's private render there too, in place. */
-export async function keepPageAsPrivateAs(deps: GoogleSyncDeps, relPath: string, markdown: string, write: (relPath: string) => Promise<unknown>): Promise<void> {
-  if (!isPrivacyPrivatePage(parseMarkdown(markdown, relPath))) return;
-  const kept = await deps.engine.getPage(slugifyPath(relPath), { sourceId: deps.sourceId });
-  if (kept && !isPrivacyPrivatePage(kept)) await write(relPath);
-}
-
-/** With `movedTo` the item lives on at that slug: only what its move left behind is removed, and a page that did not move is kept with its file. */
 export async function deletePageByRelPath(
   deps: GoogleSyncDeps,
   relPath: string,
   summary: GoogleSyncSummary,
-  opts?: { movedTo?: string },
 ): Promise<void> {
-  const movedTo = opts?.movedTo;
-  const rows = (await deps.engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id = $1 AND (source_path = $2 OR (source_path IS NULL AND slug = $3)) AND deleted_at IS NULL`,
-    [deps.sourceId, relPath, slugifyPath(relPath)],
-  )).filter((row) => row.slug !== movedTo);
-  if (movedTo) {
-    for (const row of rows) if (await storedPagesSeparate(deps.engine, deps.sourceId, row.slug, movedTo, !!deps.managed)) return;
-  }
+  const rows = await deps.engine.executeRaw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_id = $1 AND COALESCE(source_path, slug || '.md') = $2 AND deleted_at IS NULL`,
+    [deps.sourceId, relPath],
+  );
   if (deps.managed) {
     for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
     return;

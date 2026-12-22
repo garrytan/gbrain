@@ -45,7 +45,7 @@ import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
-import { storedPagesSeparate } from '../connectors/page-move.ts';
+import { currentPagePath, nameHeldByOther, ownedPagePaths, reportPagesLeftBehind } from '../connectors/page-names.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -167,12 +167,11 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     const page = managed ? await managed.page(slug) : await engine.getPage(slug, { sourceId });
     if (page) return typeof page.frontmatter?.[APPLE_CONTACT_ID_KEY] === 'string' ? page.frontmatter[APPLE_CONTACT_ID_KEY] as string : 'hand-authored';
     if (cfg.record === 'git' && cfg.dir && existsSync(join(cfg.dir, relPath))) {
-      const m = readFileSync(join(cfg.dir, relPath), 'utf8').match(/^apple_contact_id:\s*(?:"([^"]+)"|'([^']+)'|([^\s#]+))/m); return m ? (m[1] ?? m[2] ?? m[3]!) : 'hand-authored';
+      return readFileSync(join(cfg.dir, relPath), 'utf8').match(/^apple_contact_id:\s*["']?([^"'\s#]+)/m)?.[1] ?? 'hand-authored';
     }
     return null;
   };
-  const existingPath = async (id: string) => (await engine.executeRaw<{ source_path: string | null }>(
-    `SELECT COALESCE(source_path, slug || '.md') AS source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 LIMIT 1`, [sourceId, id]))[0]?.source_path ?? null;
+  const existingPath = async (id: string, slugs: Array<string | null> = []) => currentPagePath(await ownedPagePaths(engine, sourceId, APPLE_CONTACT_ID_KEY, id, cfg.contactsDir), slugs);
   const ownedContacts = async () => new Set((await engine.executeRaw<{ id: string }>(
     `SELECT frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [sourceId])).map(r => r.id));
 
@@ -180,18 +179,19 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     const current = (await listEntityIdentities(engine, { slug, slugSourceId: sourceId })).find(m => m.slug === slug && m.source_id === sourceId);
     if (current?.established_by === APPLE_CONTACTS_LINK_ORIGIN) await unlinkContact(engine, current.entity_id, slug, sourceId);
   };
-  const removePage = async (relPath: string, movedTo?: string) => {
+  const removePage = async (relPath: string) => {
     await unlinkOurs(slugifyPath(relPath));
-    await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', { soft: true, movedTo });
+    await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', { soft: true });
   };
   const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void) => ({
-    existingPath: () => existingPath(id),
+    existingPath: () => existingPath(id, [render ? appleBaseSlug(render, cfg.contactsDir) : null, ...appleTombstoneSlugs(id, cfg.contactsDir)]),
+    heldName: (slug: string) => nameHeldByOther(engine, sourceId, slug, APPLE_CONTACT_ID_KEY, id, line => log(`[apple-contacts] ${line}`)),
     owner: ownerOf,
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
     tombstoneSlugs: () => appleTombstoneSlugs(id, cfg.contactsDir),
     render: (disambiguate: boolean) => (render ? renderAppleContactPage(render, disambiguate, cfg.contactsDir) : null),
-    write: async (relPath: string, markdown: string, movedFrom?: string) => {
-      await publishConnectorPage(ctx, { relPath, movedFrom, markdown: connectorRender(markdown, { path: relPath, [APPLE_CONTACT_ID_KEY]: id }),
+    write: async (relPath: string, markdown: string) => {
+      await publishConnectorPage(ctx, { relPath, markdown: connectorRender(markdown, { path: relPath, [APPLE_CONTACT_ID_KEY]: id }),
         commitMessage: `apple-contacts(${sourceId}): ${relPath}`, privateMessage: `apple-contacts(${sourceId}): ${relPath} is private; database only`,
         retireReason: 'the contact changed in Apple Contacts' });
       const slug = slugifyPath(relPath);
@@ -202,7 +202,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     },
     remove: removePage,
     skippedHandAuthored: (relPath: string) => log(`[apple-contacts] skipping hand-authored ${relPath}`),
-    applied: () => {}, separatePages: (fromSlug: string, toSlug: string) => storedPagesSeparate(engine, sourceId, fromSlug, toSlug, !!managed),
+    applied: () => {},
   });
 
   /** Link (or unlink) one contact page and decide its person-page facts from what the page now holds. */
@@ -348,7 +348,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
 
   try {
     const complete = opts.full || !state.cursor ? await snapshot() : await incremental();
-
+    await reportPagesLeftBehind(engine, sourceId, APPLE_CONTACT_ID_KEY, line => log(`[apple-contacts] ${line}`));
     // Reviews and deferred person-page facts this run did not reach are decided again from the contact page itself.
     for (const id of new Set([...reviews.keys(), ...deferred])) {
       if (touched.has(id)) continue;

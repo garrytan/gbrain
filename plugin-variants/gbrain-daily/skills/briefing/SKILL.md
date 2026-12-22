@@ -212,13 +212,19 @@ prep (`interview-prep`).
 *(Note: GBrain's native calendar connector writes calendar event pages under
 `calendar/` with `type: "meeting"` — do **not** filter by `type: "calendar"`.)*
 
-- **MCP:** call `list_pages({ slug_prefix: "calendar/YYYY/MM/YYYY-MM-DD", source_id: "__all__" })`
-  (starter-callable — do **not** pass `slug_prefix` to `find_pages`, which
-  takes `pattern` instead!). If empty, broaden to
-  `list_pages({ slug_prefix: "calendar/", source_id: "__all__" })` and filter
-  events matching today's local date using the calendar page's timezone / `account`.
-- **CLI:** `gbrain list --slug-prefix calendar/ --source-id __all__ --json`,
-  then read each page carrying its exact source:
+*(A rescheduled meeting keeps its page name, so `event_date` is its date, not the
+name. Older pages have no `event_date`; their names are right.)*
+
+- **MCP:** for today's date (and the adjacent UTC dates if it spans midnight),
+  make both calls and join them by `(source_id, slug)`:
+  1. `list_pages({ where: { event_date: "YYYY-MM-DD" }, source_id: "__all__" })`
+  2. `list_pages({ slug_prefix: "calendar/YYYY/MM/YYYY-MM-DD", source_id: "__all__" })`
+
+  Read each page and keep those whose `start` is today, local time.
+  (`find_pages` takes `pattern`, not `slug_prefix`.)
+- **CLI:** `gbrain list --source-id __all__ --json`, once with `--where
+  event_date=YYYY-MM-DD` and once with `--slug-prefix
+  calendar/YYYY/MM/YYYY-MM-DD`, then read each one:
   `gbrain get --source-id <source_id> <slug>`.
 - Identify the owner's own address from the calendar page's `account` /
   `organizer` field so self-lookups are skipped.

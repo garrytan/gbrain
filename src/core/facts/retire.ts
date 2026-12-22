@@ -2,7 +2,7 @@
  * Retire the facts extracted from a connector page whose source item changed
  * or was deleted upstream (D5, autoplan T1/T21). Selection is by provenance:
  * active facts in the source whose session is the page's extraction session or
- * whose context names the page, under its slug or one it was renamed from (#13087). Each is expired with `valid_until` at the run
+ * whose context names the page. Each is expired with `valid_until` at the run
  * time and struck where it is fenced — on an entity page or the connector page
  * itself — with a `retired: <reason>` marker. This is not a withdrawal: a
  * re-extraction of the current content may assert the claim again.
@@ -26,13 +26,11 @@ export const connectorFactsSession = (sourceId: string, slug: string) => `connec
 
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
 
-export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext; movedFrom?: string }): Promise<RetireFactsResult> {
-  const rows = await engine.executeRaw<FactRow>(`WITH names AS (SELECT unnest($4::text[]) AS slug UNION SELECT a.alias_slug FROM slug_aliases a
-      WHERE a.source_id=$1 AND a.canonical_slug=$2 AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=a.alias_slug AND p.deleted_at IS NULL))
-    SELECT f.id,f.row_num,f.source_markdown_slug,f.entity_slug FROM facts f
-    WHERE f.source_id=$1 AND f.expired_at IS NULL AND EXISTS (SELECT 1 FROM names n
-      WHERE f.source_session=$3||n.slug OR f.context=n.slug OR starts_with(f.context,n.slug||' '))
-    ORDER BY f.id`, [input.sourceId, input.slug, connectorFactsSession(input.sourceId, ''), [input.slug, ...(input.movedFrom ? [input.movedFrom] : [])]]);
+export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
+  const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
+  const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug FROM facts
+    WHERE source_id=$1 AND expired_at IS NULL AND (source_session=$2 OR context=$3 OR context LIKE $4)
+    ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
   if (!input.managed) {

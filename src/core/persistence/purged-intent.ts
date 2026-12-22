@@ -22,7 +22,7 @@ import type { WriteRequest } from './model.ts';
 /** Only content-bearing writes (content, fact or claim) can carry purged text; every other completion skips the probe. */
 export function intentCarriesContent(intent: unknown): boolean {
   const named = intent as Record<string, unknown> | null;
-  return !!named && [named.content, named.rawPurgeContent, named.fact, named.claim].some(v => typeof v === 'string' && v);
+  return !!named && [named.content, named.fact, named.claim].some(v => typeof v === 'string' && v);
 }
 
 /** Selected by completeWrite's terminal statement (#6007: no extra round trip): does the source hold any fact or page tombstone? */
@@ -34,20 +34,13 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
   const intent = row.intent as Record<string, unknown> | null;
   if (!intent || !intentCarriesContent(intent)) return false;
   if (!has.facts && !has.pages) return false;
-  const contents = [...new Set([intent.content, intent.rawPurgeContent].filter((c): c is string => typeof c === 'string' && c.length > 0))];
+  const content = typeof intent.content === 'string' ? intent.content : null;
   // Tombstones are subject-scoped like the guards: a memory write's claim is about its entity, a fence row about its page.
   const subject = typeof intent.entity_slug === 'string' ? intent.entity_slug : typeof intent.entity === 'string' ? intent.entity : row.slug;
   const claims = [intent.fact, intent.claim].filter((c): c is string => typeof c === 'string' && !!c.trim()).map(claim => ({ claim, subject }));
-  const parsedList: Array<ReturnType<typeof parseMarkdown>> = [];
-  for (const content of contents) {
-    try {
-      const parsed = parseMarkdown(content, `${row.slug}.md`, has.activePack ? { activePack: has.activePack } : undefined);
-      parsedList.push(parsed);
-      for (const body of [parsed.compiled_truth, parsed.timeline ?? '']) {
-        claims.push(...parseFactsFenceFor(body, { slug: row.slug }).facts.map(f => ({ claim: f.claim, subject: row.slug })));
-      }
-    } catch { /* unparseable content falls through to other candidates */ }
-  }
+  let parsed: ReturnType<typeof parseMarkdown> | null = null;
+  try { parsed = content ? parseMarkdown(content, `${row.slug}.md`, has.activePack ? { activePack: has.activePack } : undefined) : null; } catch { parsed = null; }
+  if (parsed) for (const body of [parsed.compiled_truth, parsed.timeline ?? '']) claims.push(...parseFactsFenceFor(body, { slug: row.slug }).facts.map(f => ({ claim: f.claim, subject: row.slug })));
   if (has.facts && claims.length && tx.capabilities?.has('raw_sql') === false) {
     // An engine without raw SQL (Rust) probes each claim through the typed ledger read: a tombstone of either
     // visibility, as the statement below matches any visibility. Its completeWriteRow reports no page tombstones.
@@ -60,26 +53,23 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
     [row.source_id, JSON.stringify(claims.slice(0, 1000))]);
     if (hit.length) return true;
   }
-  if (has.pages && parsedList.length > 0) {
-    const hashes = new Set<string>();
-    for (const parsed of parsedList) {
-      hashes.add(contentHash(parsed));
-      const sanitized = {
-        ...parsed,
-        title: sanitizeText(parsed.title),
-        compiled_truth: sanitizeText(parsed.compiled_truth),
-        timeline: sanitizeText(parsed.timeline),
-        frontmatter: { ...parsed.frontmatter },
-        tags: [...parsed.tags].sort(),
-      };
-      hashes.add(contentHash(sanitized));
-      resolveParsedSubtype(sanitized, null);
-      hashes.add(contentHash(sanitized));
-      if (has.activePack && !Object.prototype.hasOwnProperty.call(parsed.frontmatter, 'subtype')) {
-        const slugInferred = inferTypeAndSubtypeFromPack(row.slug, has.activePack, parsed.frontmatter);
-        if (slugInferred.type === parsed.type && slugInferred.subtype && slugInferred.subtype !== sanitized.frontmatter.subtype) {
-          hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
-        }
+  if (has.pages && parsed) {
+    const hashes = new Set<string>([contentHash(parsed)]);
+    const sanitized = {
+      ...parsed,
+      title: sanitizeText(parsed.title),
+      compiled_truth: sanitizeText(parsed.compiled_truth),
+      timeline: sanitizeText(parsed.timeline),
+      frontmatter: { ...parsed.frontmatter },
+      tags: [...parsed.tags].sort(),
+    };
+    hashes.add(contentHash(sanitized));
+    resolveParsedSubtype(sanitized, null);
+    hashes.add(contentHash(sanitized));
+    if (has.activePack && !Object.prototype.hasOwnProperty.call(parsed.frontmatter, 'subtype')) {
+      const slugInferred = inferTypeAndSubtypeFromPack(row.slug, has.activePack, parsed.frontmatter);
+      if (slugInferred.type === parsed.type && slugInferred.subtype && slugInferred.subtype !== sanitized.frontmatter.subtype) {
+        hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
       }
     }
     const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);

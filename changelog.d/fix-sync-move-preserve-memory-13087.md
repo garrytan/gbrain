@@ -1,14 +1,18 @@
 ---
 important: data-loss
 ---
-**Preserve brain-added facts, tags, timeline entries, typed links, open loops, rename aliases, and private visibility when Calendar, Contacts, or Gmail sync moves a page to a new slug (#13087).**
+**Calendar and contact pages keep their name when the event or person is renamed or rescheduled, so what you added to them is no longer lost.**
 
 ### Fixed
-- Calendar event reschedules and renames, Google Contacts and Apple Contacts renames, and Gmail thread subject changes now preserve brain-added `remember` facts (keeping their original trust tier, write origin, and `valid_from` date), manual tags and tag sources, timeline entries, `## Links` fences, dated link transitions and relationships, open loops, takes, rename aliases, and private visibility frontmatter across both unmanaged and managed brains (contributed by @DaCal90).
-- A page restricted only by an access rule keeps that rule's readers when a sync move takes it to a slug the rule does not cover, and the move waits while the rules over the old slug are pending or invalid.
-- Timeline entries saved in the page text are carried into the moved page, so a later extraction no longer retracts them.
-- Private pages stored without a git `source_path` under strict canonical-git mode are now located and carried across contact and calendar moves, while purge tombstones continue to block re-creation of purged content and true contact deletions still retire extracted facts.
-- On a brain that keeps Google Contacts pages only in the database, a second contact with the same name now gets its own page instead of replacing the first contact's, and a renamed contact's memory moves to its new page instead of staying on a duplicate. A page written by hand is left alone, and a contact is refused when the file names a contact the stored page does not.
-- When a contact, event or mail thread already has two live pages, sync keeps both, each with its own facts, takes, open loops and private label, instead of folding one into the other or deleting one.
-- On an unmanaged brain a move renames the stored page in one step, so an interrupted sync is finished by the next one, and a deleted page at the new name keeps its own memory.
-- An Apple contact's extracted facts are retired when its card changes name and again when it is deleted, so they never describe the next person with that name.
+- Before, a renamed or rescheduled Google Calendar event, or a renamed Google or Apple contact, got a new page and the old one was deleted. Facts, takes, tags, timeline entries, links and open loops saved on the old page were left behind. Now sync updates the title and text of the page it already has, and everything you added stays on it, including who may read it. Reported and first fixed by @DaCal90 (#13087).
+- The date in a calendar page's name can now be an old one. To list the meetings on a day, use `gbrain list --where event_date=2026-12-22 --source-id __all__ --json`. If you have your own script that looks meetings up by the date in the name, switch it to this command. Calendar pages saved by an older version may have no `event_date` yet; `gbrain sync --source <id> --full` adds it to every event Google still lists in the sync window. The bundled briefing and daily prep skills already use `event_date`.
+- Pages that an earlier version already moved to a new name stay where they are.
+- A new contact with the name of a deleted contact's page gets a page with a longer name instead of taking over the deleted page's notes. Sync says which page holds the name and prints the `gbrain restore` command.
+- When a deleted event or contact comes back under another name, it gets a new page. Each sync names the older page and how to restore it, until deleted pages are purged.
+- On an unmanaged brain, a calendar, contact or email page with a tag you added keeps updating. Before, it stopped after the first update with `file_database_drift`.
+- On an unmanaged brain, text you purged stays out when the event or contact goes back to it. Before, it could come back once a fact had been added to the page.
+- A Google contact is refused, with both copies left alone, when its stored page and its file name different contacts.
+- A note of your own that carries a contact's ID, such as a call note in `meetings/`, is no longer taken for that contact's page.
+- Changing a source's contacts directory applies to new contacts only; existing pages stay where they are.
+
+<!-- behavior-change: connector_pages_keep_names_13087 -->

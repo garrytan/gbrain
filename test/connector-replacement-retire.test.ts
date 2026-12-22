@@ -1,10 +1,9 @@
 /**
- * #10579 / #10577: a connector page that moves (a renamed contact, a calendar event whose title or date changed) keeps
- * its old page until a different replacement page has actually landed. The replacement import can land nothing (its
- * render matches a page purge tombstone, or the import fails) or land on the old slug, and retiring the old page then
- * deleted the only stored copy. Google Contacts and Apple Contacts share the apply step (contact-page-apply.ts); the
- * Google Calendar sweep imports the moved event first and retires the old path after. Cancellation, contact deletion
- * and an ordinary move still retire the old page.
+ * #10579 / #10577: a renamed contact, or a calendar event whose title or date changed, never loses its only stored
+ * page. The import of its new render can land nothing (it matches a page purge tombstone, or it fails), and the page
+ * then stays as it was. Since #13087 the page also keeps its name: an ordinary rename updates it where it is. Google
+ * Contacts and Apple Contacts share the apply step (contact-page-apply.ts). Cancellation and contact deletion still
+ * retire the page.
  * Real PGLite and Postgres (when DATABASE_URL is set), the real importers and purge, fake People / Calendar APIs and a
  * synthetic Apple Contacts helper on 127.0.0.1. No network.
  */
@@ -71,13 +70,13 @@ function directory(id: string) {
   return { pages, removes, io, applied: () => applied, land: (f: (relPath: string) => string | null) => { landing = f; } };
 }
 
-describe('the shared contact apply step retires the old page only after a different replacement landed', () => {
-  test('a normal rename lands the new page and retires the old one', async () => {
+describe('the shared contact apply step never retires the page a contact owns for a rename', () => {
+  test('a normal rename updates the page in place', async () => {
     const d = directory('c1');
     d.pages.set('people/old-name.md', 'c1');
     expect(await applyContactPage('c1', false, d.io)).toBe(true);
-    expect([...d.pages.keys()]).toEqual(['people/new-name.md']);
-    expect(d.removes).toEqual(['people/old-name.md']);
+    expect([...d.pages.keys()]).toEqual(['people/old-name.md']);
+    expect(d.removes).toEqual([]);
     expect(d.applied()).toBe(1);
   });
 
@@ -108,9 +107,9 @@ describe('the shared contact apply step retires the old page only after a differ
   });
 });
 
-test('planCalendarPage names the old path to retire after the write', () => {
-  expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/old.md', 'x')).toEqual({ kind: 'write', retireAfter: 'calendar/old.md' });
-  expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/new.md', 'x')).toEqual({ kind: 'write', retireAfter: null });
+test('planCalendarPage writes to the page the event already has', () => {
+  expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/old.md', 'x')).toEqual({ kind: 'write', relPath: 'calendar/old.md' });
+  expect(planCalendarPage('inside', 'calendar/new.md', 'calendar/new.md', 'x')).toEqual({ kind: 'write', relPath: 'calendar/new.md' });
   expect(planCalendarPage('inside', null, 'calendar/old.md', 'x')).toEqual({ kind: 'remove', relPath: 'calendar/old.md' });
 });
 
@@ -131,10 +130,10 @@ async function withGoogleBrain(databaseUrl: string | undefined, run: (engine: Br
 const CONTACTS = { kind: 'google', g_account: ACCOUNT, g_services: 'contacts', g_access: 'env', g_token_env: 'CONNECTOR_TEST_TOKEN' };
 const CALENDAR = { ...CONTACTS, g_services: 'calendar' };
 
-for (const backend of testBackends()) describe(`[${backend}] a moved Google page keeps its only copy until the replacement lands`, () => {
+for (const backend of testBackends()) describe(`[${backend}] a renamed Google page keeps its only copy and its name`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
-  test('contacts: a rename into purged content keeps the live page; an ordinary rename still retires it', async () => withGoogleBrain(databaseUrl, async (engine, root) => {
+  test('contacts: a rename into purged content keeps the live page; an ordinary rename updates it in place', async () => withGoogleBrain(databaseUrl, async (engine, root) => {
     const dir = join(root, 'google');
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [SOURCE, dir, JSON.stringify(CONTACTS)]);
     let name = 'Alice Example';
@@ -159,11 +158,12 @@ for (const backend of testBackends()) describe(`[${backend}] a moved Google page
 
     name = 'Carol Example';
     await sync();
-    expect(await live(engine, SOURCE)).toEqual(['people/carol-example']);
-    expect(existsSync(join(dir, 'people/bob-example.md'))).toBe(false);
+    expect(await live(engine, SOURCE)).toEqual(['people/bob-example']);
+    expect((await engine.getPage('people/bob-example', { sourceId: SOURCE }))?.title).toBe('Carol Example');
+    expect(existsSync(join(dir, 'people/bob-example.md'))).toBe(true);
   }), 180_000);
 
-  test('calendar: a failed, purged or same-slug replacement keeps the event; a retry, a move and a cancellation still retire it', async () => withGoogleBrain(databaseUrl, async (engine, root) => {
+  test('calendar: a failed, purged or same-slug replacement keeps the event; a retry and a rename update it in place, and a cancellation still retires it', async () => withGoogleBrain(databaseUrl, async (engine, root) => {
     const dir = join(root, 'google');
     mkdirSync(dir, { recursive: true });
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [SOURCE, dir, JSON.stringify(CALENDAR)]);
@@ -200,33 +200,34 @@ for (const backend of testBackends()) describe(`[${backend}] a moved Google page
     await sweep();
     await only(pathFor('Original meeting'));
 
-    // The replacement import fails: the original stays, and the retry completes the move.
+    // The import fails: the original stays, and the retry completes the rename.
     title = 'Renamed meeting';
-    const blocked = join(dir, `${pathFor('Renamed meeting')}.tmp`);
+    const blocked = join(dir, `${pathFor('Original meeting')}.tmp`);
     mkdirSync(blocked, { recursive: true });
     await expect(sweep()).rejects.toThrow('Stale temporary path');
     await only(pathFor('Original meeting'));
     rmSync(blocked, { recursive: true });
     await sweep();
-    await only(pathFor('Renamed meeting'));
-    expect(existsSync(join(dir, pathFor('Original meeting')))).toBe(false);
+    await only(pathFor('Original meeting'));
+    const storedTitle = async () => (await engine.getPage(slugifyPath(pathFor('Original meeting')), { sourceId: SOURCE }))?.title;
+    expect(await storedTitle()).toBe('Renamed meeting');
 
-    // The import lands the moved event on the slug it already had: that page is not retired.
+    // The import lands the event on the slug it already had: that page is not retired.
     title = 'Kept meeting';
-    const kept = slugifyPath(pathFor('Renamed meeting'));
+    const kept = slugifyPath(pathFor('Original meeting'));
     const spy = spyOn(sweepShared, 'importRendered').mockResolvedValue(kept);
     try { await sweep(); } finally { spy.mockRestore(); }
-    await only(pathFor('Renamed meeting'));
+    await only(pathFor('Original meeting'));
 
-    // An ordinary move, then a cancellation, still retire the page.
+    // An ordinary rename updates the page; a cancellation still retires it.
     title = 'Moved meeting';
     await sweep();
-    await only(pathFor('Moved meeting'));
-    expect(existsSync(join(dir, pathFor('Renamed meeting')))).toBe(false);
+    await only(pathFor('Original meeting'));
+    expect(await storedTitle()).toBe('Moved meeting');
     status = 'cancelled';
     await sweep();
     expect(await live(engine, SOURCE)).toEqual([]);
-    expect(existsSync(join(dir, pathFor('Moved meeting')))).toBe(false);
+    expect(existsSync(join(dir, pathFor('Original meeting')))).toBe(false);
   }), 180_000);
 });
 
@@ -235,7 +236,7 @@ describe('apple contacts on a managed brain: a rename into purged content keeps 
   beforeAll(fixture.setup, 120_000);
   afterAll(fixture.teardown);
 
-  test('the skipped replacement retires nothing and leaves the identity decision as it was; an ordinary rename still moves it', async () => withEnv(fixture.env, async () => {
+  test('the skipped replacement retires nothing and leaves the identity decision as it was; an ordinary rename keeps both', async () => withEnv(fixture.env, async () => {
     const stub = new ContactsStub().start();
     try {
       const tokenFile = join(fixture.home, 'contacts-token.json');
@@ -278,10 +279,9 @@ describe('apple contacts on a managed brain: a rename into purged content keeps 
 
         stub.upsert('c1', person('Carol'));
         await run();
-        const [moved] = await live(engine, f.id);
-        expect(moved).not.toBe(renamed);
-        expect(await live(engine, f.id)).toEqual([moved!]);
-        expect(await linked(moved!)).toBe('apple-contacts');
+        expect(await live(engine, f.id)).toEqual([renamed!]);
+        expect((await engine.getPage(renamed!, { sourceId: f.id }))?.title).toContain('Carol');
+        expect(await linked(renamed!)).toBe('apple-contacts');
       }
     } finally { stub.stop(); }
   }), 180_000);
@@ -326,7 +326,7 @@ describe('google contacts on a managed brain: a replacement still pending when t
       try { await run(); } finally { installFaultHook(undefined); quiet.mockRestore(); screen.mockRestore(); }
       expect(stalled).toBe(true);
       const [replacement] = await engine.executeRaw<{ state: string; error_code: string | null }>(
-        "SELECT state, error_code FROM persistence_requests WHERE source_id=$1 AND slug='people/alice-example' ORDER BY created_at DESC LIMIT 1", [f.id]);
+        "SELECT state, error_code FROM persistence_requests WHERE source_id=$1 AND slug='people/bob-example' ORDER BY created_at DESC LIMIT 1", [f.id]);
       expect(replacement).toMatchObject({ state: 'failed', error_code: 'purged_content' });
       expect(await live(engine, f.id)).toEqual(['people/bob-example']);
     }

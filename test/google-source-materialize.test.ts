@@ -1080,7 +1080,7 @@ describe('google-source materialize', () => {
     }
   });
 
-  test('contacts: bare tombstone deletes by google_contact_id; a rename moves the page; an unknown tombstone is a no-op', async () => {
+  test('contacts: bare tombstone deletes by google_contact_id; a rename updates the page in place (#13087); an unknown tombstone is a no-op', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsrc-contacts-tomb-'));
     const fx = emptyFx();
     const vault = makeVault();
@@ -1110,8 +1110,8 @@ describe('google-source materialize', () => {
         );
         expect(Number(gone[0].n)).toBe(0);
 
-        // (b) Rename: same resourceName, new displayName → the new slug
-        // imports AND the old page is deleted instead of stranding.
+        // (b) Rename: same resourceName, new displayName → the contact's
+        // one page keeps its name and shows the new one as its title.
         fx.contactsDelta = [
           {
             resourceName: 'people/c000000001',
@@ -1120,12 +1120,13 @@ describe('google-source materialize', () => {
           },
         ];
         const res3 = await sweep(dir, fx, vault, {}, 'contacts');
-        expect(res3.added).toBe(1);
-        expect(res3.deleted).toBe(1);
-        expect(existsSync(join(dir, 'people/alicia-example.md'))).toBe(true);
-        expect(existsSync(join(dir, 'people/alice-example.md'))).toBe(false);
-        expect(await slugsWhere(`slug LIKE 'people/%'`)).toEqual(['people/alicia-example']);
-        const md = readFileSync(join(dir, 'people/alicia-example.md'), 'utf-8');
+        expect(res3.modified).toBe(1);
+        expect(res3.added).toBe(0);
+        expect(res3.deleted).toBe(0);
+        expect(existsSync(join(dir, 'people/alice-example.md'))).toBe(true);
+        expect(existsSync(join(dir, 'people/alicia-example.md'))).toBe(false);
+        expect(await slugsWhere(`slug LIKE 'people/%'`)).toEqual(['people/alice-example']);
+        const md = readFileSync(join(dir, 'people/alice-example.md'), 'utf-8');
         expect(md).toContain('google_contact_id: "people/c000000001"');
         expect(md).toContain('title: "Alicia Example"');
 
@@ -1134,7 +1135,7 @@ describe('google-source materialize', () => {
         const res4 = await sweep(dir, fx, vault, {}, 'contacts');
         expect(res4.status).toBe('up_to_date');
         expect(res4.deleted).toBe(0);
-        expect(await slugsWhere(`slug LIKE 'people/%'`)).toEqual(['people/alicia-example']);
+        expect(await slugsWhere(`slug LIKE 'people/%'`)).toEqual(['people/alice-example']);
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -24,15 +24,18 @@ import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
-import { storedPagesSeparate } from '../connectors/page-move.ts';
+import { currentPagePath, nameHeldByOther, ownedPagePaths, reportPagesLeftBehind } from '../connectors/page-names.ts';
 import { opError } from '../ops/contract.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { assertInlineBody } from '../page-body/page-shape.ts';
+import { isPrivatePage } from '../search/private-visibility.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
-import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
+import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage, withPrivateVisibility } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
-import { deletePageByRelPath, importRendered, keepPageAsPrivateAs, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -124,6 +127,7 @@ export async function sweepContacts(
     : undefined;
   const commitCursor = await sweepContactList(deps, people, state, activePack, summary, countedSlugs, holds, checkpoint, touched, onPageComplete);
   if (deps.opts.signal?.aborted) return;
+  await reportPagesLeftBehind(deps.engine, deps.sourceId, 'google_contact_id', (line) => deps.log(`[google] ${line}`));
   if (!linkOn) {
     commitCursor?.();
     return;
@@ -278,8 +282,8 @@ async function sweepContactList(
 
 /**
  * One contact applied to the brain: a tombstone retires the page this
- * contact owns, anything else renders (disambiguated on a name collision)
- * and lands, retiring the page it owned at an older path.
+ * contact owns, anything else is written to the page it has, or for a new
+ * contact to a new one (disambiguated on a name collision).
  */
 async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   sweep: { activePack: ActivePack; summary: GoogleSyncSummary; countedSlugs: Set<string>; touched: Set<string>; groupNames: Record<string, string> }): Promise<void> {
@@ -287,43 +291,31 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   const contactsDir = deps.cfg.contactsDir;
   // The id-keyed lookup, ownership, collision and staged-rename rules are shared with the apple-contacts source
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
-  let existing: string | null = null;
+  const slugs = [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)];
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
+    existingPath: async () => currentPagePath(await ownedPagePaths(deps.engine, deps.sourceId, 'google_contact_id', c.resourceName, contactsDir), slugs),
+    heldName: (slug) => nameHeldByOther(deps.engine, deps.sourceId, slug, 'google_contact_id', c.resourceName, (line) => deps.log(`[google] ${line}`)),
     owner: (relPath) => contactOwner(deps, relPath),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
-    tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
+    tombstoneSlugs: () => slugs,
     render: (collides) => renderPersonPage(
       { ...c, groups: c.groups.map((g) => ({ id: g.id, name: sweep.groupNames[g.id] ?? null })) },
       collides,
       contactsDir,
     ),
-    separatePages: (fromSlug, toSlug) => storedPagesSeparate(deps.engine, deps.sourceId, fromSlug, toSlug, !!deps.managed),
-    write: async (relPath, markdown, movedFrom) => {
+    write: async (relPath, markdown) => {
       const affectedBefore = sweep.summary.pagesAffected.length;
-      let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs, {}, undefined, { movedFrom });
-      const renamed = landed !== null && existing !== null && landed !== slugifyPath(existing);
-      if (renamed) landed = await storedSlug(deps, landed);
-      if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
+      const landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
+      if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
       return landed;
     },
-    remove: async (relPath, movedTo) => {
+    remove: async (relPath) => {
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
-      await deletePageByRelPath(deps, relPath, sweep.summary, { movedTo });
+      await deletePageByRelPath(deps, relPath, sweep.summary);
     },
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),
   });
-}
-
-/**
- * The slug an import landed, or null. On a managed brain an accepted write can still be pending when the sweep moves
- * on and be refused at publication (a purge tombstone the session's screen missed), so the stored page is read back,
- * which waits for this run's own outstanding write, before anything is retired in its favour.
- */
-async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<string | null> {
-  if (slug === null || !deps.managed) return slug;
-  return await deps.managed.page(slug) ? slug : null;
 }
 
 /**
@@ -332,7 +324,7 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
  * An unmanaged brain can hold the page in the database, in the checkout or in
  * both; when the file names a contact the stored page does not, the contact is
- * refused, so neither copy is rewritten, moved or retired.
+ * refused, so neither copy is rewritten or retired.
  */
 async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
   const slug = slugifyPath(relPath);
@@ -417,46 +409,6 @@ async function resolveContactGroups(
   }
 }
 
-/** Existing calendar page's source_path for an event id, or null. */
-/** Existing person page's source_path for a google contact id, or null. */
-async function contactPageRelPathByContactId(
-  deps: GoogleSyncDeps,
-  resourceName: string,
-): Promise<string | null> {
-  try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT COALESCE(source_path, slug || '.md') AS source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL
-         AND frontmatter->>'google_contact_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, resourceName],
-    );
-    return rows[0]?.source_path ?? null;
-  } catch (error) {
-    if (deps.managed) throw error;
-    return null;
-  }
-}
-
-async function calendarPageRelPathByEventId(
-  deps: GoogleSyncDeps,
-  eventId: string,
-): Promise<string | null> {
-  try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT COALESCE(source_path, slug || '.md') AS source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
-         AND frontmatter->>'event_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, eventId],
-    );
-    return rows[0]?.source_path ?? null;
-  } catch (error) {
-    if (deps.managed) throw error;
-    return null;
-  }
-}
-
 export async function sweepCalendar(
   deps: GoogleSyncDeps,
   calendar: CalendarClient,
@@ -526,13 +478,14 @@ export async function sweepCalendar(
       const eventId = key.slice(prefix.length);
       const ev = await calendar.getEvent(deps.cfg.account, deps.cfg.calendarId, eventId, deps.opts.signal ? { signal: deps.opts.signal } : {});
       if (ev) return applyEvent(deps, ev, range, sweepCtx, tally);
-      const owned = await calendarPageRelPathByEventId(deps, eventId);
+      const [owned] = await eventPagePaths(deps, eventId);
       if (owned) await deletePageByRelPath(deps, owned, summary);
     });
   }
   if (tally.outside > 0) {
     deps.log(`[google] calendar: ${tally.outside} listed event(s) outside the sync window (${deps.cfg.historyDays} days back, ${range.futureDays} ahead) were not imported`);
   }
+  await reportPagesLeftBehind(deps.engine, deps.sourceId, 'event_id', (line) => deps.log(`[google] ${line}`));
   if (deps.opts.full) await reconcileCalendarWindow(deps, new Set(result.events.map(ev => ev.id)), range, summary);
 }
 
@@ -573,7 +526,17 @@ async function applyCalendarList(deps: GoogleSyncDeps, events: CalendarEventData
   return !deps.opts.signal?.aborted;
 }
 
-/** One event: written, moved or removed by where it falls against the sync window. */
+const eventPagePaths = (deps: GoogleSyncDeps, eventId: string) => ownedPagePaths(deps.engine, deps.sourceId, 'event_id', eventId, 'calendar');
+
+/** The other page an earlier version left for an event that is private now: it turns private too, with its own text. */
+async function hidePage(deps: GoogleSyncDeps, relPath: string, ctx: CalendarSweepCtx): Promise<void> {
+  const page = await deps.engine.getPage(slugifyPath(relPath), { sourceId: deps.sourceId });
+  if (!page || isPrivatePage(page)) return;
+  assertInlineBody(page, 'Google calendar page hidden with its event');
+  await importRendered(deps, relPath, withPrivateVisibility(serializePageToMarkdown(page, [])), ctx.activePack, ctx.summary, ctx.countedSlugs);
+}
+
+/** One event: written, in place when it has a page, or removed by where it falls against the sync window. */
 async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: CalendarSyncWindow, ctx: CalendarSweepCtx,
   tally: { outside: number }): Promise<void> {
   assertConnectorIdentity({ event_id: ev.id, attendees: ev.attendees.map((a) => a.email) });
@@ -583,15 +546,15 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   // Nothing is written or removed for an event that already ended before
   // the window, so skip the page lookup.
   if (side === 'before') return;
-  const change = planCalendarPage(side, page?.relPath ?? null, await calendarPageRelPathByEventId(deps, ev.id), calendarRelPath(ev));
+  const owned = await eventPagePaths(deps, ev.id);
+  const current = currentPagePath(owned, [slugifyPath(calendarRelPath(ev))]);
+  const change = planCalendarPage(side, page?.relPath ?? null, current, calendarRelPath(ev));
   if (change.kind === 'remove') await deletePageByRelPath(deps, change.relPath, ctx.summary);
   if (change.kind !== 'write' || !page) return;
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
-  const movedFrom = change.retireAfter ? slugifyPath(change.retireAfter) : undefined;
-  const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown, { movedFrom });
-  if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
-    await deletePageByRelPath(deps, change.retireAfter, ctx.summary, { movedTo: landed });
-    await keepPageAsPrivateAs(deps, change.retireAfter, page.markdown, (relPath) => importRendered(deps, relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs));
+  await importRendered(deps, change.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
+  if (isPrivatePage(parseMarkdown(page.markdown, page.relPath))) {
+    for (const relPath of owned) if (relPath !== current) await hidePage(deps, relPath, ctx);
   }
   deps.tick(`event ${ev.id}`);
 }
