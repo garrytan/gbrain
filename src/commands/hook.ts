@@ -283,8 +283,7 @@ Events (wired into .claude/settings.local.json by gbrain bootstrap):
   post-tool       (PostToolUse, after_tool_call) settle or record that action
                   in the action ledger
   policy-fetch    thin client: refresh the served policy from the brain host
-  hermes-turn     (Hermes pre_llm_call) add the active task to a turn from the
-                  owner's terminal, on a brain that serves one person
+  hermes-turn     (Hermes pre_llm_call) add the active task to a terminal turn
 
 Env: GBRAIN_HOOKS=0 disables every memory event (immediate exit 0); the policy
      events still answer while enforcement is on (gbrain policy enforce).

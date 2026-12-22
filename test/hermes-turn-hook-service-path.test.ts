@@ -5,8 +5,8 @@
  * for the brain Hermes itself uses and only for turns that may see the task; doctor must run the command before it calls
  * the hook wired.
  */
-import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { dump, load } from 'js-yaml';
@@ -61,23 +61,20 @@ function hermesConfig(b: Box, entry: Entry | null, name = 'gbrain') {
 }
 const entryFor = (home: string): Entry => ({ command: 'gbrain', args: ['serve', '--surface', 'full'], env: { GBRAIN_HOME: home } });
 
-/** A real brain in `home`, with one active task and the snapshot the owner API writes for it. */
-async function brain(b: Box, home: string, taskId: string) {
-  mkdirSync(home, { recursive: true });
-  const made = await runCli(['init', '--pglite', '--no-embedding'], { cwd: b.root, env: { ...b.env, GBRAIN_HOME: home } });
-  expect(made.exitCode).toBe(0);
-  const engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite', database_path: (JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string }).database_path });
-  try {
-    await createTask(engine, { remote: false, ownerId: 'owner', sourceId: 'default', onTurn1Envelope: createTurn1SnapshotSyncer(join(home, '.gbrain')) }, { task_id: taskId, source_id: 'default', title: 'Example task', summary: 'Example summary' });
-  } finally { await engine.disconnect(); }
+/** The brain made for `taskId`, in `home`. */
+function brain(home: string, taskId: string) {
+  cpSync(templates.get(taskId)!, home, { recursive: true });
+  const config = join(home, '.gbrain', 'config.json');
+  writeFileSync(config, readFileSync(config, 'utf8').replaceAll(templates.get(taskId)!, home));
 }
+
+const databaseOf = (home: string) => (JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string }).database_path;
 
 /** The gbrain server Hermes keeps running for that brain, ready once its socket exists. */
 async function serve(b: Box, home: string) {
   const child = Bun.spawn([process.execPath, '--no-env-file', CLI, 'serve', '--surface', 'full'], { cwd: b.root, env: { PATH: b.terminal, HOME: b.home, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1' }, stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' });
   serves.push(child);
-  const db = (JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string }).database_path;
+  const db = databaseOf(home);
   for (let i = 0; i < 600 && !existsSync(join(db, '.gbrain-resolve.sock')); i++) await Bun.sleep(100);
   expect(existsSync(join(db, '.gbrain-resolve.sock'))).toBe(true);
   return async () => { child.kill(); await child.exited; };
@@ -140,10 +137,28 @@ function replaceHook(b: Box, from: string, to: string) {
   expect(approved(b)).toEqual([to]);
 }
 
+/** One real brain per task, with the snapshot the owner API writes for it; each test copies the ones it needs. */
+const templates = new Map<string, string>();
+beforeAll(async () => {
+  if (process.platform === 'win32') return;
+  const b = box();
+  for (const taskId of [TASK, 'tsk_work', 'tsk_home']) {
+    const home = join(b.root, taskId);
+    mkdirSync(home);
+    expect(await runCli(['init', '--pglite', '--no-embedding'], { cwd: b.root, env: { ...b.env, GBRAIN_HOME: home } })).toMatchObject({ exitCode: 0 });
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: databaseOf(home) });
+    try {
+      await createTask(engine, { remote: false, ownerId: 'owner', sourceId: 'default', onTurn1Envelope: createTurn1SnapshotSyncer(join(home, '.gbrain')) }, { task_id: taskId, source_id: 'default', title: 'Example task', summary: 'Example summary' });
+    } finally { await engine.disconnect(); }
+    templates.set(taskId, home);
+  }
+});
+
 describe('gbrain setup hermes: the rule reaches every turn, with the gateway service\'s PATH too (#13160)', () => {
   posix('a terminal turn on a brain that serves one person gets the active task as well', async () => {
     const b = box("alice o'example");
-    await brain(b, b.home, TASK);
+    brain(b.home, TASK);
     hermesConfig(b, entryFor(b.home));
     expect((await setup(b, b.terminal)).doc.turn_hook).toMatchObject({ action: 'write' });
     await expectRuleOnly(b); // no gbrain server is running yet
@@ -189,8 +204,8 @@ describe('gbrain setup hermes: the rule reaches every turn, with the gateway ser
   posix('the task comes from the brain Hermes\'s MCP entry names, whatever GBRAIN_HOME a later setup run has', async () => {
     const b = box();
     const work = join(b.root, 'work');
-    await brain(b, work, 'tsk_work');
-    await brain(b, b.home, 'tsk_home');
+    brain(work, 'tsk_work');
+    brain(b.home, 'tsk_home');
     hermesConfig(b, entryFor(work));
     await setup(b, b.terminal, [], { GBRAIN_HOME: work });
     await serve(b, work);
@@ -213,7 +228,7 @@ describe('gbrain setup hermes: the rule reaches every turn, with the gateway ser
 
   posix('without an entry that says which local brain Hermes uses, the hook carries only the rule and setup says why', async () => {
     const b = box();
-    await brain(b, b.home, TASK);
+    brain(b.home, TASK);
     await serve(b, b.home);
     const good = entryFor(b.home);
     for (const [entry, why] of [
@@ -253,7 +268,7 @@ describe('gbrain setup hermes: the rule reaches every turn, with the gateway ser
 
   posix('a snapshot of a task this brain does not hold adds nothing', async () => {
     const b = box();
-    await brain(b, b.home, TASK);
+    brain(b.home, TASK);
     hermesConfig(b, entryFor(b.home));
     await setup(b, b.terminal);
     await serve(b, b.home);
