@@ -359,7 +359,7 @@ async function resolveTombstoneRenameTargets(
   if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, promotedPaths, losingClaimPaths: emptySet, claimlessTombstonePaths: emptySet, liveHolderOrigin, pausedRenames };
   const verifiedClaimless: TombstoneCandidate[] = [];
   const checkedClaimless = new Set<string>();
-  const recordLiveHolder = (entryPath: string, sourcePath: string | null) => {
+  const recordLiveHolder = (entryPath: string, sourcePath: string | null | undefined) => {
     const holderPath = sourcePath ? gitPathOfOrigin(level, sourcePath) : null;
     liveHolderOrigin.set(entryPath, holderPath && leavingByPath.has(holderPath) ? holderPath : null);
   };
