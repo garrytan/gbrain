@@ -98,6 +98,9 @@ describe('a Gemini CLI chat that compressed itself', () => {
     const twice = [say('m7', 7, 'user', 'Tell Bob.'), say('m8', 8, 'user', 'Tell Bob.')];
     expect(await turns([...live([...early, ...twice]), { $patch: { removeIds: ['m7'] } }, tick(8)])).toEqual(said([...early, ...twice]));
     expect(await turns([...live(twice), { $patch: { removeIds: ['m7'] } }, tick(8)])).toEqual(said(twice));
+    const retried = [...live([...early, twice[0]!]), { $set: { messages: [...early, twice[1]!] } }];
+    expect(await turns(retried)).toEqual(said([...early, ...twice]));
+    expect(await turns([...retried, { $rewindTo: 'm8' }])).toEqual(said([...early, twice[0]!]));
   });
 
   test('a second compression, and a rewind to a turn that by then is a copy of a copy', async () => {
@@ -164,6 +167,11 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns([...log, { $patch: { updates: [{ id: 'm2', content: [{ text: 'Milestone 1 …' }] }] } }])).toEqual(said(early));
     const shorter = early.map(m => (m.id === 'm2' ? say('m2', 2, 'gemini', 'Milestone 1 …') : m));
     expect(await turns([...live(early), { $set: { messages: shorter } }])).toEqual(said(early));
+    expect(await turns([...live(early), say('m6', 6, 'gemini', 'Moved')])).toEqual(said(early));
+    // What an earlier release archived of the shortened answer may go, at the time a later patch gave it too.
+    const retimed = await parse([...live(early), { $patch: { id: 'm2', content: 'Milestone 1 …' } }, { $patch: { id: 'm2', timestamp: at(9) } }]);
+    expect(retimed.filteredMessageIds).toEqual(expect.arrayContaining([2, 9].map(minute => archiveMessageId({ role: 'assistant', timestamp: at(minute), text: 'Milestone 1 …' }))));
+    expect(retimed.messages.map(m => [m.timestamp, m.role, m.text])).toEqual(said(early));
   });
 
   test('a list that holds the rest of a message completes it', async () => {
