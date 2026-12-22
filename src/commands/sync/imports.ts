@@ -29,6 +29,7 @@ import { syncFailureCode } from '../../core/sync-failure-ledger.ts';
 import { isWindowsColonTarget } from '../../core/persistence/native-file-target.ts';
 import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
 import { enginePoolStats } from '../../core/postgres-engine/pool-stats.ts';
+import { workerEngineConfig } from '../../core/postgres-engine/worker-config.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { clearLegacyHold, holdClassicFile, holdRefusedImport, noteScreenedImport, type LegacyHolds } from './holds.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
@@ -480,7 +481,7 @@ async function drainImports(
           // already-connected engines on any one failure.
           for (let i = 0; i < workerCount; i++) {
             const eng = new PostgresEngine();
-            await connectWithRetry(eng, { database_url: databaseUrl, poolSize: workerPoolSize }, { retryConnectTimeout: true });
+            await connectWithRetry(eng, { ...workerEngineConfig(engine, databaseUrl), poolSize: workerPoolSize }, { retryConnectTimeout: true });
             workerEngines.push(wrapShadowSibling(engine, eng)); // shadow mode samples, follows and observes a worker's writes as the primary's
           }
 

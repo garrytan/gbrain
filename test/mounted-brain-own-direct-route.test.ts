@@ -2,19 +2,22 @@
  * A mounted Postgres brain never uses GBRAIN_DIRECT_DATABASE_URL, the host brain's direct address (#13330).
  *
  * Protects: with that address set correctly for the host brain, in the environment or in `~/.gbrain/env`, a mounted brain
- * serves, runs its direct-route statements on its own database and gets a healthy doctor and probe, however its engine is
- * opened. The host brain still refuses an address that reaches another database (#13130).
- * Fails when: an engine opened for a mount reads the variable, or doctor compares the mount with the host's address.
+ * serves, runs its direct-route statements on its own database, imports and syncs into it with parallel workers, and gets
+ * a healthy doctor and probe, however its engine is opened. The host brain still refuses an address that reaches another database (#13130).
+ * Fails when: an engine opened for a mount reads the variable, its import workers write to the host brain, or doctor compares the mount with the host's address.
  * Seams: none; two throwaway databases on the DATABASE_URL server stand for the two brains.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runImport } from '../src/commands/import.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { BrainRegistry, type MountEntry } from '../src/core/brain-registry.ts';
 import { loadConfig, loadConfigFileOnly, toEngineConfig } from '../src/core/config.ts';
 import { persistenceConfigForBrain } from '../src/core/persistence/local-client.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
@@ -145,4 +148,52 @@ describe.skipIf(!process.env.DATABASE_URL)('a mounted Postgres brain beside a ho
       } finally { await fileEngine.disconnect(); }
     });
   }, 60_000);
+
+  test('parallel sync and import of a mount write to its own database and never to the host brain', async () => {
+    const repo = join(home, 'team-notes');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Example', '-c', 'user.email=example@example.com', ...args], { cwd: repo, stdio: 'pipe' });
+    const notes = (dir: string, name: string) => {
+      mkdirSync(dir, { recursive: true });
+      return [1, 2, 3, 4].map((n) => {
+        writeFileSync(join(dir, `${name}-${n}.md`), `---\ntype: note\ntitle: ${name} ${n}\n---\n\nExample note ${name} ${n}.\n`);
+        return `${name}-${n}`;
+      });
+    };
+    const commit = () => { git('add', '-A'); git('commit', '-qm', 'notes'); };
+    const slugs = async (engine: BrainEngine) => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages ORDER BY slug')).map((row) => row.slug);
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_DIRECT_DATABASE_URL: hostDirect, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const registry = new BrainRegistry([mount]);
+      const hostEngine = new PostgresEngine();
+      try {
+        await hostEngine.connect({ database_url: host.databaseUrl, poolSize: 1 });
+        const { engine } = await registry.getBrain('team');
+        const hostBefore = await slugs(hostEngine);
+        const expected = await slugs(engine);
+        const reaches = async (written: string[]) => {
+          expected.push(...written);
+          expect(await slugs(hostEngine)).toEqual(hostBefore);
+          expect(await slugs(engine)).toEqual([...expected].sort());
+        };
+
+        const first = notes(repo, 'first');
+        git('init', '-q');
+        commit();
+        expect((await performSync(engine, { repoPath: repo, noPull: true, noEmbed: true })).status).toBe('first_sync');
+        await reaches(first);
+
+        const later = notes(repo, 'later');
+        commit();
+        expect((await performSync(engine, { repoPath: repo, noPull: true, noEmbed: true, concurrency: 2 })).added).toBe(4);
+        await reaches(later);
+
+        const imported = notes(join(home, 'team-files'), 'imported');
+        expect((await runImport(engine, [join(home, 'team-files'), '--no-embed', '--workers', '2'])).imported).toBe(4);
+        await reaches(imported);
+      } finally {
+        await hostEngine.disconnect();
+        await registry.disconnectAll();
+      }
+    });
+  }, 180_000);
 });
