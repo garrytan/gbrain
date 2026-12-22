@@ -62,15 +62,34 @@ export function breakStaleLock(path: string): boolean {
   return true;
 }
 
+/**
+ * #13401: a resumed session replaces its own transcript. In a folder the user chose they may have edited it, so text the
+ * new version doesn't start with stays beside it under a name no sweep reads.
+ */
+export function keepReplacedText(file: string, next: string): void {
+  let current: Buffer;
+  try { current = readFileSync(file); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw e;
+  }
+  if (!Buffer.from(next).subarray(0, current.length).equals(current)) keepCopy(file, 'replaced');
+}
+
+/** Copies `file` to `copy`; false when something has that name already. */
+function copyToFreeName(file: string, copy: string): boolean {
+  try { copyFileSync(file, copy, constants.COPYFILE_EXCL); return true; } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
 /** Copies `file` to a free name beside it, unless a copy with exactly these bytes is there already. No file is overwritten. */
 export function keepCopy(file: string, label: string): void {
   const bytes = readFileSync(file);
   const stem = `${file}.${label}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
   for (let n = 1; ; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
-    try { copyFileSync(file, copy, constants.COPYFILE_EXCL); return; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    }
+    if (copyToFreeName(file, copy)) return;
     if (lstatSync(copy).isFile() && readFileSync(copy).equals(bytes)) return; // a copy may have been edited or replaced since
   }
 }

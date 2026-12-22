@@ -76,7 +76,7 @@ import {
   segmentHash,
   sessionCorpusFileName,
 } from '../core/context/corpus-segments.ts';
-import { isOwnMark, keepCopy } from '../core/context/corpus-marks.ts';
+import { isOwnMark, keepReplacedText } from '../core/context/corpus-marks.ts';
 import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
@@ -1693,19 +1693,6 @@ function gcOldFiles(dir: string, maxAgeMs: number): void {
   } catch {
     /* GC never breaks the hook */
   }
-}
-
-/**
- * #13401: a resumed session replaces its own transcript. In a folder the user chose they may have edited it, so text the
- * new version doesn't start with stays beside it under a name no sweep reads.
- */
-function keepReplacedText(file: string, next: string): void {
-  let current: Buffer;
-  try { current = readFileSync(file); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw e;
-  }
-  if (!Buffer.from(next).subarray(0, current.length).equals(current)) keepCopy(file, 'replaced');
 }
 
 // ── session-end [S3#2, G3, G15] ─────────────────────────────────────────────
