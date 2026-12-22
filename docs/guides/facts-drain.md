@@ -20,7 +20,7 @@ the brain:
 - the dream/autopilot cycle, as the `facts_drain` phase.
 
 Pages from `gbrain import`, from `gbrain sync --no-extract` and from a sync that
-changes more than 50 pages queue no job, and nothing queues them later.
+changes more than 50 pages queue no job, and no background run queues them later.
 
 No command is needed. This is **on by default**. Each extracted page is one
 paid chat call to the configured facts model (`facts.extraction_model`). Unset,
