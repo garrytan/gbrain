@@ -31,6 +31,7 @@ import type { Page } from '../types.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { factsFenceSection, factsFenceSections, normalizeClaimWhitespace, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { claimDate, findBulkFactDays, type BulkFactDay } from '../facts/bulk-days.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -74,7 +75,7 @@ function cellDay(cell: string | undefined): string | null {
 function rewriteFence(page: Page, section: Section, rows: PlannedRow[]): string | null {
   const text = page[section] ?? '';
   const parsed = parseFactsFence(text);
-  if (parsed.warnings.length) return null;
+  if (fenceRewriteWarnings(parsed).length) return null;
   const planned = new Map(rows.map(row => [row.row, row]));
   if (rows.some(row => { const fact = parsed.facts.find(f => f.rowNum === row.row); return !fact?.active || cellDay(fact.validFrom) !== row.day; })) return null;
   const next = parsed.facts.map(fact => planned.has(fact.rowNum) ? { ...fact, validFrom: planned.get(fact.rowNum)!.date } : fact);
@@ -100,7 +101,7 @@ async function planPage(engine: BrainEngine, sourceId: string, slug: string, can
   if (Object.values(factsFenceSections(snapshot.page)).every(Boolean)) return { residual: 'split_fences' };
   const section: Section = factsFenceSection(snapshot.page);
   const parsed = parseFactsFence(snapshot.page[section] ?? '');
-  if (parsed.warnings.length) return { residual: 'unparsed' };
+  if (fenceRewriteWarnings(parsed).length) return { residual: 'unparsed' };
   const rows: PlannedRow[] = [];
   for (const { row, day, date } of candidates) {
     const fact = parsed.facts.find(f => f.rowNum === Number(row.row_num));
