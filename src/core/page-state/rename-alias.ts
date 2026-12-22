@@ -1,6 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
-import { REUSED_NAME_DATE } from '../engine-sql/rename-alias-rows.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
@@ -48,8 +47,7 @@ export async function recordRenameAlias(
         [sourceId, oldSlug, newSlug]);
       await savepoint.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes)
         VALUES ($1, $2, $3, 'rename')
-        ON CONFLICT (source_id, alias_slug) DO UPDATE SET canonical_slug = EXCLUDED.canonical_slug,
-          created_at = CASE WHEN slug_aliases.created_at = ${REUSED_NAME_DATE} THEN now() ELSE slug_aliases.created_at END`,
+        ON CONFLICT (source_id, alias_slug) DO UPDATE SET canonical_slug = EXCLUDED.canonical_slug`,
       [sourceId, oldSlug, newSlug]);
     });
   } catch (error) {

@@ -192,6 +192,9 @@ function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | nu
   return linksFenceRowProblem(merged) ? null : merged;
 }
 
+/** Whether a row under one of the target's old names is a link to the target (`keepsStoredLink`), not to a later page of that name. */
+type SameLink = (row: LinksFenceRow) => boolean;
+
 /**
  * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
  * A row under one of the target's old names (`aliases`) is the same link: it takes the new values when no row has the
@@ -199,10 +202,9 @@ function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | nu
  * another period or note stays as it is, beside the row this writes.
  * An identical row leaves the body unchanged (`changed` false).
  */
-export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = []): { body: string; changed: boolean; row: LinksFenceRow } {
+export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true): { body: string; changed: boolean; row: LinksFenceRow } {
   const rows = rewritableRows(body);
-  const targetSlugs = new Set([row.to, ...aliases]);
-  const matches = rows.filter(r => targetSlugs.has(r.to) && r.type === row.type && r.source === row.source);
+  const matches = rows.filter(r => (r.to === row.to || (aliases.includes(r.to) && sameLink(r))) && r.type === row.type && r.source === row.source);
   const existing = matches.find(r => r.to === row.to) ?? matches.find(r => absorbRow(row, r));
   const validFrom = row.validFrom ?? existing?.validFrom;
   const validUntil = row.validUntil ?? existing?.validUntil;
@@ -223,11 +225,10 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: r
 }
 
 /** Remove the rows to `to` (or its unshadowed `aliases`, optionally only one type and/or source). The fence stays, empty, when no row is left. */
-export function removeLinksFenceRows(body: string, match: { to: string; aliases?: readonly string[]; type?: string; source?: string }): { body: string; removed: LinksFenceRow[] } {
+export function removeLinksFenceRows(body: string, match: { to: string; aliases?: readonly string[]; type?: string; source?: string }, sameLink: SameLink = () => true): { body: string; removed: LinksFenceRow[] } {
   if (parseLinksFence(body).state === 'absent') return { body, removed: [] };
   const rows = rewritableRows(body);
-  const targetSlugs = new Set([match.to, ...(match.aliases ?? [])]);
-  const hit = (r: LinksFenceRow) => targetSlugs.has(r.to) && (match.type === undefined || r.type === match.type)
+  const hit = (r: LinksFenceRow) => (r.to === match.to || (!!match.aliases?.includes(r.to) && sameLink(r))) && (match.type === undefined || r.type === match.type)
     && (match.source === undefined || r.source === match.source);
   const removed = rows.filter(hit);
   if (!removed.length) return { body, removed };

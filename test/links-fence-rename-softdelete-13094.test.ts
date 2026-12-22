@@ -379,24 +379,17 @@ for (const backend of testBackends()) {
     test('duplicate old-slug + new-slug fence rows avoid Postgres SQLSTATE 21000, prefer canonical over alias, and add_link coalesces', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
         const ctx = ctxFor(engine);
+        expect(await addLink.handler(ctx, { from: ALICE, to: ZEBRA, link_type: 'invested_in', valid_from: '2024-01-01', context: 'old alias context' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        const beforeRename = file(ALICE);
         // Rename ZEBRA -> ALPHA_CO (alias 'zebra' sorts AFTER canonical 'alpha'!).
         git('mv', `${ZEBRA}.md`, `${ALPHA_CO}.md`);
         git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename zebra to alpha');
         expect((await sync()).renamed).toBe(1);
 
-        // Part A: Write BOTH old alias row and new canonical row in one fence (hits fresh INSERT ON CONFLICT DO UPDATE!).
-        const bothRows = [
-          file(ALICE).trimEnd(),
-          '',
-          '## Links',
-          '<!--- gbrain:links:begin -->',
-          '| to | type | source | valid_from | valid_until | context |',
-          '| --- | --- | --- | --- | --- | --- |',
-          `| ${ZEBRA} | invested_in | manual | 2024-01-01 |  | old alias context |`,
-          `| ${ALPHA_CO} | invested_in | manual | 2025-06-01 |  | canonical context |`,
-          '<!--- gbrain:links:end -->',
-          '',
-        ].join('\n');
+        // Part A: write a new canonical row beside the old alias row in one fence.
+        const bothRows = beforeRename.replace('<!--- gbrain:links:end -->',
+          `| ${ALPHA_CO} | invested_in | manual | 2025-06-01 |  | canonical context |\n<!--- gbrain:links:end -->`);
         await putManagedPage(engine, 'default', ALICE, bothRows);
         await settleManagedGitEffects(engine);
 
@@ -478,11 +471,14 @@ for (const backend of testBackends()) {
         expect((await rawEdgesFrom(engine, 'default')).filter(e => e.to_slug === ACME_LABS)).toEqual([]);
 
         // 2. remove_link by OLD alias slug returns removed: 1, removes fence row + edge + transitions, and reports derived_from_text!
-        const withOldRowAndWiki = file(ALICE)
+        const withRowAndWiki = (to: string) => beforeOldRow
           .replace('distributed systems updated.', `distributed systems updated, mentions [[${ACME}]].`)
-          .replace('<!--- gbrain:links:end -->', `| ${ACME} | advises | manual | 2025-03-01 |  | old alias row |\n<!--- gbrain:links:end -->`);
-        await putManagedPage(engine, 'default', ALICE, withOldRowAndWiki);
-        await settleManagedGitEffects(engine);
+          .replace('<!--- gbrain:links:end -->', `| ${to} | advises | manual | 2025-03-01 |  | old alias row |\n<!--- gbrain:links:end -->`);
+        const beforeOldRow = file(ALICE);
+        for (const to of [ACME_LABS, ACME]) {
+          await putManagedPage(engine, 'default', ALICE, withRowAndWiki(to));
+          await settleManagedGitEffects(engine);
+        }
         expect((await rawEdgesFrom(engine, 'default')).filter(e => e.to_slug === ACME_LABS).map(e => e.link_source).sort()).toEqual(['manual', 'markdown']);
 
         const removedByAlias = await removeLink.handler(ctx, { from: ALICE, to: ACME }) as Record<string, unknown>;
@@ -1070,10 +1066,16 @@ for (const backend of testBackends()) {
       git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename zebra to alpha');
       expect((await sync()).renamed).toBe(1);
     };
+    /** Stores the first period under the page's first name, then renames the page. */
+    const firstPeriodThenRename = async (engine: BrainEngine, git: (...args: string[]) => string, sync: () => Promise<{ renamed?: number }>) => {
+      await putManagedPage(engine, 'default', ALICE, twoPeriods([FIRST]));
+      await settleManagedGitEffects(engine);
+      await renameZebra(git, sync);
+    };
 
     test('two separate periods under the old and the new name both survive projection and add_link, in the file and the database', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
-        await renameZebra(git, sync);
+        await firstPeriodThenRename(engine, git, sync);
         await putManagedPage(engine, 'default', ALICE, twoPeriods([FIRST, SECOND]));
         await settleManagedGitEffects(engine);
         expect(await dates(engine)).toEqual(BOTH_PERIODS);
@@ -1093,7 +1095,7 @@ for (const backend of testBackends()) {
 
     test('an unchanged links section keeps its date and note while its page is deleted and after it is restored, whatever the row order', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
-        await renameZebra(git, sync);
+        await firstPeriodThenRename(engine, git, sync);
         for (const rows of [[FIRST, SECOND], [SECOND, FIRST]]) {
           const body = twoPeriods(rows);
           const check = async () => {
@@ -1168,8 +1170,8 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
-    test('purging a page that reused an old name never sends its dated link to the renamed page, while a merged page keeps its redirect', async () => {
-      await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
+    test('purging a page that reused an old name never sends its dated link to the renamed page, while a merged page keeps its dated link', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
         const ctx = ctxFor(engine), attribution = await maintenanceAttribution(engine);
         const write = <T>(fn: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => fn(tx), attribution));
         await renameZebra(git, sync);
@@ -1191,22 +1193,24 @@ for (const backend of testBackends()) {
           expect((await rawEdgesFrom(engine, 'default')).map(e => e.to_slug)).toEqual([ACME]);
           expect(await rawTransitionsFrom(engine, 'default')).toEqual([]);
           expect(await engine.resolveSlugWithAlias(ZEBRA, 'default')).toBe(ALPHA_CO);
-          // The next round starts from the same redirect.
-          await write(tx => tx.executeRaw("UPDATE slug_aliases SET created_at = now() WHERE alias_slug = $1", [ZEBRA]));
         }
-        await write(tx => tx.executeRaw('DELETE FROM slug_aliases WHERE alias_slug = $1', [ZEBRA]));
-
+        expect(await addLink.handler(ctx, { from: ALICE, to: BETA, link_type: 'works_at', valid_from: '2020-05-06' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
         const twin = (await engine.getPage(BETA, { sourceId: 'default' }))!, survivor = (await engine.getPage(ALPHA_CO, { sourceId: 'default' }))!;
         const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
         await write(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
           survivor: { page_id: Number(survivor.id), slug: ALPHA_CO }, twin: { page_id: Number(twin.id), slug: BETA } }));
         await write(tx => tx.executeRaw("UPDATE pages SET deleted_at = now() - interval '80 hours' WHERE source_id = 'default' AND slug = $1", [BETA]));
         expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual([BETA]);
-        expect((await resolveLinksFenceTargets(engine, 'default', [BETA])).get(BETA)).toMatchObject({ slug: ALPHA_CO, rank: 1 });
+        expect(await addLink.handler(ctx, { from: ALICE, to: ACME, link_type: 'advises', context: 'after the merge' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(`| ${BETA} | works_at |`);
+        expect((await rawEdgesFrom(engine, 'default')).map(e => e.to_slug)).toEqual([ACME, ALPHA_CO]);
+        expect((await rawTransitionsFrom(engine, 'default')).map(t => `${t.to_slug} ${t.kind} ${t.occurred_on}`)).toEqual([`${ALPHA_CO} start 2020-05-06`]);
       });
     }, 180_000);
 
-    test('a dated row the database had not stored when its page was purged is left unlinked, and a later rename links it again', async () => {
+    test('a dated row the database had not stored when its page was purged is left unlinked, and a later rename keeps the link of the page it moves', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
         await renameZebra(git, sync);
         const reuse = async (title: string) => {
@@ -1226,32 +1230,92 @@ for (const backend of testBackends()) {
 
         const THIRD = 'companies/third-zebra-example';
         await reuse('Third Zebra');
+        expect(await addLink.handler(ctxFor(engine), { from: ALICE, to: ZEBRA, link_type: 'works_at', valid_from: '2022-05-06', context: 'third company' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
         git('mv', `${ZEBRA}.md`, `${THIRD}.md`);
         git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename the third page of the name');
         expect((await sync()).renamed).toBe(1);
-        await putManagedPage(engine, 'default', ALICE, twoPeriods([`| ${ZEBRA} | works_at | manual | 2021-03-04 | | third company |`]));
+        await putManagedPage(engine, 'default', ALICE, file(ALICE).replace('distributed systems.', 'distributed systems and storage.'));
         await settleManagedGitEffects(engine);
-        expect((await rawTransitionsFrom(engine, 'default')).map(t => `${t.to_slug} ${t.kind} ${t.occurred_on}`)).toEqual([`${THIRD} start 2021-03-04`]);
+        expect(file(ALICE)).toContain(`| ${ZEBRA} | works_at |`);
+        expect((await rawTransitionsFrom(engine, 'default')).map(t => `${t.to_slug} ${t.kind} ${t.occurred_on}`)).toEqual([`${THIRD} start 2022-05-06`]);
       });
     }, 180_000);
 
-    test('retention on an unmanaged brain disables the redirect too', async () => {
-      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);
-      try {
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        const put = (slug: string) => engine.putPage(slug, { type: 'company', title: slug, compiled_truth: 'Text.', frontmatter: {} }, { sourceId: 'default' });
-        await put(ZEBRA);
-        expect(await engine.updateSlug(ZEBRA, ALPHA_CO, { sourceId: 'default' })).toBe(1);
-        await put(ZEBRA);
-        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '80 hours' WHERE source_id = 'default' AND slug = $1", [ZEBRA]);
-        expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual([ZEBRA]);
-        expect((await resolveLinksFenceTargets(engine, 'default', [ZEBRA])).size).toBe(0);
-        expect(await engine.executeRaw('SELECT notes FROM slug_aliases WHERE alias_slug = $1', [ZEBRA])).toEqual([{ notes: 'rename' }]);
+    test("a purged page's row stays its own beside a link to the page its name now opens", async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
+        const ctx = ctxFor(engine);
+        const GONE = `| ${ZEBRA} | works_at | manual | 2021-03-04 |  | second company |`, KEPT = `| ${ALPHA_CO} | works_at | manual |  |  |  |`;
+        const linked = async () => ({ edges: (await rawEdgesFrom(engine, 'default')).map(e => `${e.to_slug} ${e.context}`), dates: await rawTransitionsFrom(engine, 'default') });
+        const act = async (op: typeof addLink, params: Record<string, unknown>) => {
+          const result = await op.handler(ctx, { from: ALICE, link_type: 'works_at', ...params });
+          await settleManagedGitEffects(engine);
+          return result;
+        };
+        await renameZebra(git, sync);
+        await putManagedPage(engine, 'default', ZEBRA, note('Second Zebra', 'Another company.', ['type: company']));
+        await settleManagedGitEffects(engine);
+        await act(addLink, { to: ZEBRA, valid_from: '2021-03-04', context: 'second company' });
+        const live = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: ZEBRA, expected_revision: live.revision, purge: true });
+        await settleManagedGitEffects(engine);
         expect(await engine.resolveSlugWithAlias(ZEBRA, 'default')).toBe(ALPHA_CO);
-      } finally {
-        await close();
-      }
-    }, 60_000);
+        // The state any purge leaves, whatever version or path ran it: a redirect with nothing to show the name was reused.
+        const attribution = await maintenanceAttribution(engine);
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE slug_aliases SET created_at = now() - interval '1 hour' WHERE alias_slug = $1", [ZEBRA]), attribution));
+        await putManagedPage(engine, 'default', ALICE, file(ALICE).replace('distributed systems.', 'distributed systems and storage.'));
+        await settleManagedGitEffects(engine);
+        await extractManagedStaleLinks(engine, { sourceId: 'default', slugs: [ALICE], mentions: false });
+        expect(file(ALICE)).toContain(GONE);
+        expect(await linked()).toEqual({ edges: [], dates: [] });
+
+        // Linking the page the name now opens takes neither the row nor its date and note.
+        for (let i = 0; i < 2; i++) {
+          expect(await act(addLink, { to: ALPHA_CO })).toEqual({ status: 'ok' });
+          expect(file(ALICE)).toContain(GONE);
+          expect(file(ALICE)).toContain(KEPT);
+          expect(await linked()).toEqual({ edges: [`${ALPHA_CO} `], dates: [] });
+        }
+        // Unlinking either name removes that name's row only.
+        const both = file(ALICE);
+        expect(await act(removeLink, { to: ALPHA_CO })).toMatchObject({ status: 'ok', removed: 1 });
+        expect(file(ALICE)).toContain(GONE);
+        expect(await linked()).toEqual({ edges: [], dates: [] });
+        await putManagedPage(engine, 'default', ALICE, both);
+        await settleManagedGitEffects(engine);
+        expect(await act(removeLink, { to: ZEBRA })).toMatchObject({ status: 'ok' });
+        expect(file(ALICE)).not.toContain(ZEBRA);
+        expect(file(ALICE)).toContain(KEPT);
+        expect(await linked()).toEqual({ edges: [`${ALPHA_CO} `], dates: [] });
+      });
+    }, 120_000);
+
+    test('a local unlink or link queued before the upgrade changes only the name it was accepted for', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
+        const ctx = ctxFor(engine);
+        expect(await addLink.handler(ctx, { from: ALICE, to: ZEBRA, link_type: 'works_at', valid_from: '2021-03-04' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        await renameZebra(git, sync);
+        const alice = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+        const before = { text: file(ALICE), edges: await rawEdgesFrom(engine, 'default'), dates: await rawTransitionsFrom(engine, 'default') };
+        // The link is held under the page's current name, as after an add_link.
+        await putManagedPage(engine, 'default', ALICE, before.text.replace(`| ${ZEBRA} |`, `| ${ALPHA_CO} |`));
+        await settleManagedGitEffects(engine);
+        const prepare = (authority: Record<string, unknown>) => prepareManualLinkMutation(engine, {
+          request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: alice.id, operation: 'remove_link', intent: { slug: ALICE, to: ZEBRA },
+          authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1', ...authority },
+        } as unknown as WriteRequest, ctx.config);
+        const attribution = await maintenanceAttribution(engine);
+        const publish = async (authority: Record<string, unknown>) => {
+          const prepared = await prepare(authority);
+          return engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => prepared.apply(tx, null), attribution));
+        };
+        expect(await publish({})).toMatchObject({ status: 'ok', removed: 0 });
+        expect({ edges: await rawEdgesFrom(engine, 'default'), dates: await rawTransitionsFrom(engine, 'default') }).toEqual({ edges: before.edges, dates: before.dates });
+        expect(await publish({ enforcedMember: null })).toMatchObject({ status: 'ok', removed: 1 });
+        expect(await rawTransitionsFrom(engine, 'default')).toEqual([]);
+      });
+    }, 120_000);
 
     test("an enforced member's link or unlink is refused when a page it leads to is hidden after the check", async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {

@@ -71,7 +71,6 @@ import { appendPurgeIntent, type PurgeMirrorFact } from '../belief/purge-mirror.
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
-import { disableRedirectsReusedByPages } from '../engine-sql/links-fence-targets.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers,
@@ -474,7 +473,6 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   if (cleared === null) missingCaches.push('query_cache');
   removed.query_cache = cleared ?? 0;
   removed.facts = await count(`DELETE FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} RETURNING 1`, [sourceId, slug]);
-  await disableRedirectsReusedByPages(tx, [pageId]);
   Object.assign(removed, await scrubPurgedSlugStores(tx, sourceId, [slug], { ifPresent: !!input.present, pageIds: [pageId] }));
   for (const [k, v] of Object.entries(derivedSecondary.removed)) {
     if (k === 'write_gate_holds') continue;

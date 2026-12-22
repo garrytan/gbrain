@@ -11,7 +11,8 @@
  * identity index that includes it, statements are written without a source, as before the migration, so a second
  * row's same-date statement is not dropped in place of a stored one. Database-only manual edges
  * (origin_field NULL) and every derived producer are left alone. A target's old names resolve to it, so several rows can
- * state one edge, each with its own period; every row's dates are stored. A row whose
+ * state one edge, each with its own period; every row's dates are stored. A row under an old name only keeps what is
+ * stored, it never adds (`keepsStoredLink`). A row whose
  * target is no page of the source, live or soft-deleted, or whose type the active schema
  * pack does not declare, yields no edge and stays in the file.
  */
@@ -40,28 +41,29 @@ export async function linksFenceProjectionRows(engine: Pick<BrainEngine, 'getCon
   return pack ? fence.rows.filter(row => !row.type || pack.manifest.link_types.some(type => type.name === row.type)) : fence.rows;
 }
 
+type StoredEdge = Pick<FenceEdge, 'link_type' | 'link_source'> & { to_page_id: number | string };
+type StoredStatement = { to_page_id: number | string; link_type: string; link_source: string | null; kind: string; occurred_on: string };
+
+/**
+ * Whether `row`, written under an old name of page `pageId`, is the link the page's fence already stored to it: the
+ * edge is stored, and so is every date the row states. A rename keeps the page's id and a merge moves its links, so the
+ * rows written before either still pass. Nothing else shows which page the row meant: another page may have used the
+ * name since and been purged, and following the redirect would then give that page's link to this one (#13094).
+ */
+export function keepsStoredLink(row: LinksFenceRow, pageId: number, edges: readonly StoredEdge[], statements: readonly StoredStatement[]): boolean {
+  const states = (kind: string, on: string | undefined) => !on || statements.some(s => Number(s.to_page_id) === pageId && s.link_type === row.type
+    && (s.link_source === row.source || s.link_source === null) && s.kind === kind && s.occurred_on === on);
+  return edges.some(edge => Number(edge.to_page_id) === pageId && edge.link_type === row.type && edge.link_source === row.source)
+    && states('start', row.validFrom) && states('end', row.validUntil);
+}
+
 export async function projectLinksFence(tx: Tx, page: { id: number | string; source_id?: string | null },
   rows: readonly LinksFenceRow[]): Promise<{ created: number; removed: number }> {
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
-  const targets = rows.length ? await resolveLinksFenceTargets(tx, sourceId, rows.map(row => row.to)) : new Map<string, never>();
   const edgeKey = (row: FenceEdge) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
-  // Rows under the target's current and old names state one edge. Its dates are every row's; its context is the
-  // current-name row's, else the first old name's that has one, so neither the row order nor a deleted target changes it.
-  const resolved = rows.flatMap(row => {
-    const target = targets.get(row.to);
-    // A page that absorbed another page still names the old one in its rows: that is not a link to itself.
-    if (!target || (target.id === pageId && target.slug !== row.to)) return [];
-    return [{ edge: { to_page_id: target.id, link_type: row.type, link_source: row.source }, row, oldName: Number(target.slug !== row.to) }];
-  });
-  const wanted = new Map<string, FenceEdge & { context: string }>();
-  for (const { edge, row } of [...resolved].sort((a, b) => a.oldName - b.oldName || (a.row.to < b.row.to ? -1 : 1))) {
-    const stated = wanted.get(edgeKey(edge)), context = sanitizeForJsonb(row.context);
-    if (!stated) wanted.set(edgeKey(edge), { ...edge, context });
-    else stated.context ||= context;
-  }
-  const desired = [...wanted.values()];
-  const [existing, existingTransitions] = await Promise.all([
+  const [targets, existing, existingTransitions] = await Promise.all([
+    rows.length ? resolveLinksFenceTargets(tx, sourceId, rows.map(row => row.to)) : new Map<string, never>(),
     tx.executeRaw<{ id: number; to_page_id: number; link_type: string; link_source: string; context: string }>(
       'SELECT id, to_page_id, link_type, link_source, context FROM links WHERE origin_page_id=$1 AND from_page_id=$1 AND origin_field=$2',
       [pageId, LINKS_FENCE_ORIGIN_FIELD]),
@@ -70,6 +72,23 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
         WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
   ]);
   const have = new Map(existing.map(row => [edgeKey(row), row]));
+  // Rows under the target's current and old names state one edge. Its dates are every row's; its context is the
+  // current-name row's, else an old name's: the first that has one, or beside a current-name row only the stored one, so
+  // neither the row order nor a deleted target changes it.
+  const resolved = rows.flatMap(row => {
+    const target = targets.get(row.to);
+    // A page that absorbed another page still names the old one in its rows: that is not a link to itself.
+    if (!target || (target.id === pageId && target.slug !== row.to)) return [];
+    if (target.slug !== row.to && !keepsStoredLink(row, target.id, existing, existingTransitions)) return [];
+    return [{ edge: { to_page_id: target.id, link_type: row.type, link_source: row.source }, row, oldName: Number(target.slug !== row.to) }];
+  });
+  const wanted = new Map<string, FenceEdge & { context: string; oldName: number }>();
+  for (const { edge, row, oldName } of [...resolved].sort((a, b) => a.oldName - b.oldName || (a.row.to < b.row.to ? -1 : 1))) {
+    const stated = wanted.get(edgeKey(edge)), context = sanitizeForJsonb(row.context);
+    if (!stated) wanted.set(edgeKey(edge), { ...edge, context, oldName });
+    else if (stated.oldName || have.get(edgeKey(edge))?.context === context) stated.context ||= context;
+  }
+  const desired = [...wanted.values()];
   const obsolete = existing.filter(row => !wanted.has(edgeKey(row)));
   const additions = desired.filter(row => !have.has(edgeKey(row)));
   const updates = desired.flatMap(row => {

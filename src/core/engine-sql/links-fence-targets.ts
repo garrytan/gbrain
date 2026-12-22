@@ -10,10 +10,9 @@
  * `a.alias_slug`, OR a page created AFTER the alias was recorded
  * (`created_at > a.created_at`) reused `a.alias_slug` and was later
  * soft-deleted. Twin-merge / page-to-alias soft-deleted redirects
- * (`created_at <= a.created_at`) remain active aliases. Purging the reused page removes that evidence, so the purge
- * dates the redirect `REUSED_NAME_DATE`, which every query here skips.
+ * (`created_at <= a.created_at`) remain active aliases. Purging the reused page removes that evidence, so an alias
+ * alone never proves which page a links-fence row meant: `keepsStoredLink` (links-fence-projection.ts) decides that.
  */
-import { REUSED_NAME_DATE } from './rename-alias-rows.ts';
 
 export type LinksTargetExecutor = {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
@@ -70,23 +69,6 @@ async function deleteSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: 
   );
 }
 
-/**
- * Before the pages `pageIds` are hard-deleted: disable, for links, each redirect older than the page holding its slug.
- * The page reused the name, and its row is all that disables the redirect, so without this the purge would send links
- * written to that page to the renamed one. The redirect itself stays, so reading the old name still opens the renamed
- * page (#6619), and its `notes`, which privacy checks of derived pages read, are unchanged. A redirect newer than the
- * page is where the page was merged, and stays enabled.
- */
-export async function disableRedirectsReusedByPages(tx: LinksTargetExecutor, pageIds: readonly number[]): Promise<void> {
-  if (!pageIds.length) return;
-  if (!await hasSlugAliasesTable(tx)) return;
-  await tx.executeRaw(
-    `UPDATE slug_aliases a SET created_at = ${REUSED_NAME_DATE} FROM pages p
-      WHERE p.id = ANY($1::int[]) AND a.source_id = p.source_id AND a.alias_slug = p.slug AND a.created_at < p.created_at`,
-    [[...pageIds]],
-  );
-}
-
 /** `retireStaleSlugAlias` when a live page owns `slug`; returns that page's id, or null when none does. */
 export async function retireAliasUnderLivePage(tx: LinksTargetExecutor, sourceId: string, slug: string): Promise<number | null> {
   const [state] = await tx.executeRaw<{ live_id: number | string | null; aliases: boolean; history: boolean }>(
@@ -125,7 +107,6 @@ export async function resolveLinksFenceTargets(
            FROM slug_aliases a
            JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
           WHERE a.source_id = $1 AND a.alias_slug = ANY($2::text[])
-            AND a.created_at > ${REUSED_NAME_DATE}
             AND NOT EXISTS (
               SELECT 1 FROM pages s
                WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
@@ -177,7 +158,6 @@ export async function resolveLinkTargetWithAliases(
       `SELECT a.alias_slug
          FROM slug_aliases a
         WHERE a.source_id = $1 AND a.canonical_slug = $2
-          AND a.created_at > ${REUSED_NAME_DATE}
           AND NOT EXISTS (
             SELECT 1 FROM pages s
              WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
@@ -222,7 +202,6 @@ export async function loadScopedLiveSlugAliases(
        JOIN unnest($1::text[], $2::text[]) AS q(source_id, alias_slug)
          ON a.source_id = q.source_id AND a.alias_slug = q.alias_slug
       WHERE (a.source_id = $3 OR s.archived IS NOT TRUE)
-        AND a.created_at > ${REUSED_NAME_DATE}
         AND NOT EXISTS (
           SELECT 1 FROM pages s
            WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
@@ -252,7 +231,6 @@ export async function loadEffectiveScopedSlugAliases(
        FROM slug_aliases a
        JOIN sources s ON s.id = a.source_id
       WHERE (a.source_id = $1 OR ($2::boolean AND s.archived IS NOT TRUE))
-        AND a.created_at > ${REUSED_NAME_DATE}
         AND NOT EXISTS (
           SELECT 1 FROM pages s
            WHERE s.source_id = a.source_id AND s.slug = a.alias_slug
