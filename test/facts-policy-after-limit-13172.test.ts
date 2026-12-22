@@ -126,16 +126,21 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
       SELECT s, 'people/person-example-' || g, 'person', 'Person Example ' || g, 'body', CASE WHEN g = 7 THEN '{"visibility":"private"}'::jsonb ELSE '{}'::jsonb END
         FROM unnest($1::text[]) s CROSS JOIN generate_series(1, 300) g`, [[SCALE, RANKED]]);
     // The newest facts are ones a remote caller may not read: private rows, and world rows of the private page 7.
-    const facts = (embedding: string) => `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, visibility, fact, kind, source, valid_from, created_at, embedding, embedding_model, embedded_text_hash)
-      SELECT $1, slug, slug, CASE WHEN g % 10 = 0 THEN 'private' ELSE 'world' END, fact, 'fact', 'notes', at, at, ${embedding}
+    // One fact in 100 reaches the trust floor a filtering caller reads at.
+    const facts = (embedding: string) => `INSERT INTO facts (source_id, source_markdown_slug, entity_slug, visibility, fact, kind, source, trust_tier, valid_from, created_at, embedding, embedding_model, embedded_text_hash)
+      SELECT $1, slug, slug, CASE WHEN g % 10 = 0 THEN 'private' ELSE 'world' END, fact, 'fact', 'notes', CASE WHEN g % 100 = 1 THEN 'operator_curated' ELSE 'agent_written' END, at, at, ${embedding}
         FROM (SELECT g, 'people/person-example-' || CASE WHEN g <= 5 THEN 7 ELSE 1 + g % 300 END AS slug, 'Quarterly roadmap milestone ' || g AS fact, now() - g * interval '1 minute' AS at
                 FROM generate_series(1, $2::int) g) q`;
-    await engine.executeRaw(facts('NULL, NULL, NULL'), [SCALE, scaleFacts]);
+    const insertFacts = (embedding: string, params: unknown[]) => engine.transaction(async tx => {
+      await tx.executeRaw(`SELECT set_config('gbrain.write_trust_backfill', 'on', true)`);
+      await tx.executeRaw(facts(embedding), params);
+    });
+    await insertFacts('NULL, NULL, NULL', [SCALE, scaleFacts]);
     // The vector index is built once over the loaded facts: inserting them one by one into it takes minutes.
     const [hnsw] = await engine.executeRaw<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_facts_embedding_hnsw'`);
     await engine.executeRaw('DROP INDEX idx_facts_embedding_hnsw');
     try {
-      await engine.executeRaw(facts(`(SELECT array_agg(sin(i * (1 + g / 400.0))) FROM generate_series(1, $3::int) i)::real[]::${col!.type}, $4, md5(fact)`), [RANKED, rankedFacts, dims, MODEL]);
+      await insertFacts(`(SELECT array_agg(sin(i * (1 + g / 400.0))) FROM generate_series(1, $3::int) i)::real[]::${col!.type}, $4, md5(fact)`, [RANKED, rankedFacts, dims, MODEL]);
     } finally {
       await engine.executeRaw(hnsw!.indexdef);
     }
@@ -223,6 +228,41 @@ for (const backend of testBackends()) describe(`fact reads check the read policy
       });
       expect(plan.checks, `${label}: cosine arm`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
       if (backend === 'postgres') expect(plan.indexes, `${label}: cosine arm index`).toContain('idx_facts_embedding_hnsw');
+    }
+  }, 120_000);
+
+  test('a caller with a trust floor has the policy checked on the facts at or above it only', async () => {
+    const eligibility = { floor: 'operator_curated' as const };
+    const start = { createdAt: since90d().toISOString(), id: null };
+    for (const [caller, opts] of [['remote', remoteOpts], ['local', localOpts]] as const) {
+      const reads: Array<[string, (exec: never) => Promise<unknown>]> = [
+        ['newest first', e => listFactsSince(e, SCALE, since90d(), { ...opts, eligibility })],
+        ['by event time', e => listFactsSince(e, SCALE, new Date(0), { ...opts, eligibility, eventTime: true, includeUndated: true })],
+        ['oldest first', e => listFactsKeyset(e, SCALE, start, { ...opts, eligibility, limit: 51 })],
+      ];
+      for (const [label, read] of reads) {
+        const statement = await statementOf(read);
+        for (const [kind, plan] of [['first run', await planned(statement)], ['cached plan', await plannedGeneric(statement)]] as const) {
+          expect(plan.checks, `${label}, ${caller}, ${kind}: policy checks`).toBeGreaterThan(0);
+          expect(plan.checks, `${label}, ${caller}, ${kind}: policy checks`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
+          if (backend === 'postgres') expect(plan.buffers, `${label}, ${caller}, ${kind}: buffers`).toBeLessThan(20_000);
+        }
+      }
+    }
+    const sent: Sent[] = [];
+    const scope: FactPoolScope = { sourceIds: [RANKED], worldOnly: true, excludePrivate: true, minTrust: 'operator_curated' };
+    const { candidates } = await collectFactCandidates(watched(engine, s => { sent.push(s); return undefined; }), QUESTION, scope, query, { depth: { ...DEPTH, cosine: 10 }, resolvedEntity: null });
+    expect(candidates.length).toBeGreaterThan(0);
+    const arms = sent.filter(s => /FROM facts f/.test(s.sql) && /\bLIMIT\b/.test(s.sql));
+    expect(arms.some(s => s.sql.includes('ts_rank_cd')) && arms.some(s => !s.sql.includes('ts_rank_cd'))).toBe(true);
+    for (const arm of arms) {
+      const plan = await engine.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true), set_config('plan_cache_mode', 'force_custom_plan', true)`);
+        return explain(tx, arm);
+      });
+      const label = arm.sql.includes('ts_rank_cd') ? 'word arm' : 'cosine arm';
+      expect(plan.checks, `${label}: policy checks`).toBeGreaterThan(0);
+      expect(plan.checks, `${label}: policy checks`).toBeLessThanOrEqual(MAX_POLICY_CHECKS);
     }
   }, 120_000);
 

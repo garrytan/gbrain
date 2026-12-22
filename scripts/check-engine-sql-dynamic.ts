@@ -67,6 +67,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 
 const VETTED_BUILDERS: Record<string, string> = {
   factVisibilityCandidateSql: 'src/core/access/member-facts.ts: own-column visibility predicate over a caller alias; the member id (ACCESS_ID_RE) and source ids (isValidSourceId) carry no quote',
+  trustFloorSql: 'src/core/eligibility/sql.ts: trust_tier IN list over a caller alias, built from the code-constant TRUST_TIERS; the floor is checked by isTrustTier, which throws on anything else',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
   privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
   ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',

@@ -41,7 +41,7 @@ import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql 
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, trustFloorSql } from '../eligibility/sql.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { requestSignal } from '../request-signal.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
@@ -295,7 +295,11 @@ function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefine
   if (filters?.sessionId) clauses.push(`f.source_session = ${bind(filters.sessionId)}`);
   if (filters?.since) clauses.push(...(filters.includeUndated ? [] : ['f.valid_from IS NOT NULL']), `COALESCE(f.valid_from, f.created_at) >= ${bind(filters.since.toISOString())}::text::timestamptz`);
   if (filters?.grep?.trim()) clauses.push(`f.fact ILIKE ${bind(`%${escapeLikePattern(filters.grep.trim())}%`)} ESCAPE '\\'`);
-  return { where: [...clauses, ...policy].join(' AND '), own: [...clauses, ...(scope.worldOnly ? [factVisibilityCandidateSql('f', ['world'])] : [])].join(' AND '), admitted: `CASE WHEN ${policy.join(' AND ')} THEN TRUE ELSE FALSE END`, params };
+  const implied = [
+    ...(scope.worldOnly ? [factVisibilityCandidateSql('f', ['world'])] : []),
+    ...(scope.minTrust ? [trustFloorSql('f', scope.minTrust)] : []),
+  ];
+  return { where: [...clauses, ...policy].join(' AND '), own: [...clauses, ...implied].join(' AND '), admitted: `CASE WHEN ${policy.join(' AND ')} THEN TRUE ELSE FALSE END`, params };
 }
 
 /** The comparable-embedding predicate: same model, current text hash, same dimensions (`dims` null when the column declares the query's). */

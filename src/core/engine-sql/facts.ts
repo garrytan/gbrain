@@ -29,7 +29,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
-import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, trustFloorSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilityCandidateSql, factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -74,6 +74,11 @@ function visibilityClause(visibility: readonly string[] | null) {
 /** The own-column part of visibilityClause, for a read that orders before it applies the policy; visibilityClause still follows it. */
 function visibilityCandidateClause(visibility: readonly string[] | null) {
   return visibility ? sqlFragment` AND ${trustedSql(factVisibilityCandidateSql('facts', visibility))}` : sqlFragment``;
+}
+
+/** The trust floor of eligibilityClause, a condition on the fact's own column, for the same reads; eligibilityClause still follows it. */
+function trustFloorClause(opts: Pick<FactListOpts, 'eligibility'> | undefined) {
+  return opts?.eligibility?.floor ? sqlFragment` AND ${trustedSql(trustFloorSql('facts', opts.eligibility.floor))}` : sqlFragment``;
 }
 
 function privacyClause(opts: { excludePrivate?: boolean } | undefined) {
@@ -513,7 +518,7 @@ export async function listFactsSince(
       select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}`,
       own: sqlFragment`source_id = ${source_id}
           ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
-          AND ${at} >= ${since}${visibilityCandidateClause(visibility)}${recallNarrowing(opts)}
+          AND ${at} >= ${since}${visibilityCandidateClause(visibility)}${trustFloorClause(opts)}${recallNarrowing(opts)}
           ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
           ${unconsolidatedOnly ? sqlFragment`AND consolidated_at IS NULL` : sqlFragment``}
           ${kinds ? sqlFragment`AND kind = ANY(${kinds}::text[])` : sqlFragment``}`,
@@ -552,7 +557,7 @@ export async function listFactsKeyset(
     select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso`,
     own: sqlFragment`source_id = ${source_id}
-          ${afterCondition}${visibilityCandidateClause(visibility)}${recallNarrowing(opts)}
+          ${afterCondition}${visibilityCandidateClause(visibility)}${trustFloorClause(opts)}${recallNarrowing(opts)}
           ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}`,
     policy: sqlFragment`${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}`,
     at: sqlFragment`created_at`, newestFirst: false, page: sqlFragment`LIMIT ${limit}`,
