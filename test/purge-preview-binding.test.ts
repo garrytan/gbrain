@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -16,6 +16,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { operations } from '../src/core/operations.ts';
+import { runForget } from '../src/commands/recall.ts';
 import { runForgetPurge, type PurgeCliIo } from '../src/commands/forget-purge.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -42,13 +43,13 @@ const save = async (engine: BrainEngine, claims: string[]) => { await write(engi
 const stored = async (engine: BrainEngine) => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts ORDER BY id')).map(r => r.fact);
 const idOf = async (engine: BrainEngine, fact: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 ORDER BY id LIMIT 1', [fact]))[0]!.id);
 
-async function cli(engine: BrainEngine, args: string[], io: PurgeCliIo = { interactive: () => false }): Promise<{ out: string; err: string; code: number }> {
+async function cli(engine: BrainEngine, args: string[], io: PurgeCliIo = { interactive: () => false }, run: (args: string[]) => Promise<void> = args => runForgetPurge(engine, args, io)): Promise<{ out: string; err: string; code: number }> {
   let out = '', err = '';
   const o = process.stdout.write.bind(process.stdout), e = process.stderr.write.bind(process.stderr);
   process.stdout.write = ((chunk: string) => { out += String(chunk); return true; }) as typeof process.stdout.write;
   process.stderr.write = ((chunk: string) => { err += String(chunk); return true; }) as typeof process.stderr.write;
   _resetCliExitVerdictForTests();
-  try { await withEnv({ GBRAIN_HOME: home }, () => runForgetPurge(engine, args, io)); } finally { process.stdout.write = o; process.stderr.write = e; }
+  try { await withEnv({ GBRAIN_HOME: home }, () => run(args)); } finally { process.stdout.write = o; process.stderr.write = e; }
   const code = currentExitCode();
   _resetCliExitVerdictForTests();
   process.exitCode = 0;
@@ -68,7 +69,7 @@ beforeAll(async () => withEnv({ GBRAIN_HOME: home }, async () => {
 afterAll(async () => { await engines[0]?.disconnect(); await closePostgres?.(); rmSync(home, { recursive: true, force: true }); });
 beforeEach(async () => {
   for (const engine of engines) await engine.transaction(async tx => {
-    for (const table of ['persistence_effects', 'persistence_requests', 'fact_purges', 'take_purges', 'take_proposals', 'write_gate_holds', 'facts', 'page_versions', 'content_chunks', 'pages']) await tx.executeRaw(`DELETE FROM ${table}`);
+    for (const table of ['persistence_effects', 'persistence_requests', 'fact_purges', 'take_purges', 'take_proposals', 'write_gate_holds', 'open_loops', 'facts', 'page_versions', 'content_chunks', 'pages']) await tx.executeRaw(`DELETE FROM ${table}`);
   });
 });
 const each = (name: string, body: (engine: BrainEngine) => Promise<void>) => test(name, async () => { for (const engine of engines) await body(engine); }, 60_000);
@@ -78,7 +79,7 @@ describe('a fact purge deletes only what the user saw', () => {
     await save(engine, [EARLY]);
     const id = await idOf(engine, EARLY);
     const seen = await dryRun(engine, id);
-    expect(seen.would_delete).toEqual([{ store: 'facts', id, about: SLUG, page: SLUG, same_text: true }]);
+    expect(seen.would_delete).toEqual([{ store: 'facts', id, about: SLUG, page: SLUG, row: 1, same_text: true }]);
     await save(engine, [EARLY, LATE]);
 
     const blind = await cli(engine, [String(id), '--purge', '--yes', '--request-id', randomUUID(), '--json']);
@@ -98,13 +99,13 @@ describe('a fact purge deletes only what the user saw', () => {
     const id = await idOf(engine, EARLY), other = await idOf(engine, LATE);
     const dry = await dryRun(engine, id);
     expect(dry.would_delete).toEqual([
-      { store: 'facts', id, about: SLUG, page: SLUG, same_text: true },
-      { store: 'facts', id: other, about: SLUG, page: SLUG, same_text: false, text: LATE },
+      { store: 'facts', id, about: SLUG, page: SLUG, row: 1, same_text: true },
+      { store: 'facts', id: other, about: SLUG, page: SLUG, row: 2, same_text: false, text: LATE },
     ]);
     expect(dry.would_edit_pages).toEqual([SLUG]);
     const cancelled = await cli(engine, [String(id), '--purge'], { interactive: () => true, readToken: async () => 'no' });
     expect(cancelled.code).toBe(3);
-    expect(cancelled.out).toContain(`fact #${other} about ${SLUG} on ${SLUG}: DIFFERENT TEXT "${LATE}"`);
+    expect(cancelled.out).toContain(`fact #${other} about ${SLUG} on ${SLUG} row 2: DIFFERENT TEXT "${LATE}"`);
     expect(cancelled.out).toContain(`  - ${SLUG}\n`);
     expect(cancelled.out).not.toContain(EARLY);
     expect(await stored(engine)).toEqual([EARLY, LATE, 'Likes green tea']);
@@ -116,7 +117,7 @@ describe('a fact purge deletes only what the user saw', () => {
     const seen = await dryRun(engine, id);
     await write(engine, [EARLY, LATE]);
     expect((await confirm(engine, id, seen.expected_revision)).code).toBe(3);
-    expect((await dryRun(engine, id)).would_delete).toContainEqual({ store: 'facts_table', page: SLUG, same_text: false, text: LATE });
+    expect((await dryRun(engine, id)).would_delete).toContainEqual({ store: 'facts_table', about: null, page: SLUG, row: 2, same_text: false, text: LATE });
     const [row] = await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE slug=$1', [SLUG]);
     expect(row!.compiled_truth).toContain(LATE);
   });
@@ -138,6 +139,7 @@ describe('a fact purge deletes only what the user saw', () => {
       [SLUG, JSON.stringify({ fact: LATE, entity_slug: SLUG })]);
     expect((await confirm(engine, id, seen.expected_revision)).code).toBe(3);
     const held = await dryRun(engine, id);
+    expect(held.would_stop_uploads).toBe(0);
     expect(held.would_delete[1]).toMatchObject({ store: 'write_gate_holds', about: SLUG, page: SLUG, same_text: false, text: LATE });
     await engine.executeRaw(`INSERT INTO take_proposals (source_id,page_slug,content_hash,prompt_version,proposal_run_id,claim_text,kind,holder,weight,model_id)
       VALUES ('default',$1,'h','p','r',$2,'take','world',0.5,'m')`, [SLUG, LATE]);
@@ -150,7 +152,7 @@ describe('a fact purge deletes only what the user saw', () => {
     await save(engine, [EARLY, LATE]);
     const id = await idOf(engine, EARLY);
     const dry = await dryRun(engine, id);
-    const command = /run gbrain forget (.+?)\. It refuses/.exec(dry.next.at(-1))![1]!;
+    const command = /run gbrain --brain host forget (.+?)\. It refuses/.exec(dry.next.at(-1))![1]!;
     const done = await cli(engine, [...command.split(' '), '--json']);
     expect([0, 10]).toContain(done.code);
     expect(done.out).not.toContain(LATE);
@@ -170,6 +172,104 @@ describe('a fact purge deletes only what the user saw', () => {
     expect(wide.next.at(-1)).toContain('--all-subjects');
     expect((await confirm(engine, id, wide.expected_revision)).code).toBe(3);
     expect(await stored(engine)).toEqual([EARLY, LATE]);
+  });
+
+  each('a fact that moved to another person or changed its visibility after the dry run refuses', async engine => {
+    await engine.insertFact({ fact: EARLY, kind: 'fact', visibility: 'world', source: 'chat', entity_slug: SLUG } as never, { source_id: 'default' });
+    await engine.insertFact({ fact: EARLY, kind: 'fact', visibility: 'world', source: 'chat', entity_slug: 'people/bob-example' } as never, { source_id: 'default' });
+    const id = await idOf(engine, EARLY);
+    const wide = async () => JSON.parse((await cli(engine, [String(id), '--purge', '--all-subjects', '--dry-run', '--json'])).out) as Record<string, any>;
+    const confirmWide = (revision: string) => cli(engine, [String(id), '--purge', '--all-subjects', '--yes', '--expect', revision, '--request-id', randomUUID(), '--json']);
+    const before = await wide();
+    await engine.executeRaw(`UPDATE facts SET entity_slug='people/carol-example' WHERE entity_slug='people/bob-example'`);
+    expect((await confirmWide(before.expected_revision)).code).toBe(3);
+    const moved = await wide();
+    await engine.executeRaw(`UPDATE facts SET visibility='private'`);
+    expect((await confirmWide(moved.expected_revision)).code).toBe(3);
+    expect(await stored(engine)).toEqual([EARLY, EARLY]);
+  });
+
+  each('the same event in two years is shown with both dates', async engine => {
+    for (const year of [2025, 2026]) await engine.insertFact({ fact: EARLY, kind: 'event', visibility: 'world', source: 'chat', entity_slug: SLUG, valid_from: new Date(`${year}-03-15T00:00:00Z`) } as never, { source_id: 'default' });
+    const dry = await cli(engine, [String(await idOf(engine, EARLY)), '--purge', '--dry-run']);
+    expect(dry.out).toContain('dated 2025-03-15: the same text');
+    expect(dry.out).toContain('dated 2026-03-15: the same text');
+  });
+
+  each('a second table row with the same words is listed on its own', async engine => {
+    await save(engine, [EARLY]);
+    await write(engine, [EARLY, EARLY]);
+    const id = await idOf(engine, EARLY);
+    expect((await dryRun(engine, id)).would_delete).toEqual([
+      { store: 'facts', id, about: SLUG, page: SLUG, row: 1, same_text: true },
+      { store: 'facts_table', about: null, page: SLUG, row: 2, same_text: true },
+    ]);
+  });
+
+  each('an open loop the purge deletes with the fact is shown', async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    const seen = await dryRun(engine, id);
+    await engine.executeRaw(`INSERT INTO open_loops (source_id,dedup_key,loop_type,counterparty_slug,summary,detector,fact_id) VALUES ('default','k','commitment_owed_by_me',$1,'Send Alice the clock log','manual',$2)`, [SLUG, id]);
+    expect((await confirm(engine, id, seen.expected_revision)).code).toBe(3);
+    expect((await dryRun(engine, id)).would_delete[1]).toMatchObject({ store: 'open_loops', about: SLUG, same_text: false, text: 'Send Alice the clock log' });
+    expect(await engine.executeRaw('SELECT 1 FROM open_loops')).toHaveLength(1);
+  });
+
+  each('a held write that arrives while the purge runs is never deleted unseen', async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    const seen = await dryRun(engine, id);
+    let arrived = false;
+    // Writes the hold just before the purge deletes held writes, after it compared the revision.
+    const late = (target: BrainEngine): BrainEngine => new Proxy(target, { get(t, key) {
+      const value = Reflect.get(t, key, t);
+      if (typeof value !== 'function') return value;
+      if (key === 'transaction') return (body: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) => value.call(t, (tx: BrainEngine) => body(late(tx)), ...rest);
+      if (key === 'executeRaw') return async (sql: string, ...rest: unknown[]) => {
+        if (!arrived && sql.includes('DELETE FROM write_gate_holds')) {
+          arrived = true;
+          await t.executeRaw(`INSERT INTO write_gate_holds (kind,source_id,slug,fingerprint,detector_version,tier,payload) VALUES ('fact','default',$1,'f',1,'untrusted',$2::text::jsonb)`, [SLUG, JSON.stringify({ fact: LATE, entity_slug: SLUG })]);
+        }
+        return value.call(t, sql, ...rest);
+      };
+      return value.bind(t);
+    } });
+    const done = await confirm(late(engine), id, seen.expected_revision);
+    expect(arrived).toBe(true);
+    expect(done.code).toBe(3);
+    expect(await stored(engine)).toEqual([EARLY]);
+  });
+
+  each('a confirmation from one brain does not purge the same fact in another brain', async engine => {
+    await engine.insertFact({ fact: EARLY, kind: 'fact', visibility: 'world', source: 'chat', entity_slug: SLUG } as never, { source_id: 'default' });
+    const id = await idOf(engine, EARLY);
+    const seen = await dryRun(engine, id);
+    const [own] = await engine.executeRaw<{ id: string }>('SELECT brain_id::text AS id FROM persistence_brain WHERE singleton=1');
+    await engine.executeRaw('UPDATE persistence_brain SET brain_id=$1::uuid WHERE singleton=1', [randomUUID()]);
+    try {
+      expect((await confirm(engine, id, seen.expected_revision)).code).toBe(3);
+      expect(await stored(engine)).toEqual([EARLY]);
+    } finally { await engine.executeRaw('UPDATE persistence_brain SET brain_id=$1::uuid WHERE singleton=1', [own!.id]); }
+  });
+
+  each('the printed command names the brain that was previewed', async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    const mounts = join(home, 'mounts-test.json');
+    writeFileSync(mounts, JSON.stringify({ version: 1, mounts: [{ id: 'work', path: join(home, 'work'), engine: 'pglite', database_path: join(home, 'work.pglite'), enabled: true }] }), { mode: 0o600 });
+    await withEnv({ GBRAIN_BRAIN_ID: 'work', GBRAIN_MOUNTS_PATH: mounts }, async () => {
+      expect((await dryRun(engine, id)).next.at(-1)).toContain(`gbrain --brain work forget ${id} --purge --source default --yes --expect `);
+    });
+  });
+
+  for (const form of [['--expect', 'abc'], ['--expect=abc']]) each(`a plain forget with ${form[0]} is refused and forgets nothing`, async engine => {
+    await save(engine, [EARLY]);
+    const id = await idOf(engine, EARLY);
+    const refused = await cli(engine, [String(id), '--yes', ...form, '--request-id', randomUUID(), '--json'], undefined, args => runForget(engine, args));
+    expect(refused.code).not.toBe(0);
+    expect(await engine.executeRaw('SELECT 1 FROM facts WHERE expired_at IS NULL')).toHaveLength(1);
+    expect(await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(0);
   });
 
   each('purge_fact itself refuses a confirmation that carries no revision', async engine => {
@@ -200,7 +300,7 @@ for (const kind of testBackends()) test(`${kind}: a table row of a page stored i
         () => tx.executeRaw('UPDATE facts SET fact=$3 WHERE source_id=$1 AND source_markdown_slug=$2', [brain.sourceId, slug, EARLY]), TEST_WRITE_ATTRIBUTION));
       const [fact] = await brain.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [brain.sourceId, slug]);
       const dry = await brain.call('purge_fact', { id: Number(fact!.id), dry_run: true }, slug);
-      expect(dry.would_delete).toContainEqual({ store: 'facts_table', page: slug, same_text: false, text: LATE });
+      expect(dry.would_delete).toContainEqual(expect.objectContaining({ store: 'facts_table', page: slug, same_text: false, text: LATE }));
     }
   } finally { await brain.close(); }
 }, 600_000);
