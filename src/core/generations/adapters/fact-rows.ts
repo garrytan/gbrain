@@ -173,7 +173,7 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   retiredBy: 'generation-restore',
   modelProduced: false,
   strictOrder: true,
-  // Facts have no file of their own, so a managed brain restores the chain in one request on the entity's page.
+  // A managed brain restores the chain in one request on the entity's page, which also reopens the rows of its Facts table.
   databaseOnly: true,
   lockKeys: key => [{ sourceId: key.sourceId, slug: clusterEntity(key.ownerKey) }],
   async readInput(engine, key) {
@@ -191,7 +191,9 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   publishItems: async () => { throw new Error('consolidation members publish through the consolidate phase'); },
   retireItems: async () => {},
   async restoreItem(tx: BrainEngine, key: GenerationKey, _itemKey: string, preimage: Record<string, unknown>) {
-    if (!await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);
+    // A forget that landed after the plan was read must win: the restore writes the before-state, `expired_at` included.
+    const [live] = await tx.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND id=$2::bigint AND expired_at IS NULL FOR UPDATE', [key.sourceId, preimage.id]);
+    if (!live || !await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);
   },
   preimageIdentity: preimage => memberIdentity(preimage as unknown as FactPreimage),
 };

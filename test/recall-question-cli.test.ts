@@ -65,6 +65,8 @@ describe('gbrain recall --question', () => {
     const human = await recall(['--question', QUESTION]);
     expect(human).toContain('Facts (ranked by relevance to the question):');
     expect(human).toMatch(/Wavecraft kayak — test \(relevance \d\.\d\d\)/);
+    expect(human).toMatch(/Wavecraft kayak — test .*\((saved )?(just now|\d+[mhd] ago)\)\n/);
+    expect(await recall([])).toMatch(/Wavecraft kayak \(\w+, (saved )?(just now|\d+[mhd] ago), conf /);
     expect(await recall(['--question', 'zymurgy quokka xylophone'])).toContain('No saved fact matched the question.');
   });
 

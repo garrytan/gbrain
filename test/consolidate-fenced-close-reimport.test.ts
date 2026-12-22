@@ -26,6 +26,8 @@ import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { parseFactsFence, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -116,6 +118,31 @@ for (const backend of testBackends()) {
       expect(fence.get(3)).toMatchObject({ claim: SERIES[2].claim, active: true });
       expect(fence.get(3)!.validUntil).toBeUndefined();
       expect(fence.has(4)).toBe(false);
+    }, { setup, databaseUrl }), 180_000);
+
+    // #13216: the restore changed only the database, so the next write of the page read the old dates back from the file.
+    test('repair generations restore reopens the fence cell with the fact, and a later prose edit keeps it open', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seed(engine, ctx);
+      const before = await factRows(engine), cellsBefore = [...cells(root).values()];
+      await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
+      await settleManagedGitEffects(engine);
+      expect(cells(root).get(1)!.validUntil).toBe(SERIES[1].from);
+      const since = new Date(Date.now() - 86_400_000).toISOString();
+      const repair = async (expected?: string) => (await repairRunner(engine, { apply: expected !== undefined, noEmbed: true, logger: { info() {}, warn() {}, error() {} } }))
+        .run('generations', await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default', generations: { kind: 'consolidation', mode: 'restore', since },
+          ...(expected ? { expect: expected } : {}) });
+      expect((await repair((await repair()).preview_hash)).outcomes).toEqual({ restored: 1 });
+      await settleManagedGitEffects(engine);
+      expect(await factRows(engine)).toEqual(before);
+      expect([...cells(root).values()]).toEqual(cellsBefore);
+      expect(git(root, 'status', '--porcelain', '--', `${slug}.md`).trim()).toBe('');
+
+      const [page] = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id='default' AND slug=$1", [slug]);
+      expect(page!.compiled_truth).toContain('Body.');
+      await reimport(engine, root, 'Edited once.');
+      expect(await factRows(engine)).toEqual(before);
+      await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
+      expect(await factRows(engine)).toEqual(before);
     }, { setup, databaseUrl }), 180_000);
 
     test('a fenced fact whose fence is on another page stays open in its file and in the database', () => managedBrain(async ({ engine, ctx, root }) => {

@@ -485,7 +485,7 @@ export async function recallVerbForCaller(engine: BrainEngine, args: string[], r
 }
 
 export type RecallVerbResult = {
-  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
+  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; valid_from?: string | null; created_at?: string; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
   facts_order?: 'relevance' | 'newest';
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; suggestion: string };
@@ -659,7 +659,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.facts.length) {
     lines.push(result.facts_order === 'relevance' ? 'Facts (ranked by relevance to the question):' : 'Facts:');
     const factLine = (f: RecallVerbResult['facts'][number], indent: string) =>
-      `${indent}#${f.fact_id} [${f.kind}]${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
+      `${indent}#${f.fact_id} [${f.kind}]${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}${f.valid_from || f.created_at ? ` (${factAge(f)})` : ''}`;
     const byId = new Map(result.facts.map(f => [f.fact_id, f]));
     if (result.facts_groups?.length) {
       for (const g of result.facts_groups) {
@@ -1366,7 +1366,7 @@ function renderToday(rows: FactRow[], windowStart: Date | null): string {
     parts.push(`## ${entity}`);
     for (const r of group) {
       const icon = KIND_ICON[r.kind];
-      const ageStr = r.valid_from ? humanAge(r.valid_from) : `saved ${humanAge(r.created_at)}`;
+      const ageStr = factAge(r);
       const conf = effectiveConfidence(r).toFixed(2);
       parts.push(`- ${icon} ${r.fact} (${r.kind}, ${ageStr}, conf ${conf})`);
     }
@@ -1397,7 +1397,8 @@ function renderHumanList(rows: FactRow[]): string {
     const tag = r.entity_slug ? `[${r.entity_slug}] ` : '';
     const conf = effectiveConfidence(r).toFixed(2);
     const expired = r.expired_at ? ' (expired)' : '';
-    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, conf ${conf})${expired}`);
+    const ageStr = factAge(r);
+    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, ${ageStr}, conf ${conf})${expired}`);
   }
   return parts.join('\n') + '\n';
 }
@@ -1408,10 +1409,15 @@ function renderAsContext(rows: FactRow[]): string {
   for (const r of rows) {
     const icon = KIND_ICON[r.kind];
     const tag = r.entity_slug ? ` [${r.entity_slug}]` : '';
-    const ageStr = r.valid_from ? humanAge(r.valid_from) : `saved ${humanAge(r.created_at)}`;
+    const ageStr = factAge(r);
     parts.push(`- ${icon}${tag} ${r.fact} (${r.kind}, ${ageStr})`);
   }
   return parts.join('\n');
+}
+
+/** #13216: two facts that disagree can both be saved, so every line says how old its fact is. */
+function factAge(fact: { valid_from?: Date | string | null; created_at?: Date | string }): string {
+  return fact.valid_from ? humanAge(new Date(fact.valid_from)) : `saved ${humanAge(new Date(fact.created_at!))}`;
 }
 
 function humanAge(when: Date, now: Date = new Date()): string {

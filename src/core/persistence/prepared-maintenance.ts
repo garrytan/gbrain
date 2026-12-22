@@ -465,7 +465,7 @@ export async function factSaveTimes(engine: BrainEngine, sourceId: string, ids: 
 }
 
 /** A fence cell for a chain close: milliseconds kept when present, since a close to the second can end a fact before it began. */
-function fenceCloseInstant(at: string): string {
+export function fenceCloseInstant(at: string): string {
   const d = new Date(at);
   return d.getUTCMilliseconds() ? d.toISOString() : formatFenceDate(d);
 }

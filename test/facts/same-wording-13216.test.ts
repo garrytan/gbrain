@@ -1,7 +1,7 @@
 /**
  * #13216, #13167: a page save and the nightly consolidate merged two different facts whose embeddings were close, and one
  * was lost: "leaves before breakfast" and "leaves after breakfast", or two people swapped, in every language. They now
- * merge only the same wording. The cost is that most rewordings stay as two facts; a last test records how many.
+ * merge only the same wording. The cost is that rewordings stay as two facts; a last test records how many.
  *
  * Seam: the embedding transport puts every claim at cosine 0.99 of the others, as voyage-4 does for these pairs.
  * `test/fixtures/facts/close-pairs.tsv` is made up.
@@ -40,8 +40,8 @@ const DIFFERENT: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['short', ['Likes tea.', 'Likes coffee.']],
 ];
 const SAME: ReadonlyArray<readonly [string, string, string]> = [
-  ['"the" left out', 'Alice Example runs the Berlin office.', 'Alice Example runs Berlin office'],
-  ['an opening phrase moved to the end', 'On Mondays and Wednesdays, Acme Example serves lunch.', 'Acme Example serves lunch on Mondays and Wednesdays.'],
+  ['punctuation and case', 'Alice Example runs the “Berlin” office.', 'alice example runs the Berlin office'],
+  ['German, spacing', 'Alice Beispiel arbeitet  zu Hause.', 'Alice Beispiel arbeitet zu Hause'],
 ];
 
 describe('sameWording', () => {
@@ -57,6 +57,9 @@ describe('sameWording', () => {
       ['On Friday Alice Example promised to call Bob Example.', 'Alice Example promised to call Bob Example on Friday.'],
       ['In May Alice Example hired a cook who trained in Rome.', 'Alice Example hired a cook who trained in Rome in May.'],
       ['On Monday Alice Example swims and Bob Example runs.', 'Alice Example swims and Bob Example runs on Monday.'],
+      ['On Monday Alice Example denied leaving.', 'Alice Example denied leaving on Monday.'],
+      ['In maggio Alice ha negato di partire.', 'Alice ha negato di partire in maggio.'],
+      ['Alice Example is in the red.', 'Alice Example is in red.'],
       ['The team uses C++.', 'The team uses C.'],
       ['', '.'],
     ] as const) expect([a, sameWording(a, b), sameWording(b, a)]).toEqual([a, false, false]);
@@ -67,7 +70,7 @@ describe('sameWording', () => {
     expect(PAIRS.filter(([, kind, a, b]) => kind === 'different' && (sameWording(a, b) || sameWording(b, a)))).toEqual([]);
     expect([count('different', true).length, count('different', false).length]).toEqual([46, 72]);
     const stillMerged = (rows: typeof PAIRS) => rows.filter(([, , a, b]) => sameWording(a, b)).length;
-    expect([stillMerged(count('reworded', true)), stillMerged(count('reworded', false))]).toEqual([15, 0]);
+    expect([stillMerged(count('reworded', true)), stillMerged(count('reworded', false))]).toEqual([0, 0]);
   });
 });
 

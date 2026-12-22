@@ -9,16 +9,17 @@ important: regression
 ### Fixed
 - Saving a page and the nightly `gbrain dream` consolidate step now merge two saved facts only when they have the same words. Before, they merged facts whose embeddings were close, so "takes her pill before breakfast" and "takes her pill after breakfast" became one fact and the other was lost. The same happened when two people swapped places, or when one word such as "only" was added. (#13216)
 - The same rule covers every language. The older check read only English words, so French, German, Spanish, Japanese, Finnish and Vietnamese facts were merged even more often. (#13167)
-- Two small changes still count as the same words. "The" may be left out, and an opening phrase of a simple English fact may move to the end ("On Monday Alice swims" and "Alice swims on Monday").
-- `gbrain repair generations --kind consolidation --mode restore` now also works on a managed brain. Its preview listed the merged facts there, and the apply then refused them.
+- Only case, spacing and the punctuation around a word may differ. "Alice is in the red" and "Alice is in red" stay two facts.
+- `gbrain repair generations --kind consolidation --mode restore` now also works on a managed brain. Its preview listed the merged facts there, and the apply then refused them. A fact in the page's Facts table also gets its row reopened.
 
 ### Changed
-- Some duplicates will now stay. When two facts say the same thing in different words, gbrain keeps both, because no simple rule can tell a rewording from a different fact. In our made-up English comparison set the older check merged most rewordings, and the new rule merges about one in four. `dedup_vetoed` counts the pairs that were kept. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
+- Some duplicates will now stay. When two facts say the same thing in different words, gbrain keeps both, because no simple rule can tell a rewording from a different fact. In our made-up comparison set the older check merged most rewordings, and the new rule merges none. `dedup_vetoed` counts the pairs that were kept. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
 - The consolidate step no longer ends an older fact when a newer one differs by a word. "Prefers remote work" now stays beside a later "Prefers office work", as "Lives in Oslo" already did beside "Lives in Bergen". Facts with a recorded metric, such as monthly revenue, still end when the value changes.
+- `gbrain recall` prints how old each fact is, since an old and a new version of a fact can now both be listed.
 - `gbrain remember` still replaces an older fact of the same kind as before.
 - A change you make yourself still ends the old fact, whether you use `correct`, `remember` with `replaces`, or edit the row in the page's Facts table.
 
 ### To restore facts that were merged
-- Run `gbrain repair generations --kind consolidation --mode restore --since 30d`. It writes nothing. It lists the groups that the consolidate step merged and prints the command that restores them. Read the list first, because it also holds merges that were right. Add `--key` to restore one group. A group with a fact you have since forgotten, corrected or purged is not restored; the list marks each of these as refused.
+- Run `gbrain repair generations --kind consolidation --mode restore --since 30d`. It writes nothing. It lists the groups that the consolidate step merged and prints the command that restores them. Read the list first, because it also holds merges that were right. Add `--key` to restore one group. Apply it once: a second preview lists the restored groups again, and applying that one undoes the restore. A group with a fact you have since forgotten, corrected or purged is not restored; the list marks each of these as refused.
 - Merges made before 0.60.402.0 were not recorded, so they cannot be restored.
 - A fact that a page save dropped as a duplicate was never stored, so no command can bring it back. Its text is still in the page.

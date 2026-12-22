@@ -315,7 +315,7 @@ describe('config parsing, cosineVerdict drop_only, and shadow/off modes', () => 
       veto: { mode: 'on' },
     })).toBe('distinct');
     // The same words on a drop_only lane -> still duplicate; a rewording is kept (#13216), since no rule tells it from a different fact.
-    expect(cosineVerdict('mcp:extract_facts', 0.96, 'acme ships on Fridays', 'On Fridays acme ships', 0.95, {
+    expect(cosineVerdict('mcp:extract_facts', 0.96, 'acme ships on Fridays', 'Acme ships on “Fridays”.', 0.95, {
       mode: 'drop_only',
       veto: { mode: 'on' },
     })).toBe('duplicate');

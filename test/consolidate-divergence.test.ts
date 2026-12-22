@@ -125,7 +125,7 @@ for (const backend of testBackends()) {
       // The same words at cosine 0.96 still cluster cleanly.
       await engine.executeRaw(`DELETE FROM facts`);
       await seedFact(engine, 'acme-example', 'acme ships on Fridays', vecAt(1), 40);
-      await seedFact(engine, 'acme-example', 'On Fridays acme ships', vecAt(0.96), 39);
+      await seedFact(engine, 'acme-example', 'Acme ships on “Fridays”.', vecAt(0.96), 39);
       await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
       const paraphrase = await runPhaseConsolidate(engine, {});
       expect(paraphrase.details.facts_consolidated).toBe(2);

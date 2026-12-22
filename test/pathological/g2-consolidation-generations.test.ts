@@ -125,7 +125,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         const dry = await handleToolCall(engine, 'purge_fact', { id: closed, dry_run: true }) as { confirm_token: string; expected_revision: string };
         await handleToolCall(engine, 'purge_fact', { id: closed, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
       }],
-    ] as ReadonlyArray<readonly [string, (engine: BrainEngine, ids: number[]) => Promise<unknown>]>) test(`restore on ${kind} brain leaves a fact the user ${what} since as it is`, async () => {
+    ] as ReadonlyArray<readonly [string, (engine: BrainEngine, ids: number[]) => Promise<unknown>]>) for (const when of ['before', 'after'] as const) test(`restore on ${kind} brain leaves a fact the user ${what} ${when} the preview as it is`, async () => {
       await brain(databaseUrl, async engine => {
         await engine.setConfig('facts.dedup_veto', 'off');
         const managed = await managedPersistenceEnabled(engine);
@@ -135,11 +135,12 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         await runPhaseConsolidate(engine, {});
         const all = () => engine.executeRaw('SELECT id::int AS id, fact, expired_at::text AS expired_at, valid_until::text AS valid_until, superseded_by::int AS superseded_by, consolidated_into::int AS "into" FROM facts ORDER BY id');
         const merged = await all();
-        await act(engine, ids);
+        const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', key: `entity:${SLUG}:cluster:${ids.join(',')}` };
+        if (when === 'before') await act(engine, ids);
+        const preview = await repair(engine, selection);
+        if (when === 'after') await act(engine, ids);
         const after = await all();
         expect(after).not.toEqual(merged);
-        const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', key: `entity:${SLUG}:cluster:${ids.join(',')}` };
-        const preview = await repair(engine, selection);
         expect((await repair(engine, selection, preview.preview_hash)).outcomes ?? {}).not.toHaveProperty('restored');
         expect(await all()).toEqual(after);
       });

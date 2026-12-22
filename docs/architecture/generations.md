@@ -183,10 +183,11 @@ coordinated request with its own file. A publication is planned without locks an
 3. `overwrite` and `retire` members: the existing per-page managed put and delete requests (version first, stamp), each
    refusing unless its item is pending on the live generation its activation made, and clearing the mark on commit.
 
-A database-only kind (`databaseOnly`: chronicle events and consolidation chains, which have no canonical file) writes its new and changed items
+A database-only kind (`databaseOnly`: chronicle events and consolidation chains) writes its new and changed items
 as their own requests before the activation, which it journals on the input page bound to its revision; the activation
 checks those members at the identity they now hold, records their before-states from the plan and retires the dropped
-items itself, so nothing is left pending. Its restore runs as one coordinated `managed_generation_restore` request.
+items itself, so nothing is left pending. Its restore runs as one coordinated `managed_generation_restore` request; for a chain with rows in the entity page's
+Facts table, that request also publishes the page with those rows reopened.
 
 The activation id is digest(operation id, run scope) and each member's digest(activation id, slug, action), so a rerun
 replays them. Between steps 1 and 3 old and new items are both live, never neither: a `managed_atom_delete` member

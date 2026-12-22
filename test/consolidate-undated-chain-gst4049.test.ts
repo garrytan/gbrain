@@ -113,7 +113,7 @@ for (const backend of testBackends()) {
         const insert = (fact: string) => tx.executeRaw<{ id: number }>(
           `INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,valid_from,confidence,embedding,embedded_at,embedding_model,embedded_text_hash)
            VALUES('default',$1,$2,'fact','synthetic fixture','world',NULL,1,$3::vector,now(),'openai:text-embedding-3-large',md5($2)) RETURNING id`, [SLUG, fact, VECTOR]);
-        return [Number((await insert('On Fridays Chain Example ships from Ohio.'))[0]!.id), Number((await insert('Chain Example ships from Ohio on Fridays.'))[0]!.id)];
+        return [Number((await insert('Chain Example ships from “Ohio”.'))[0]!.id), Number((await insert('Chain Example ships from Ohio.'))[0]!.id)];
       });
       expect((await state(engine, ids[0]!)).created_at).toBe((await state(engine, ids[1]!)).created_at);
       const result = await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0, minFactsPerBucket: 2 });
