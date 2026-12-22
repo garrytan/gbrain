@@ -7,8 +7,8 @@
  * settled. Nothing is written again here: `gbrain repair failed-writes` lists every ended write and resubmits the safe ones.
  *
  * A write the old host had started publishing (`half_finished`) keeps the path and hashes of each file it touched and is
- * never resubmitted. The database cannot reach a separate copy of the brain the old machine still holds; the operator
- * attests with --confirm-owner-stopped that nothing uses that copy.
+ * never resubmitted. The database cannot reach the separate copy of the brain the old machine still holds (COPY_LIMIT), so
+ * applying needs the owner's own word that it stopped writing, passed as --confirm-owner-stopped.
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
@@ -22,7 +22,11 @@ import { localCliUnrestricted } from './unsourced-put-fork.ts';
 
 export const OWNER_RETIRED = 'owner_retired';
 const RETIRE_ARGV = ['gbrain', 'sources', 'writer', 'deactivate', '--retire-lost-owner'];
-const DOCS = 'docs/guides/troubleshooting.md#owner-host-stale';
+const DOCS = 'docs/architecture/topologies.md#retire-lost-owner';
+/** What the command cannot do; printed by the preview, the refusal and the result. */
+export const COPY_LIMIT = 'GBrain cannot stop a computer it cannot reach. If the old computer runs gbrain again, it writes to its own separate copy: those changes never reach this brain, and if both computers push to one Git remote the old one can push first, so the two copies drift apart.';
+const CONFIRM_QUESTION = 'Has gbrain stopped on the old computer, and will nobody run it on that copy of the brain again?';
+export const OWNER_STOPPED_CONFIRMATION = { ask_user: CONFIRM_QUESTION, flag: '--confirm-owner-stopped' };
 const LISTED_PAGES = 50;
 
 export interface LostOwner { host_id: string; worktree_ids: string[]; source_ids: string[]; last_active: string | null }
@@ -34,6 +38,9 @@ export interface OwnerRetirement {
   /** Pages of writes that had finished in the database while their file was still being checked. */
   check_files: string[];
   effects: EndedEffects[];
+  limit: string;
+  /** Preview only: what the owner must answer before applying. */
+  confirmation?: { ask_user: string; flag: string };
 }
 export interface RetirementPlan { owners: LostOwner[]; worktrees: string[]; copiedIdentity: boolean }
 
@@ -90,6 +97,15 @@ export async function planOwnerRetirement(engine: BrainEngine, copiedIdentity: b
   return { owners: [...owners.values()], worktrees: lost.map(row => row.id), copiedIdentity: copiedIdentity && lost.some(row => row.owner === self) };
 }
 
+/** Refuses an apply without the owner's confirmation (exit 3). `--yes` does not stand in for it: this command has no such flag. */
+export function ownerStoppedUnconfirmed(flags: string[], params: Record<string, unknown>) {
+  const base = [...RETIRE_ARGV.slice(0, -1), ...flags];
+  return opError('confirmation_required', 'Nothing changed. Only the owner of this brain can confirm that the old computer has stopped writing.',
+    `${COPY_LIMIT} Ask the user: ${CONFIRM_QUESTION} Add --confirm-owner-stopped only after they answer yes; never answer it for them.`,
+    { docs: DOCS, fix: { ask_user: true, argv: [...base, '--confirm-owner-stopped', ...(params.admin_intent && params.expected_state ? ['--admin-intent', String(params.admin_intent), '--expected-state', String(params.expected_state)] : [])],
+      preview_argv: [...base, '--dry-run', '--json'], consent: ['destructive'], actor: 'user', why: 'Ends the old computer\'s ownership of this brain.', user_message: `${CONFIRM_QUESTION} ${COPY_LIMIT}`, requires_exclusive: true } });
+}
+
 /** The host id this run keeps: a copied identity is replaced by a fresh one first, so the old id can be retired. */
 export function identityAfterRetirement(engine: BrainEngine, plan: RetirementPlan): string | null {
   return plan.copiedIdentity ? replaceCopiedHostIdentity() : existingHostIdFor(engine);
@@ -116,7 +132,7 @@ export async function describeOwnerRetirement(engine: BrainEngine, plan: Retirem
       (array_agg(DISTINCT r.slug))[1:${LISTED_PAGES}] AS pages FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
     WHERE ${OPEN_EFFECTS} GROUP BY e.kind, r.source_id ORDER BY r.source_id, e.kind`, [plan.worktrees]);
   return { owners: plan.owners, writes: { waiting: Number(writes.waiting), half_finished: Number(writes.half), next: LIST_WRITES }, check_files: writes.files ?? [],
-    effects: effects.map(row => ({ ...row, count: Number(row.count), next: EFFECT_NEXT[row.kind] ?? 'read each page; its file may still show what the database withdrew' })) };
+    effects: effects.map(row => ({ ...row, count: Number(row.count), next: EFFECT_NEXT[row.kind] ?? 'read each page; its file may still show what the database withdrew' })), limit: COPY_LIMIT };
 }
 
 /** Ends the lost owners' work and records them as retired, in the deactivation's transaction (worktrees and sources locked). */

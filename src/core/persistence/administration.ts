@@ -417,11 +417,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       const report = await deactivatePersistence(engine, { dryRun: true, retireLostOwner });
       const unchanged = state === await writerAdminState(engine);
       return { ...report, action: operation, ...((report.mode === 'managed' || report.pre_activation_claims?.length || retire) && report.blockers.length === 0 && unchanged
-        ? { apply_command: `gbrain sources writer deactivate${retireFlags}${retire ? ' --confirm-owner-stopped' : ''} --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
+        ? { apply_command: `gbrain sources writer deactivate${retireFlags} --admin-intent writer_deactivate --expected-state ${state}` } : {}) };
     }
-    if (retire && params.confirm_owner_stopped !== true) throw invalid('Retiring the lost owner needs --confirm-owner-stopped: the user says the old machine no longer runs gbrain on its copy of this brain.',
-      `Show the user the preview (gbrain sources writer deactivate${retireFlags} --dry-run): it names the old owner and when it was last active. Once they confirm that machine is stopped, run its apply_command.`,
-      readFix('Previews the retirement, with the old owner\'s last activity; changes nothing.', { argv: ['gbrain', 'sources', 'writer', 'deactivate', ...retireFlags.trim().split(' '), '--dry-run', '--json'] }));
+    if (retire && params.confirm_owner_stopped !== true) throw (await import('./owner-retirement.ts')).ownerStoppedUnconfirmed(retireFlags.trim().split(' '), params);
     let expectedState: string | undefined;
     try { expectedState = await requireWriterAdminIntent(engine, operation, params); }
     catch (error) {

@@ -49,7 +49,7 @@ import { preActivationClaims, releasePreActivationClaims, type PreActivationClai
 import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, retireLostOwners, type OwnerRetirement } from './owner-retirement.ts';
+import { OWNER_STOPPED_CONFIRMATION, describeOwnerRetirement, identityAfterRetirement, planOwnerRetirement, retireLostOwners, type OwnerRetirement } from './owner-retirement.ts';
 
 export const DEACTIVATE_DOCS = 'docs/architecture/topologies.md#deactivate-runbook';
 
@@ -255,7 +255,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
   const lost = plan?.worktrees ?? [];
   const keptHost = plan?.copiedIdentity ? null : existingHostIdFor(engine);
   const base = { dry_run: opts.dryRun === true, retired_worktrees: topology.worktrees, source_bindings: topology.bindings, kept,
-    ...(plan ? { retirement: await describeOwnerRetirement(engine, plan) } : {}) };
+    ...(plan ? { retirement: { ...await describeOwnerRetirement(engine, plan), ...(opts.dryRun ? { confirmation: OWNER_STOPPED_CONFIRMATION } : {}) } } : {}) };
   if (!brain.enabled) {
     // #6122: a disabled brain has no managed mode to convert, but sources claimed before activation fence classic sync;
     // deactivate releases them. Without claims a rerun only clears this host's retired markers.

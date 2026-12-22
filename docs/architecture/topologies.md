@@ -918,8 +918,11 @@ over."*
    writes wait (`writes.waiting`), how many it had started writing
    (`writes.half_finished`), and unfinished follow-up work (`effects`, each with
    its next command).
-3. Apply: run the printed `apply_command`. It carries `--confirm-owner-stopped`,
-   which is the user's statement that the old machine is stopped.
+3. Apply: run the printed `apply_command` with `--confirm-owner-stopped` added,
+   once the brain's owner has answered the question in
+   `retirement.confirmation`. Without the flag the command changes nothing and
+   exits 3; `--yes` does not replace it. An agent asks the owner and never
+   answers for them.
    A connector source with held items whose folder is not on this machine blocks,
    and the blocker says where to put it, so no held item is dropped.
 4. If the folder moved: `gbrain sources set-path <source> <folder>`.
@@ -935,10 +938,16 @@ brain, own a worktree or commit a write, whatever gbrain version it runs for the
 last two. Writer transfer from the current owner is the way back; or, if the
 brain is copied back, the same command run there.
 
-**What this cannot do.** The old machine still holds its own separate copy of the
-database, and nothing written here can reach that copy. If gbrain runs there
-again it changes that copy, and if both machines push to one Git remote it can
-push first. That is why the command asks for confirmation; remove the old copy.
+**What this cannot do.** GBrain cannot stop a computer it cannot reach. The old
+machine still holds its own separate copy of the database, and nothing written
+here changes that copy. If gbrain runs there again:
+
+- it writes to its own copy, and those changes never reach this brain;
+- if both machines push to one Git remote, it can push first. This machine's
+  push is then refused, nothing is overwritten, and the two copies drift apart.
+
+That is why the command asks the owner to confirm. Delete the old copy when you
+no longer need it.
 
 **Copied machine identity.** If the whole gbrain folder or a virtual machine was
 cloned, both machines have the same id and the command refuses, because retiring

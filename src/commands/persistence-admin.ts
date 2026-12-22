@@ -2,6 +2,7 @@
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
+import { CONFIRMATION_REQUIRED_EXIT_CODE } from '../core/exit-codes.ts';
 import { finishCliTeardown, setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
@@ -87,11 +88,13 @@ release (for example gbrain sources writer status) once on every other host
 before an older binary writes there. Runbook: docs/architecture/topologies.md.
 deactivate --retire-lost-owner is for a PGLite brain that moved to this machine and still names the old
 machine as its owner. --dry-run shows the old owner, when it was last active and what waits for it. Applying
-needs --confirm-owner-stopped (the user says that machine no longer runs gbrain on its copy) and no running
-gbrain serve here. It ends the waiting writes with their content kept, makes this database refuse the old
+needs no running gbrain serve here, and --confirm-owner-stopped: the brain's owner says the old computer has
+stopped writing. Without it the command changes nothing and exits 3; --yes does not replace it, and an agent
+asks the owner instead of answering for them. It ends the waiting writes with their content kept, makes this database refuse the old
 machine, and leaves the brain in classic mode. Then: gbrain sources set-path <source> <folder> if the folder
-moved, and gbrain repair failed-writes, which resubmits the safe writes and lists the rest. The database
-cannot stop the old machine from changing its own separate copy. --copied-identity: this machine was cloned
+moved, and gbrain repair failed-writes, which resubmits the safe writes and lists the rest. GBrain cannot
+stop a computer it cannot reach: if the old one runs gbrain again it writes to its own separate copy, those
+changes never reach this brain, and if both push to one Git remote it can push first. --copied-identity: this machine was cloned
 with the old machine's id (host.json); it gets a new id first, so only the old one is retired.
 retry-effects handles parked Git/withdrawal effects and failed embedding effects.
 A Git or withdrawal target parks after five consecutive failures; the command
@@ -309,6 +312,6 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
     if (!await reportPersistenceCliError(error, args.includes('--json'))) {
       console.error(error instanceof Error ? error.message : String(error));
       setCliExitVerdict(1);
-    }
+    } else if ((error as { code?: unknown }).code === 'confirmation_required') setCliExitVerdict(CONFIRMATION_REQUIRED_EXIT_CODE);
   } finally { if (owned) await finishCliTeardown({ engine: owned, drainTimeoutMs: 1000 }); }
 }

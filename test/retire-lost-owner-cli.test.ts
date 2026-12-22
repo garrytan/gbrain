@@ -67,7 +67,8 @@ function files(root: string, at = root): Record<string, string> {
   return Object.assign({}, ...readdirSync(at, { withFileTypes: true }).map(entry => entry.isDirectory() ? files(root, join(at, entry.name))
     : { [relative(root, join(at, entry.name))]: `${statSync(join(at, entry.name)).size}` }));
 }
-const applyArgs = (command: string) => command.split(' ').slice(1);
+/** The printed command, with the owner's confirmation added when it retires a machine. */
+const applyArgs = (command: string) => [...command.split(' ').slice(1), ...(command.includes('--retire-lost-owner') ? ['--confirm-owner-stopped'] : [])];
 
 describe('#12976 --retire-lost-owner', () => {
   test('a moved brain is retired once, its waiting writes are resubmitted, and the old machine is refused', async () => {
@@ -84,12 +85,15 @@ describe('#12976 --retire-lost-owner', () => {
     const preview = await ok(b, [...RETIRE, '--dry-run', '--json']);
     expect(preview).toMatchObject({ dry_run: true, blockers: [], retirement: { owners: [{ host_id: hostId(a), source_ids: ['default'] }], writes: { waiting: 3, half_finished: 0 } } });
     expect(preview.retirement.owners[0].last_active).toBeTruthy();
-    expect(preview.apply_command).toContain('--confirm-owner-stopped');
+    expect(preview.retirement).toMatchObject({ limit: expect.stringContaining('cannot stop a computer it cannot reach'), confirmation: { flag: '--confirm-owner-stopped' } });
+    expect(preview.apply_command).not.toContain('--confirm-owner-stopped');
 
-    const unconfirmed = await cli(b, applyArgs(preview.apply_command.replace(' --confirm-owner-stopped', '')));
-    expect(unconfirmed.code).not.toBe(0);
-    expect(unconfirmed.stderr + unconfirmed.stdout).toContain('--confirm-owner-stopped');
-    await ok(b, applyArgs(preview.apply_command));
+    const unconfirmed = await cli(b, [...preview.apply_command.split(' ').slice(1), '--json']);
+    expect(unconfirmed.code).toBe(3);
+    expect(JSON.parse(unconfirmed.stdout)).toMatchObject({ code: 'confirmation_required', fix: { next: 'ask_user', user_message: expect.stringContaining('cannot stop a computer') } });
+    expect((await cli(b, [...preview.apply_command.split(' ').slice(1), '--yes'])).code).not.toBe(0);
+    expect((await db(b, engine => engine.executeRaw("SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}'")))).toEqual([]);
+    expect((await ok(b, applyArgs(preview.apply_command))).retirement.limit).toContain('cannot stop a computer it cannot reach');
 
     // The old machine's identity on this database: refused in the gap before the new machine claims, and after it.
     const old = newHome();

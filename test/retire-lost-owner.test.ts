@@ -254,7 +254,7 @@ describe('#12976 the fence', () => {
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('nothing to retire');
       await claimWorktree(engine, 'default', root);
       await expect(admin({ retire_lost_owner: true, dry_run: true })).rejects.toThrow('same gbrain id');
-      await expect(admin({ retire_lost_owner: true })).rejects.toThrow('--confirm-owner-stopped');
+      await expect(admin({ retire_lost_owner: true })).rejects.toMatchObject({ code: 'confirmation_required' });
       await expect(admin({ confirm_owner_stopped: true })).rejects.toThrow('only with --retire-lost-owner');
     });
   });
