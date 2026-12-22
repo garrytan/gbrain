@@ -107,11 +107,24 @@ function loosened(before: readonly PolicyRule[], after: readonly PolicyRule[], r
   }))];
 }
 
-/** Budgets that stay but no longer hold anything back once used up, because the new rule goes on allowing. */
-function outlived(before: readonly PolicyRule[], after: readonly PolicyRule[], rule: PolicyRule): string[] {
-  return after.filter(old => old.id !== rule.id && old.verb === rule.verb && windowOf(old) !== 'per_action' && old.decision === 'allow'
-    && situations(after, rule).some(({ q }) => answer(before, q).rule_id === old.id && answer(after, q, old.id).rule_id === rule.id
-      && answer(after, q, old.id).strict < answer(before, q, old.id).strict)).map(old => old.id);
+/** A rule for everyone also covers each merchant that has a rule of its own. */
+const merchantsUnder = (rules: readonly PolicyRule[], rule: PolicyRule): string[] => rule.merchant ? [merchantOf(rule)!]
+  : [OTHER_MERCHANT, ...new Set(rules.flatMap(r => (r.verb === rule.verb && r.merchant ? [merchantOf(r)!] : [])))];
+
+/** Limits that stay but no longer hold back what goes over them, because the new rule allows it. */
+function outgrown(before: readonly PolicyRule[], after: readonly PolicyRule[], rule: PolicyRule): string[] {
+  const limits = after.filter(old => old.id !== rule.id && old.verb === rule.verb && old.decision === 'allow' && old.limit);
+  const found = new Set<string>();
+  for (const merchant of merchantsUnder(after, rule)) for (const { q } of situations(after, rule, merchant)) for (const old of limits) {
+    if (found.has(old.id) || (old.merchant && merchantOf(old) !== merchant) || (old.when && old.when !== q.to) || q.amount?.currency !== old.limit!.currency) continue;
+    // A rule about one merchant or recipient is meant to go past a general limit; going past a used-up budget is always said.
+    const over = q.amount.amount > old.limit!.amount;
+    if (over ? (rule.merchant && !old.merchant) || (rule.when && !old.when) : windowOf(old) === 'per_action' || answer(before, q).rule_id !== old.id) continue;
+    const usedUp = over ? undefined : old.id;
+    const now = answer(after, q, usedUp);
+    if (now.rule_id === rule.id && now.strict < answer(before, q, usedUp).strict) found.add(old.id);
+  }
+  return [...found];
 }
 
 const MAX_NAMED = 5;
@@ -122,9 +135,7 @@ function beside(before: readonly PolicyRule[], rules: readonly PolicyRule[], rul
   const above = new Set<string>();
   const usedUp = new Set<string>();
   let decides = false;
-  // A rule for everyone also covers each merchant that has a rule of its own, and that rule answers there.
-  const merchants = rule.merchant ? [merchantOf(rule)!] : [OTHER_MERCHANT, ...new Set(rules.flatMap(r => (r.verb === rule.verb && r.merchant ? [merchantOf(r)!] : [])))];
-  for (const merchant of merchants) for (const { q, own } of situations(rules, rule, merchant)) {
+  for (const merchant of merchantsUnder(rules, rule)) for (const { q, own } of situations(rules, rule, merchant)) {
     if ((rule.when && q.to !== rule.when) || (rule.limit && q.amount?.currency !== rule.limit.currency)) continue;
     const covered = !rule.limit || q.amount!.amount <= rule.limit.amount;
     const a = answer(rules, q);
@@ -134,7 +145,7 @@ function beside(before: readonly PolicyRule[], rules: readonly PolicyRule[], rul
     else if (a.rule_id && a.strict > strict(rule) && own) stricter.add(a.rule_id);
     if (windowOf(rule) === 'per_action') continue;
     const after = answer(rules, q, rule.id);
-    if (after.decision === 'allow' && after.rule_id) usedUp.add(after.rule_id);
+    if (after.decision === 'allow' && after.rule_id && after.rule_id !== rule.id) usedUp.add(after.rule_id);
   }
   const line = (says: string, ids: Iterable<string>): string[] => {
     const named = [...ids].map(id => describeRule(rules.find(r => r.id === id)!));
@@ -146,7 +157,7 @@ function beside(before: readonly PolicyRule[], rules: readonly PolicyRule[], rul
     ...line('Looser, and still answering first where it applies', looser),
     ...line(`More than ${rule.limit ? formatLimit(rule.limit) : ''} is still allowed by`, [...above].filter(id => !looser.has(id))),
     ...line('When this budget is used up, still allowed by', [...usedUp].filter(id => !looser.has(id) && !above.has(id))),
-    ...line('The new rule goes on allowing when this budget is used up', outlived(before, rules, rule)),
+    ...line('The new rule also allows what goes over this limit', outgrown(before, rules, rule)),
     ...line('The new rule now answers before', loosened(before, rules, rule, replaced)),
   ] };
 }

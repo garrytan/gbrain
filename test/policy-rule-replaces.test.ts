@@ -204,7 +204,19 @@ for (const backend of testBackends()) describe(`[${backend}] a new policy rule r
     await b.policy('allow', 'spend', ...usd(40), '--no-approval');
     expect(await b.policy('allow', 'spend', ...usd(150), '--window', 'week', '--no-approval')).toContain('When this budget is used up, still allowed by: allow spend up to 40 USD without asking each time (rule spend-upto-40usd).');
     await b.policy('allow', 'book', ...usd(150), '--window', 'week', '--no-approval');
-    expect(await b.policy('allow', 'book', ...usd(40), '--no-approval')).toContain('The new rule goes on allowing when this budget is used up: allow book up to 150 USD per week without asking each time (rule book-upto-150usd-per-week).');
+    expect(await b.policy('allow', 'book', ...usd(40), '--no-approval')).toContain('The new rule also allows what goes over this limit: allow book up to 150 USD per week without asking each time (rule book-upto-150usd-per-week).');
+  }), 300_000);
+
+  test('a wider allow names each merchant or recipient limit it goes past, and a budget does not name itself', () => withBrain(async b => {
+    await b.policy('allow', 'spend', '--merchant', 'Acme', ...usd(10), '--no-approval');
+    expect(await b.policy('allow', 'spend', '--merchant', 'Grocer', ...usd(50), '--window', 'week', '--no-approval')).not.toContain('used up');
+    await b.policy('allow', 'spend', '--to', 'new', ...usd(20), '--no-approval');
+    expect(await b.check('spend', 45, 'Acme')).toBe('ask');
+    const said = await b.policy('allow', 'spend', ...usd(60), '--no-approval');
+    expect(said).toContain('The new rule also allows what goes over this limit: ');
+    for (const rule of ['at Acme up to 10 USD', 'at Grocer up to 50 USD per week', 'to new up to 20 USD']) expect(said).toContain(`allow spend ${rule} without asking each time`);
+    expect(await b.check('spend', 45, 'Acme')).toBe('allow unasked');
+    expect(await b.policy('allow', 'spend', '--merchant', 'Other', ...usd(200), '--no-approval')).not.toContain('goes over');
   }), 300_000);
 
   test('a policy that already holds two limits keeps both, is reported, and one command repairs it', () => withBrain(async b => {
