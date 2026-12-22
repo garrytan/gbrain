@@ -22,6 +22,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { assertNoHiddenText, keepHiddenText } from '../src/core/persistence/hidden-text.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { prepareManagedSyncMutation } from '../src/core/persistence/sync-prepare.ts';
 import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
@@ -735,6 +736,15 @@ for (const backend of testBackends()) {
         messages.push(String((JSON.parse(out.text) as { message: string }).message).replace(slug, 'PAGE'));
       }
       expect(new Set(messages).size).toBe(1);
+
+      const slug = 'notes/refusal-unreadable-example';
+      await seed(slug, doc(`See ${BEGIN}.\n\nZebra tail.`).replace('---\n', '---\nvisibility: private\n'));
+      const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const row = { slug, source_id: 'default', authority: { ...auth, remote: true }, intent: { slug } };
+      for (const check of [...['put_page', 'capture', 'revert_version'].map(operation => () => keepHiddenText(engine, { ...row, operation } as never, snapshot, { compiled_truth: 'Replacement.' }, false)),
+        () => assertNoHiddenText(engine, { ...row, operation: 'put_page' } as never, snapshot)]) {
+        expect(await check().then(() => 'stored', (error: { code?: string; message: string }) => `${error.code} ${error.message}`)).toBe('page_not_found Page not found.');
+      }
     }, 90_000);
 
     test('a public page that shows how fences look is saved back unchanged on every route', async () => {
