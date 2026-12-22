@@ -9,6 +9,8 @@ import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { isParked, PURGE_PARK_LIMIT, readPurgeParks } from '../../../core/persistence/purge-parks.ts';
 import { finishPurgeArgv, readDerivedOriginParks } from '../../../core/persistence/derived-origin-hold.ts';
+import { countKeptPages } from '../../../core/persistence/source-delete-tombstones.ts';
+import { SOFT_DELETE_TTL_HOURS } from '../../../core/destructive-guard.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
@@ -83,3 +85,31 @@ async function runDerivedOriginParked(ctx: DoctorContext): Promise<Check[]> {
 }
 
 export const derivedOriginParkedEntry: DoctorEntry = { name: 'derived_origin_parked', emits: ['derived_origin_parked'], run: runDerivedOriginParked };
+
+/**
+ * #13632: doctor `kept_deleted_pages`. A page whose item is gone at its source stays hidden and stored while it holds
+ * something the owner added (persistence/source-delete-tombstones.ts). That is the intended state, so the check is always
+ * `ok`: a count and the command that lists the pages with how to restore or erase each. It names no page, because
+ * doctor output also reaches callers who may not see hidden ones.
+ */
+const KEPT_NAME = 'kept_deleted_pages';
+
+export async function checkKeptDeletedPages(engine: BrainEngine): Promise<Check> {
+  let kept;
+  try {
+    kept = await countKeptPages(engine, SOFT_DELETE_TTL_HOURS);
+  } catch (error) {
+    return checkError(KEPT_NAME, 'count the kept deleted pages', error);
+  }
+  return { name: KEPT_NAME, status: 'ok', details: { kept }, message: kept
+    ? `${kept} page(s) deleted at their source are kept hidden because you added something to them. List them, with the commands to restore or erase each: gbrain pages purge-deleted --dry-run`
+    : 'No page deleted at its source is kept for something you added.' };
+}
+
+async function runKeptDeletedPages(ctx: DoctorContext): Promise<Check[]> {
+  const checks: Check[] = [];
+  checks.push(await checkKeptDeletedPages(connectedEngine(ctx)));
+  return checks;
+}
+
+export const keptDeletedPagesEntry: DoctorEntry = { name: 'kept_deleted_pages', emits: ['kept_deleted_pages'], run: runKeptDeletedPages };

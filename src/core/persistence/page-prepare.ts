@@ -111,6 +111,7 @@ import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type Pr
 import { originCommitted } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
+import { softDeleteSourcePagesInTransaction } from './source-delete-tombstones.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
 import { compareTrust, maxTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
@@ -919,7 +920,12 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (preparedPurge && sharedRetention) return purgePageInTransaction(tx, row, { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page }, preparedPurge);
       if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
-      if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); }
+      if (!noop) {
+        await tx.createVersion(row.slug, source);
+        // #13632: an importer's own deletion is recorded, so the retention purge keeps what the owner added to the page.
+        if (typeof p.source_deleted === 'string') await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.source_deleted, ownerText: false });
+        else await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source));
+      }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));
       await clearOrphanedHolds(tx);
       // #9653: a page already deleted keeps its tombstone's date, so its window runs from that date (a released hold included).

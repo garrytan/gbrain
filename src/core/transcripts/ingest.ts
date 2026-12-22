@@ -47,6 +47,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { initializeLocalPersistence, pendingAwareResponse, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { waitForWrite } from '../persistence/service.ts';
+import { softDeleteSourcePages } from '../persistence/source-delete-tombstones.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { clientRequestUuid } from '../persistence/preconditions.ts';
 import { digest } from '../persistence/digest.ts';
@@ -552,7 +553,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
       // #5235: on a managed brain the stale part goes through the coordinator like the parts
       // themselves, bound to its revision; the direct delete is refused there.
       if (coordinator) await deleteStaleTranscriptPart(coordinator, engine, opts.sourceId, row.slug);
-      else await engine.deletePages([row.slug], { sourceId: opts.sourceId });
+      else await softDeleteSourcePages(engine, opts.sourceId, [row.slug], { deletedBy: 'transcripts', ownerText: false });
       result.partsDeleted++;
     }
   }
@@ -635,7 +636,7 @@ async function transcriptPartRequest(ctx: OperationContext, sourceId: string, sl
 export async function deleteStaleTranscriptPart(ctx: OperationContext, engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return;
-  const receipt = await submitPageMutation({ ...ctx, admissionOrigin: 'background' }, { operation: 'delete_page', params: { slug, source_id: sourceId, expected_revision: snapshot.revision, request_id: randomUUID() } })
+  const receipt = await submitPageMutation({ ...ctx, admissionOrigin: 'background' }, { operation: 'delete_page', params: { slug, source_id: sourceId, expected_revision: snapshot.revision, request_id: randomUUID(), source_deleted: 'transcripts' } })
     .catch((err: unknown) => {
       if (classifyItemFailure(err).code !== 'owner_unavailable') throw err;
       throw new Error(`stale part ${slug} was not deleted: ${err instanceof Error ? err.message : String(err)}`);

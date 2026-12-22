@@ -6,6 +6,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
+import { SOURCE_DELETE_TOMBSTONE_OP } from './persistence/source-delete-tombstones.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 
@@ -503,7 +504,7 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * tombstone failure records and parks (#6741, purge-parks.ts) leave only with
  * their tombstone, its purge or a rearm; an open #6729 rename-identity downgrade
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
- * deletion record while its tombstone (same page id and deleted_at) exists, and
+ * deletion or #13632 source deletion record while its tombstone (same page id and deleted_at) exists, and
  * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
  * source incarnation is live and unarchived.
  */
@@ -526,6 +527,8 @@ export async function purgeStaleCheckpoints(
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
+             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
+           AND NOT (op='${SOURCE_DELETE_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
            AND op<>'purge-deleted-park'
            AND op<>'derived-origin-park'

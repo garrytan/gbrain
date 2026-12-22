@@ -652,6 +652,28 @@ after the run loses that mirror, so run every writer with `GBRAIN_HOME` set to
 one durable directory. `gbrain doctor --only purge_mirror` warns when a purge
 from the last 30 days has no line in the mirror this process uses.
 
+### Deleted at the source
+
+When a GitHub item, Slack day, meeting or iMessage day is deleted at its source,
+or an imported transcript gets shorter, GBrain hides its page at once: from
+search, lists, counts, exports and connected agents. After 72 hours the page is
+erased.
+
+**A page you added something to isn't erased.** A take, a timeline entry, a saved
+fact, a tag, a link or your own text on the page keeps it stored and hidden,
+together with the text that was deleted at the source, until you decide. If
+GBrain can't tell who wrote a take, an entry or a fact, it counts as yours.
+
+- **See them:** `gbrain pages purge-deleted --dry-run` lists each kept page with
+  its source, when it was deleted and how many things you added. `gbrain doctor`
+  shows the count. Connected agents can't run the list.
+- **Erase one for good:** `gbrain delete <slug> --purge --source-id <id>`
+- **Bring one back:** `gbrain restore <slug> --source-id <id> --force`. If its
+  file is gone, the refusal names the command that works, with `--detach`.
+
+A page you delete yourself is erased after 72 hours, whatever it holds. Google
+mail, calendar and contacts and Apple Contacts don't keep pages this way yet.
+
 ## Verify in the actual harness
 
 Use a generic, unique test fact: remember it, recall it, correct it, recall the

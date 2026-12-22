@@ -50,6 +50,7 @@ import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { softDeleteSourcePages } from '../persistence/source-delete-tombstones.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
@@ -1325,7 +1326,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         }
         for (const stale of w.staleSlugs) {
           if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
-          else await engine.deletePages([stale], { sourceId });
+          else await softDeleteSourcePages(engine, sourceId, [stale], { deletedBy: 'transcripts', ownerText: false });
         }
         w.outcome.status = accepted.length ? 'accepted' : 'written';
         if (accepted.length && w.ledger) w.pending = accepted;

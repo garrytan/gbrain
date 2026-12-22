@@ -17,6 +17,7 @@
  * No member is left to refuse with `engine_capability_missing`.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { sourceDeletePurgeHold } from '../persistence/source-delete-tombstones.ts';
 
 /**
  * The members of this file. Each replaced a statement a doctor check (or a repair it shares) ran through its
@@ -357,7 +358,7 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
       OFFSET 0
     ) bulk WHERE (SELECT count(*) FROM retired) > 64) held WHERE held.restorable)) AND NOT (COALESCE(p.frontmatter->>'retired_by','') IN ('extract-atoms','managed-reextract','stale-atoms','life-chronicle','generation-restore','synthesis-resynthesis','synthesis-cleanup')
     AND p.deleted_at > now() - interval '1 day' * (SELECT COALESCE(MAX(CASE WHEN c.value ~ '^[0-9]{1,3}$' THEN CASE WHEN c.value::int BETWEEN 3 AND 365
-  THEN c.value::int END END), 30) FROM config c WHERE c.key = 'generations.restore_days')) AND (NOT EXISTS (SELECT 1 FROM op_checkpoints dop WHERE dop.op = 'derived-origin-park' AND dop.fingerprint = p.id::text) OR p.id = ANY($2::int[]))
+  THEN c.value::int END END), 30) FROM config c WHERE c.key = 'generations.restore_days')) AND ${sourceDeletePurgeHold('p')} AND (NOT EXISTS (SELECT 1 FROM op_checkpoints dop WHERE dop.op = 'derived-origin-park' AND dop.fingerprint = p.id::text) OR p.id = ANY($2::int[]))
       AND EXISTS (SELECT 1 FROM belief_events e WHERE e.source_id = p.source_id AND e.subject_kind = 'coverage')
     ORDER BY p.deleted_at ASC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC`;
 

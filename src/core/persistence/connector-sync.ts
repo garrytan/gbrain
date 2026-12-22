@@ -61,6 +61,7 @@ import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { softDeleteSourcePagesInTransaction } from './source-delete-tombstones.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
@@ -197,6 +198,8 @@ interface ConnectorIntent extends Record<string, unknown> {
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
   noExtract?: true;
+  /** #13632: a delete whose caller already read whether the page's text is the owner's. Not part of the request identity. */
+  ownerText?: boolean;
   checkpointKey: string;
   checkpointBefore: unknown[];
   /** #9681: the run that admitted a page write; its own later cursor saves do not conflict with it. Not part of the request identity. */
@@ -776,9 +779,10 @@ export class ManagedConnectorSync {
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
-  async delete(slug: string, sourcePath: string | null): Promise<boolean> {
+  /** `ownerText`: whether the page's text is the owner's, from a caller that wrote to the page just before (read from the page otherwise). */
+  async delete(slug: string, sourcePath: string | null, ownerText?: boolean): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
-    const done = await this.submit('connector_v2_delete', slug, sourcePath, {});
+    const done = await this.submit('connector_v2_delete', slug, sourcePath, ownerText === undefined ? {} : { ownerText });
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
   }
@@ -1161,7 +1165,7 @@ export class ManagedConnectorSync {
       filePath: file?.path ?? null, fileBeforeHash: file?.expectedBeforeHash ?? null, ...extra,
       ...(kind === 'connector_v2_import' && factsConnector(this.connector) && (!this.extractFacts || this.factsOffered >= CONNECTOR_FACTS_PAGE_LIMIT) ? { noExtract: true as const } : {}) };
     // #9681: the run stamp on a saved cursor entry is not part of the request identity, so a cursor save replays across runs.
-    const callerIntent = { ...intent, syncAuthority: undefined, newestContentAt: undefined, noExtract: undefined, checkpointRun: undefined,
+    const callerIntent = { ...intent, syncAuthority: undefined, newestContentAt: undefined, noExtract: undefined, checkpointRun: undefined, ownerText: undefined,
       ...(kind === 'connector_v2_checkpoint' ? { receipts: undefined, checkpointAfter: intent.checkpointAfter?.map(entry => ({ ...entry as object, run: undefined })) } : {}) };
     const principal = this.authority.writer.principal;
     const baseRequestId = stableId({ principal, sourceId: this.sourceId, incarnation: this.source.incarnation, callerIntent });
@@ -1382,7 +1386,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+        await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.connector, ...(typeof p.ownerText === 'boolean' ? { ownerText: p.ownerText } : {}) });
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

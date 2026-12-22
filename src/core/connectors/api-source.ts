@@ -33,6 +33,7 @@ import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { ownerTextSlugs, softDeleteSourcePages } from '../persistence/source-delete-tombstones.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
@@ -567,16 +568,18 @@ export async function flushStagedConnectorGit(
 }
 
 /**
- * Deletes one page whose item was deleted upstream, after retiring its facts. `soft` (apple-contacts) soft-deletes the
- * database row, so `gbrain restore` brings it back within the purge window; the default removes it.
+ * Soft-deletes one page whose item was deleted upstream, after retiring its facts, so `gbrain restore` brings it back.
+ * #13632: the deletion is recorded, so the retention purge keeps the page while it holds something the owner added.
  */
-export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, opts: { soft?: boolean } = {}): Promise<void> {
+export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
+  // Read first: striking a fact on the page is a page edit of its own.
+  const ownerText = (await ownerTextSlugs(engine, sourceId, [slug])).length > 0;
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   if (managed) {
-    if (await managed.delete(slug, relPath)) summary.deleted++;
+    if (await managed.delete(slug, relPath, ownerText)) summary.deleted++;
     return;
   }
   if (ctx.record === 'git' && ctx.dir) {
@@ -589,15 +592,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
       commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
     }
   }
-  const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
-  if (rows.length) {
-    if (opts.soft) {
-      const { maintenanceTransaction } = await import('../persistence/attribution.ts');
-      await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
-    }
-    else await engine.deletePages([slug], { sourceId });
-    summary.deleted++;
-  }
+  summary.deleted += (await softDeleteSourcePages(engine, sourceId, [slug], { deletedBy: ctx.tag, ownerText })).length;
 }
 
 /**

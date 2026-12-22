@@ -13,6 +13,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
+import { listKeptPages } from '../core/persistence/source-delete-tombstones.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { consentGate } from '../core/consent-cli.ts';
@@ -56,9 +57,22 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   const forecast = await (await import('../core/repair/origin-carry.ts')).forecastCarry(engine, olderThanHours);
   const selection = await selectPurgeCandidates(engine, olderThanHours, { retryParked, forecast, model: (await import('../core/ai/gateway.ts')).isAvailable('chat') });
   const retried = selection.parked.filter(park => park.retried).length;
+  // #13632: pages gone at their source that hold something the owner added. No purge of this command erases one, so the list
+  // names the command per page. Printed on the owner's machine only: the pages are hidden everywhere else.
+  const kept = await listKeptPages(engine, olderThanHours);
   const notes = { ...(selection.parked.length ? { parked: selection.parked, retry_parked: retryParked } : {}), ...(selection.blocked.length ? { blocked: selection.blocked } : {}),
     ...(selection.released_origins.length ? { released_origins: selection.released_origins } : {}),
-    ...(selection.rebuild.held.length ? { rebuild: selection.rebuild, rebuild_note: rebuildNote(selection.rebuild, true) } : {}) };
+    ...(selection.rebuild.held.length ? { rebuild: selection.rebuild, rebuild_note: rebuildNote(selection.rebuild, true) } : {}),
+    ...(kept.length ? { kept } : {}) };
+  const printKept = () => {
+    if (!kept.length) return;
+    console.log(`Kept ${kept.length} page(s) deleted at their source that hold something you added. They stay stored and hidden until you decide, one page at a time:`);
+    for (const page of kept) {
+      console.log(`  ${page.source_id}/${page.slug}  ${JSON.stringify(page.title)}  deleted_at=${page.deleted_at}  added by you: ${page.added.total}`);
+      console.log(`    restore: ${page.restore_argv.join(' ')}`);
+      console.log(`    erase for good: ${page.purge_argv.join(' ')}`);
+    }
+  };
 
   if (dryRun) {
     // Read-only: the same predicate and DB now() clock as the real purge; only the verb differs.
@@ -75,6 +89,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     for (const b of selection.blocked.filter(entry => entry.code === 'writer_not_active')) console.log(`  waiting: ${b.source_id}/${b.slug}: ${b.reason}`);
     if (selection.rebuild.held.length) console.log(rebuildNote(selection.rebuild, true).split('\n').map(line => `  ${line}`).join('\n'));
     for (const o of selection.released_origins) console.log(`  released: ${o.source_id}/${o.slug} is parked (gbrain doctor: derived_origin_parked); the run labels the pages derived from it private first and keeps it parked if that fails`);
+    printKept();
     return;
   }
 
@@ -86,6 +101,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     else {
       console.log(`No pages to purge (older than ${olderThanHours}h).`);
       for (const b of selection.blocked) console.error(`Not purged: ${b.source_id}/${b.slug}: ${b.reason}`);
+      printKept();
     }
     return;
   }
@@ -107,7 +123,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
     console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
-      ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
+      ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}), ...(kept.length ? { kept } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
   }
@@ -120,6 +136,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     console.log(`Purged ${result.count} page(s) (older than ${olderThanHours}h):`);
     for (const slug of result.slugs) console.log(`  ${slug}`);
   }
+  printKept();
 }
 
 export function printUsage(): void {
@@ -142,7 +159,10 @@ Subcommands:
                                     consent payload. Preview with --dry-run --json.
                                     Mirror of the autopilot purge phase. On a managed brain a
                                     page whose purge failed ${PURGE_PARK_LIMIT} times is parked;
-                                    --retry-parked tries each parked page once more.
+                                    --retry-parked tries each parked page once more. A page
+                                    deleted at its source (a GitHub item, a Slack day) that
+                                    holds something you added is never purged here: it is
+                                    listed with the commands to restore or erase it.
   prune-history <slug> | --prefix <p> | --type <t> | --all [--source <id>]
         (--keep N | --older-than 72h|30d | --version <id>...) [--json] [--yes --expect <plan_hash>]
                                     Remove saved versions from pages' history (what get_versions

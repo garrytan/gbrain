@@ -81,7 +81,8 @@ Three layers, fastest to cheapest:
    reach the brain (no public URL, locked-down network).
 3. **Full reconcile** (daily recommended): `gbrain sync --source gh --full`
    re-enumerates everything, refreshes strays and deletes pages for items
-   that vanished. Backed by the same mass-delete guard as git sources.
+   that vanished: they're hidden at once and erased after 72 hours, unless you had
+   added something to them ([Deleted at the source](memory-boundaries.md#deleted-at-the-source)). Backed by the same mass-delete guard as git sources.
    It is the audit that catches anything the webhook or sweeps missed.
 
 Every page carries `synced_at` and the API `updated_at` in frontmatter, so

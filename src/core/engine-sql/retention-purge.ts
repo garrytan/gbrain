@@ -14,6 +14,7 @@ import type { BrainEngine } from '../engine.ts';
 import { identityDowngradePurgeHold } from './identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
+import { sourceDeletePurgeHold } from '../persistence/source-delete-tombstones.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -55,7 +56,7 @@ export const MARK_PURGE_PARKS_INACTIVE_SQL = `UPDATE op_checkpoints SET complete
 export function releasedPurgeOriginsSql(): string {
   return `SELECT p.slug, p.source_id, p.deleted_at FROM pages p
       WHERE p.id = ANY($1::int[]) AND p.id <> ALL($2::int[]) AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($3 || ' hours')::interval
-        AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')}`;
+        AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND ${sourceDeletePurgeHold('p')}`;
 }
 
 /** purge-deleted.ts readRederiveHeldConcepts: the concept tombstones a purge input hid, whose re-derive mark is at their delete. */

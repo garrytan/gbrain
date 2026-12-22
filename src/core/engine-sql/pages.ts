@@ -38,6 +38,7 @@ import { compileRowNormalizer } from './normalize.ts';
 import { stagingNeedsTextSql } from '../page-body/schema.ts';
 import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
+import { sourceDeletePurgeHold } from '../persistence/source-delete-tombstones.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { frontmatterWhereFragment } from '../search/frontmatter-where.ts';
@@ -373,6 +374,7 @@ export async function purgeDeletedPages(
             AND dg.completed_keys->0->>'disposition' IS NULL AND pages.deleted_at = (dg.completed_keys->0->>'old_deleted_at')::timestamptz)
           AND ${trustedSql(atomRetirementPurgeHold('pages'))}
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
+          AND ${trustedSql(sourceDeletePurgeHold('pages'))}
           AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
         ORDER BY deleted_at ASC, slug ASC
       `);
@@ -401,6 +403,8 @@ export async function purgeDeletedPages(
           AND ${trustedSql(atomRetirementPurgeHold('pages'))}
           -- GBRA-161: every derived retirement waits out its hold (derivedRetirementPurgeHold).
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
+          -- #13632: a source deletion that holds what the owner added stays (sourceDeletePurgeHold).
+          AND ${trustedSql(sourceDeletePurgeHold('pages'))}
           -- GST-2689: an origin whose derived pages could not be labelled private stays parked (derivedOriginPurgeHold).
           AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
         RETURNING id, slug, source_id, deleted_at::text AS deleted_at
