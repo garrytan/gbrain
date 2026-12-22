@@ -8,14 +8,15 @@
  * Nothing here writes.
  */
 import { createHash } from 'node:crypto';
-import { createReadStream, lstatSync, realpathSync } from 'node:fs';
-import { join, posix, sep } from 'node:path';
+import { createReadStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, posix, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { isPathContained } from '../path-confine.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
@@ -200,6 +201,39 @@ export function gitTopLevel(root: string): string | null {
 /** Whether `root` is inside a Git working tree. */
 export function isGitCheckout(root: string): boolean {
   return gitTopLevel(root) !== null;
+}
+
+/** Whether `root` is an existing folder with something in it and no `.git` in it or in any folder above it, a broken one included. */
+export function isPlainFolder(root: string): boolean {
+  for (let dir = root; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return false;
+    if (dirname(dir) === dir) break;
+  }
+  try {
+    return readdirSync(root).length > 0;
+  } catch { // silent-read-ok: a folder that is missing or cannot be read is not shown to be a plain one, which is the answer.
+    return false;
+  }
+}
+
+/**
+ * A file on disk under `root`, to compare with a page. `missing` when nothing is there; `other` for a symlink or other
+ * non-regular entry, one outside `root`, or one that is too large or cannot be read.
+ */
+export function readFolderFile(root: string, path: string): { blob: TreeBlob; bytes: Buffer } | 'missing' | 'other' {
+  const file = join(root, path);
+  try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > SYNC_READ_BOUND || !isPathContained(file, root)) return 'other';
+    const bytes = readFileSync(file);
+    const oid = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    return { blob: { oid, size: bytes.length, mode: '100644' }, bytes };
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EIO') return 'other';
+    throw error;
+  }
 }
 
 /**

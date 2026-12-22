@@ -1,14 +1,13 @@
 /**
- * What a source's files say at one Git revision, or in a folder without Git, compared with what the brain holds now. A receipt may tie a page to a
- * revision only when the committed file carries the page's current text, and a deletion only when the file is gone from it.
+ * What a source's files say at one Git revision, or in a folder without Git, compared with what the brain holds now. A
+ * receipt may tie a page to a revision only when the committed file carries the page's current text, and a deletion only
+ * when the file is gone from it.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { compareInlineExportFile, compareSegmentedExportBlob, isGitCheckout, readBlobs, readHeadTree, worktreeBlobOid, type HeadTree, type ObjectFormat, type TreeBlob } from '../persistence/git-gap.ts';
-import { isPathContained } from '../path-confine.ts';
+import { compareInlineExportFile, compareSegmentedExportBlob, isGitCheckout, isPlainFolder, readBlobs, readFolderFile, readHeadTree, type HeadTree, type ObjectFormat, type TreeBlob } from '../persistence/git-gap.ts';
 import { existingHostIdFor } from '../persistence/identity.ts';
 import { getWorktreeBinding, type WorktreeBinding } from '../persistence/ownership.ts';
 import { SYNC_READ_BOUND } from '../persistence/sync-blobs.ts';
@@ -51,16 +50,7 @@ const FILES_ELSEWHERE = ['remote_url', 'managed_clone', 'url_clone', 'restore_de
 function hasNoGit(root: string | null, config: Record<string, unknown>, binding: WorktreeBinding | null): boolean {
   if (config.canonical === 'git' || binding?.git_durability === 'enabled' || FILES_ELSEWHERE.some((key) => config[key])) return false;
   if (!root) return binding === null && !config.slug_root_mode;
-  for (let dir = root; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, '.git'))) return false;
-    if (dirname(dir) === dir) break;
-  }
-  try {
-    return readdirSync(root).length > 0;
-  } catch {
-    // silent-read-ok: a folder that is missing or cannot be read proves nothing, and the receipt says no_checkout.
-    return false;
-  }
+  return isPlainFolder(root);
 }
 
 /** Whether a file carries a page's current text, title and other stored details; null when it does. */
@@ -101,20 +91,10 @@ export class PlainFolder {
   }
 
   private async compareOne(tx: BrainEngine, snapshot: ExportSnapshot, withdrawals: ExportWithdrawal[], recorded: string): Promise<FileMismatch | null> {
-    const file = join(this.root, recorded);
-    try {
-      const stat = lstatSync(file);
-      if (!stat.isFile() || stat.size > SYNC_READ_BOUND || !isPathContained(file, this.root)) return 'file_not_comparable';
-      const oid = isSegmentedPage(snapshot.page) ? await worktreeBlobOid(file, 'sha1') : '';
-      if (oid === null || oid === 'other') return 'file_not_comparable';
-      const state = await compareFile(tx, snapshot, withdrawals, recorded, { oid, size: stat.size, mode: '100644' }, 'sha1', () => readFileSync(file));
-      return state === 'differs' ? 'text_not_in_file' : state;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return 'file_not_in_folder';
-      if (code === 'EACCES' || code === 'EPERM' || code === 'EIO') return 'file_not_comparable';
-      throw error;
-    }
+    const file = readFolderFile(this.root, recorded);
+    if (typeof file === 'string') return file === 'missing' ? 'file_not_in_folder' : 'file_not_comparable';
+    const state = await compareFile(tx, snapshot, withdrawals, recorded, file.blob, 'sha1', () => file.bytes);
+    return state === 'differs' ? 'text_not_in_file' : state;
   }
 }
 
