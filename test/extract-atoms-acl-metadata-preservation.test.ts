@@ -2617,13 +2617,20 @@ for (const backend of testBackends()) {
         }), { noEmbed: true, sourceId: SRC });
 
         const txKey = { sourceId: SRC, kind: ATOM_KIND, ownerKey: `transcript:${createHash('sha256').update(txPath).digest('hex').slice(0, 16)}` };
+        const releasedItem = markdownItem(txSlug, atomMarkdown({
+          title: txTitle, sourcePath: txPath, extraFrontmatter: ['date: 2026-07-13'],
+          body: 'Released held transcript atom v1.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+        }));
+        const proposalJson = JSON.stringify([releasedItem]);
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, run_id, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
+           VALUES ($1,$2,$3,0,'held','test-run','held:test-hold-1','test-hold-1',$4,'shrunk','{}'::jsonb,$5::text::jsonb,$6,1)`,
+          [SRC, ATOM_KIND, txKey.ownerKey, itemSetHash([releasedItem]), proposalJson, Buffer.byteLength(proposalJson)],
+        );
         // Publish as release-held without context or input (mirrors repair.ts:329 release-held) when no live generation exists yet
         const relRes = await publishGeneration(engine, atomGenerationAdapter, {
           key: txKey,
-          items: [markdownItem(txSlug, atomMarkdown({
-            title: txTitle, sourcePath: txPath, extraFrontmatter: ['date: 2026-07-13'],
-            body: 'Released held transcript atom v1.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
-          }))],
+          items: [releasedItem],
           runId: 'release:test-hold-1',
           release: { holdId: 'test-hold-1', reason: 'shrunk' },
         });
