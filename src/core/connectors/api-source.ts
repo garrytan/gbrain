@@ -550,6 +550,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       }
     }
     if (!existing && carryPage) moved = await renameUnmanagedPage(engine, sourceId, carryPage.slug, relPath, markdown);
+    if (moved) summary.deleted++;
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
@@ -561,13 +562,13 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   }
   if (status !== 'imported') return 'unchanged';
   summary.pagesAffected.push(slug);
-  if (created && !moved) { summary.added++; return 'added'; }
-  summary.modified++;
-  if (!unchangedContent) {
+  if (created) summary.added++;
+  else summary.modified++;
+  if (moved || (!created && !unchangedContent)) {
     const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, ...(moved ? { movedFrom } : {}) });
     summary.factsRetired += retired.retired;
   }
-  return 'modified';
+  return created ? 'added' : 'modified';
 }
 
 /**

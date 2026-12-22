@@ -325,7 +325,7 @@ export async function importRendered(
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
   if (guard && !guard.ok) throw drift();
-  const before = !!movedPage || (databaseOnly ? !!existing : existsSync(filePath));
+  const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the
   // previously-good page (github-source pattern).
   const tmpPath = `${filePath}.tmp`;
@@ -334,7 +334,7 @@ export async function importRendered(
     writePrivateTemp(tmpPath, markdown);
   }
   try {
-    if (movedPage) await renameUnmanagedPage(deps.engine, deps.sourceId, movedPage.slug, relPath, markdown);
+    if (movedPage && await renameUnmanagedPage(deps.engine, deps.sourceId, movedPage.slug, relPath, markdown)) summary.deleted++;
     const { importFile, importFromContent } = await import('../import-file.ts');
     const opts = {
       noEmbed: true, // embeds handled by the size gate below, like sync
