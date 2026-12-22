@@ -11,7 +11,6 @@ import { scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { factRowIdentity, fenceOwnerKey, fenceRowKey, FACT_FENCE_KIND, takeRowIdentity, TAKE_FENCE_KIND } from './fence.ts';
-import { readLiveGeneration } from './publish.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
@@ -92,16 +91,21 @@ export interface StoredTakeRef { id: number; row_num: number; claim: string; kin
 
 /**
  * The ids of the stored takes `rows` the page's takes fence once held, at the same row number, claim, kind and holder: its
- * live take_fence generation recorded the take, the stored page body holds it, or a body that was replaced after the take
- * was last written did. For the numbers in `reserved` only the bodies count: `takes_remove` deletes the take and reserves
- * its number without a new generation, so a take stored there since may be another one. Any other take was stored in the
- * database only, or its history is gone or kept in segments: nothing shows that anyone removed it.
+ * live take_fence generation, activated since the take was stored, recorded it, the stored page body holds it, or a body
+ * that was replaced after the take was last written did. A generation older than the take recorded another one like it:
+ * `takes_remove` deletes a take without a new generation. Any other take was stored in the database only, or its history
+ * is gone or kept in segments: nothing shows that anyone removed it.
  */
-export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string; slug: string; rows: readonly StoredTakeRef[]; reserved: ReadonlySet<number> }): Promise<Set<number>> {
-  const { sourceId, slug, rows, reserved } = input;
+export async function takesFenceHeld(db: BrainEngine, input: { sourceId: string; slug: string; rows: readonly StoredTakeRef[] }): Promise<Set<number>> {
+  const { sourceId, slug, rows } = input;
   if (!rows.length) return new Set();
-  const live = await readLiveGeneration(db, { kind: TAKE_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(slug) });
-  let open = rows.map(row => ({ ...row, identity: takeRowIdentity(row) })).filter(row => reserved.has(Number(row.row_num)) || !live?.items.has(fenceRowKey(Number(row.row_num), row.identity)));
+  const keys = rows.map(row => ({ id: Number(row.id), key: fenceRowKey(Number(row.row_num), takeRowIdentity(row)) }));
+  const recorded = new Set((await db.executeRaw<{ id: number }>(`SELECT t.id FROM jsonb_to_recordset($4::text::jsonb) AS k(id bigint, key text)
+      JOIN takes t ON t.id = k.id
+      JOIN derived_generations g ON g.source_id = $1 AND g.kind = $2 AND g.owner_key = $3 AND g.state = 'live' AND g.created_at >= t.created_at
+      JOIN derived_generation_items i ON i.generation_id = g.id AND i.item_key = k.key AND i.action <> 'retired'`,
+  [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug), JSON.stringify(keys)])).map(row => Number(row.id)));
+  let open = rows.map(row => ({ ...row, identity: takeRowIdentity(row) })).filter(row => !recorded.has(Number(row.id)));
   /** Reads one body for the takes that were already stored when it was replaced. */
   const read = (body: { compiled_truth?: string | null; timeline?: string | null }, replacedAt = Infinity) => {
     const listed = new Set(parseTakesFence(`${body.compiled_truth ?? ''}\n${body.timeline ?? ''}`).takes.map(fenceTakeIdentity));

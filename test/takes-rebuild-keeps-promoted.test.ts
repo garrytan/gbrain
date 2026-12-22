@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { __testing as v0280 } from '../src/commands/migrations/v0_28_0.ts';
 import { extractTakes, type ExtractTakesResult } from '../src/core/cycle/extract-takes.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -191,7 +192,43 @@ for (const backend of testBackends()) {
       expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, LEAVES], [5, CARRIED], [8, PROMOTED]], linked: 3 });
     }), 180_000);
 
-    test('a take promoted again after `takes remove` deleted one like it is kept', brain(async engine => {
+    test('a moved take is kept by the next rebuild when the page once listed one like it under its new number', brain(async engine => {
+      const listed = body([[1, SHIPS], [4, PROMOTED]]).replace(`${PROMOTED} | bet | world`, `${PROMOTED} | fact | self`);
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: listed, timeline: '' });
+      await edit(engine, [[1, SHIPS], [2, HIRES], [3, LEAVES]]);
+      expect(await rebuild(engine)).toMatchObject({ warnings: [], takesMoved: [{ from: 3, to: 4 }] });
+      for (let i = 0; i < 2; i++) expect((await rebuild(engine)).takesMoved).toBeUndefined();
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual({ takes: [[1, SHIPS], [2, HIRES], [3, LEAVES], [4, PROMOTED]], linked: 3 });
+    }), 180_000);
+
+    for (const stored of [LEAVES, PROMOTED]) test(`a take moved by a file's section skips the numbers the stored page still lists (${stored === PROMOTED ? 'the same take' : 'another take'})`, brain(async engine => {
+      const listed = body([[1, SHIPS], [2, HIRES], [4, stored]]).replace(`${PROMOTED} | bet | world`, `${PROMOTED} | fact | self`);
+      await engine.putPage(SLUG, { type: 'person', title: 'Alice Example', compiled_truth: listed, timeline: '' });
+      const text = body([[1, SHIPS], [2, HIRES], [3, CARRIED]]), repoPath = mkdtempSync(join(tmpdir(), 'gbrain-rebuild-file-'));
+      try {
+        mkdirSync(join(repoPath, 'people'));
+        writeFileSync(join(repoPath, `${SLUG}.md`), text);
+        for (let i = 0; i < 2; i++) await extractTakes(engine, { source: 'fs', repoPath, rebuild: true });
+      } finally { rmSync(repoPath, { recursive: true, force: true }); }
+      const kept = { takes: [[1, SHIPS], [2, HIRES], [3, CARRIED], [5, PROMOTED]], linked: 3 };
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual(kept);
+      const { revision } = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+      await operationsByName.put_page!.handler({ engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as never,
+        { slug: SLUG, content: `---\ntype: person\ntitle: Alice Example\n---\n${text}`, expected_revision: revision });
+      expect({ takes: await takes(engine), linked: await linked(engine) }).toEqual(kept);
+    }), 180_000);
+
+    test('the v0.28 backfill names the takes it renumbers', brain(async engine => {
+      await edit(engine, [[1, SHIPS], [2, HIRES], [3, LEAVES]]);
+      const said: string[] = [], print = console.error;
+      console.error = (line: string) => { said.push(line); };
+      try {
+        expect((await v0280.phaseBBackfill(engine, { yes: true, dryRun: false } as never)).detail).toContain('kept 1 take(s) stored only in the database and renumbered 1 of them');
+      } finally { console.error = print; }
+      expect(said).toContain(`Take #3 of ${SLUG} is now take #4: it is stored only in the database and a fence row has number 3. Anything that still says #3 now means that row.`);
+    }), 180_000);
+
+    for (const reserved of [true, false]) test(`a take promoted again after \`takes remove\` deleted one like it is kept${reserved ? '' : ', also once the reserved number is gone from the section'}`, brain(async engine => {
       const [{ page_id }] = await engine.executeRaw<{ page_id: number }>('SELECT page_id FROM takes WHERE row_num = 3');
       const promoted = { page_id, row_num: 3, claim: PROMOTED, kind: 'fact', holder: 'self', weight: 1, active: true } as const;
       await engine.createVersion(SLUG, { sourceId: 'default' });
@@ -202,6 +239,7 @@ for (const backend of testBackends()) {
       await run;
       expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES]]);
       await engine.addTakesBatch([promoted]);
+      if (!reserved) await edit(engine, [[1, SHIPS], [2, HIRES]]);
       expect(await rebuild(engine)).toMatchObject({ warnings: [], takesKept: 1 });
       expect(await takes(engine)).toEqual([[1, SHIPS], [2, HIRES], [3, PROMOTED]]);
     }), 180_000);

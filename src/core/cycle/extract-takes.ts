@@ -111,6 +111,10 @@ export interface ExtractTakesResult {
 
 export interface MovedTake { slug: string; from: number; to: number }
 
+/** What the person running a reconcile is told about a renumbered take: a command or a note that still has the old number means the fence row now. */
+export const movedTakeLine = ({ slug, from, to }: MovedTake) => `Take #${from} of ${slug} is now take #${to}: it is stored only in the database and a fence row has number ${from}. `
+  + `Anything that still says #${from} now means that row.`;
+
 /**
  * Resolve a slug to its DB page_id. Returns null when no row exists for
  * that slug (e.g. file on disk that hasn't been imported yet).
@@ -148,23 +152,29 @@ const STORED_TAKE_COLUMNS = 'id, row_num, claim, kind, holder, extract(epoch FRO
 
 /**
  * #13212: the stored takes the fence does not list as they are: `left` once were in it, `kept` never were. `moves` gives
- * each kept take whose number a fence row has a number that no take and no fence row of the page uses or reserves.
+ * each kept take whose number a fence row has a number that no take and no fence row of the page uses or reserves, neither
+ * in the fence being read nor in the stored page: a write that replaces that page removes the takes of the rows it drops.
  */
 async function unlistedTakes(db: BrainEngine, page: { slug: string; source_id: string }, stored: readonly StoredTakeRef[], { takes, reservedRowNums }: ParseResult) {
   const listed = new Map(takes.map(t => [t.rowNum, fenceTakeIdentity(t)]));
   const rows = stored.filter(row => listed.get(Number(row.row_num)) !== takeRowIdentity(row));
-  const held = await takesFenceHeld(db, { sourceId: page.source_id, slug: page.slug, rows, reserved: new Set(reservedRowNums) });
+  const held = await takesFenceHeld(db, { sourceId: page.source_id, slug: page.slug, rows });
   const kept = rows.filter(row => !held.has(Number(row.id)));
-  let last = Math.max(0, ...stored.map(row => Number(row.row_num)), ...listed.keys(), ...reservedRowNums);
-  return { left: rows.filter(row => held.has(Number(row.id))), kept,
-    moves: kept.filter(row => listed.has(Number(row.row_num))).map(row => ({ id: Number(row.id), from: Number(row.row_num), to: ++last })) };
+  const clashing = kept.filter(row => listed.has(Number(row.row_num)));
+  const storedPage = clashing.length ? await db.getPage(page.slug, { sourceId: page.source_id }) : null;
+  const current = storedPage ? (await readPageTakes(db, storedPage)).parsed : { takes: [], reservedRowNums: [] };
+  let last = Math.max(0, ...stored.map(row => Number(row.row_num)), ...listed.keys(), ...reservedRowNums, ...current.takes.map(t => t.rowNum), ...current.reservedRowNums);
+  return { left: rows.filter(row => held.has(Number(row.id))), kept, moves: clashing.map(row => ({ id: Number(row.id), from: Number(row.row_num), to: ++last })) };
 }
 
-/** Renumbers takes of one page; the rows that name a take by its number (synthesis evidence, a kept take it replaced) follow it. */
+/**
+ * Renumbers takes of one page; the rows that name a take by its number (synthesis evidence, a kept take it replaced) follow
+ * it. The move stamps `updated_at`, so a body replaced before it that listed a take like it at the new number is no evidence.
+ */
 async function moveTakes(tx: BrainEngine, pageId: number, moves: ReadonlyArray<{ id: number; from: number; to: number }>, kept: readonly number[]): Promise<void> {
   await tx.executeRaw(`WITH m AS (SELECT * FROM jsonb_to_recordset($2::text::jsonb) AS m(id bigint, "from" integer, "to" integer)),
       cited AS (UPDATE synthesis_evidence e SET take_row_num = m."to" FROM m WHERE e.take_page_id = $1 AND e.take_row_num = m."from")
-    UPDATE takes t SET row_num = COALESCE((SELECT m."to" FROM m WHERE m.id = t.id), t.row_num),
+    UPDATE takes t SET updated_at = clock_timestamp(), row_num = COALESCE((SELECT m."to" FROM m WHERE m.id = t.id), t.row_num),
         superseded_by = COALESCE((SELECT m."to" FROM m WHERE m."from" = t.superseded_by), t.superseded_by)
       WHERE t.page_id = $1 AND t.id = ANY($3::bigint[]) AND (t.id IN (SELECT id FROM m) OR t.superseded_by IN (SELECT "from" FROM m))`,
   [pageId, JSON.stringify(moves), [...kept]]);

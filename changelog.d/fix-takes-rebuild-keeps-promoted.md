@@ -9,6 +9,6 @@ important: data-loss
 - A take you remove from the section, or a section you empty, is still removed from the index when the page's records show that the section listed it. [Takes a rebuild keeps](docs/guides/memory-boundaries.md#takes-rebuild-kept) names the exceptions and how to remove such a take.
 - When a row in the section has the number of a take that is stored only in the database, the row gets the number and the stored take moves to a free one with its grade and its facts. Before, the row replaced the stored take.
 - A take that `consolidate` stores while its page is being rebuilt is no longer overwritten by the rebuild.
-- `gbrain takes rebuild` says how many takes it kept that the section does not list, and names the ones it renumbered.
+- `gbrain takes rebuild` and the backfill say how many takes they kept that the section does not list, and name the old and new number of each one they renumbered. A note or a command that still has the old number now means the section's row.
 
 <!-- behavior-change: takes_rebuild_keeps_unlisted_13212 -->

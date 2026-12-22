@@ -488,8 +488,9 @@ that `consolidate` promoted from your facts are stored only in the database, so
 they stay, and the command says how many it kept (a page with no takes section
 keeps all of them and prints no count). When a row of the section has the number
 of such a take, the row gets the number, the take moves to a free one with its
-grade and its facts, and the command names both numbers. A take you removed can
-be among them when nothing shows that the section listed it: the row was deleted
+grade and its facts, and the command names both numbers. A note or a command that
+still has the old number now means the section's row. A take you removed can be
+among the kept ones when nothing shows that the section listed it: the row was deleted
 by hand before its page was synced, its claim, kind or holder in the database
 already differed, the page's older versions were pruned, or the page never
 recorded its section and the row left it more than 1,000 versions ago. To remove
