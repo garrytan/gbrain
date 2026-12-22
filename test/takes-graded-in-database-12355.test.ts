@@ -171,9 +171,10 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
   const TIDIED = 'acme-example opens an office';
   for (const remote of [false, true]) for (const [operation, params] of [['takes_update', { row_num: 2, weight: 0.3 }], ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }]] as const) {
     const where = `${operation} on another row (${remote ? 'remote' : 'local'})`;
-    async function pageWithUntidyRow(claim: string, weight = 0.8, weightLast = false) {
+    async function pageWithUntidyRow(claim: string, weight = 0.8, untidy: 'graded row' | 'columns' | 'other row' = 'graded row') {
+      const weightLast = untidy === 'columns';
       const row = (n: number, text: string, kind: string, w: number, source: string) => `| ${[n, text, kind, 'world', ...(weightLast ? ['2026-01', source, w] : [w, '2026-01', source])].join(' | ')} |`;
-      const { slug, pageId } = await pageWithTake(`${row(1, claim, weightLast ? 'bet' : 'prediction', weight, 'edited')}\n${row(2, TIDIED, 'bet', 0.6, 'meeting')}`,
+      const { slug, pageId } = await pageWithTake(`${row(1, claim, untidy === 'graded row' ? 'prediction' : 'bet', weight, 'edited')}\n${row(2, TIDIED, untidy === 'other row' ? 'prediction' : 'bet', 0.6, 'meeting')}`,
         weightLast ? '| # | claim | kind | who | since | source | weight |' : undefined);
       await engine.addTakesBatch([{ page_id: pageId, row_num: 2, claim: TIDIED, kind: 'bet', holder: 'world', weight: 0.6, since_date: '2026-01', source: 'meeting' }]);
       await engine.executeRaw("UPDATE takes SET kind = 'fact' WHERE page_id = $1 AND row_num = 1", [pageId]);
@@ -192,11 +193,12 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     }, 60_000);
 
     test.each([
-      ['another claim', 'a rewritten claim', 0.8, false],
-      ['another probability', CLAIM, 0.2, false],
-      ['another claim in a table with its columns out of order', 'a rewritten claim', 0.8, true],
-    ] as const)(`${where} is refused when a graded take's row states %s`, async (_, claim, weight, weightLast) => {
-      const { slug, pageId } = await pageWithUntidyRow(claim, weight, weightLast);
+      ['another claim', 'a rewritten claim', 0.8, 'graded row'],
+      ['another probability', CLAIM, 0.2, 'graded row'],
+      ['another claim in a table with its columns out of order', 'a rewritten claim', 0.8, 'columns'],
+      ['another claim and only another row needs tidying', 'a rewritten claim', 0.8, 'other row'],
+    ] as const)(`${where} is refused when a graded take's row states %s`, async (_, claim, weight, untidy) => {
+      const { slug, pageId } = await pageWithUntidyRow(claim, weight, untidy);
       const before = await state(slug, pageId);
       const { isError, body } = await call(operation, { slug, ...params }, remote);
       expect([isError, body.error]).toEqual([true, 'invalid_params']);
