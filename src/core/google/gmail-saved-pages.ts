@@ -43,12 +43,16 @@ export function hasVisibleMessage(thread: GmailThreadData): boolean {
 /**
  * Whether a saved page holds a message its thread no longer shows: a draft, trashed or spam message, or one gone from
  * Gmail. A page with no recorded message ids counts when the thread has any excluded message, and any page saved with
- * an excluded label counts. A thread gbrain.io cut to fit (`omitted`) proves nothing about the messages it leaves out.
+ * an excluded label counts. In a thread gbrain.io cut to fit (`omitted`), only a
+ * message it reports as excluded counts: one it leaves out may still be in Gmail.
  */
 function holdsRemovedMessage(page: SourceEmailPage, thread: GmailThreadData): boolean {
   const fm = frontmatterOf(page);
   if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return true;
-  if (thread.messages.some((m) => m.omitted)) return false;
+  if (thread.messages.some((m) => m.omitted)) {
+    const saved = Array.isArray(fm.message_ids) ? fm.message_ids.map(String) : [String(fm.message_id)];
+    return (thread.excludedMessageIds ?? []).some((id) => saved.includes(id));
+  }
   const visible = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
   if (Array.isArray(fm.message_ids)) return fm.message_ids.some((id) => !visible.has(String(id)));
   return (thread.excludedMessageCount ?? 0) > 0 || visible.size < thread.messages.length
@@ -71,13 +75,14 @@ export function savedPagesRewriteTier(pages: SourceEmailPage[], thread: GmailThr
   return duplicates || pages.some((p) => holdsRemovedMessage(p, thread)) ? (listed ? 'private' : 'record') : null;
 }
 
-/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, a link that is not gbrain's own, or an access rule that names the page. A page stored in segments has no inline body to read here, so it counts as one of them. */
+/** The slugs among these pages that carry more than the provider's render: a facts or takes fence, a fact, a take, a timeline entry, a tag, a link that is not gbrain's own, or an access rule that names the page. A page stored in segments records in `body_flags` whether it holds a fence. */
 export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmailPage[]): Promise<Set<string>> {
   if (pages.length === 0) return new Set();
   const rows = await deps.engine.executeRaw<{ slug: string }>(
     `SELECT p.slug FROM pages p
       WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
-        AND (p.compiled_truth IS NULL OR EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id = p.source_id AND r.prefix = p.slug)
+        AND (EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id = p.source_id AND r.prefix = p.slug)
+          OR (p.body_storage = 'segmented' AND p.body_flags->>'has_protected' IS DISTINCT FROM 'false')
           OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0
           OR COALESCE(p.timeline, '') <> ''
           OR EXISTS (SELECT 1 FROM timeline_entries e WHERE e.page_id = p.id)
@@ -91,8 +96,8 @@ export async function pagesWithAdditions(deps: GoogleSyncDeps, pages: SourceEmai
   return new Set(rows.map((r) => r.slug));
 }
 
-/** The render with the saved page's timeline entries under it, on an unmanaged brain; the managed connector carries them itself (`connector-sync.ts`). */
-export async function withStoredTimeline(deps: GoogleSyncDeps, relPath: string, markdown: string): Promise<string> {
+/** The render with the saved page's timeline entries and tags, on an unmanaged brain; the managed connector carries them itself (`connector-sync.ts`). */
+export async function withStoredAdditions(deps: GoogleSyncDeps, relPath: string, markdown: string): Promise<string> {
   if (deps.managed) return markdown;
   const slug = slugifyPath(relPath);
   const snapshot = await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId });
@@ -100,6 +105,7 @@ export async function withStoredTimeline(deps: GoogleSyncDeps, relPath: string, 
   assertInlineBody(snapshot.page, 'Gmail saved page render');
   const parsed = parseMarkdown(markdown, relPath);
   const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
-  if (!carried.materialized) return markdown;
-  return serializePageToMarkdown({ ...snapshot.page, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags);
+  const tags = [...new Set([...parsed.tags, ...snapshot.tags])];
+  if (!carried.materialized && tags.length === parsed.tags.length) return markdown;
+  return serializePageToMarkdown({ ...snapshot.page, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, tags);
 }

@@ -191,7 +191,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectAdditions(slug);
   }), 120_000);
 
-  for (const kind of ['tier none', 'noise'] as const) for (const visibility of ['world', 'private'] as const) test(`a page with one removed message is written again from the rest (${kind}, ${visibility})`, () => each(mode, async (engine) => {
+  for (const kind of ['tier none', 'noise'] as const) for (const visibility of ['world', 'private', 'readable_by'] as const) test(`a page with one removed message is written again from the rest (${kind}, ${visibility})`, () => each(mode, async (engine) => {
     const from = kind === 'noise' ? 'noreply@example.invalid' : ALICE;
     const first = m1({ from, labels: ['INBOX', 'STARRED'] });
     const reply = m2(kind === 'noise' ? { from: OWNER, to: 'alice-example@example.invalid', labels: ['SENT'], body: 'Foxgloves by the wall, can you confirm?' } : {});
@@ -199,10 +199,11 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.sync();
     const slug = (await box.only()).slug;
     await box.addToPage(slug);
-    if (visibility === 'private') {
+    if (visibility !== 'world') {
       const page = (await engine.readPageSnapshot(slug, { sourceId: box.id }))!;
-      await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page.page, frontmatter: { ...page.page.frontmatter, visibility: 'private' } }, page.tags) });
-      expect((await box.only()).visibility).toBe('private');
+      const limit = visibility === 'private' ? { visibility } : { readable_by: ['member:alice-example'] };
+      await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page.page, frontmatter: { ...page.page.frontmatter, ...limit } }, page.tags) });
+      expect((await engine.readPageSnapshot(slug, { sourceId: box.id }))!.page.frontmatter).toMatchObject(limit);
     }
     for (const [detector, id, quote] of [['llm_extract', 'kept', 'Marigolds go by the gate.'], ['llm_extract', 'removed', reply.body]] as const) {
       await upsertOpenLoop(engine, { sourceId: box.id, dedupKey: `${T}:${id}`, loopType: 'commitment_owed_to_me', counterpartyEmail: 'alice-example@example.invalid', summary: id,
@@ -215,7 +216,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(page.slug).toBe(slug);
     expect(page.compiled_truth).toContain('Marigolds');
     await box.expectTextGone(page, 'Foxgloves');
-    expect(page.visibility === 'private').toBe(visibility === 'private');
+    expect(page.visibility === 'private').toBe(visibility !== 'world');
     await box.expectAdditions(slug);
     const after = Object.fromEntries((await loops(engine, box.id)).map((l) => [l.dedup_key, l.status]));
     expect(after[`${T}:kept`]).toBe('open');
@@ -257,6 +258,17 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.configure({ g_private_senders_file: list });
     await box.sync([cut({ omitted: true }), newest, peer]);
     expect((await box.only()).visibility).toBe('private');
+    await box.expectTextGone(await box.only(), 'Foxgloves');
+  }), 120_000);
+
+  test('a trashed message leaves the page even when gbrain.io cut the conversation to fit', () => each(mode, async (engine) => {
+    const second = m2({ labels: ['INBOX', 'CATEGORY_PROMOTIONS'] });
+    const peer = m2({ tid: '17ffb000000000ff', id: '18ffb000000000ff', to: OWNER, ms: NOW - 2 * DAY, body: 'Hello.' });
+    const box = await mailbox(engine, mode, [cut({ labels: ['INBOX', 'CATEGORY_PROMOTIONS', 'STARRED'] }), second, peer], { access: 'gbrainio' });
+    await box.sync();
+    expect((await box.only()).compiled_truth).toContain('Foxgloves');
+    const newest = cut({ id: '18ffb00000000003', ms: NOW - 3_600_000, body: 'Another offer.' });
+    await box.sync([cut({ omitted: true }), { ...second, labels: ['TRASH'] }, newest, peer]);
     await box.expectTextGone(await box.only(), 'Foxgloves');
   }), 120_000);
 
@@ -334,11 +346,14 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectTextGone(page, 'Marigolds');
     if (!added) return;
     await box.expectAdditions(slug);
-    if (mode === 'unmanaged') return;
     await box.sync([m2({ to: OWNER }), m2({ to: OWNER, id: '18ffb00000000003', ms: NOW - DAY, body: 'Lupins arrive Friday.' })]);
     const next = await box.only();
     expect(next.slug).toBe(slug);
     expect(next.compiled_truth).toContain('Lupins');
+    await box.expectAdditions(slug);
+    const again = await box.sync([m2({ to: OWNER, labels: ['TRASH'] }), m2({ to: OWNER, id: '18ffb00000000003', ms: NOW - DAY, body: 'Lupins arrive Friday.' })]);
+    expect(again.status).not.toBe('partial');
+    await box.expectTextGone(await box.only(), 'Foxgloves');
     await box.expectAdditions(slug);
   }), 120_000);
 
@@ -388,15 +403,26 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectAdditions(slug);
   }), 120_000);
 
-  if (mode === 'unmanaged') test('a page whose body is stored in segments counts as one with additions', () => each(mode, async (engine) => {
-    const box = await mailbox(engine, mode, [m1()]);
+  if (mode === 'unmanaged') test('a page stored in segments keeps its slug only when it may hold a fence', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ to: OWNER })]);
     await box.sync();
     const deps = { engine, sourceId: box.id } as unknown as GoogleSyncDeps;
     const pages = await querySourceEmailPages(deps, T);
-    expect(pages).toHaveLength(1);
     expect([...await pagesWithAdditions(deps, pages)]).toEqual([]);
-    await engine.executeRaw(`UPDATE pages SET body_storage='segmented', compiled_truth=NULL, timeline=NULL, body_bytes=10, body_generation=1 WHERE source_id=$1 AND slug=$2`, [box.id, pages[0]!.slug]);
-    expect([...await pagesWithAdditions(deps, pages)]).toEqual([pages[0]!.slug]);
+    const { slug } = pages[0]!;
+    const segment = (flags: string) => engine.executeRaw(`UPDATE pages SET body_storage='segmented', compiled_truth=NULL, timeline=NULL, body_bytes=10, body_generation=1, body_flags=$3::text::jsonb WHERE source_id=$1 AND slug=$2`, [box.id, slug, flags]);
+    for (const flags of ['{"has_protected":true}', '{}']) {
+      await segment(flags);
+      expect([...await pagesWithAdditions(deps, pages)]).toEqual([slug]);
+    }
+    await segment('{"has_protected":false}');
+    expect([...await pagesWithAdditions(deps, pages)]).toEqual([]);
+    await engine.executeRaw('DELETE FROM tags WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [box.id, slug]);
+    const result = await box.sync([m2({ to: OWNER })]);
+    expect(result.status).not.toBe('partial');
+    const page = await box.only();
+    expect(page.slug).not.toBe(slug);
+    expect(page.compiled_truth).toContain('Foxgloves');
   }), 120_000);
 
   test('the first message is gone and an access rule names the page: the page keeps the name the rule covers', () => each(mode, async (engine) => {

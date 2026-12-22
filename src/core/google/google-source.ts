@@ -73,7 +73,7 @@ import {
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops, repointThreadLoopPageSlugs, settleMuteRecheck } from '../loops/loops-store.ts';
-import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedPagesRewriteTier, withStoredTimeline, type SourceEmailPage } from './gmail-saved-pages.ts';
+import { hasVisibleMessage, pagesWithAdditions, querySourceEmailPages, savedPagesRewriteTier, withStoredAdditions, type SourceEmailPage } from './gmail-saved-pages.ts';
 import { slugifyPath } from '../sync.ts';
 import { clearMuteRecheckCacheEntry, dropRemovedMessageLoops, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
@@ -313,7 +313,7 @@ async function processThread(
   const withAdditions = priorPages.some((p) => p.slug !== renderedSlug) ? await pagesWithAdditions(deps, priorPages) : new Set<string>();
   // A page that carries more than the render keeps its slug, so what was added to it stays with it.
   const target = withAdditions.has(renderedSlug) ? undefined : priorPages.find((p) => withAdditions.has(p.slug));
-  const writePage = async (relPath: string, out: { pendingWriteId?: string }) => importRendered(deps, relPath, await withStoredTimeline(deps, relPath, markdown), activePack, summary, countedSlugs,
+  const writePage = async (relPath: string, out: { pendingWriteId?: string }) => importRendered(deps, relPath, await withStoredAdditions(deps, relPath, markdown), activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, out);
   const pathOf = (page: SourceEmailPage) => page.source_path ?? `${page.slug}.md`;
   const importOut: { pendingWriteId?: string } = {};

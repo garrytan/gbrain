@@ -287,7 +287,7 @@ export class GbrainioGmailReader {
     }
     const raw = answer.messages;
     const messages: GmailMessageMeta[] = [];
-    let excludedMessageCount = 0;
+    const excludedMessageIds: string[] = [];
     let earliestNonDraftMs = Infinity;
     let earliestNonDraftSubject = '';
     for (const m of raw) {
@@ -317,7 +317,7 @@ export class GbrainioGmailReader {
         earliestNonDraftMs = internalDateMs;
         earliestNonDraftSubject = str(row.subject);
       }
-      if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
+      if (isExcludedGmailMessage(labelIds)) { excludedMessageIds.push(id); continue; }
       const fromRaw = str(row.from);
       const rawBody = str(row.body);
       let bodyText = trimQuotedReply(truncateUtf8(rawBody, cap * 4));
@@ -351,14 +351,14 @@ export class GbrainioGmailReader {
       });
     }
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    const pathAnchor = excludedMessageCount > 0 && messages.length > 0 && Number.isFinite(earliestNonDraftMs)
+    const pathAnchor = excludedMessageIds.length > 0 && messages.length > 0 && Number.isFinite(earliestNonDraftMs)
       ? { internalDateMs: earliestNonDraftMs, subject: earliestNonDraftSubject }
       : undefined;
     return {
       threadId,
       account,
       messages,
-      ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}),
+      ...(excludedMessageIds.length > 0 ? { excludedMessageCount: excludedMessageIds.length, excludedMessageIds } : {}),
       ...(pathAnchor ? { pathAnchor } : {}),
     };
   }
