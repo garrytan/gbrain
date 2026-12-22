@@ -110,7 +110,7 @@ describe('#11863: dedupe scan excludes groups whose members already share one id
     expect(erin?.kind).toBe('in_source');
   });
 
-  test('omits apple-contacts settled groups while keeping google-contacts auto-linked groups rejectable in preview', async () => {
+  test('keeps apple-contacts and google-contacts auto-linked groups rejectable in preview', async () => {
     await engine.putPage('people/frank-example', {
       type: 'person',
       title: 'Frank Example',
@@ -146,7 +146,7 @@ describe('#11863: dedupe scan excludes groups whose members already share one id
     await linkEntityIdentity(engine, { entityId: 'person-grace', slug: 'people/grace-example', sourceId: 'src-b', establishedBy: 'google-contacts' });
 
     const scanned = await scan(engine);
-    expect(scanned.result.groups.find(g => g.members.some(m => m.slug === 'people/frank-example'))).toBeUndefined();
+    expect(scanned.result.groups.find(g => g.members.some(m => m.slug === 'people/frank-example'))).toBeDefined();
     expect(scanned.result.groups.find(g => g.members.some(m => m.slug === 'people/grace-example'))).toBeDefined();
   });
 });
