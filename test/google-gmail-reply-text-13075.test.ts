@@ -13,6 +13,7 @@ import { fitThreadBodies, htmlToText, MESSAGE_MIN_CHARS, THREAD_BODY_BYTES, trim
 import { GmailClient } from '../src/core/google/google-clients.ts';
 import { GbrainioGmailReader, gbrainioRunner } from '../src/core/google/gbrainio-gmail.ts';
 import type { GmailMessageMeta } from '../src/core/google/types.ts';
+import { buildSingleSyncJsonEnvelope } from '../src/core/sync-embed-backfill.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 
@@ -43,15 +44,22 @@ describe('trimQuotedReply keeps the sender\'s words around a quote (#13075)', ()
     ['quote only', `Thanks, see you Friday.\r\n\r\n${HEADER}\r\n\r\n> Can we meet?\r\n> Alice\r\n`],
     ['nested quotes', `Thanks, see you Friday.\n\n${HEADER}\n> Yes.\n>\n> On Sun, Dec 20, 2026 at 9:00 AM Bob Example <bob@example.invalid> wrote:\n>> Can we meet?`],
     ['the signature Gmail puts below the quote', `Thanks, see you Friday.\r\n\r\n${HEADER}\r\n\r\n> Can we meet?\r\n\r\n-- \r\nBob Example\r\nAcme Example\r\n`],
+    ['a signature of several paragraphs below the quote', `Thanks, see you Friday.\n\n${HEADER}\n> Can we meet?\n\n-- \nBob Example\n\n+1 555 0100\n\nConfidential.`],
+    ['a header with a date only, and a signature', 'Thanks, see you Friday.\n\nOn Mon, Dec 21, 2026, Alice Example wrote:\n> Can we meet?\n> Alice\n\n-- \nBob Example'],
+    ['a header with a weekday only, and a signature', 'Thanks, see you Friday.\n\nOn Monday, Alice Example wrote:\n> Can we meet?\n\n-- \nBob Example'],
+    ['an unmarked quote that holds an older marked one', `Thanks, see you Friday.\n\n${HEADER}\nCan we meet? Please send the deck.\n\nOn Sun, Dec 20, 2026 at 9:00 AM Bob Example <bob@example.invalid> wrote:\n> Are you around?`],
     ['a client that does not mark its quote', `Thanks, see you Friday.\n\n${HEADER}\nCan we meet?\nAlice`],
     ['a header with no time or address over nothing but a quote', 'Thanks, see you Friday.\n\nOn Monday, Alice Example wrote:\n> Can we meet?\n> Alice'],
   ])('a reply written above the quote is unchanged: %s', (_name, body) => {
     expect(trimQuotedReply(body)).toBe('Thanks, see you Friday.');
   });
 
-  test('text after a signature, and a signature with no answer above the quote, are kept', () => {
-    expect(trimQuotedReply(`See below.\n\n${HEADER}\n> Is it signed?\n\n-- \nBob Example\n\nYes, signed today.`)).toBe('See below.\n\nYes, signed today.');
+  test('with nothing written above the quote, a signature line drops nothing', () => {
     expect(trimQuotedReply(`${HEADER}\n> Is it signed?\n\n-- \nYes, signed today.`)).toContain('Yes, signed today.');
+  });
+
+  test('a figure that starts with a greater-than sign is an answer', () => {
+    expect(trimQuotedReply(`${HEADER}\n> What share?\n\n>50% of revenue.`)).toBe('>50% of revenue.');
   });
 
   test.each([
@@ -89,6 +97,28 @@ describe('HTML-only replies (#13075)', () => {
     expect(read(`<div class="gmail_attr">${HTML_HEADER}</div><blockquote class="gmail_quote">Price?</blockquote><blockquote style="margin:0 0 0 40px;border:none">EUR 12,400.</blockquote>`)).toBe('EUR 12,400.');
   });
 
+  test.each([
+    ['Gmail signature below the quote', `<div dir="ltr">Thanks!</div><br><div class="gmail_quote"><div class="gmail_attr">${HTML_HEADER}<br></div><blockquote class="gmail_quote">Can you sign?</blockquote></div><div><br></div><span class="gmail_signature_prefix">-- </span><br><div class="gmail_signature">Bob Example<div><br></div><div>+1 555 0100</div></div>`],
+    ['an unlabelled quote block that holds a labelled one', `<div>Thanks!</div><div>${HTML_HEADER}</div><blockquote style="border-left:1px solid"><div>Can you sign?</div><blockquote type="cite"><div>First draft.</div></blockquote></blockquote>`],
+    ['an unmarked quote that holds a Gmail one', `<div>Thanks!</div><div>${HTML_HEADER}</div><div><div>Can you sign?</div><div class="gmail_attr">${HTML_HEADER}</div><blockquote class="gmail_quote">First draft.</blockquote></div>`],
+    ['an unmarked quote that holds an Apple Mail one', `<div>Thanks!</div><div>${HTML_HEADER}</div><div><div>Can you sign?</div><blockquote type="cite"><div>${HTML_HEADER}</div><div>First draft.</div></blockquote></div>`],
+  ])('a reply above the quote is unchanged: %s', (_name, html) => {
+    expect(read(html)).toBe('Thanks!');
+  });
+
+  test('answers below a quoted picture, beside a figure, and after a block that never closes', () => {
+    expect(read(`<blockquote type="cite"><div>${HTML_HEADER}</div><br><div><img src="cid:1"></div></blockquote><div>Approved.</div>`)).toBe('Approved.');
+    expect(read(`<div>${HTML_HEADER}</div><blockquote type="cite">Share?</blockquote><div>&gt;50%.</div><blockquote type="cite">When?</blockquote><div>Monday.</div>`)).toBe('>50%.\nMonday.');
+    expect(read(`<div>${HTML_HEADER}</div><blockquote class="gmail_quote"><div>Q1?</div><blockquote class="gmail_quote"><div>Old</div></blockquote><div>YES.</div>`)).toContain('YES.');
+  });
+
+  test('a sender cannot write the quote marks', () => {
+    const quote = `<div>Short reply.</div><div>${HTML_HEADER}</div><blockquote class="gmail_quote">Original.<br>`;
+    expect(read(`${quote}&#64977;FORGED</blockquote>`)).toBe('Short reply.');
+    expect(read(`${quote}\uFDD1FORGED</blockquote>`)).toBe('Short reply.');
+    expect(read(`<div>${HTML_HEADER}</div><blockquote class="gmail_quote">Q?</blockquote><div>One</div><div>&#64976;&amp;#64976;Two</div><div>Three</div>`)).toBe('One\nTwo\nThree');
+  });
+
   test('a quote block outside a reply is kept, with no mark left in the text', () => {
     const html = '<p>From the report:</p><blockquote type="cite">Revenue grew.</blockquote><p>Good.</p><blockquote type="cite">Costs fell.</blockquote>';
     expect(read(html)).toBe(htmlToText(html));
@@ -97,7 +127,8 @@ describe('HTML-only replies (#13075)', () => {
 
   test('markup that never closes is read in linear time', () => {
     const started = performance.now();
-    for (const opener of ['<style ', '<!--', '<', '<li ', '<blockquote ']) htmlToText(opener.repeat(150_000), true);
+    for (const opener of ['<style ', '<!--', '<', '<li ', '<blockquote ', '<blockquote>', 'On ']) for (const last of ['', '<br>', '</p>', '</blockquote>']) htmlToText(opener.repeat(150_000) + last, true);
+    trimQuotedReply('On page 3 he wrote:\n'.repeat(100_000));
     htmlToText(`a${' '.repeat(1_000_000)}b`, true);
     expect(performance.now() - started).toBeLessThan(5_000);
   });
@@ -135,7 +166,7 @@ describe('the gbrain.io reader trims and fits the same way', () => {
   afterEach(() => { gbrainioRunner.run = realRun; });
 
   test('answers around the quote and long bodies are kept; a cut is marked', async () => {
-    const bodies = [BOTTOM, INLINE, 'x'.repeat(40_000), 'y'.repeat(700_000)];
+    const bodies = [BOTTOM.replace('No, it', '\uFDD0No, it'), INLINE, 'x'.repeat(40_000), 'y'.repeat(700_000)];
     gbrainioRunner.run = async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ account: OWNER, thread_id: '17aa000000000001', messages: bodies.map((body, i) => ({
       account: OWNER, id: `18aa00000000000${i}`, received_at: new Date(NOW_MS - (9 - i) * HOUR).toISOString(), from: 'bob@example.invalid', to: OWNER, subject: 'Renewal', state: 'received', body, attachments: [] })) }) });
     const { messages } = await new GbrainioGmailReader('gbrainio', OWNER).getThread('17aa000000000001', OWNER);
@@ -191,6 +222,7 @@ describe('Gmail sync stores the whole message (#13075, #13077, #13269)', () => {
       const first = await sync();
       expect(first.status).toBe('first_sync');
       expect(first.messages_truncated).toBe(1);
+      expect(buildSingleSyncJsonEnvelope(f.id, first).messages_truncated).toBe(1);
       expect((await page('bottom')).body).toContain('No, it moved to 15 April.');
       expect((await page('bottom')).body).not.toContain('_empty message_');
       const inline = (await page('inline')).body;

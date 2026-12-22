@@ -397,7 +397,7 @@ export const GMAIL_PENDING_MAX_BYTES = 64 * 1024;
 export const gmailPendingCap = { ids: GMAIL_PENDING_MAX_IDS, bytes: GMAIL_PENDING_MAX_BYTES };
 const fitsPendingCap = (ids: readonly string[]) => ids.length <= gmailPendingCap.ids && Buffer.byteLength(JSON.stringify(ids)) <= gmailPendingCap.bytes;
 
-/** Records the messages of a stored thread page that are cut to fit it (#13269). */
+/** Records the messages of a thread that were cut to fit its page (#13269). */
 function countTruncated(summary: GoogleSyncSummary, thread: GmailThreadData | null | undefined, slug: string | null | undefined): void {
   if (!slug) return;
   for (const m of thread?.messages ?? []) if (m.bodyTruncated) (summary.truncatedMessages ??= new Set()).add(m.id);
@@ -1445,7 +1445,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       log(`[google] attachment inspection (this sweep only): ${Object.entries(summary.attachmentInspection).map(([state, count]) => `${state}=${count}`).join(' ') || 'no messages inspected'}; historical completeness is not established by incremental sync.`);
     }
     const truncated = summary.truncatedMessages?.size ?? 0;
-    if (truncated > 0) log(`[google] ${truncated} message(s) were too long for their thread page and are stored cut; each ends with [truncated] and its page has thread_incomplete: true`);
+    if (truncated > 0) log(`[google] ${truncated} message(s) were too long for their thread page and were cut to fit; each ends with [truncated] and its page has thread_incomplete: true`);
     return {
       status:
         summary.status === 'partial'

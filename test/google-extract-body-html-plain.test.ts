@@ -34,19 +34,24 @@ describe('a body split around attachments keeps every piece (#13077)', () => {
     return trimQuotedReply(out.isHtml ? htmlToText(out.text, true) : out.text);
   };
   const header = 'On Mon, Dec 21, 2026 at 10:00 AM Alice Example <alice@example.invalid> wrote:';
+  const htmlHeader = header.replace('<', '&lt;').replace('>', '&gt;');
   const rich = (text: string) => ({ mimeType: 'text/html', body: { data: b64url(text) } });
 
   test.each<[string, object, string]>([
     ['plain text around an image', tree('mixed', plain('Before.'), image, plain('After.')), 'Before.\nAfter.'],
-    ['HTML around an image', tree('mixed', html('Before.'), image, html('Middle.'), image, html('After.')), 'Before.\nMiddle.\nAfter.'],
+    ['HTML around an image', tree('mixed', html('Before.'), image, html('Middle.'), image, html('After.')), 'Before.\n\nMiddle.\n\nAfter.'],
     ['alternatives around an image, each read once', tree('mixed', tree('alternative', plain('Before.'), html('Before.')), image, tree('alternative', plain('After.'), html('After.'))), 'Before.\nAfter.'],
     ['HTML nested in an alternative is not stored twice', tree('alternative', html('Whole.'), tree('related', html('Whole.'), image)), 'Whole.'],
     ['a plain version wins over a split HTML version', tree('alternative', plain('Before.\nAfter.'), tree('mixed', html('Before.'), image, html('After.'))), 'Before.\nAfter.'],
-    ['an HTML piece beside a plain one', tree('mixed', html('The offer is EUR 12,400.'), image, plain('List footer.')), 'The offer is EUR 12,400.\nList footer.'],
+    ['an HTML piece beside a plain one', tree('mixed', html('The offer is EUR 12,400.'), image, plain('List footer.')), 'The offer is EUR 12,400.\n\nList footer.'],
     ['an alternative, then HTML only', tree('mixed', tree('alternative', plain('Before.'), html('Before.')), image, html('After.')), 'Before.\nAfter.'],
-    ['HTML documents labelled text/plain', tree('mixed', plain('<html><p>Before.</p></html>'), image, plain('<!doctype html><p>After.</p>')), 'Before.\nAfter.'],
+    ['HTML documents labelled text/plain', tree('mixed', plain('<html><p>Before.</p></html>'), image, plain('<!doctype html><p>After.</p>')), 'Before.\n\nAfter.'],
     ['a blank plain version gives way to the HTML one', tree('alternative', plain(' \r\n'), html('Whole.')), 'Whole.'],
-    ['an answer between quoted pieces', tree('mixed', rich(`<div>${header.replace('<', '&lt;').replace('>', '&gt;')}</div><blockquote type="cite">Is it signed?</blockquote><div>Yes.</div>`), image, rich('<blockquote type="cite">Price?</blockquote><div>EUR 12,400.</div>')), 'Yes.\nEUR 12,400.'],
+    ['an answer between quoted pieces', tree('mixed', rich(`<div>${htmlHeader}</div><blockquote type="cite">Is it signed?</blockquote><div>Yes.</div>`), image, rich('<blockquote type="cite">Price?</blockquote><div>EUR 12,400.</div>')), 'Yes.\n\nEUR 12,400.'],
+    ['an answer after a quoted picture', tree('mixed', rich(`<div>${htmlHeader}</div><blockquote class="gmail_quote"><img src="cid:1"></blockquote>`), image, plain('Signed today.')), 'Signed today.'],
+    ['a figure with a greater-than sign after a quote', tree('mixed', rich(`<div>${htmlHeader}</div><blockquote class="gmail_quote"><div>What share?</div></blockquote>`), image, plain('>50% of revenue.\nPlease confirm.')), '>50% of revenue.\nPlease confirm.'],
+    ['a quote that spans an inline image', tree('mixed', rich(`<div>Sounds good.</div><blockquote type="cite"><div>${htmlHeader}</div><div>My logo:</div>`), image, rich('<div>Can you confirm the price?</div></blockquote>')), 'Sounds good.'],
+    ['markup typed in a plain piece', tree('mixed', html('Before.'), image, plain('Use <b> & <i>.')), 'Before.\n\nUse <b> & <i>.'],
   ])('%s', (_name, part, expected) => {
     expect(read(part)).toBe(expected);
   });
@@ -57,5 +62,9 @@ describe('a body split around attachments keeps every piece (#13077)', () => {
       { mimeType: 'message/delivery-status', parts: [plain('Status: 5.1.1')] },
       { ...plain('File text.'), filename: 'notes.txt' },
       { ...plain('Unnamed file text.'), headers: [{ name: 'Content-Disposition', value: 'attachment' }] }))).toBe('Own words.');
+  });
+
+  test('a malformed part type does not lose the message', () => {
+    expect(read(tree('mixed', plain('Own words.'), { mimeType: { toString: null }, parts: [] }))).toBe('Own words.');
   });
 });

@@ -385,6 +385,25 @@ function resolveLoopDedupKey(
 const GMAIL_TRUNCATION_MARKER_RE = /(?:^|\n)\[truncated\](?:\n|$)/;
 const GMAIL_OMITTED_MARKER = '_message omitted by gbrain.io (conversation cut to fit)_';
 
+/** The heading `renderThreadPage` gives each message; it escapes a line of the same shape in what a sender wrote. */
+const MESSAGE_HEADING = /^(?=## .+ · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$)/m;
+const MESSAGE_FRAME = /^## .*\n\n(?:(?:\[Source: |Gmail message link unavailable).*\n\n)?(?:To: .*\n\n)?/;
+
+/**
+ * The page with each message's text clipped to MESSAGE_MIN_CHARS, so one long
+ * message never pushes its own opening and every earlier message out of the
+ * judge's window (#13269).
+ */
+function clipLongMessages(body: string): string {
+  return body.split(MESSAGE_HEADING).map((section) => {
+    const from = MESSAGE_FRAME.exec(section)?.[0].length ?? section.length;
+    const footer = section.lastIndexOf('\n\nAttachments: ');
+    const to = footer > from ? footer : section.length;
+    if (to - from <= MESSAGE_MIN_CHARS) return section;
+    return `${section.slice(0, from)}${truncateUtf8(section.slice(from, to), MESSAGE_MIN_CHARS)}\n[truncated]${section.slice(to)}`;
+  }).join('');
+}
+
 /**
  * True when ingestion or rendering omitted or truncated any message of this
  * thread page (either via the structured `thread_incomplete` frontmatter stamp
@@ -625,10 +644,7 @@ export async function runLoopsExtract(
   // fulfil an older promise or add a fresh one. Keeping the oldest 12k silently
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
-  // Each message is read up to 8,000 characters, so one long message never
-  // pushes its own opening and every earlier message out of the tail (#13269).
-  const fullBody = (page.compiled_truth ?? '').split(/^(?=## )/m)
-    .map((message) => message.startsWith('## ') && message.length > MESSAGE_MIN_CHARS ? `${truncateUtf8(message, MESSAGE_MIN_CHARS)}\n[truncated]\n\n` : message).join('');
+  const fullBody = clipLongMessages(page.compiled_truth ?? '');
   const bodyTruncated = fullBody.length > 12_000;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;
