@@ -513,7 +513,7 @@ src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratc
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
 src/core/facts/relink.ts	execute_raw	5
-src/core/facts/retire.ts	execute_raw	1
+src/core/facts/retire.ts	execute_raw	2	#13176: whether a kept fact of a Slack day is wider than a new read would store; facts has no typed method for it yet
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area
@@ -1174,7 +1174,6 @@ src/core/shared-skills/setup.ts	execute_raw	4
 src/core/shared-skills/source-opt-out.ts	execute_raw	3
 src/core/similar-pages.ts	execute_raw	1
 src/core/skillpack/shared-brain-bridge.ts	execute_raw	4
-src/core/slack/day-facts.ts	execute_raw	1	#13176: the newest fact id of a source, read before a Slack day is stored; facts has no typed method for it yet
 src/core/slack/slack-source.ts	execute_raw	4
 src/core/slug-spelling-key.ts	execute_raw	1	Reads the server encoding (SHOW server_encoding) so the spelling index migration and the slug-spelling repair skip or refuse on a database that cannot evaluate the key; like the database_encoding doctor check.
 src/core/source-default-search.ts	execute_raw	2
