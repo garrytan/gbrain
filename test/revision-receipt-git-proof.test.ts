@@ -252,10 +252,13 @@ for (const backend of testBackends()) {
         await add('src-tool-ts', 'src/tool.ts', 'code', 'export const tool = 1;\n', 'any');
         await add('pic.png', 'pic.png', 'image', 'words in the picture', createHash('sha256').update(image).digest('hex'));
         await direct(engine, `UPDATE sources SET last_commit = $1 WHERE id = 'default'`, [git(root, 'rev-parse', 'HEAD')]);
-        const matched = async () => (await receipt(engine, ['src/tool.ts', 'pic.png'])).paths.map((p) => [p.revision_matched, p.reason_code]);
-        expect(await matched()).toEqual([[false, 'index_pending'], [true, 'index_pending']]);
+        const matched = async (path: string) => {
+          const r = await receipt(engine, [path]);
+          return [r.paths[0]!.revision_matched, r.effects.git.error_code];
+        };
+        expect([await matched('src/tool.ts'), await matched('pic.png')]).toEqual([[false, 'file_not_comparable'], [true, null]]);
         await direct(engine, `UPDATE pages SET content_hash = 'other' WHERE slug = 'pic.png'`);
-        expect(await matched()).toEqual([[false, 'index_pending'], [false, 'index_pending']]);
+        expect(await matched('pic.png')).toEqual([false, 'text_not_in_revision']);
       }), 120_000);
   });
 }
