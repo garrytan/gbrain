@@ -84,7 +84,8 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
     if (restoring.length) {
       const parts = tables(merged, slug), target = parts.find(part => part.parsed.facts.length) ?? parts[0]!;
       const taken = Math.max(0, ...parts.flatMap(part => part.parsed.facts.map(row => row.rowNum)));
-      const restored = holdsOtherText(merged[target.section]) ? null : restoreHiddenFactRows(target.parsed, { facts: restoring, warnings: [] }, numbers, taken, numbers);
+      const restored = holdsOtherText(merged[target.section]) ? null : restoreHiddenFactRows(target.parsed, { facts: restoring, warnings: [] }, numbers, taken,
+        new Set(missing.filter(row => row.visibility !== 'world').map(row => row.row_num)));
       if (restored) merged[target.section] = replaceOrInsertFactsFence(merged[target.section], renderFactsTable(restored.merged));
       if (missing.some(row => restoring.some(fact => fact.rowNum === row.row_num) && !holds(row))) {
         throw fenceOperationError({ fence: 'facts', section: target.section === 'timeline' ? 'timeline' : 'body', reason: 'unparseable', rows: [], columns: [], line: null }, slug, sourceId);

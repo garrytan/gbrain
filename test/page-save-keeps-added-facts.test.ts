@@ -446,6 +446,16 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
       await add('notes/struck-source', OWNER);
       await save('notes/struck-source', PAGE('Text.', [ROW(1, 'Report row'), ROW(2, `~~${OWNER}~~`).replace('report-example', 'other-example')].join('\n')));
       expect(await live('notes/struck-source')).toEqual(['Report row', OWNER]);
+      // The same words from another source on the fact's own row number: a public fact wins that row, a private one moves the copy.
+      for (const visibility of ['world', 'private']) {
+        const slug = `notes/same-row-${visibility}`;
+        await save(slug, PAGE('Text.'));
+        const { id } = await b.op('remember', { fact: OWNER, entity: slug, provenance: 'test', content_origin: 'user_said', visibility, request_id: randomUUID() });
+        await save(slug, PAGE('Text.', ROW(1, OWNER)));
+        const rows = (await b.engine.executeRaw<{ id: number; source: string; visibility: string }>('SELECT id, source, visibility FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY row_num', [slug])).map(row => ({ ...row, id: Number(row.id) }));
+        expect(rows[0]).toEqual({ id: Number(id), source: 'test', visibility });
+        expect(rows.length).toBe(visibility === 'world' ? 1 : 2);
+      }
       // A row typed into a file stays a person's after its receipt was compacted and the program changed one of its cells.
       writeFileSync(join(dirname(b.file), 'compacted.md'), PAGE('Text.', ROW(1, OWNER)));
       await runImport(b.engine, [dirname(dirname(b.file)), '--source', b.sourceId, '--no-embed']);

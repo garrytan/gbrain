@@ -12,9 +12,10 @@ export interface FiledFact { id: number; row_num: number; fact: string; visibili
 /**
  * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
  * outlives the receipt's intent, so a row nothing can place counts as added. A save that changes another cell of a row
- * restamps it, so the operation that created the row decides first; a compacted receipt still says `imported_file`. An edit through a synced file leaves only
- * the sync as the row's last writer, so that makes a fact added too. Before an automatic one is dropped, ask
- * `rememberedIds`.
+ * restamps it, so the operation that created the row decides first; a compacted receipt still says `imported_file`. An
+ * edit through a synced file leaves only the sync as the row's last writer, so that makes a fact added too. Before an
+ * automatic one is dropped, ask `rememberedIds`. An ontology observation is no fact of the table: an older gbrain moved some into it, and
+ * `gbrain repair ontology-facts` restores those, retired ones included.
  */
 export async function filedFacts(engine: BrainEngine, sourceId: string, slug: string): Promise<FiledFact[]> {
   return (await engine.executeRaw<FiledFact & { confirmed: boolean }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
@@ -30,7 +31,7 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
       COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
-    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL) filed
+    FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL) filed
     WHERE NOT extractor ORDER BY row_num`,
   [sourceId, slug, [...PAGE_EXTRACTION_SOURCE_LIST], [`put_page:${slug}`, `sync:${slug}`]]))
     .map(({ confirmed, ...row }) => ({ ...row, id: Number(row.id), row_num: Number(row.row_num), added: !row.by_save || confirmed }));
