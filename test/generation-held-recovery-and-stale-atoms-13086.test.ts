@@ -811,6 +811,33 @@ for (const backend of backends) {
           [atomOriginPage.id],
         );
         expect(completeStamp).toEqual([]);
+        // p6/red-team#1: partial checkpoint stamps conservative cap 1 (never full body length) so cap raises rediscover the page
+        const partialCkpt = await engine.executeRaw<{ partial: number }>(
+          "SELECT (completed_keys->0->>'partial')::int AS partial FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'locator'=$1 AND completed_keys->0->>'partial' IS NOT NULL",
+          [atomOriginSlug],
+        );
+        expect(partialCkpt.length).toBeGreaterThan(0);
+        expect(partialCkpt.every(r => Number(r.partial) === 1)).toBe(true);
+
+        // p6/specialist-batched#1: managed atom release-held on empty proposal (plan.kind === 'unchanged') clears held row and attempts
+        const emptyAtomSlug = 'notes/empty-atom-hold-13086';
+        await putManagedNote(ctx, emptyAtomSlug, 'Short note with zero atoms.');
+        await engine.executeRaw(
+          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal, proposal_bytes, attempts)
+           VALUES ('default', 'atom', $1, 0, 'held', 'held:h-atom-empty', 'h-atom-empty', 'empty-set', 'attempts_exhausted', '{}'::jsonb, '[]'::jsonb, 2, 3)`,
+          [`source_slug:${emptyAtomSlug}`],
+        );
+        await engine.executeRaw(
+          `INSERT INTO derived_generation_attempts (hold_id, source_id, kind, owner_key, attempts, codes)
+           VALUES ('h-atom-empty', 'default', 'atom', $1, 3, '["err"]'::jsonb)`,
+          [`source_slug:${emptyAtomSlug}`],
+        );
+        const pEmptyAtom = await runGenRepair(engine, { kind: 'atom', mode: 'release-held', held: true });
+        expect(pEmptyAtom.listing).toEqual([expect.objectContaining({ item: `default:source_slug:${emptyAtomSlug}`, class: 'release-held' })]);
+        const aEmptyAtom = await runGenRepair(engine, { kind: 'atom', mode: 'release-held', held: true }, pEmptyAtom.preview_hash!);
+        expect(aEmptyAtom.outcome_items).toEqual([expect.objectContaining({ item: `default:source_slug:${emptyAtomSlug}`, outcome: 'released' })]);
+        expect(await engine.executeRaw("SELECT id FROM derived_generations WHERE state='held' AND owner_key=$1", [`source_slug:${emptyAtomSlug}`])).toEqual([]);
+        expect(await engine.executeRaw("SELECT hold_id FROM derived_generation_attempts WHERE owner_key=$1", [`source_slug:${emptyAtomSlug}`])).toEqual([]);
       }, { databaseUrl });
 
       // Unmanaged arm

@@ -31,7 +31,9 @@ import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationCo
 import { markdownItem } from '../generations/adapters/page.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
-import { lockGeneration } from '../generations/publish.ts';
+import { generationKeyLock, lockGeneration } from '../generations/publish.ts';
+import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
 import {
   assertManagedAtomOwned, extractMarkdownVisibility, extractorOwnedAtomSql,
@@ -391,8 +393,9 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
       preparedAtoms.push(atom);
     }
   }
+  // #13086: when releasing a held partial atom generation without a recorded truncation cap, use conservative lower bound 1 so cap-raise re-extraction rediscovers the page.
   const effectiveOrigin: AtomOrigin = generation.partial === true && !origin.partialInputChars
-    ? { ...origin, partialInputChars: Math.max(1, (generation.content ?? '').length) }
+    ? { ...origin, partialInputChars: 1 }
     : origin;
   const context: AtomGenerationContext = { ...generation.context, ...(effectiveOrigin.kind === 'transcript' ? { locator: effectiveOrigin.locator, verifyFile: true } : {}) };
   const claim = atomClaim(session, effectiveOrigin);
@@ -400,7 +403,16 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     input: generation.approved ? undefined : originInput(effectiveOrigin, generation.content), partial: Boolean(effectiveOrigin.partialInputChars), context, runId: generation.runId,
     approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (effectiveOrigin.kind === 'transcript' ? effectiveOrigin.locator : null) });
   if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
-  if (plan.kind === 'unchanged') return { state: 'unchanged', receipts: generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined) };
+  if (plan.kind === 'unchanged') {
+    const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined);
+    if (generation.release) {
+      await engine.transaction(async tx => {
+        await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(generation.key));
+        await clearHeldGenerationRow(tx.executeRaw.bind(tx), generation.key, generation.release!.holdId);
+      });
+    }
+    return { state: 'unchanged', receipts };
+  }
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
     : generation.release ? digest(['managed-atoms-release', plan.intent.activationId]) : claim.runKey;
