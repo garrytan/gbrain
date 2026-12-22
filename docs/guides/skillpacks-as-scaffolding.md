@@ -341,7 +341,9 @@ gbrain skillpack remove --harness claude-code --skill query
 - **Never overwrites**: existing files are skipped and counted; the diff
   lens (`reference --harness`) splits `differs` into **local_edit** (your
   change — keep it) vs **upstream_drift** (gbrain moved —
-  `--apply-clean-hunks` aligns), using the install-time hash ledger at
+  `--apply-clean-hunks` aligns, and keeps the version it replaced in
+  `.gbrain-replaced/` in the same skills folder until the next update of that
+  file), using the install-time hash ledger at
   `~/.gbrain/skillpack-bridge-state.json`. A shared file with no
   install-time hash in the ledger reports **unknown** provenance and is
   never auto-applied — patch by hand, or remove and re-scaffold.

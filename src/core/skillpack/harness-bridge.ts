@@ -99,6 +99,9 @@ export class BridgeError extends Error {
   }
 }
 
+/** Holds the last replaced version of each file `--apply-clean-hunks` updated in a harness install. */
+const REPLACED_DIR = '.gbrain-replaced';
+
 export function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -735,7 +738,7 @@ export interface HarnessRefApplyResult {
  *     the diff is computed from the live file, so every hunk would "apply
  *     cleanly" and rewrite content the bridge never owned.
  * An eligible file becomes gbrain's version whole, or stays as it was when a
- * hunk conflicts (#12344).
+ * hunk conflicts (#12344). The version it replaced stays in REPLACED_DIR.
  * After an apply the ledger hash is refreshed to the new content,
  * so the NEXT upstream change still classifies as drift, not local_edit.
  */
@@ -829,9 +832,10 @@ export function runHarnessReferenceApply(
       if (!dryRun && landed) {
         const upstream = readFileSync(f.source, 'utf-8');
         assertLegacySkillFilesystemWrite(f.target);
+        const previous = confinedSkillChildWrite(opts.destDir, `${REPLACED_DIR}/${f.relTarget.replaceAll('/', '__')}`);
         let write: ReplaceUnchangedResult;
         try {
-          write = replaceUnchangedFile(f.target, actual, upstream);
+          write = replaceUnchangedFile(f.target, actual, upstream, previous);
         } catch (err) {
           throw new BridgeError(
             `write failed for ${f.target}: ${(err as Error).message}`,
