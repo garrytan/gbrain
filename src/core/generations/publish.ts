@@ -274,8 +274,10 @@ export function ledgerItems(plan: Extract<Plan, { kind: 'publish' }>, rows: Read
   ];
 }
 
-async function readLiveReplay(tx: BrainEngine, operationId: string): Promise<PublishOutcome | null> {
-  const [replay] = await tx.executeRaw<{ generation: number }>(`SELECT generation FROM derived_generations WHERE operation_id=$1 AND state = 'live'`, [operationId]);
+/** This key's live result of the same operation. A rename moves a result to another key with its operation id, and there it answers nothing (#13022). */
+async function readLiveReplay(tx: BrainEngine, key: GenerationKey, operationId: string): Promise<PublishOutcome | null> {
+  const [replay] = await tx.executeRaw<{ generation: number }>(`SELECT generation FROM derived_generations WHERE operation_id=$1 AND state = 'live'
+      AND source_id=$2 AND kind=$3 AND owner_key=$4`, [operationId, key.sourceId, key.kind, key.ownerKey]);
   return replay ? { state: 'unchanged', generation: Number(replay.generation), retired: [], protected: [] } : null;
 }
 
@@ -294,7 +296,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
   try {
     const outcome = await maintenanceTransaction(engine, async tx => {
       await lockGeneration(tx, adapter as GenerationAdapter<unknown>, key, itemKeys);
-      const replay = await readLiveReplay(tx, initialOpId);
+      const replay = await readLiveReplay(tx, key, initialOpId);
       if (replay) return replay;
       if (request.release) {
         const { heldGenerationStillActive } = await import('../engine-sql/generation-holds.ts');
@@ -324,7 +326,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       activeSetHash = effectiveSetHash;
       activeOpId = effectiveOpId;
       if (effectiveOpId !== initialOpId) {
-        const preparedReplay = await readLiveReplay(tx, effectiveOpId);
+        const preparedReplay = await readLiveReplay(tx, key, effectiveOpId);
         if (preparedReplay) return preparedReplay;
       }
       if (staleExpected) {

@@ -36,19 +36,18 @@ import {
   eventHashesAsWritten,
   ownedEventHashes,
   ownsEventPage,
+  verifiedChronicleRetirement,
 } from '../src/core/generations/adapters/chronicle-events.ts';
-import { extractedFactIdentity, extractedFactItemKey, publishExtractedFacts } from '../src/core/generations/adapters/extracted-facts.ts';
 import { pageIdentityHash } from '../src/core/generations/adapters/page.ts';
-import { listFenceHolds } from '../src/core/generations/fence.ts';
-import { itemSetHash } from '../src/core/generations/publish.ts';
 import { generationsRepair } from '../src/core/generations/repair.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { rebuildPendingPageProjections } from '../src/core/page-state/projections.ts';
-import { movePageIdReferences, moveSlugBindings } from '../src/core/page-state/rename-alias.ts';
+import { moveSlugBindings } from '../src/core/page-state/rename-alias.ts';
 import { dependentsSql } from '../src/core/repair/private-labels.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { visibilityRepair } from '../src/core/repair/visibility.ts';
 import { __resetPrivateVisibilityCacheForTests, privatePagesFilterForCaller, withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -469,7 +468,7 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    test('reused slug clears stale destination held rows unconditionally (even when moving has no held row) and drops stale chronicle_event held rows cleanly', async () => {
+    test('held results are dropped on both slugs, and a generation a gone page left at the new slug is parked where no page can own it', async () => {
       const { engine, close } = await openClassicBrain(backend);
       try {
         await engine.setConfig('chronicle.auto_settle_seconds', '0');
@@ -484,29 +483,15 @@ for (const backend of testBackends()) {
         const active = (await engine.getPage(OLD, { sourceId: 'default' }))!;
         expect((await runChronicle(engine, TWO_EVENTS, false)).written).toBe(2);
 
-        // Seed stale live + held rows at REUSED (as left by a purged prior page), live-only fact_fence at OLD
-        // (hasMovingHeld=false!), live+held take_fence at OLD, and a real shrunk held chronicle_event at OLD.
+        // What a purged page left at REUSED (live and held), and a held result at OLD.
         await engine.executeRaw(
           `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context, proposal)
            VALUES
              ('default', 'chronicle_event', $1, 3, 'live', 'stale-live-chronicle', NULL, 'hash-stale-c', NULL, NULL, NULL),
+             ('default', 'chronicle_event', $1, 2, 'superseded', 'stale-old-chronicle', NULL, 'hash-stale-o', NULL, NULL, NULL),
              ('default', 'chronicle_event', $1, 0, 'held', 'stale-held-chronicle', 'hold-stale-c', 'hash-stale-ch', 'shrunk', '{"owned":2}'::jsonb, '[]'::jsonb),
-             ('default', 'chronicle_event', $2, 0, 'held', 'moving-held-chronicle', 'hold-moving-c', 'hash-moving-ch', 'shrunk', '{"owned":2}'::jsonb, '[]'::jsonb),
-             ('default', 'fact_fence', $3, 2, 'live', 'stale-live-fence', NULL, 'hash-stale-f', NULL, NULL, NULL),
-             ('default', 'fact_fence', $3, 0, 'held', 'stale-held-fence', 'hold-stale-f', 'hash-stale-fh', 'fence_absent', $5::text::jsonb, NULL),
-             ('default', 'fact_fence', $4, 1, 'live', 'moving-live-fence', NULL, 'hash-moving-f', NULL, NULL, NULL),
-             ('default', 'take_fence', $3, 0, 'held', 'stale-held-take', 'hold-stale-t', 'hash-stale-th', 'fence_absent', $7::text::jsonb, NULL),
-             ('default', 'take_fence', $4, 1, 'live', 'moving-live-take', NULL, 'hash-moving-t', NULL, NULL, NULL),
-             ('default', 'take_fence', $4, 0, 'held', 'moving-held-take', 'hold-moving-t', 'hash-moving-th', 'fence_absent', $6::text::jsonb, NULL)`,
-          [
-            `depth:${REUSED}`,
-            `depth:${OLD}`,
-            `page:${REUSED}`,
-            `page:${OLD}`,
-            JSON.stringify({ slug: REUSED, fence: 'facts', rows: 5 }),
-            JSON.stringify({ slug: OLD, fence: 'takes', rows: 3 }),
-            JSON.stringify({ slug: REUSED, fence: 'takes', rows: 1 }),
-          ],
+             ('default', 'chronicle_event', $2, 0, 'held', 'moving-held-chronicle', 'hold-moving-c', 'hash-moving-ch', 'shrunk', '{"owned":2}'::jsonb, '[]'::jsonb)`,
+          [`depth:${REUSED}`, `depth:${OLD}`],
         );
 
         const outcome = await renamePageOntoSlug(engine, {
@@ -517,17 +502,16 @@ for (const backend of testBackends()) {
         });
         expect(outcome).toBe('renamed');
 
-        // Stale chronicle_event held rows (both destination and moving) are dropped; moving live wins and stale live is superseded
-        const chronicleRows = await engine.executeRaw<{ state: string; operation_id: string; superseded_by: number | null }>(
-          "SELECT state, operation_id, superseded_by FROM derived_generations WHERE source_id = 'default' AND kind = 'chronicle_event' AND owner_key = $1 ORDER BY state, operation_id",
-          [`depth:${REUSED}`],
+        const rows = await engine.executeRaw<{ owner_key: string; state: string; operation_id: string }>(
+          "SELECT owner_key, state, operation_id FROM derived_generations WHERE source_id = 'default' AND kind = 'chronicle_event' ORDER BY id",
         );
-        expect(chronicleRows.filter(r => r.state === 'live')).toHaveLength(1);
-        expect(chronicleRows.filter(r => r.state === 'live')[0]!.operation_id).not.toBe('stale-live-chronicle');
-        expect(chronicleRows.filter(r => r.state === 'held')).toEqual([]);
-        expect(chronicleRows.filter(r => r.state === 'superseded' && r.operation_id === 'stale-live-chronicle')).toEqual([
-          { state: 'superseded', operation_id: 'stale-live-chronicle', superseded_by: null },
-        ]);
+        expect(rows.filter(r => r.state === 'held')).toEqual([]);
+        expect(rows.filter(r => r.owner_key === `depth:${REUSED}`)).toEqual([expect.objectContaining({ state: 'live' })]);
+        const parked = rows.filter(r => r.operation_id.startsWith('stale-'));
+        expect(parked.map(r => r.state)).toEqual(['live', 'superseded']);
+        expect(new Set(parked.map(r => r.owner_key)).size).toBe(1);
+        expect(parked[0]!.owner_key).toStartWith(`depth:${REUSED}~displaced-`);
+        expect(rows).toHaveLength(3);
 
         // release-held on REUSED must succeed cleanly (0 stale holds, never throwing generation_live_conflict)
         const releasePreview = await generationsRepair.plan(engine, { brain_id: 'test', source_ids: ['default'] }, null, {
@@ -535,41 +519,6 @@ for (const backend of testBackends()) {
           generations: { kind: CHRONICLE_EVENT_KIND, mode: 'release-held', key: `depth:${REUSED}` },
         });
         expect(releasePreview.items).toEqual([]);
-
-        // fact_fence had live-only on OLD (hasMovingHeld=false): stale destination held row at REUSED MUST be cleared!
-        expect(await listFenceHolds(engine, ['default'], REUSED)).toEqual([
-          expect.objectContaining({ kind: 'take_fence', slug: REUSED, rows: 3 }),
-        ]);
-        const factFenceRows = await engine.executeRaw<{ state: string; operation_id: string }>(
-          "SELECT state, operation_id FROM derived_generations WHERE source_id = 'default' AND kind = 'fact_fence' AND owner_key = $1 ORDER BY state, operation_id",
-          [`page:${REUSED}`],
-        );
-        expect(factFenceRows.filter(r => r.state === 'live').map(r => r.operation_id)).toEqual(['moving-live-fence']);
-        expect(factFenceRows.filter(r => r.state === 'held')).toEqual([]);
-
-        // take_fence had moving live + held: moving held wins with rewritten held_context.slug
-        const takeFenceRows = await engine.executeRaw<{ state: string; operation_id: string; held_slug: string | null }>(
-          "SELECT state, operation_id, held_context->>'slug' AS held_slug FROM derived_generations WHERE source_id = 'default' AND kind = 'take_fence' AND owner_key = $1 ORDER BY state, operation_id",
-          [`page:${REUSED}`],
-        );
-        expect(takeFenceRows.filter(r => r.state === 'live').map(r => r.operation_id)).toEqual(['moving-live-take']);
-        expect(takeFenceRows.filter(r => r.state === 'held')).toEqual([
-          { state: 'held', operation_id: 'moving-held-take', held_slug: REUSED },
-        ]);
-
-        // Also test normal rename when moving page has ZERO derived_generations rows at all onto a slot with a stale held row
-        const EMPTY_MOVER = 'meetings/fresh-mover';
-        const STALE_SLOT = 'meetings/stale-held-only-slot';
-        await maintenanceTransaction(engine, tx =>
-          tx.putPage(EMPTY_MOVER, { type: 'meeting', title: 'Fresh mover', compiled_truth: BODY, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
-        );
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
-           VALUES ('default', 'fact_fence', $1, 0, 'held', 'orphan-only-hold', 'hold-orphan-only', 'hash-oo', 'fence_absent', $2::text::jsonb)`,
-          [`page:${STALE_SLOT}`, JSON.stringify({ slug: STALE_SLOT, fence: 'facts', rows: 2 })],
-        );
-        expect(await renamePageOntoSlug(engine, { sourceId: 'default', oldSlug: EMPTY_MOVER, newSlug: STALE_SLOT, to: `${STALE_SLOT}.md` })).toBe('renamed');
-        expect(await listFenceHolds(engine, ['default'], STALE_SLOT)).toEqual([]);
 
         // Subsequent chronicle phase preserves active's events at REUSED
         const nextRun = await runChronicle(engine, TWO_EVENTS, false);
@@ -653,218 +602,6 @@ for (const backend of testBackends()) {
         expect(remaining.map(e => e.slug)).toEqual([manualEv.slug]);
         expect(remaining[0]!.compiled_truth).toBe(manualBefore.compiled_truth);
         expect((await engine.getPage(ownedEv.slug, { sourceId: 'default' }))).toBeNull();
-      } finally {
-        await close();
-      }
-    }, 120_000);
-
-    test('sibling page:<slug> generations, fallback-carry matrix (fact_fence, take_fence, extracted_facts), and dual-extracted chronicle_page_state merge', async () => {
-      const { engine, close } = await openClassicBrain(backend);
-      try {
-        await engine.setConfig('chronicle.auto_settle_seconds', '0');
-        await engine.setConfig('chronicle.activated_at', new Date(Date.now() - 60_000).toISOString());
-
-        const OLD = 'meetings/sibling-old';
-        const NEW = 'meetings/sibling-new';
-
-        await maintenanceTransaction(engine, tx =>
-          withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'test' } }, () =>
-            tx.putPage(OLD, { type: 'meeting', title: 'Sibling test', compiled_truth: BODY, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
-          ),
-        );
-        const page = (await engine.getPage(OLD, { sourceId: 'default' }))!;
-
-        // Normal rename: re-key sibling kinds + attempts + activations while leaving atom lineage untouched
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
-           VALUES
-             ('default', 'fact_fence', $1, 1, 'live', 'op-ff', NULL, 'h-ff', NULL, NULL),
-             ('default', 'take_fence', $1, 1, 'live', 'op-tf', NULL, 'h-tf', NULL, NULL),
-             ('default', 'take_fence', $1, 0, 'held', 'op-tf-hold', 'hold-tf', 'h-tfh', 'fence_absent', $5::text::jsonb),
-             ('default', 'extracted_facts', $2, 1, 'live', 'op-ef-conv', NULL, 'h-efc', NULL, NULL),
-             ('default', 'extracted_facts', $3, 1, 'live', 'op-ef-back', NULL, 'h-efb', NULL, NULL),
-             ('default', 'atom', $4, 1, 'live', 'op-atom', NULL, 'h-atom', NULL, NULL)`,
-          [
-            `page:${OLD}`,
-            `page:${OLD}:conversation`,
-            `page:${OLD}:backstop`,
-            `source_slug:${OLD}`,
-            JSON.stringify({ slug: OLD, fence: 'takes', rows: 2 }),
-          ],
-        );
-        await engine.executeRaw(
-          `INSERT INTO derived_generation_attempts (hold_id, source_id, kind, owner_key, attempts, codes)
-           VALUES ('att-ff', 'default', 'fact_fence', $1, 1, '["err"]'::jsonb)`,
-          [`page:${OLD}`],
-        );
-        await engine.executeRaw(
-          `INSERT INTO derived_generation_activations (id, source_id, kind, owner_key, expected_generation, item_set_hash, state)
-           VALUES ('act-ch', 'default', 'chronicle_event', $1, 0, 'h-act', 'activated')`,
-          [`depth:${OLD}`],
-        );
-
-        await maintenanceTransaction(engine, tx => tx.updateSlug(OLD, NEW, { sourceId: 'default' }));
-
-        const keys = await engine.executeRaw<{ kind: string; owner_key: string; state: string; held_slug: string | null }>(
-          "SELECT kind, owner_key, state, held_context->>'slug' AS held_slug FROM derived_generations WHERE source_id = 'default' ORDER BY kind, state, owner_key",
-        );
-        expect(keys).toEqual([
-          { kind: 'atom', owner_key: `source_slug:${OLD}`, state: 'live', held_slug: null },
-          { kind: 'extracted_facts', owner_key: `page:${NEW}:backstop`, state: 'live', held_slug: null },
-          { kind: 'extracted_facts', owner_key: `page:${NEW}:conversation`, state: 'live', held_slug: null },
-          { kind: 'fact_fence', owner_key: `page:${NEW}`, state: 'live', held_slug: null },
-          { kind: 'take_fence', owner_key: `page:${NEW}`, state: 'held', held_slug: NEW },
-          { kind: 'take_fence', owner_key: `page:${NEW}`, state: 'live', held_slug: null },
-        ]);
-        expect(
-          await engine.executeRaw<{ owner_key: string }>("SELECT owner_key FROM derived_generation_attempts WHERE hold_id = 'att-ff'"),
-        ).toEqual([{ owner_key: `page:${NEW}` }]);
-        expect(
-          await engine.executeRaw<{ owner_key: string }>("SELECT owner_key FROM derived_generation_activations WHERE id = 'act-ch'"),
-        ).toEqual([{ owner_key: `depth:${NEW}` }]);
-
-        // Mark NEW as skipped so runChronicle extracts only STALE below
-        const siblingRow = (await engine.getPage(NEW, { sourceId: 'default' }))!;
-        await engine.executeRaw(
-          `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger)
-           VALUES ('default', $1, $2, $4, $3, 'skipped', 'auto') ON CONFLICT DO NOTHING`,
-          [siblingRow.id, siblingRow.content_hash!, NEW, CHRONICLE_EXTRACTOR_VERSION],
-        );
-
-        // Fallback carry state-matrix: ALL 3 non-chronicle kinds (fact_fence, take_fence, extracted_facts) + chronicle_page_state
-        const STALE = 'meetings/fallback-stale';
-        const DEST = 'meetings/fallback-dest';
-        await maintenanceTransaction(engine, tx =>
-          tx.putPage(STALE, { type: 'meeting', title: 'Fallback meeting', compiled_truth: `${BODY} Fallback.`, frontmatter: { date: TODAY } }, { sourceId: 'default' }),
-        );
-        const stalePage = (await engine.getPage(STALE, { sourceId: 'default' }))!;
-        expect((await runChronicle(engine, ['Fallback event preserved'], false)).written).toBe(1);
-
-        await maintenanceTransaction(engine, tx =>
-          tx.putPage(
-            DEST,
-            { type: 'meeting', title: 'Fallback meeting', compiled_truth: `${BODY} Fallback.`, frontmatter: { date: TODAY }, content_hash: stalePage.content_hash! },
-            { sourceId: 'default' },
-          ),
-        );
-        const destPage = (await engine.getPage(DEST, { sourceId: 'default' }))!;
-        await engine.executeRaw(
-          `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger)
-           VALUES ('default', $1, $2, $4, $3, 'pending', 'auto')`,
-          [destPage.id, stalePage.content_hash!, DEST, CHRONICLE_EXTRACTOR_VERSION],
-        );
-
-        // Seed live + held rows on BOTH STALE and DEST for fact_fence, take_fence, and extracted_facts (conversation + backstop)
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
-           VALUES
-             ('default', 'fact_fence', $1, 1, 'live', 'stale-ff-live', NULL, 'h1', NULL, NULL),
-             ('default', 'fact_fence', $1, 0, 'held', 'stale-ff-held', 'hold-s-ff', 'h2', 'fence_absent', $7::text::jsonb),
-             ('default', 'fact_fence', $2, 2, 'live', 'dest-ff-live', NULL, 'h3', NULL, NULL),
-             ('default', 'fact_fence', $2, 0, 'held', 'dest-ff-held', 'hold-d-ff', 'h4', 'fence_absent', $8::text::jsonb),
-             ('default', 'take_fence', $1, 1, 'live', 'stale-tf-live', NULL, 'h5', NULL, NULL),
-             ('default', 'take_fence', $1, 0, 'held', 'stale-tf-held', 'hold-s-tf', 'h6', 'fence_absent', $7::text::jsonb),
-             ('default', 'take_fence', $2, 2, 'live', 'dest-tf-live', NULL, 'h7', NULL, NULL),
-             ('default', 'take_fence', $2, 0, 'held', 'dest-tf-held', 'hold-d-tf', 'h8', 'fence_absent', $8::text::jsonb),
-             ('default', 'extracted_facts', $3, 1, 'live', 'stale-efc-live', NULL, 'h9', NULL, NULL),
-             ('default', 'extracted_facts', $3, 0, 'held', 'stale-efc-held', 'hold-s-efc', 'h10', 'shrunk', NULL),
-             ('default', 'extracted_facts', $4, 2, 'live', 'dest-efc-live', NULL, 'h11', NULL, NULL),
-             ('default', 'extracted_facts', $4, 0, 'held', 'dest-efc-held', 'hold-d-efc', 'h12', 'shrunk', NULL),
-             ('default', 'extracted_facts', $5, 1, 'live', 'stale-efb-live', NULL, 'h13', NULL, NULL),
-             ('default', 'extracted_facts', $5, 0, 'held', 'stale-efb-held', 'hold-s-efb', 'h14', 'shrunk', NULL),
-             ('default', 'extracted_facts', $6, 2, 'live', 'dest-efb-live', NULL, 'h15', NULL, NULL),
-             ('default', 'extracted_facts', $6, 0, 'held', 'dest-efb-held', 'hold-d-efb', 'h16', 'shrunk', NULL)`,
-          [
-            `page:${STALE}`,
-            `page:${DEST}`,
-            `page:${STALE}:conversation`,
-            `page:${DEST}:conversation`,
-            `page:${STALE}:backstop`,
-            `page:${DEST}:backstop`,
-            JSON.stringify({ slug: STALE, fence: 'facts', rows: 1 }),
-            JSON.stringify({ slug: DEST, fence: 'facts', rows: 4 }),
-          ],
-        );
-
-        await carryRenameIdentity(engine, 'default', STALE, DEST);
-        await maintenanceTransaction(engine, tx => tx.softDeletePage(STALE, { sourceId: 'default' }));
-
-        // fact_fence & take_fence: destination live + held WIN; moving live superseded, moving held deleted
-        for (const kind of ['fact_fence', 'take_fence'] as const) {
-          const prefix = kind === 'fact_fence' ? 'ff' : 'tf';
-          const rows = await engine.executeRaw<{ state: string; operation_id: string }>(
-            'SELECT state, operation_id FROM derived_generations WHERE source_id = $1 AND kind = $2 AND owner_key = $3 ORDER BY state, operation_id',
-            ['default', kind, `page:${DEST}`],
-          );
-          expect(rows.filter(r => r.state === 'live').map(r => r.operation_id)).toEqual([`dest-${prefix}-live`]);
-          expect(rows.filter(r => r.state === 'held').map(r => r.operation_id)).toEqual([`dest-${prefix}-held`]);
-          expect(rows.filter(r => r.state === 'superseded').map(r => r.operation_id)).toEqual([`stale-${prefix}-live`]);
-        }
-
-        // extracted_facts (:conversation & :backstop): moving live WINS (superseding dest live and clearing dest held),
-        // while stale moving held is dropped (dropMovingHeld: true) so old-slug proposals cannot replay.
-        for (const [suffix, tag] of [['conversation', 'efc'], ['backstop', 'efb']] as const) {
-          const rows = await engine.executeRaw<{ state: string; operation_id: string }>(
-            'SELECT state, operation_id FROM derived_generations WHERE source_id = $1 AND kind = $2 AND owner_key = $3 ORDER BY state, operation_id',
-            ['default', 'extracted_facts', `page:${DEST}:${suffix}`],
-          );
-          expect(rows.filter(r => r.state === 'live').map(r => r.operation_id)).toEqual([`stale-${tag}-live`]);
-          expect(rows.filter(r => r.state === 'held')).toEqual([]);
-          expect(rows.filter(r => r.state === 'superseded').map(r => r.operation_id)).toEqual([`dest-${tag}-live`]);
-        }
-
-        // Extracted chronicle_page_state row survives on destPage.id (winning over pending)
-        const destLedger = await engine.executeRaw<{ page_id: number; slug: string; state: string; event_hashes: string[] }>(
-          'SELECT page_id, slug, state, event_hashes FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2',
-          ['default', destPage.id],
-        );
-        expect(destLedger).toHaveLength(1);
-        expect(destLedger[0]).toMatchObject({ page_id: destPage.id, slug: DEST, state: 'extracted' });
-        expect(
-          await engine.executeRaw('SELECT 1 FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2', ['default', stalePage.id]),
-        ).toEqual([]);
-
-        // Next chronicle run preserves the fallback-renamed event with zero judge calls and zero retirements
-        const afterCarry = await runChronicle(engine, ['Fallback event preserved'], false);
-        expect(afterCarry).toEqual({ judged: 0, written: 0, retired: 0, calls: 0 });
-        const [ev] = await liveEventRows(engine);
-        expect(ownsEventPage(ev!, await ownedEventHashes(engine, 'default', destPage.id))).toBe(true);
-        expect(await meetingTimelineSummaries(engine, DEST)).toEqual(['Fallback event preserved']);
-
-        // Dual-extracted MERGE_EXTRACTED_LEDGER_EVENTS_SQL: matching cardinalities (ordinality-paired) AND mismatched cardinalities
-        await engine.executeRaw(
-          `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger, event_slugs, event_hashes)
-           VALUES
-             ('default', $1, 'dual-match-hash', $3, $4, 'extracted', 'auto', ARRAY['ev/shared', 'ev/from-only'], ARRAY['h-shared', 'h-from-only']),
-             ('default', $2, 'dual-match-hash', $3, $5, 'extracted', 'auto', ARRAY['ev/shared', 'ev/dest-only'], ARRAY['h-shared', 'h-dest-only']),
-             ('default', $1, 'dual-mismatch-hash', $3, $4, 'extracted', 'auto', ARRAY['ev/m1', 'ev/m2'], ARRAY['hm-1', 'hm-2', 'hm-extra']),
-             ('default', $2, 'dual-mismatch-hash', $3, $5, 'extracted', 'auto', ARRAY['ev/m1'], ARRAY['hm-1']),
-             ('default', $1, 'old-hash-extra', $3, $4, 'skipped', 'auto', '{}'::text[], '{}'::text[])`,
-          [page.id, destPage.id, CHRONICLE_EXTRACTOR_VERSION, NEW, DEST],
-        );
-        await maintenanceTransaction(engine, tx => movePageIdReferences(tx, page.id, destPage.id));
-
-        const mergedMatch = await engine.executeRaw<{ event_slugs: string[]; event_hashes: string[] }>(
-          'SELECT event_slugs, event_hashes FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2 AND content_hash = $3',
-          ['default', destPage.id, 'dual-match-hash'],
-        );
-        expect(mergedMatch).toEqual([
-          { event_slugs: ['ev/shared', 'ev/dest-only', 'ev/from-only'], event_hashes: ['h-shared', 'h-dest-only', 'h-from-only'] },
-        ]);
-
-        const mergedMismatch = await engine.executeRaw<{ event_slugs: string[]; event_hashes: string[] }>(
-          'SELECT event_slugs, event_hashes FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2 AND content_hash = $3',
-          ['default', destPage.id, 'dual-mismatch-hash'],
-        );
-        expect(mergedMismatch).toEqual([
-          { event_slugs: ['ev/m1', 'ev/m2'], event_hashes: ['hm-1', 'hm-2', 'hm-extra'] },
-        ]);
-
-        const mergedExtra = await engine.executeRaw<{ content_hash: string; slug: string }>(
-          'SELECT content_hash, slug FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2 AND content_hash = $3',
-          ['default', destPage.id, 'old-hash-extra'],
-        );
-        expect(mergedExtra).toEqual([{ content_hash: 'old-hash-extra', slug: DEST }]);
       } finally {
         await close();
       }
@@ -1099,7 +836,7 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    test('Pass 2 privacy parity: reused depth slug fail-closed, moved_to derived_from declared lineage, and dependentsSql clear/remove across renames', async () => {
+    test('privacy parity: reused depth slug fail-closed, moved_to derived_from declared lineage, and dependentsSql clear/remove across renames', async () => {
       const { engine, close } = await openClassicBrain(backend);
       try {
         __resetPrivateVisibilityCacheForTests();
@@ -1123,7 +860,7 @@ for (const backend of testBackends()) {
           await tx.executeRaw("DELETE FROM slug_aliases WHERE source_id = 'default' AND alias_slug = 'meetings/reused-priv-old'");
           await tx.putPage('meetings/reused-priv-old', { type: 'meeting', title: 'World Decoy', compiled_truth: BODY, frontmatter: { visibility: 'world' } }, { sourceId: 'default' });
 
-          // 1b. Reverse reused depth slug (p2/specialist-batched#1): world page moves old->new (alias intact), then NEW private page takes old.
+          // 1b. Reverse reused depth slug: world page moves old->new (alias intact), then NEW private page takes old.
           await tx.putPage('meetings/reused-rev-old', { type: 'meeting', title: 'World Orig', compiled_truth: BODY, frontmatter: { visibility: 'world' } }, { sourceId: 'default' });
           await tx.updateSlug('meetings/reused-rev-old', 'meetings/reused-rev-new', { sourceId: 'default' });
           await tx.putPage('meetings/reused-rev-old', { type: 'meeting', title: 'New Private At Old', compiled_truth: BODY, frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
@@ -1174,208 +911,11 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    test('Pass 2 state matrix & money: fact_fence/extracted_facts normal + fallback holds, live+retired extracted_facts items + item_set_hash, and lossless moveChroniclePageIdReferences', async () => {
-      const { engine, close } = await openClassicBrain(backend);
-      try {
-        // 1. fact_fence normal_rename: moves live AND held (updating held_context.slug), clears stale dest held
-        await maintenanceTransaction(engine, async tx => {
-          await tx.putPage('notes/ff-old', { type: 'note', title: 'FF', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
-        });
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
-           VALUES
-             ('default', 'fact_fence', 'page:notes/ff-old', 1, 'live', 'op-ff-live', NULL, 'h1', NULL, NULL),
-             ('default', 'fact_fence', 'page:notes/ff-old', 0, 'held', 'op-ff-held', 'hold-ff-old', 'h2', 'fence_absent', '{"slug":"notes/ff-old"}'::jsonb),
-             ('default', 'fact_fence', 'page:notes/ff-new', 0, 'held', 'op-ff-stale-dest', 'hold-ff-dest', 'h3', 'fence_absent', '{"slug":"notes/ff-new"}'::jsonb)`,
-        );
-        await maintenanceTransaction(engine, tx => tx.updateSlug('notes/ff-old', 'notes/ff-new', { sourceId: 'default' }));
-        const ffRows = await engine.executeRaw<{ state: string; operation_id: string; slug: string | null }>(
-          "SELECT state, operation_id, held_context->>'slug' AS slug FROM derived_generations WHERE source_id = 'default' AND kind = 'fact_fence' AND owner_key = 'page:notes/ff-new' ORDER BY state",
-        );
-        expect(ffRows).toEqual([
-          { state: 'held', operation_id: 'op-ff-held', slug: 'notes/ff-new' },
-          { state: 'live', operation_id: 'op-ff-live', slug: null },
-        ]);
-
-        // 2. fact_fence & take_fence fallback_carry when dest has live (no dest held) and moving has held -> moving held is dropped (not moved over dest live)
-        await maintenanceTransaction(engine, async tx => {
-          await tx.putPage('notes/ff-fb-old', { type: 'note', title: 'FB Old', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
-          await tx.putPage('notes/ff-fb-new', { type: 'note', title: 'FB New', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
-        });
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason, held_context)
-           VALUES
-             ('default', 'fact_fence', 'page:notes/ff-fb-old', 0, 'held', 'op-fb-moving-held', 'hold-fb-m', 'h1', 'fence_absent', '{"slug":"notes/ff-fb-old"}'::jsonb),
-             ('default', 'fact_fence', 'page:notes/ff-fb-new', 2, 'live', 'op-fb-dest-live', NULL, 'h2', NULL, NULL),
-             ('default', 'take_fence', 'page:notes/ff-fb-old', 0, 'held', 'op-tfb-moving-held', 'hold-tfb-m', 'h3', 'fence_absent', '{"slug":"notes/ff-fb-old"}'::jsonb),
-             ('default', 'take_fence', 'page:notes/ff-fb-new', 2, 'live', 'op-tfb-dest-live', NULL, 'h4', NULL, NULL)`,
-        );
-        await maintenanceTransaction(engine, tx => moveSlugBindings(tx, 'default', 'notes/ff-fb-old', 'notes/ff-fb-new'));
-        expect(
-          await engine.executeRaw<{ kind: string; state: string; operation_id: string }>(
-            "SELECT kind, state, operation_id FROM derived_generations WHERE source_id = 'default' AND kind IN ('fact_fence', 'take_fence') AND owner_key IN ('page:notes/ff-fb-old', 'page:notes/ff-fb-new') ORDER BY kind, state",
-          ),
-        ).toEqual([
-          { kind: 'fact_fence', state: 'live', operation_id: 'op-fb-dest-live' },
-          { kind: 'take_fence', state: 'live', operation_id: 'op-tfb-dest-live' },
-        ]);
-
-        // 3. chronicle_event & extracted_facts fallback_carry when moving ONLY has held (dropMovingHeld: true) preserves dest held!
-        await maintenanceTransaction(engine, async tx => {
-          await tx.putPage('notes/ef-fb-old', { type: 'note', title: 'EF Old', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
-          await tx.putPage('notes/ef-fb-new', { type: 'note', title: 'EF New', compiled_truth: 'body', frontmatter: {} }, { sourceId: 'default' });
-        });
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason)
-           VALUES
-             ('default', 'chronicle_event', 'depth:notes/ef-fb-old', 0, 'held', 'op-ce-m-held', 'hold-ce-m', 'h0', 'shrunk'),
-             ('default', 'chronicle_event', 'depth:notes/ef-fb-new', 0, 'held', 'op-ce-d-held', 'hold-ce-d', 'h0d', 'shrunk'),
-             ('default', 'extracted_facts', 'page:notes/ef-fb-old:conversation', 0, 'held', 'op-ef-m-held', 'hold-ef-m', 'h1', 'shrunk'),
-             ('default', 'extracted_facts', 'page:notes/ef-fb-new:conversation', 0, 'held', 'op-ef-d-held', 'hold-ef-d', 'h2', 'shrunk')`,
-        );
-        await maintenanceTransaction(engine, tx => moveSlugBindings(tx, 'default', 'notes/ef-fb-old', 'notes/ef-fb-new'));
-        expect(
-          await engine.executeRaw<{ kind: string; owner_key: string; operation_id: string }>(
-            "SELECT kind, owner_key, operation_id FROM derived_generations WHERE source_id = 'default' AND owner_key IN ('depth:notes/ef-fb-old', 'depth:notes/ef-fb-new', 'page:notes/ef-fb-old:conversation', 'page:notes/ef-fb-new:conversation') ORDER BY kind",
-          ),
-        ).toEqual([
-          { kind: 'chronicle_event', owner_key: 'depth:notes/ef-fb-new', operation_id: 'op-ce-d-held' },
-          { kind: 'extracted_facts', owner_key: 'page:notes/ef-fb-new:conversation', operation_id: 'op-ef-d-held' },
-        ]);
-
-        // 4. extracted_facts real publish + normal_rename: live NULL-preimage item, cross-page item, retired preimage, item_set_hash, and re-publish without shrink hold!
-        await maintenanceTransaction(engine, async tx => {
-          await tx.putPage('people/alice-old', { type: 'person', title: 'Alice', compiled_truth: 'Alice notes', frontmatter: {} }, { sourceId: 'default' });
-          await tx.putPage('meetings/other-host', { type: 'meeting', title: 'Other Host', compiled_truth: 'Host notes', frontmatter: {} }, { sourceId: 'default' });
-        });
-        const pub1 = await publishExtractedFacts(engine, {
-          sourceId: 'default',
-          slug: 'people/alice-old',
-          writer: 'conversation',
-          coverage: 'whole_body',
-          input: { pin: 'pin-1', size: 11 },
-          facts: [{ entity_slug: 'people/alice-old', fact: 'Alice prefers Rust', kind: 'preference', visibility: 'world' }],
-        });
-        expect(pub1.state).toBe('published');
-        const pubCross = await publishExtractedFacts(engine, {
-          sourceId: 'default',
-          slug: 'meetings/other-host',
-          writer: 'conversation',
-          coverage: 'whole_body',
-          input: { pin: 'pin-c1', size: 10 },
-          facts: [{ entity_slug: 'people/alice-old', fact: 'Alice leads infrastructure', kind: 'preference', visibility: 'world' }],
-        });
-        expect(pubCross.state).toBe('published');
-        const [selfGen] = await engine.executeRaw<{ id: number }>(
-          "SELECT id FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:people/alice-old:conversation' AND state = 'live'",
-        );
-        const oldRetiredIdentity = extractedFactIdentity({ fact: 'Alice retired claim', visibility: 'private', entity_slug: 'people/alice-old', attributed_to: null });
-        await engine.executeRaw(
-          `INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, preimage, preimage_bytes, pending)
-           VALUES ($1, $2, $3, 'retired', $4::text::jsonb, 90, false)`,
-          [selfGen!.id, `fact:${oldRetiredIdentity}`, oldRetiredIdentity, JSON.stringify({ id: 999, fact: 'Alice retired claim', visibility: 'private', entity_slug: 'people/alice-old', attributed_to: null })],
-        );
-        await engine.executeRaw(
-          `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, hold_id, item_set_hash, held_reason)
-           VALUES ('default', 'extracted_facts', 'page:people/alice-old:conversation', 0, 'held', 'op-ef-norm-held', 'hold-ef-n', 'h-n', 'shrunk')`,
-        );
-
-        await maintenanceTransaction(engine, tx => tx.updateSlug('people/alice-old', 'people/alice-new', { sourceId: 'default' }));
-
-        const expectedSelfKey = extractedFactItemKey({ fact: 'Alice prefers Rust', visibility: 'world', entity_slug: 'people/alice-new', attributed_to: null });
-        const expectedSelfId = extractedFactIdentity({ fact: 'Alice prefers Rust', visibility: 'world', entity_slug: 'people/alice-new', attributed_to: null });
-        const expectedRetKey = extractedFactItemKey({ fact: 'Alice retired claim', visibility: 'private', entity_slug: 'people/alice-new', attributed_to: null });
-        const expectedCrossKey = extractedFactItemKey({ fact: 'Alice leads infrastructure', visibility: 'world', entity_slug: 'people/alice-new', attributed_to: null });
-
-        expect(
-          await engine.executeRaw("SELECT id FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:people/alice-new:conversation' AND state = 'held'"),
-        ).toEqual([]);
-        const [movedSelfGen] = await engine.executeRaw<{ id: number; item_set_hash: string }>(
-          "SELECT id, item_set_hash FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:people/alice-new:conversation' AND state = 'live'",
-        );
-        expect(movedSelfGen!.item_set_hash).toBe(itemSetHash([{ key: expectedSelfKey, identityHash: expectedSelfId }]));
-        const movedSelfItems = await engine.executeRaw<{ item_key: string; action: string; entity_slug: string | null }>(
-          "SELECT item_key, action, preimage->>'entity_slug' AS entity_slug FROM derived_generation_items WHERE generation_id = $1 ORDER BY action",
-          [movedSelfGen!.id],
-        );
-        expect(movedSelfItems).toEqual([
-          { item_key: expectedSelfKey, action: 'published', entity_slug: null },
-          { item_key: expectedRetKey, action: 'retired', entity_slug: 'people/alice-new' },
-        ]);
-        const [crossGen] = await engine.executeRaw<{ id: number }>(
-          "SELECT id FROM derived_generations WHERE source_id = 'default' AND kind = 'extracted_facts' AND owner_key = 'page:meetings/other-host:conversation' AND state = 'live'",
-        );
-        expect(
-          await engine.executeRaw<{ item_key: string }>('SELECT item_key FROM derived_generation_items WHERE generation_id = $1', [crossGen!.id]),
-        ).toEqual([{ item_key: expectedCrossKey }]);
-
-        // Subsequent publishExtractedFacts on people/alice-new recognizes the exact re-keyed item (state='unchanged', zero shrink hold)!
-        const pub2 = await publishExtractedFacts(engine, {
-          sourceId: 'default',
-          slug: 'people/alice-new',
-          writer: 'conversation',
-          coverage: 'whole_body',
-          input: { pin: 'pin-2', size: 12 },
-          facts: [{ entity_slug: 'people/alice-new', fact: 'Alice prefers Rust', kind: 'preference', visibility: 'world' }],
-        });
-        expect(pub2.state).toBe('unchanged');
-
-        // 5. Lossless spend/cap preservation and terminal failed/judge_refused precedence in moveChroniclePageIdReferences
-        await maintenanceTransaction(engine, async tx => {
-          await tx.putPage('meetings/money-src', { type: 'meeting', title: 'Money Src', compiled_truth: 'm1', frontmatter: {} }, { sourceId: 'default' });
-          await tx.putPage('meetings/money-dst', { type: 'meeting', title: 'Money Dst', compiled_truth: 'm2', frontmatter: {} }, { sourceId: 'default' });
-        });
-        const mSrc = (await engine.getPage('meetings/money-src', { sourceId: 'default' }))!;
-        const mDst = (await engine.getPage('meetings/money-dst', { sourceId: 'default' }))!;
-        await engine.executeRaw(
-          `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, cost_usd, unpriced, attempts, judge_input_failures, cost_attempts, campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd)
-           VALUES
-             ('default', $1, 'h-win-ext', $3, 'meetings/money-src', 'extracted', NULL, 'backfill', 0.25, false, 2, 1, ARRAY[1,2], 'camp-1', 1.00, NULL, NULL, NULL),
-             ('default', $2, 'h-win-ext', $3, 'meetings/money-dst', 'skipped', 'too_short', 'backfill', 0.10, true, 1, 2, ARRAY[2,3], NULL, NULL, 5, 'strict', 10.00),
-             ('default', $1, 'h-win-fail', $3, 'meetings/money-src', 'failed', 'timeout', 'backfill', 0.15, false, 3, 2, ARRAY[1], 'camp-2', NULL, 4, NULL, NULL),
-             ('default', $2, 'h-win-fail', $3, 'meetings/money-dst', 'pending', NULL, 'backfill', 0.05, false, 1, 1, ARRAY[2], NULL, 0.50, NULL, 'strict', NULL),
-             ('default', $1, 'h-win-refused', $3, 'meetings/money-src', 'skipped', 'judge_refused', 'auto', 0.08, false, 2, 3, ARRAY[1], NULL, NULL, NULL, NULL, NULL),
-             ('default', $2, 'h-win-refused', $3, 'meetings/money-dst', 'skipped', 'too_short', 'auto', 0.02, false, 1, 0, ARRAY[2], NULL, NULL, NULL, NULL, NULL)`,
-          [mSrc.id, mDst.id, CHRONICLE_EXTRACTOR_VERSION],
-        );
-        await maintenanceTransaction(engine, tx => movePageIdReferences(tx, mSrc.id, mDst.id));
-
-        const folded = await engine.executeRaw<{
-          content_hash: string; state: string; reason: string | null; cost_usd: string | number; unpriced: boolean;
-          attempts: number; judge_input_failures: number; cost_attempts: number[]; campaign_id: string | null;
-          attempt_cap_usd: string | number | null; max_attempts: number | null; pricing_policy: string | null; campaign_max_usd: string | number | null;
-        }>(
-          'SELECT content_hash, state, reason, cost_usd, unpriced, attempts, judge_input_failures, cost_attempts, campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd FROM chronicle_page_state WHERE source_id = $1 AND page_id = $2 ORDER BY content_hash',
-          ['default', mDst.id],
-        );
-        const byHash = Object.fromEntries(folded.map(r => [r.content_hash, r]));
-        expect(byHash['h-win-ext']).toMatchObject({
-          state: 'extracted',
-          unpriced: true,
-          attempts: 3,
-          judge_input_failures: 3,
-          cost_attempts: [1, 2, 3],
-          campaign_id: 'camp-1',
-          max_attempts: 5,
-          pricing_policy: 'strict',
-        });
-        expect(Number(byHash['h-win-ext']!.cost_usd)).toBeCloseTo(0.35, 6);
-        expect(Number(byHash['h-win-ext']!.attempt_cap_usd)).toBeCloseTo(1.0, 6);
-        expect(Number(byHash['h-win-ext']!.campaign_max_usd)).toBeCloseTo(10.0, 6);
-        expect(byHash['h-win-fail']).toMatchObject({ state: 'failed', attempts: 4, judge_input_failures: 3, cost_attempts: [1, 2], campaign_id: 'camp-2', max_attempts: 4, pricing_policy: 'strict' });
-        expect(Number(byHash['h-win-fail']!.cost_usd)).toBeCloseTo(0.20, 6);
-        expect(byHash['h-win-refused']).toMatchObject({ state: 'skipped', reason: 'judge_refused', attempts: 3, judge_input_failures: 3, cost_attempts: [1, 2] });
-        expect(Number(byHash['h-win-refused']!.cost_usd)).toBeCloseTo(0.10, 6);
-      } finally {
-        await close();
-      }
-    }, 120_000);
-
-    test('Pass 2 trust backfill/relower on renamed untrusted depth and shadow WRITE_MAP.updateSlug', async () => {
-      // 1. Shadow WRITE_MAP.updateSlug covers chronicle_page_state, derived_generations, and derived_generation_items
-      expect(WRITE_MAP.updateSlug.tables).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations', 'derived_generation_items']));
+    test('trust backfill/relower on renamed untrusted depth and shadow WRITE_MAP.updateSlug', async () => {
+      // 1. Shadow WRITE_MAP.updateSlug covers chronicle_page_state and derived_generations
+      expect(WRITE_MAP.updateSlug.tables).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations']));
       const planTargets = WRITE_MAP.updateSlug.plan?.(['meetings/old', 'meetings/new', { sourceId: 'default' }]) ?? [];
-      expect(planTargets.map(t => t.relation)).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations', 'derived_generation_items']));
+      expect(planTargets.map(t => t.relation)).toEqual(expect.arrayContaining(['chronicle_page_state', 'derived_generations']));
 
       const { engine, close } = await openClassicBrain(backend);
       try {
@@ -1434,7 +974,7 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    test('Pass 2 windowCoversLiveEvents reused-slug scoping and truncated-window non-retirement', async () => {
+    test('windowCoversLiveEvents reused-slug scoping and truncated-window non-retirement', async () => {
       const { engine, close } = await openClassicBrain(backend);
       try {
         await engine.setConfig('chronicle.auto_settle_seconds', '0');
@@ -1471,6 +1011,189 @@ for (const backend of testBackends()) {
         const retiredEmpty = await runChronicle(engine, [], false);
         expect(retiredEmpty.retired).toBe(1);
         expect((await liveEventRows(engine)).some(e => e.what === 'Milestone from long meeting')).toBe(false);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    const meeting = (engine: BrainEngine, slug: string, title: string, body = BODY, date = TODAY) =>
+      maintenanceTransaction(engine, tx => tx.putPage(slug, { type: 'meeting', title, compiled_truth: body, frontmatter: { date } }, { sourceId: 'default' }));
+    const chronicleOn = async (engine: BrainEngine) => {
+      await engine.setConfig('chronicle.auto_settle_seconds', '0');
+      await engine.setConfig('chronicle.activated_at', new Date(Date.now() - 60_000).toISOString());
+    };
+    /** One phase whose judge names each page's own event, so two pages never share one. */
+    const runTitled = async (engine: BrainEngine, managed = false) => {
+      await engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at = now() - interval '1 second', decided_at = now() - interval '1 hour' WHERE state = 'pending'");
+      const judge: ChronicleJudge = async input => ({ events: [{ when: TODAY, who: ['people/alice-example'], what: `Commitment for ${input.title}`, kind: 'commitment' }] });
+      const d = (await runPhaseChronicle(engine, { judge })).details as unknown as Record<string, number>;
+      if (managed) await settleManagedGitEffects(engine);
+      return { judged: d.judged, written: d.events_written, retired: d.events_retired };
+    };
+    const liveWhats = async (engine: BrainEngine) => (await liveEventRows(engine)).map(e => e.what);
+    const rename = (engine: BrainEngine, oldSlug: string, newSlug: string) => renamePageOntoSlug(engine, { sourceId: 'default', oldSlug, newSlug, to: `${newSlug}.md` });
+
+    test('a rename keeps ledger timestamps: text put back after a rename is extracted again, and old spend stays in its week', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/undo', 'Undo');
+        expect(await runTitled(engine)).toMatchObject({ written: 1 });
+        await meeting(engine, 'meetings/undo', 'Undo', 'Too short');
+        expect(await runTitled(engine)).toMatchObject({ retired: 1 });
+        await engine.executeRaw("UPDATE chronicle_page_state SET updated_at = updated_at - interval '30 days', cost_usd = 0.75 WHERE source_id = 'default'");
+        const stamps = () => engine.executeRaw('SELECT content_hash, updated_at::text, decided_at::text, cost_usd::text, attempts FROM chronicle_page_state ORDER BY content_hash');
+        const before = await stamps();
+        expect(before).toHaveLength(2);
+
+        expect(await rename(engine, 'meetings/undo', 'meetings/undone')).toBe('renamed');
+        expect(await stamps()).toEqual(before);
+        await meeting(engine, 'meetings/undone', 'Undo');
+        expect(await runTitled(engine)).toMatchObject({ judged: 1, written: 1 });
+        expect(await meetingTimelineSummaries(engine, 'meetings/undone')).toEqual(['Commitment for Undo']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('renaming onto the slug of a purged page retires the purged page\'s events and keeps the moved ones', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/mover', 'Mover');
+        await meeting(engine, 'meetings/purged', 'Purged');
+        expect(await runTitled(engine)).toMatchObject({ written: 2 });
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/purged', { sourceId: 'default' }));
+        await maintenanceTransaction(engine, tx => tx.purgeDeletedPages(0, { sourceId: 'default' }));
+        expect(await rename(engine, 'meetings/mover', 'meetings/purged')).toBe('renamed');
+        expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 1 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Mover']);
+        expect(await meetingTimelineSummaries(engine, 'meetings/purged')).toEqual(['Commitment for Mover']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('a page moved onto a slug whose earlier page was deleted still has its events retired when it is deleted too', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/slot', 'First');
+        expect(await runTitled(engine)).toMatchObject({ written: 1 });
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/slot', { sourceId: 'default' }));
+        expect(await runTitled(engine)).toMatchObject({ retired: 1 });
+        await meeting(engine, 'meetings/second', 'Second');
+        expect(await runTitled(engine)).toMatchObject({ written: 1 });
+        expect(await rename(engine, 'meetings/second', 'meetings/slot')).toBe('renamed');
+        expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 0 });
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/slot', { sourceId: 'default' }));
+        expect(await runTitled(engine)).toMatchObject({ retired: 1 });
+        expect(await liveWhats(engine)).toEqual([]);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('managed brain: a page moved onto the slug of a purged page still has its events retired when it is deleted (its activation never repeats an earlier request id)', () =>
+      withManagedGit(async ({ engine, ctx, root }) => {
+        const sync = () => performSync(engine, { repoPath: root, noPull: true, noEmbed: true, sourceId: 'default' });
+        const commit = async (message: string, ...args: string[]) => { await gitAsync(root, ...args); await gitAsync(root, 'commit', '-q', '-m', message); await sync(); };
+        await operationsByName.put_page.handler(ctx, { slug: 'meetings/slot', content: meetingMarkdown('First') });
+        await settleManagedGitEffects(engine);
+        await sync();
+        expect(await runTitled(engine, true)).toMatchObject({ written: 1 });
+        await commit('Delete the first meeting', 'rm', 'meetings/slot.md');
+        expect(await runTitled(engine, true)).toMatchObject({ retired: 1 });
+        expect(await purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true })).toMatchObject({ blocked: [], slugs: ['meetings/slot'] });
+        expect(await engine.executeRaw("SELECT 1 FROM pages WHERE slug = 'meetings/slot'")).toEqual([]);
+
+        await operationsByName.put_page.handler(ctx, { slug: 'meetings/second', content: meetingMarkdown('Second') });
+        await settleManagedGitEffects(engine);
+        await sync();
+        expect(await runTitled(engine, true)).toMatchObject({ written: 1 });
+        await commit('Move the second meeting onto its slug', 'mv', 'meetings/second.md', 'meetings/slot.md');
+        expect(await runTitled(engine, true)).toMatchObject({ judged: 0, retired: 0 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Second']);
+        await commit('Delete the second meeting', 'rm', 'meetings/slot.md');
+        expect(await runTitled(engine, true)).toMatchObject({ retired: 1 });
+        expect(await liveWhats(engine)).toEqual([]);
+      }), 180_000);
+
+    test('a fallback rename (a new page id) keeps the events of a page too old to be extracted again, and leaves its ledger rows and spend alone', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        await meeting(engine, 'meetings/old-copy', 'Kept');
+        await meeting(engine, 'meetings/old-own', 'Replaced');
+        await meeting(engine, 'meetings/new-own', 'Own');
+        expect(await runTitled(engine)).toMatchObject({ written: 3 });
+        const LONG_AGO = new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10);
+        await meeting(engine, 'meetings/new-copy', 'Kept', BODY, LONG_AGO);
+        const ledger = () => engine.executeRaw('SELECT page_id, content_hash, state, cost_usd, campaign_id, attempts, updated_at::text FROM chronicle_page_state ORDER BY page_id, content_hash');
+        const before = await ledger();
+        for (const [from, to] of [['meetings/old-copy', 'meetings/new-copy'], ['meetings/old-own', 'meetings/new-own']] as const) {
+          await carryRenameIdentity(engine, 'default', from, to);
+          await maintenanceTransaction(engine, tx => tx.softDeletePage(from, { sourceId: 'default' }));
+        }
+        expect(await ledger()).toEqual(before);
+
+        // The destination with events of its own keeps them; the stale row's retire with it.
+        expect(await runTitled(engine)).toMatchObject({ judged: 0, retired: 1 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Kept', 'Commitment for Own']);
+        expect(await meetingTimelineSummaries(engine, 'meetings/new-copy')).toEqual(['Commitment for Kept']);
+        await maintenanceTransaction(engine, tx => tx.softDeletePage('meetings/new-copy', { sourceId: 'default' }));
+        expect(await runTitled(engine)).toMatchObject({ retired: 1 });
+        expect(await liveWhats(engine)).toEqual(['Commitment for Own']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('two long pages that share an old slug each retire only their own events, and a moved page\'s retirement is still verified', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        await chronicleOn(engine);
+        const long = (prefix = '') => prefix + 'Alice Example and Bob Example reviewed the roadmap and agreed to schedule a launch before the end of the quarter. '.repeat(260);
+        await meeting(engine, 'meetings/a', 'Meeting', long());
+        expect(await runChronicle(engine, ['Original event'])).toMatchObject({ written: 1 });
+        const [original] = await liveEventRows(engine);
+        await maintenanceTransaction(engine, tx => tx.updateSlug('meetings/a', 'meetings/b', { sourceId: 'default' }));
+        expect(await verifiedChronicleRetirement(engine, 'default', { ...original!, frontmatter: { ...original!.frontmatter, retired_by: 'life-chronicle' } } as never)).toBe(true);
+
+        await meeting(engine, 'meetings/a', 'Reused', long());
+        expect(await runChronicle(engine, ['Reused event'])).toMatchObject({ written: 1, retired: 0 });
+        await meeting(engine, 'meetings/a', 'Reused again', long());
+        expect(await runChronicle(engine, ['Newer reused event'])).toMatchObject({ written: 1, retired: 1 });
+        expect(await liveWhats(engine)).toEqual(['Newer reused event', 'Original event']);
+        // The moved page's window changed, so what it no longer shows is kept, not retired.
+        await meeting(engine, 'meetings/b', 'Rewritten', long('A changed opening. '));
+        expect(await runChronicle(engine, ['Newer moved event'])).toMatchObject({ written: 1, retired: 0 });
+        expect(await liveWhats(engine)).toEqual(['Newer moved event', 'Newer reused event', 'Original event']);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('an event of a meeting only named readers may read stays hidden from other remote callers through a rename and a reused slug', async () => {
+      const { engine, close } = await openClassicBrain(backend);
+      try {
+        const visible = async (name: string) => {
+          const filter = withCallerAccess({ remotePolicy: { privacyRelaxed: false, restricted: true } }, () => privatePagesFilterForCaller('p'));
+          return (await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.source_id = 'default' AND p.slug = $1 AND ${filter}`, [`life/events/${name}`])).length > 0;
+        };
+        const put = (slug: string, type: 'meeting' | 'event', frontmatter: Record<string, unknown>) =>
+          maintenanceTransaction(engine, tx => tx.putPage(slug, { type, title: slug, compiled_truth: BODY, frontmatter }, { sourceId: 'default' }));
+        const seen: Record<string, boolean[]> = {};
+        for (const [name, readers] of [['named', { readable_by: ['member:alice-example'] }], ['open', {}]] as const) {
+          await put(`meetings/${name}`, 'meeting', { visibility: 'world', ...readers });
+          await put(`life/events/${name}`, 'event', { visibility: 'world', captured_via: 'life-chronicle:meeting', event: { depth: `meetings/${name}` } });
+          seen[name] = [await visible(name)];
+          await maintenanceTransaction(engine, tx => tx.updateSlug(`meetings/${name}`, `meetings/${name}-renamed`, { sourceId: 'default' }));
+          seen[name].push(await visible(name));
+          await put(`meetings/${name}`, 'meeting', { visibility: 'world' });
+          seen[name].push(await visible(name));
+        }
+        expect(seen).toEqual({ named: [false, false, false], open: [true, true, true] });
       } finally {
         await close();
       }

@@ -141,21 +141,8 @@ export const CHRONICLE_EXECUTOR_SQL = {
       ORDER BY c.decided_at DESC, c.updated_at DESC LIMIT 1`,
   inputFailures: `SELECT sum(judge_input_failures) AS attempts, bool_or(state='skipped' AND reason='judge_refused') AS refused FROM chronicle_page_state
       WHERE source_id=$1 AND page_id=$2 AND extractor_version=$3 AND judge_input_hash=$4`,
-  liveEventSlugs: `SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type='event'
-        AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%'
-        AND ((p.frontmatter->'event'->>'depth' = $2
-              AND NOT EXISTS (
-                SELECT 1 FROM derived_generations og
-                JOIN derived_generation_items ogi ON ogi.generation_id = og.id
-                WHERE og.source_id = $1 AND og.kind = 'chronicle_event' AND og.state = 'live'
-                  AND og.owner_key <> ('depth:' || $2) AND ogi.action <> 'retired' AND ogi.item_key = p.slug
-              ))
-          OR EXISTS (
-            SELECT 1 FROM derived_generations g
-            JOIN derived_generation_items i ON i.generation_id = g.id
-            WHERE g.source_id = $1 AND g.kind = 'chronicle_event' AND g.owner_key = ('depth:' || $2)
-              AND g.state = 'live' AND i.action <> 'retired' AND i.item_key = p.slug
-          ))`,
+  liveEventSlugs: `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND type='event'
+        AND frontmatter->'event'->>'depth' = $2 AND frontmatter->>'captured_via' LIKE 'life-chronicle:%'`,
   eventProducers: `SELECT event_slugs, judge_window_chars, judge_window_hash FROM chronicle_page_state
       WHERE source_id=$1 AND page_id=$2 AND event_slugs && $3::text[]`,
   addAttempt: `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 RETURNING attempts`,

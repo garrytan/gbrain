@@ -2,8 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { DERIVED_RENAME_MISSING_TABLES, moveChroniclePageIdReferences, moveDerivedSlugBindings } from '../engine-sql/rename-derived-bindings.ts';
+import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql/rename-derived-bindings.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 
@@ -90,7 +89,8 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * row a fallback rename retires) move too, so `file_list` finds them under the new slug. A row with no page_id stays:
  * nothing the database keeps proves which page it belonged to (a reused name, a purged page's scrubbed rename history). An ontology observation the new slug
  * already holds is dropped before its key moves (B-10, dropRekeyDuplicates).
- * A brain whose schema predates the facts or alias tables skips them inside a
+ * The page's Life Chronicle ledger rows and event generations move with it (#13022, engine-sql/rename-derived-bindings.ts).
+ * A brain whose schema predates the facts, alias or chronicle tables skips them inside a
  * savepoint.
  * #10003: the move re-keys facts and authors no text, so every fact it moves keeps its stored trust tier (the tier
  * trigger counts entity_slug and source_markdown_slug as content), whoever calls it.
@@ -108,16 +108,6 @@ export async function moveSlugBindings(
 async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
-  const missingTables = ['facts', 'page_aliases', 'secret_store_occurrence', 'files', ...DERIVED_RENAME_MISSING_TABLES];
-  const runSavepoint = async <T>(fn: (savepoint: Savepoint) => Promise<T>): Promise<T | undefined> => {
-    try {
-      return await tx.transaction(savepoint => fn(savepoint));
-    } catch (error) {
-      rethrowCapabilityRefusal(error);
-      if (!isMissingSchemaObject(error, 'table', missingTables) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
-      return undefined;
-    }
-  };
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
@@ -134,11 +124,16 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     // The page's attachments bound by page_id (a row bound to another page never moves by slug).
     sql(`UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2
        AND page_id IN (SELECT id FROM pages WHERE source_id = $1 AND slug IN ($2, $3))`),
+    savepoint => moveChronicleLedgerSlug(savepoint, sourceId, newSlug),
+    savepoint => moveChronicleGenerations(savepoint, sourceId, oldSlug, newSlug),
   ];
   for (const statement of statements) {
-    await runSavepoint(statement);
+    try {
+      await tx.transaction(savepoint => statement(savepoint));
+    } catch (error) {
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files', 'chronicle_page_state', 'derived_generations', 'derived_generation_activations']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+    }
   }
-  await moveDerivedSlugBindings(runSavepoint, sourceId, oldSlug, newSlug);
 }
 
 /**
@@ -179,6 +174,5 @@ export async function movePageIdReferences(
     [`UPDATE files SET page_id = $2, page_slug = (SELECT slug FROM pages WHERE id = $2) WHERE page_id = $1`, [fromPageId, toPageId]],
   ];
   for (const [sql, params] of statements) await tx.executeRaw(sql, params);
-  await moveChroniclePageIdReferences(tx, fromPageId, toPageId);
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }

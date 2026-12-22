@@ -2366,7 +2366,10 @@ fence edited since is refused. A consolidation restore reopens the chain's
 Life Chronicle events publish the same way (`--kind chronicle-event`, key
 `depth:<slug>`): a restore brings back the events a re-judgment or a deleted
 depth page retired, with their timeline rows on the depth page, and it runs on
-managed brains as one coordinated request.
+managed brains as one coordinated request. It cannot bring back events an earlier
+release retired because their page was renamed (the apply refuses with
+`generation_live_conflict` and writes nothing): change the page's text and sync,
+and gbrain extracts it again.
 
 Dream synthesis outputs publish as a generation per transcript (`--kind
 synthesis`, key `transcript:<root>/<path>`): a complete re-synthesis retires an

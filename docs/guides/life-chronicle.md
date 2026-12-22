@@ -102,6 +102,10 @@ the brain timezone (`chronicle.tz`, default UTC), and `<hash>` is derived from
 who, what and the source page, so re-extracting the same content updates the
 same page.
 
+Renaming the source page keeps its events and timeline entries. The event pages
+stay as they are until the page's text changes; that extraction writes new event
+pages and retires the old ones.
+
 Two events of one page can share who, what and day, for example a morning and
 an afternoon "Call with alice-example". Both are kept: one holds the bare slug
 and the other gets `-<hash6>`, derived from its time, place and kind.
