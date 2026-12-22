@@ -13,6 +13,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import type { PageInput } from '../types.ts';
+import { flushContentHash } from '../facts/purged-flush.ts';
 import { inferTypeAndSubtypeFromPack, parseMarkdown, resolveParsedSubtype, type ParseOpts } from '../markdown.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
@@ -54,7 +56,9 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
     if (hit.length) return true;
   }
   if (has.pages && parsed) {
-    const hashes = new Set<string>([contentHash(parsed)]);
+    const hashes = new Set<string>();
+    const add = (page: PageInput) => { hashes.add(contentHash(page)); const flush = flushContentHash(page); if (flush) hashes.add(flush); };
+    add(parsed);
     const sanitized = {
       ...parsed,
       title: sanitizeText(parsed.title),
@@ -63,13 +67,13 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
       frontmatter: { ...parsed.frontmatter },
       tags: [...parsed.tags].sort(),
     };
-    hashes.add(contentHash(sanitized));
+    add(sanitized);
     resolveParsedSubtype(sanitized, null);
-    hashes.add(contentHash(sanitized));
+    add(sanitized);
     if (has.activePack && !Object.prototype.hasOwnProperty.call(parsed.frontmatter, 'subtype')) {
       const slugInferred = inferTypeAndSubtypeFromPack(row.slug, has.activePack, parsed.frontmatter);
       if (slugInferred.type === parsed.type && slugInferred.subtype && slugInferred.subtype !== sanitized.frontmatter.subtype) {
-        hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
+        add({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } });
       }
     }
     const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);

@@ -96,6 +96,8 @@ export interface PreparedSegmentedBody {
    */
   priorStale: boolean;
   body: SegmentedBodyColumns;
+  /** The body's `flushContentHash` (facts/purged-flush.ts), null when neither region starts indented. */
+  flushHash?: string | null;
   /** No manifest row changed: the write changes metadata only. */
   bodyUnchanged: boolean;
   /** GST-4056: no manifest row changed and none closed, so the body text is the stored one, whatever chunk projection the write rebuilds. */
@@ -234,7 +236,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   const newGeneration = expectedGeneration + 1;
   const pageId = input.live?.id ?? 0;
   let prefixIntact = !!live && live.title === input.title && live.type === input.type;
-  let hasher: ContentHashStream | null = null;
+  let hasher: ContentHashStream | null = null, flush: ContentHashStream | null = null;
   const resume = (index: number) => index === 0 ? ContentHashStream.begin({ title: input.title, type: input.type })
     : ContentHashStream.fromState(liveRows[index - 1]!.hashState);
   const pending: SegmentTextInput[] = [];
@@ -258,7 +260,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
     const stream = region === 'truth' ? input.truth : input.timeline;
     const entry = region === 'truth' ? truthExit : timelineEntryState(truthExit);
     const end = region === 'truth' && input.hasTimeline ? 'region_end' : 'eof';
-    let first = true;
+    let first = true, leading = true;
     for await (const segment of segmentStream(stream, entry, { byteStart, lineStart, fenceTrust: regionTrust(input.flags, region), end })) {
       const seq = rows.length;
       if (first) { leads[region] = utf8Prefix(segment.bytes, BODY_LEAD_BYTES); first = false; }
@@ -276,6 +278,10 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
         if (region === 'truth') hasher.pushTruth(text); else hasher.pushTimeline(text);
         hashState = hasher.exportState();
       }
+      if (leading && (text[0] === ' ' || text[0] === '\t')) flush ??= rows.length ? ContentHashStream.fromState(rows.at(-1)!.hashState) : resume(0);
+      const kept = leading ? text.trimStart() : text;
+      if (kept) leading = false;
+      if (region === 'truth') flush?.pushTruth(kept); else flush?.pushTimeline(kept);
       const row: ManifestRowInput = {
         pageId, occurrenceId: 0, genFrom: newGeneration, seq, region, sourceId: input.sourceId, sha256: segment.sha256,
         byteStart, byteLen: segment.bytes.length, lineStart, lineCount: segment.lineCount, cutKind: segment.cutKind,
@@ -303,6 +309,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   await flushTexts();
   await faultPoint('segmented:texts_staged', { sourceId: input.sourceId });
   const contentHash = (hasher ?? resume(prefixIntact ? rows.length : 0)).finish({ frontmatter: input.frontmatter, tags: [...input.tags] });
+  const flushHash = flush?.finish({ frontmatter: input.frontmatter, tags: [...input.tags] }) ?? null;
 
   const fresh = rows.filter((_, i) => !matched[i]);
   const ids = fresh.length ? await engine.allocateBodyOccurrenceIds(fresh.length) : [];
@@ -329,7 +336,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
     if (createChunks) await stageOccurrenceChunks(engine, { pageId: 0, sourceId: input.sourceId, slug: input.slug, generation: newGeneration, occurrences: rows,
       title: input.title, frontmatter: input.frontmatter, flags: body.body_flags, chunking: input.chunking, retiredOccurrences: [], hold: createChunks.chunks });
     return { stagingId, expectedGeneration, newGeneration, createRows: rows, createChunks, closeOccurrences: [], retireChunkOccurrences: [],
-      unchunked: createChunks ? 0 : rows.length, priorStale: false, body, bodyUnchanged: false, textUnchanged: false, rows: { texts, manifest: rows.length, chunks: createChunks?.chunks.length ?? 0 }, stagedChunkIndexes: [] };
+      unchunked: createChunks ? 0 : rows.length, priorStale: false, body, flushHash, bodyUnchanged: false, textUnchanged: false, rows: { texts, manifest: rows.length, chunks: createChunks?.chunks.length ?? 0 }, stagedChunkIndexes: [] };
   }
   if (changed.length) await writes(exec => exec.stageManifestRows(changed));
   await faultPoint('segmented:manifest_staged', { sourceId: input.sourceId });
@@ -342,7 +349,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   retireChunkOccurrences.push(...chunkable.filter(row => kept.has(row.occurrenceId)).map(row => row.occurrenceId));
   const priorStale = !!live && await hasStaleChunks(engine, live.id, expectedGeneration, liveRows.map(row => Number(row.occurrenceId)));
   return { stagingId, expectedGeneration, newGeneration, createRows: null, createChunks: null, closeOccurrences, retireChunkOccurrences,
-    unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale, body,
+    unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale, body, flushHash,
     bodyUnchanged: changed.length === 0 && retireChunkOccurrences.length === 0, textUnchanged: changed.length === 0 && closeOccurrences.length === 0,
     rows: { texts, manifest: changed.length, chunks: chunks.rows },
     stagedChunkIndexes: chunks.indexes };

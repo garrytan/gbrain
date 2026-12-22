@@ -34,6 +34,7 @@ export type FenceTransform = (fence: string, at: { region: BodyRegion }) => Prom
 /** Rows `from..to` of a generation, replaced by `bytes`. */
 interface FenceUnit { from: number; to: number; bytes: Uint8Array }
 
+const REGIONS: readonly BodyRegion[] = ['truth', 'timeline'];
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const fenceRegions = (row: ManifestRow) => (row.protectedRegions as StoredRegion[]).filter(r => r.kind === 'facts' || r.kind === 'takes');
@@ -248,19 +249,37 @@ export async function rewriteSegmentedGeneration(tx: BrainEngine, pageId: number
 
 /**
  * `content_hash` of a segmented page's body at `generation` with its fences
- * rewritten (as an import through the purge overlay would hash it), streamed;
- * null when no fence changes, so the stored hash stands.
+ * rewritten (as an import through the purge overlay would hash it), streamed,
+ * when a fence changes; and, for a body whose text or timeline starts indented,
+ * its `flushContentHash` (facts/purged-flush.ts) before and after the rewrite.
+ * Empty when neither holds, so the stored hash stands.
  */
-export async function rewrittenContentHash(engine: BrainEngine, pageId: number, sourceId: string, generation: number, transform: FenceTransform,
-  meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] }): Promise<string | null> {
+export async function rewrittenContentHashes(engine: BrainEngine, pageId: number, sourceId: string, generation: number, transform: FenceTransform,
+  meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] }): Promise<string[]> {
   const rows = await engine.readManifest(pageId, { generation });
   await assertGenerationTiles(engine, pageId, generation, rows);
   const units = await changedUnits(engine, sourceId, rows, transform);
-  if (!units.length) return null;
-  const hash = ContentHashStream.begin(meta);
-  for await (const bytes of rewrittenRegion(engine, sourceId, rows, units, 'truth')) hash.pushTruth(utf8.decode(bytes));
-  for await (const bytes of rewrittenRegion(engine, sourceId, rows, units, 'timeline')) hash.pushTimeline(utf8.decode(bytes));
-  return hash.finish(meta);
+  const firsts = REGIONS.flatMap(region => rows.find(row => row.region === region) ?? []);
+  const leads = await engine.readSegmentTexts(sourceId, firsts.map(row => row.sha256));
+  const indented = [...leads.values()].some(bytes => bytes[0] === 0x20 || bytes[0] === 0x09);
+  const hashes: string[] = [];
+  for (const rewritten of [false, true]) {
+    if (rewritten ? !units.length : !indented) continue;
+    const hash = ContentHashStream.begin(meta), flush = ContentHashStream.begin(meta);
+    for (const region of REGIONS) {
+      const push = region === 'truth' ? 'pushTruth' : 'pushTimeline';
+      let leading = true;
+      for await (const bytes of rewrittenRegion(engine, sourceId, rows, rewritten ? units : [], region)) {
+        const text = utf8.decode(bytes), kept = leading ? text.trimStart() : text;
+        if (kept) leading = false;
+        hash[push](text);
+        flush[push](kept);
+      }
+    }
+    if (rewritten) hashes.push(hash.finish(meta));
+    if (indented) hashes.push(flush.finish(meta));
+  }
+  return hashes;
 }
 
 /**

@@ -20,6 +20,7 @@
  *   deletes the segmented chunk rows before the inline write stages its own.
  */
 import type { BrainEngine } from '../engine.ts';
+import { refusePurgedFlush } from '../facts/purged-flush.ts';
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { JsonObject, SegmentedPageMeta } from '../page-body/types.ts';
@@ -163,6 +164,7 @@ export async function sealSegmentedPage(tx: Pick<BrainEngine, 'sealSegmentedPage
 export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyInput): Promise<SegmentedApplied> {
   const { prepared } = input;
   let pageId = input.pageId;
+  await refusePurgedFlush((sql, params) => tx.executeRaw(sql, params), { sourceId: input.sourceId, slug: input.slug, hash: prepared.body.content_hash, flush: prepared.flushHash });
   await assertOriginUnclaimed(tx, { sourceId: input.sourceId, slug: input.slug, pageId, sourcePath: input.meta.source_path ?? null, revive: true });
   if (prepared.createRows) {
     // A create inserts its manifest rows before the flip checks its staging: a staging a fact purge aborted (and whose

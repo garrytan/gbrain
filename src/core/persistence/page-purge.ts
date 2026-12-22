@@ -33,6 +33,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { flushContentHash } from '../facts/purged-flush.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -59,7 +60,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { contentHash } from '../utils.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { rewrittenContentHash } from '../page-body/segment-rewrite.ts';
+import { rewrittenContentHashes } from '../page-body/segment-rewrite.ts';
 import { stagingNeedsTextSql } from '../page-body/schema.ts';
 import { CLAIM_FORMS_BATCH, claimTextForms } from '../fence-shared.ts';
 import type { PagePurgeContext } from '../facts/purge-verify.ts';
@@ -332,12 +333,14 @@ async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pa
     segmented.push({ generation: Number(v.body_generation), meta: meta(v) });
   }
   for (const body of inline) {
-    hashes.add(contentHash(body));
-    hashes.add(contentHash({ ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }));
+    for (const text of [body, { ...body, compiled_truth: await overlaid(body.compiled_truth), timeline: await overlaid(body.timeline ?? '') }]) {
+      hashes.add(contentHash(text));
+      const flush = flushContentHash(text);
+      if (flush) hashes.add(flush);
+    }
   }
   for (const body of segmented) {
-    const hash = await rewrittenContentHash(tx, pageId, sourceId, body.generation, overlaid, body.meta);
-    if (hash) hashes.add(hash);
+    for (const hash of await rewrittenContentHashes(tx, pageId, sourceId, body.generation, overlaid, body.meta)) hashes.add(hash);
   }
   await tx.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
     ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,purged_at=now()`, [sourceId, [...hashes], slug, requestId]);
