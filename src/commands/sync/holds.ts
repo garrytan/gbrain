@@ -332,9 +332,9 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
     if (screen.refusal) refused.push({ path, screen: { ...screen, refusal: screen.refusal } });
   }
   for (const { from, to } of renames) {
-    const [row] = refused.some(entry => entry.path === to) ? [] : await engine.executeRaw<{ id: number | string; slug: string; revision: string }>(
-      'SELECT id, slug, knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=$2', [holds.sourceId, from]);
-    const origin = row && { sourcePath: from, slug: row.slug, pageId: Number(row.id), revision: row.revision };
+    const slug = refused.some(entry => entry.path === to) ? undefined : (await engine.resolveSlugsByPaths([from], { sourceId: holds.sourceId })).get(from);
+    const page = slug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug });
+    const origin = page && { sourcePath: from, slug: page.slug, pageId: page.id, revision: page.revision };
     const taken = origin && await nameTakenBy(engine, holds.sourceId, root, to, origin.pageId);
     if (taken && existsSync(join(root, taken.file))) refused.push({ path: to, page: origin, screen: { upstreamVersion: currentVersion(join(root, to)) ?? null, refusal: takenNameRefusal(to, origin, taken) } });
   }
@@ -530,8 +530,8 @@ const takenNameRefusal = (to: string, from: SyncRename, taken: { slug: string; f
  */
 async function nameTakenBy(engine: BrainEngine, sourceId: string, root: string, to: string, pageId: number): Promise<{ slug: string; file: string } | null> {
   const slug = resolveSlugForPath(to);
-  const [page] = slug ? await engine.executeRaw<{ id: number | string; source_path: string | null }>('SELECT id, source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]) : [];
-  return page?.source_path && Number(page.id) !== pageId && !isSameFile(root, page.source_path, to) ? { slug, file: page.source_path } : null;
+  const page = slug ? await engine.getPage(slug, { sourceId }) : null;
+  return page?.source_path && page.id !== pageId && !isSameFile(root, page.source_path, to) ? { slug, file: page.source_path } : null;
 }
 
 /** #12522: holds a file renamed onto a page name another file has: nothing is written over that page, and the renamed page stays whole. */

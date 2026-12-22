@@ -17,8 +17,15 @@ export function pathsBySlug(paths: Iterable<string>): Map<string, string[]> {
   return bySlug;
 }
 
-const recordedFiles = async (engine: BrainEngine, sourceId: string, slugs: string[]) => new Map((slugs.length ? await engine.executeRaw<{ slug: string; source_path: string | null }>(
-  'SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs]) : []).map(page => [page.slug, page.source_path]));
+/** The file each live page records, by page name. */
+async function recordedFiles(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<Map<string, string | null>> {
+  const files = new Map<string, string | null>();
+  for (const slug of slugs) {
+    const page = await engine.getPage(slug, { sourceId });
+    if (page) files.set(slug, page.source_path ?? null);
+  }
+  return files;
+}
 
 /** The files skipped because another of the source's files has their page. */
 export async function skippedForSlug(engine: BrainEngine, sourceId: string, files: Iterable<string>): Promise<SyncSlugCollision[]> {
