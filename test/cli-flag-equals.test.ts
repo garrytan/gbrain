@@ -699,6 +699,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
     expect(parseAddTypeArgs(['note', '--primitive=entity', '--no-prefix'])).toMatchObject({ noPrefix: true });
     expect(parseMovementArgs(['source-a', '--json=true'])).toMatchObject({ json: true });
     expect(() => parseAddTypeArgs(['note', '--primitive=entity', '--no-prefix', '--json=true'])).not.toThrow();
+    expect(parseAppendArgs(['notes/a', '--json=true'])).toMatchObject({ slug: 'notes/a', json: true });
   });
 
   test('own = parsers behind the gate refuse a value on consent and mutation switches', () => {
