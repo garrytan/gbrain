@@ -2,7 +2,7 @@
  * #13401: a folder named in `dream.synthesize.session_corpus_dir` holds the user's own files, and neither a name nor a
  * session record proves that gbrain wrote one. Nothing there is deleted by age, and a sweep replaces no file of theirs.
  *
- * SERIAL: mutates GBRAIN_HOME.
+ * SERIAL: mutates GBRAIN_HOME and the database URLs.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -16,7 +16,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const HASH = 'ab'.repeat(12);
 let tmp: string;
 let chosen: string;
-let savedHome: string | undefined;
+const VARIABLES = ['GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL'] as const;
+let saved: Array<string | undefined>;
 
 const writeConfig = (dir: string | null) => writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({
   engine: 'pglite', database_path: join(tmp, '.gbrain', 'brain.pglite'), memory: { auto_writeback: 'salient' },
@@ -25,15 +26,15 @@ const writeConfig = (dir: string | null) => writeFileSync(join(tmp, '.gbrain', '
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), 'gb-chosen-corpus-')));
-  savedHome = process.env.GBRAIN_HOME;
+  saved = VARIABLES.map(name => process.env[name]);
+  for (const name of VARIABLES) delete process.env[name];
   process.env.GBRAIN_HOME = tmp;
   chosen = join(tmp, 'documents', 'transcripts');
   for (const dir of [join(tmp, 'ws'), join(tmp, '.gbrain'), chosen]) mkdirSync(dir, { recursive: true });
   writeConfig(chosen);
 });
 afterEach(() => {
-  if (savedHome === undefined) delete process.env.GBRAIN_HOME;
-  else process.env.GBRAIN_HOME = savedHome;
+  VARIABLES.forEach((name, n) => { if (saved[n] === undefined) delete process.env[name]; else process.env[name] = saved[n]; });
   rmSync(tmp, { recursive: true, force: true });
 });
 
