@@ -93,12 +93,13 @@ for (const backend of testBackends()) {
       ['the member leaves the group', 'group:team-a', () => engine.executeRaw("DELETE FROM access_group_members WHERE member_id = 'alice-example'")],
       ['the member is disabled', 'member:alice-example', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
       ['the token is bound to another member', 'member:alice-example', id => engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id::text = $1", [id])],
+      ['the member behind a token with its own grant is disabled', 'client:token', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
       ['the token is revoked', 'member:alice-example', id => engine.executeRaw('UPDATE access_tokens SET revoked_at = now() WHERE id::text = $1', [id])],
     ];
     for (const [what, principal, change] of losses) {
       test(`nothing goes out when ${what} while the search or reopen runs`, async () => {
         const id = await mint('alice-secret', 'alice-key', 'alice-example');
-        await grantLibraryHost(engine, GRANT_ONLY, principal);
+        await grantLibraryHost(engine, GRANT_ONLY, principal === 'client:token' ? `client:${id}` : principal);
         const auth = await verify('alice-secret');
         const before = await find(auth, GRANT_ONLY);
         expect(reads(before)).toBe(true);
@@ -151,6 +152,21 @@ for (const backend of testBackends()) {
       expect(reads(await during(() => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'"), stdio))).toBe(false);
     }, 120_000);
 
+    test('an OAuth client deleted, or its token expired, during the search gets nothing', async () => {
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const { clientId, clientSecret } = await oauth.registerClientManual('library-client', ['client_credentials'], 'read', []);
+      await engine.executeRaw("UPDATE oauth_clients SET member_id = 'alice-example' WHERE client_id = $1", [clientId]);
+      await grantLibraryHost(engine, GRANT_ONLY, `client:${clientId}`);
+      const { access_token: secret } = await oauth.exchangeClientCredentials(clientId, clientSecret!, 'read');
+      const auth = await verify(secret);
+      const run = () => find(auth, GRANT_ONLY);
+      expect(reads(await run())).toBe(true);
+      expect(reads(await during(() => engine.executeRaw('UPDATE oauth_tokens SET expires_at = 1 WHERE client_id = $1', [clientId]), run))).toBe(false);
+      await engine.executeRaw('UPDATE oauth_tokens SET expires_at = extract(epoch FROM now())::bigint + 3600 WHERE client_id = $1', [clientId]);
+      expect(reads(await run())).toBe(true);
+      expect(reads(await during(() => engine.executeRaw('UPDATE oauth_clients SET deleted_at = now() WHERE client_id = $1', [clientId]), run))).toBe(false);
+    }, 120_000);
+
     test('a caller with a grant that did not change keeps the answer', async () => {
       await mint('alice-secret', 'alice-key', 'alice-example');
       await grantLibraryHost(engine, GRANT_ONLY, 'group:team-a');
@@ -180,7 +196,7 @@ for (const backend of testBackends()) {
         const auth = await verify('owner-secret');
         const whole = { ...auth, hasSourceGrant: true, sourceId: 'default', allowedSources: ['default', 'second-source'] };
         expect(reads(await find(whole, SHARED))).toBe(true);
-        for (const limit of [{ allowedSources: ['default'] }, { boundSlugPrefixes: ['notes/'] }]) {
+        for (const limit of [{ allowedSources: ['default'] }, { boundSlugPrefixes: ['notes/'] }, { allowedOperations: ['search', 'library_list'] }]) {
           const limited = { ...whole, ...limit };
           expect(reads(await find(limited, SHARED))).toBe(false);
           expect((await call(limited, 'library_list', {})).all).not.toContain(SHARED);
@@ -188,6 +204,7 @@ for (const backend of testBackends()) {
           expect(reads(await find(limited, SHARED))).toBe(true);
           await revokeLibraryHost(engine, SHARED, 'member:owner-example');
         }
+        expect(reads(await find({ ...whole, allowedOperations: ['search', 'library_list', 'library_cite'] }, SHARED))).toBe(true);
         await engine.executeRaw("INSERT INTO access_member_sources (source_id, member_id) VALUES ('second-source', 'bob-example')");
         expect(reads(await find({ ...whole, allowedSources: ['default'] }, SHARED))).toBe(true);
       } finally {

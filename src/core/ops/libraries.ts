@@ -40,13 +40,14 @@ function safeTaintSessionId(ctx: OperationContext, p: Record<string, unknown>): 
 }
 
 /**
- * Whether the owner's connection was limited to part of the brain: some sources, some slugs or some tools. A connection
- * that was never given a source list (hasSourceGrant false) was not limited.
+ * Whether the owner's connection was limited to part of the brain: some sources, some slugs, or a tool list without the
+ * library tools. A connection that was never given a source list (hasSourceGrant false) was not limited by source.
  */
 async function isNarrowedOwnerConnection(ctx: OperationContext, ownerMember: string): Promise<boolean> {
   const auth = ctx.auth;
   if (!auth) return false;
   if ((auth.boundSlugPrefixes?.length ?? 0) > 0 || (auth.delegatedSlugPrefixes?.length ?? 0) > 0 || (auth.boundTools?.length ?? 0) > 0 || auth.boundSourceId) return true;
+  if (auth.allowedOperations && !['library_list', 'library_cite'].every((op) => auth.allowedOperations!.includes(op))) return true;
   if (auth.allowedSources === undefined && auth.hasSourceGrant === false) return false;
   const reads = new Set(auth.allowedSources ?? [auth.sourceId ?? ctx.sourceId]);
   const whole = await readWholeBrainSourceIds(ctx.engine, ownerMember);

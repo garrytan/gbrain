@@ -485,15 +485,17 @@ export async function recordLibrarySessionTaintSafe(
   });
 }
 
-/** Whether the credential a request came in on still works: its bearer token is not revoked, or its OAuth token and client both still exist. */
+/** Whether the credential a request came in on still works, by the rules it was let in with: not revoked, deleted or expired, and any member it is bound to still enabled. */
 export async function readLibraryCredentialLive(
   exec: Pick<BrainEngine, 'executeRaw'>,
   credential: { kind: 'legacy_token' | 'oauth_client'; id: string; tokenHash: string },
 ): Promise<boolean> {
+  const memberUsable = '(c.member_id IS NULL OR EXISTS (SELECT 1 FROM access_members m WHERE m.id = c.member_id AND m.disabled_at IS NULL AND m.tombstoned_at IS NULL))';
   const rows = credential.kind === 'legacy_token'
-    ? await exec.executeRaw('SELECT 1 FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL', [credential.id])
+    ? await exec.executeRaw(`SELECT 1 FROM access_tokens c WHERE c.id::text = $1 AND c.revoked_at IS NULL AND ${memberUsable}`, [credential.id])
     : await exec.executeRaw(`SELECT 1 FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
-        WHERE t.token_hash = $1 AND t.client_id = $2 AND t.token_type = 'access' AND (to_jsonb(c)->>'deleted_at') IS NULL`, [credential.tokenHash, credential.id]);
+        WHERE t.token_hash = $1 AND t.client_id = $2 AND t.token_type = 'access' AND t.expires_at > extract(epoch FROM now())
+          AND c.deleted_at IS NULL AND ${memberUsable}`, [credential.tokenHash, credential.id]);
   return rows.length > 0;
 }
 
