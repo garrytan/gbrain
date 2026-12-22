@@ -164,6 +164,8 @@ export interface SynopsisSweepPage {
 
 export interface SynopsisSweepPlan {
   config: SynopsisTierConfig;
+  /** Database time when the pages were read (null with none): a job that finished later may already have settled one of them. */
+  read_at: string | null;
   synopsis_model: string;
   pages: SynopsisSweepPage[];
   chunks: number;
@@ -197,12 +199,12 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
   embeddingPricePerMTok?: number | null;
 }): Promise<SynopsisSweepPlan> {
   const config = await readSynopsisTierConfig(engine);
-  const base = { config, synopsis_model: opts.synopsisModel, pages: [], chunks: 0, est_input_tokens: 0, est_output_tokens: 0,
+  const base = { config, read_at: null, synopsis_model: opts.synopsisModel, pages: [], chunks: 0, est_input_tokens: 0, est_output_tokens: 0,
     est_synopsis_usd: 0, est_embedding_usd: 0, est_usd: 0, remaining_pages: 0 };
   if (!config.configured) return base;
   const rows = await engine.executeRaw<{ id: number | string; slug: string; source_id: string; revision: string | null; segmented: boolean | null;
-    chunks: number | string; chunk_chars: number | string }>(
-    `SELECT id, slug, source_id, revision, segmented, chunks, chunk_chars
+    chunks: number | string; chunk_chars: number | string; read_at: string }>(
+    `SELECT id, slug, source_id, revision, segmented, chunks, chunk_chars, now()::text AS read_at
        FROM (${eligiblePagesSql({ sourceParam: opts.sourceId ? '$2' : undefined, withChars: true })}) eligible
       WHERE NOT large_inline AND (stamped IS DISTINCT FROM 'per_chunk_synopsis'
         OR segmented AND EXISTS (SELECT 1 FROM page_segment_derivations d WHERE d.page_id = eligible.id AND d.pipeline = 'synopsis'
@@ -230,6 +232,7 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
   const embeddingUsd = opts.embeddingPricePerMTok == null ? null : (Math.ceil(embeddedChars / 3.5) / 1_000_000) * opts.embeddingPricePerMTok;
   return {
     ...base,
+    read_at: rows[0]?.read_at ?? null,
     pages: selected.map(r => ({ id: Number(r.id), slug: r.slug, source_id: r.source_id, revision: r.revision ?? null, chunks: Number(r.chunks) })),
     chunks,
     est_input_tokens: inputTokens,
@@ -247,12 +250,13 @@ export function synopsisSweepKey(page: Pick<SynopsisSweepPage, 'source_id' | 'sl
 }
 
 /**
- * #13113: frees the keys of `pages`' completed jobs that recorded no `fallback_kind`, so the sweep queues those pages
- * again. Only a recorded kind (the model's answer was refused, empty or malformed) settles a page below the synopsis
- * tier. A job that ran before the kind was recorded may have been spend pressure, and a skipped one paid for nothing.
+ * #13113: frees the keys of the plan's jobs that completed before it was read and recorded no `fallback_kind`, so the
+ * sweep queues those pages again. A job that finished later may have paid for its page already, so it keeps its key.
+ * Only a recorded kind (the model's answer was refused, empty or malformed) settles a page below the synopsis tier. A
+ * job that ran before the kind was recorded may have been spend pressure, and a skipped one paid for nothing.
  */
-export async function releaseUnsettledSweepKeys(engine: BrainEngine, pages: readonly SynopsisSweepPage[]): Promise<void> {
-  await releaseCompletedKeysWithoutResult(engine, SYNOPSIS_SWEEP_JOB, pages.map(synopsisSweepKey), 'fallback_kind');
+export async function releaseUnsettledSweepKeys(engine: BrainEngine, plan: Pick<SynopsisSweepPlan, 'pages' | 'read_at'>): Promise<void> {
+  await releaseCompletedKeysWithoutResult(engine, SYNOPSIS_SWEEP_JOB, plan.pages.map(synopsisSweepKey), 'fallback_kind', plan.read_at);
 }
 
 /** The newest finished sweep job and how many ever ran (null when the queue table is unreadable). */

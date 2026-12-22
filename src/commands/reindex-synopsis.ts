@@ -64,7 +64,7 @@ function usd(value: number | null): string {
 }
 
 function planJson(plan: SynopsisSweepPlan) {
-  const { pages, config, ...rest } = plan;
+  const { pages, config, read_at: _readAt, ...rest } = plan;
   return { ...rest, global_tier: config.global_tier, synopsis_sources: config.synopsis_sources, pages: pages.length };
 }
 
@@ -174,7 +174,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   const { MinionQueue } = await import('../core/minions/queue.ts');
   const queue = new MinionQueue(engine);
   await queue.ensureSchema();
-  await releaseUnsettledSweepKeys(engine, plan.pages);
+  await releaseUnsettledSweepKeys(engine, plan);
   const jobs: MinionJob[] = [];
   for (const page of plan.pages) {
     jobs.push(await queue.add(SYNOPSIS_SWEEP_JOB, { page_slug: page.slug, expected_source_id: page.source_id },

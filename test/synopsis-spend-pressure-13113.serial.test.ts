@@ -6,7 +6,7 @@
  *    another job's live holds are waited out without paying for a chunk twice, and delay the job (SpendGroupPressureError)
  *    once they outlast the wait; a page an earlier
  *    version left on the title tier is queued again by the next sweep, once; a synopsis the model refused still settles
- *    the page at the title tier and is not paid for again.
+ *    the page at the title tier and is not paid for again; a page another sweep finished meanwhile is not queued again.
  * 2. Fails when: spend pressure is classified as a model failure, a page's own holds delay or kill its job, or a
  *    completed job that recorded no fallback kind keeps its page out of the sweep.
  * 3. Fake chat and embed transports (no provider is called). Serial: mutates the process-global gateway and env. Runs on
@@ -26,7 +26,7 @@ import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retri
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
 import { __setGroupPressureRetryMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
-import { SYNOPSIS_SWEEP_JOB } from '../src/core/synopsis-sweep.ts';
+import { planSynopsisSweep, releaseUnsettledSweepKeys, SYNOPSIS_SWEEP_JOB, synopsisSweepKey } from '../src/core/synopsis-sweep.ts';
 import { readRecentSynopsisFailures } from '../src/core/audit-synopsis.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -162,5 +162,16 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     expect(calls).toBe(recovered.plan!.chunks);
     expect(await modeOf('notes/delta-example')).toBe('per_chunk_synopsis');
     expect((await sweep('--max-usd', '5')).plan!.pages).toEqual([]);
+  }, 60_000);
+
+  test('a job that finishes after another sweep read its plan keeps its key, so that sweep does not pay for the page again', async () => {
+    await seed('notes/epsilon-example');
+    const plan = await planSynopsisSweep(engine, { synopsisModel: MODEL });
+    expect(plan.pages.map(p => p.slug)).toEqual(['notes/epsilon-example']);
+    const first = await sweep('--max-usd', '5');
+    expect(first.run).toMatchObject({ synopsis: 1, title: 0 });
+    await releaseUnsettledSweepKeys(engine, plan);
+    const [job] = await engine.executeRaw<{ key: string | null }>('SELECT idempotency_key AS key FROM minion_jobs WHERE id = $1', [first.run!.job_ids[0]]);
+    expect(job!.key).toBe(synopsisSweepKey(plan.pages[0]!));
   }, 60_000);
 });
