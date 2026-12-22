@@ -179,6 +179,87 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     }
   }, 120_000);
 
+  const archiveRun = async () => {
+    await setArchiveEnabled(engine, true);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    const result = await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-01', now: new Date('2026-12-15T00:00:00Z'), readers: reader() });
+    expect(result.errors).toEqual([]);
+    return (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/gemini-cli/')).map(p => p.body).join('\n');
+  };
+  const timesHeld = (body: string, texts: string[]) => texts.map(text => body.split(text).length - 1);
+
+  test('a log that lost its end keeps the archived turns, though it holds a patch of another turn', async () => {
+    const start = line(header) + before.map(line).join('') + line({ $patch: { id: 'm2', content: [{ text: 'Milestone 1 ships in two weeks.' }] } });
+    for (const legacy of [true, false]) {
+      await reset();
+      if (!legacy) rmSync(json);
+      writeFileSync(jsonl, start + after.map(line).join(''));
+      await archiveRun();
+      writeFileSync(jsonl, start);
+      expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Milestone 1 ships in two weeks.', 'Move milestone 1', 'Moved.'])).toEqual([1, 1, 1, 1]);
+    }
+  }, 120_000);
+
+  test('a turn the log patched or took out after it was archived is replaced in the archive', async () => {
+    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join(''));
+    await archiveRun();
+    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join('') + line({ $patch: { id: 'm2', content: [{ text: 'Milestone 1 slipped.' }] } }) + line({ $rewindTo: 'm4' }));
+    expect(timesHeld(await archiveRun(), ['Milestone 1 ships next week.', 'Milestone 1 slipped.', 'Move milestone 1', 'Moved.'])).toEqual([0, 1, 1, 0]);
+  }, 120_000);
+
+  const starts: Array<[string, string, string[]]> = [
+    ['an empty list set before the copy', line({ $set: { ...header, messages: [] } }), []],
+    ['a list set before the copy that holds only the first message', line({ $set: { ...header, messages: before.slice(0, 1) } }), []],
+    ['a header whose list holds only the first message, then a new turn', line({ ...header, messages: before.slice(0, 1) }) + line(after[0]), ['Move milestone 1']],
+  ];
+  for (const [what, start, added] of starts) test(`${what} hides no turn of the .json`, async () => {
+    writeFileSync(jsonl, start);
+    const texts = ['Summarize the roadmap.', 'Milestone 1 ships next week.', ...added];
+    for (const paths of [...orders(), [json]]) {
+      await reset();
+      await ingest(paths);
+      expect(timesHeld((await bodies()).join('\n'), texts)).toEqual(texts.map(() => 1));
+    }
+    expect(timesHeld(await archiveRun(), texts)).toEqual(texts.map(() => 1));
+  }, 120_000);
+
+  test('a list the session sets after the copy replaces the messages', async () => {
+    writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $set: { messages: after } }));
+    await ingest([json]);
+    expect(timesHeld((await bodies()).join('\n'), ['Milestone 1 ships next week.', 'Move milestone 1', 'Moved.'])).toEqual([0, 1, 1]);
+  }, 120_000);
+
+  test('messages without an id that differ only in their display text are both kept', async () => {
+    const shown = (text: string) => ({ type: 'user', timestamp: header.startTime, content: [], displayContent: text });
+    writeFileSync(json, JSON.stringify({ ...header, messages: [before[0], shown('First command.')] }));
+    writeFileSync(jsonl, line(header) + line(before[0]) + line(after[0]) + line(shown('Second command.')));
+    expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'First command.', 'Move milestone 1', 'Second command.'])).toEqual([1, 1, 1, 1]);
+    writeFileSync(jsonl, line(header) + line(before[0]) + line({ ...shown('First command.'), timestamp: '2026-12-08T11:00:00Z' }) + line(after[0]));
+    expect((await loadSession('gemini-cli', SID, [json]))!.session.messages.map(m => m.text)).toEqual(['First command.', 'Summarize the roadmap.', 'Move milestone 1 to the week after.']);
+  }, 120_000);
+
+  test('a damaged .json does not hide a .jsonl that can be read', async () => {
+    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join(''));
+    for (const damaged of [line({ ...header, messages: before }) + '{', line({ $set: header })]) {
+      await reset();
+      writeFileSync(json, damaged);
+      await ingest([json, jsonl]);
+      for (const body of [(await bodies()).join('\n'), await archiveRun()]) expect(timesHeld(body, ['Summarize the roadmap.', 'Moved.'])).toEqual([1, 1]);
+    }
+  }, 120_000);
+
+  test('a message without a time keeps the day the .json gives it', async () => {
+    const untimed = { id: 'm1', type: 'user', content: [{ text: 'Summarize the roadmap.' }] };
+    const head = { sessionId: SID, projectHash: 'proj-widget' };
+    writeFileSync(json, JSON.stringify({ ...head, lastUpdated: '2026-12-08T11:05:00.000Z', messages: [untimed] }));
+    await archiveRun();
+    writeFileSync(jsonl, line({ ...head, lastUpdated: '2026-12-09T11:05:00.000Z' }) + line(untimed) + line({ ...after[1]!, timestamp: '2026-12-09T11:04:00.000Z' }));
+    expect(timesHeld(await archiveRun(), ['Summarize the roadmap.', 'Moved.'])).toEqual([1, 1]);
+    await reset();
+    await archiveRun();
+    expect((await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/gemini-cli/')).map(p => p.slug.split('/')[2]).sort()).toEqual(['2026-12-08', '2026-12-09']);
+  }, 120_000);
+
   test('messages rewound after the resume stay out of the page', async () => {
     writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $rewindTo: 'm2' }) + line(after[0]));
     await ingest([jsonl, json]);
@@ -226,7 +307,7 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     expect(await archive(cap)).toEqual([['2026-12-08', 'kept', 2]]);
     expect((await archivedPages(engine)).map(p => p.body).join('\n')).toContain('Moved.');
 
-    writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $rewindTo: 'm2' }));
+    writeFileSync(jsonl, line(header) + [...before, ...after].map(line).join('') + line({ $rewindTo: 'm2' }));
     expect(await archive()).toEqual([['2026-12-08', 'written', 1]]);
     expect(await archive(cap)).toEqual([['2026-12-08', 'kept', 2]]);
     expect((await archivedPages(engine)).map(p => p.body).join('\n')).not.toContain('Milestone 1 ships next week.');

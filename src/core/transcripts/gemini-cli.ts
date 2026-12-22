@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import {
   TRANSCRIPT_JSONL_HARD_CAP,
   utcTimestamp,
@@ -493,12 +494,12 @@ function readRegularFileBounded(path: string, maxBytes: number): { ok: true; tex
   }
 }
 
-/** The session id a session file records, from the whole of a `.json` or the first line of a `.jsonl` that has one. */
-function recordedSessionId(text: string): string | undefined {
-  for (const part of [text, ...text.split('\n')]) {
+/** The session id of the first record that has one. A `.json` is one whole record, a `.jsonl` one per line, some of them `$set`. */
+function recordedSessionId(records: string[], legacy = false): string | undefined {
+  for (const part of records) {
     try {
       const rec: unknown = JSON.parse(part);
-      const id = isGeminiMetadataRecord(rec) ? rec.sessionId : (rec as { $set?: { sessionId?: unknown } } | null)?.$set?.sessionId;
+      const id = isGeminiMetadataRecord(rec) ? rec.sessionId : !legacy && (rec as { $set?: { sessionId?: unknown } } | null)?.$set?.sessionId;
       if (typeof id === 'string' && id) return id;
     } catch { /* a torn line records nothing */ }
   }
@@ -522,10 +523,19 @@ function readResumePair(path: string, text: string, maxBytes: number): { json: s
   const other = readRegularFileBounded(sibling, maxBytes);
   if (!other.ok) return legacy ? { unreadable: other.error } : null;
   const [json, jsonl] = legacy ? [text, other.text] : [other.text, text];
-  const id = recordedSessionId(json);
-  const resumedId = recordedSessionId(jsonl);
+  const id = recordedSessionId([json], true);
+  const resumedId = recordedSessionId(jsonl.split('\n'));
   if (!id || (resumedId && resumedId !== id)) return null;
   return { json, jsonl, source: legacy === !resumedId ? path : sibling };
+}
+
+/** The messages by id, and every version of one the log held on the way, so an archive knows what a rewind or patch took out. */
+class MessageLog extends Map<string, GeminiMessage> {
+  readonly versions = new Set<GeminiMessage>();
+  override set(id: string, msg: GeminiMessage): this {
+    this.versions.add(msg);
+    return super.set(id, msg);
+  }
 }
 
 export const geminiCliAdapter: TranscriptAdapter = {
@@ -577,28 +587,29 @@ export const geminiCliAdapter: TranscriptAdapter = {
     }
 
     const meta: GeminiMetadata = {};
-    const messagesMap = new Map<string, GeminiMessage>();
+    const messagesMap = new MessageLog();
     const withoutId = new Map<string, number>();
-    let resumed = false;
+    let resumed = !pair;
     let skippedLines = 0;
     let malformedTurns = 0;
-    let hasMutationOp = false;
 
     const putMessage = (msg: GeminiMessage) => {
       let id = msg.id;
       if (typeof id !== 'string' || !id) {
         // Told apart by what they say and how often it was said, so a copy in the resumed file is the same message.
-        const key = JSON.stringify([msg.type, msg.timestamp, msg.content]);
+        const key = JSON.stringify([msg.type, Date.parse(String(msg.timestamp)), msg.content, msg.displayContent]);
         const nth = withoutId.get(key) ?? 0;
         withoutId.set(key, nth + 1);
         id = `__msg_${nth}_${key}`;
       }
-      messagesMap.set(id, msg);
+      const earlier = messagesMap.get(id);
+      messagesMap.set(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
       resumed = true;
     };
 
+    // A list that comes before any copied message starts the copy, so it adds to the `.json`; a later one replaces what is there.
     const setMessages = (arr: unknown[]) => {
-      messagesMap.clear();
+      if (resumed) messagesMap.clear();
       withoutId.clear();
       for (const item of arr) {
         if (isGeminiMessageRecord(item)) putMessage(item);
@@ -631,6 +642,9 @@ export const geminiCliAdapter: TranscriptAdapter = {
       if (Array.isArray(parsed.messages)) setMessages(parsed.messages);
       withoutId.clear();
       resumed = false;
+      // A message without a time keeps the one the `.json` gives it, not one from metadata the resume adds.
+      const timestamp = meta.startTime || meta.lastUpdated || '';
+      for (const [id, msg] of messagesMap) if (!utcTimestamp(msg.timestamp)) messagesMap.set(id, { ...msg, timestamp });
     }
     if (pair || !path.endsWith('.json')) {
       let recognized = pair !== null;
@@ -651,8 +665,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
         if (isGeminiMetadataRecord(rec)) {
           recognized = true;
           mergeMetadata(meta, rec);
-          // The first line of a resumed file may carry an empty list before the copied messages follow.
-          if (Array.isArray(rec.messages) && (rec.messages.length || resumed || !pair)) setMessages(rec.messages);
+          if (Array.isArray(rec.messages)) setMessages(rec.messages);
           continue;
         }
         const obj = rec as Record<string, unknown>;
@@ -665,13 +678,11 @@ export const geminiCliAdapter: TranscriptAdapter = {
         }
         if (typeof obj.$rewindTo === 'string') {
           recognized = true;
-          hasMutationOp = true;
           applyRewind(messagesMap, obj.$rewindTo);
           continue;
         }
         if (obj.$patch && typeof obj.$patch === 'object' && !Array.isArray(obj.$patch)) {
           recognized = true;
-          hasMutationOp = true;
           applyPatch(messagesMap, obj.$patch as Record<string, unknown>);
           continue;
         }
@@ -692,21 +703,22 @@ export const geminiCliAdapter: TranscriptAdapter = {
       }
     }
 
+    const toTurn = (msg: GeminiMessage): TranscriptMessage | null => {
+      const turnText = msg.type === 'user' || msg.type === 'gemini' ? extractMessageText(msg) : '';
+      if (!turnText) return null;
+      const timestamp = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
+      return { role: msg.type === 'user' ? 'user' : 'assistant', timestamp, text: turnText };
+    };
     const turns: TranscriptMessage[] = [];
     for (const msg of messagesMap.values()) {
-      if (msg.type !== 'user' && msg.type !== 'gemini') continue;
-      const turnText = extractMessageText(msg);
-      if (!turnText) {
-        if (!isRecognizedNonTextTurn(msg)) malformedTurns++;
-        continue;
-      }
-      const ts = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
-      turns.push({
-        role: msg.type === 'user' ? 'user' : 'assistant',
-        timestamp: ts,
-        text: turnText,
-      });
+      const turn = toTurn(msg);
+      if (turn) turns.push(turn);
+      else if ((msg.type === 'user' || msg.type === 'gemini') && !isRecognizedNonTextTurn(msg)) malformedTurns++;
     }
+    // Only what the log itself took out may leave an archived day, and only when every line of it was read.
+    const kept = new Set(turns.map(archiveMessageId));
+    const removed = partial || skippedLines || malformedTurns ? [] : [...messagesMap.versions]
+      .flatMap((msg) => toTurn(msg) ?? []).map(archiveMessageId).filter((id) => !kept.has(id));
 
     const ancestry = resolveChatAncestry(path);
     const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;
@@ -729,12 +741,12 @@ export const geminiCliAdapter: TranscriptAdapter = {
             cwd: cwd ?? null,
             kind: meta.kind ?? null,
             source_path: pair?.source ?? path,
-            mutable_clean_parse: !partial && hasMutationOp && skippedLines === 0 && malformedTurns === 0,
             ...(partial ? { partial_copy: true } : {}),
           },
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages: turns,
+        ...(removed.length ? { filteredMessageIds: [...new Set(removed)] } : {}),
       };
     }
 

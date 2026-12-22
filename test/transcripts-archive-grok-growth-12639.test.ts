@@ -325,6 +325,27 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
   }, 120_000);
 
+  test('a line that could not be read at first, and later can, does not stop the day from growing', async () => {
+    writeFileSync(log, user('first question') + '{\n' + user('second question'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
+    await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
+    writeFileSync(log, user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+    touch('2026-11-10T11:00:00Z');
+    await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
+    expect(await turns()).toEqual(['first answer', 'first question', 'second answer', 'second question']);
+  }, 120_000);
+
+  test('a log restored with a newer modified time does not move new turns off the day the session was last used', async () => {
+    writeFileSync(log, user('first question') + assistant('first answer'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T10:00:00Z');
+    await backfill('2026-11-10', '2026-11-10', '2026-11-14T00:00:00Z');
+    writeFileSync(log, user('first question') + assistant('first answer') + user('second question'));
+    summary('2026-11-10T10:00:00Z', '2026-11-11T10:00:00Z');
+    touch('2026-11-13T10:00:00Z');
+    await backfill('2026-11-11', '2026-11-11', '2026-11-14T00:00:00Z');
+    expect(await page('2026-11-11')).toContain('second question');
+  }, 120_000);
+
   test('a kept day does not use up a one-day backfill', async () => {
     await engine.setConfig('transcripts.archive.backfill_days_per_run', '1');
     writeFileSync(log, SYSTEM + user('day one question') + assistant('day one answer') + assistant('day two answer'));

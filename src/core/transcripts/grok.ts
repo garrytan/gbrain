@@ -333,7 +333,7 @@ export const grokAdapter: TranscriptAdapter = {
     let malformedRows = 0;
     const messages: TranscriptMessage[] = [];
 
-    for (const line of raw.split('\n')) {
+    for (const [position, line] of raw.split('\n').entries()) {
       const t = line.trim();
       if (!t) continue;
       let entry: unknown;
@@ -354,7 +354,7 @@ export const grokAdapter: TranscriptAdapter = {
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push({ ...mapped.message, position: messages.length });
+      if (mapped.kind === 'message') messages.push({ ...mapped.message, position });
     }
 
     const fromPath = identityFromPath(path);

@@ -68,13 +68,13 @@ function parseBackfillState(raw: string | null): ArchiveBackfillState | null {
 /**
  * The first day a backfill still has to look at: all of them until the first one finished, then the day complete
  * passes reached. A state written before `through` existed, or a `through` from a clock that was ahead, counts from
- * the day before the first backfill finished (`at` is UTC, days are local).
+ * the day before the first backfill finished (`at` is UTC, days are local), unless that clock was ahead too.
  */
-function backfillFrom(state: ArchiveBackfillState | null, today: string): string {
+function backfillFrom(state: ArchiveBackfillState | null, today: string, now: string): string {
   if (!state) return ARCHIVE_BACKFILL_EARLIEST;
   if (state.through && state.through <= today) return state.through;
   const finished = state.at.slice(0, 10);
-  return validDay(finished) && finished <= addDays(today, 1) ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
+  return validDay(finished) && state.at <= now ? addDays(finished, -1) : ARCHIVE_BACKFILL_EARLIEST;
 }
 
 /** How far a forward run reached: its earliest day not settled yet, today when all are, null when a reader or the clock cut it short. */
@@ -184,7 +184,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
-        const from = forward.from && backfillFrom(state, forward.to);
+        const from = forward.from && backfillFrom(state, forward.to, at);
         const behind = !state || from < forward.from;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {

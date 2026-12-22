@@ -141,5 +141,8 @@ for (const backend of testBackends()) describe(`[${backend}] archive maintenance
     await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2027-11-02T09:00:00.000Z', through: '2027-11-02' }));
     await pass(MONDAY, daily(['2026-11-02', '2026-11-05']));
     expect(await archivedDays()).toEqual(['2026-11-02', '2026-11-05']);
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-17T09:00:00.000Z', through: '2026-11-17' }));
+    await pass(MONDAY_LATER, daily(['2026-11-02', '2026-11-05', '2026-11-08']));
+    expect(await archivedDays()).toEqual(['2026-11-02', '2026-11-05', '2026-11-08']);
   }, 120_000);
 });

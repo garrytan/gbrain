@@ -1012,10 +1012,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
-      const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { mutable_clean_parse?: unknown; partial_copy?: unknown } | undefined : undefined;
-      const allowMutableRewrite = parsed?.mutable_clean_parse === true;
+      const parsed = conv.harness === 'gemini-cli' ? conv.session.meta.raw as { partial_copy?: unknown } | undefined : undefined;
       const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
-      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
+      const lost = before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages;
       if ((before?.hash && lost) || (parsed?.partial_copy === true && ((before?.pending && before.pending.hash !== contentHash) || (before?.hash && before.hash !== contentHash)))) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';

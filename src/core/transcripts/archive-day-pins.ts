@@ -37,7 +37,9 @@ export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, Arc
   const at = ids.map(id => pinned.get(id));
   const newest = at.findLastIndex(time => time !== undefined);
   const last = messages[messages.length - 1]!.timestamp;
-  const latest = [meta.lastActiveAt ?? '', last, ...pinned.values()].sort().pop()!;
+  const newestPin = [...pinned.values()].sort().pop() ?? '';
+  // The session's own time once it moved on; the log's modified time only while it has not, since copying a file resets that.
+  const latest = last > newestPin ? last : [meta.lastActiveAt ?? '', newestPin].sort().pop()!;
   messages.forEach((m, i) => {
     if (at[i]) m.timestamp = at[i];
     else if (newest < 0 && last && isBehind(m.timestamp)) m.timestamp = last;
