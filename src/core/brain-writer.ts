@@ -403,7 +403,7 @@ export function autoFixFrontmatter(
     // identities, and stripping it here would re-key the page on next import.
     const declaredSlug = declared.replace(/^["']|["']$/g, '');
     if (at !== -1 && declaredSlug !== expectedSlug && slugifyPath(declaredSlug) !== expectedSlug) {
-      lines.splice(at, 1);
+      lines[at] = lines[at]!.endsWith('\r') ? '\r' : '';
       working = lines.join('\n');
       fixes.push({
         code: 'SLUG_MISMATCH',

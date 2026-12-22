@@ -3,7 +3,7 @@
  * to the next line. An empty `slug:` took the title or the closing `---` with it, a config example in the body lost its
  * line, and every run of blank lines was squeezed, code included.
  *
- * Protects: the fix removes one mismatched slug line of the frontmatter block and changes nothing else, and
+ * Protects: the fix empties one mismatched slug line of the frontmatter block and changes nothing else, and
  * `gbrain repair frontmatter --include-ambiguous` proposes that same edit.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -36,7 +36,7 @@ for (const [name, eol] of [['LF', '\n'], ['CRLF', '\r\n']] as const) {
 
     test('a mismatched slug goes, and the body keeps its slug example and blank lines', () => {
       const { content, fixes } = autoFixFrontmatter(file(`---\ntitle: Garden plan\nslug: other/page\ntype: note\n---\n\n${EXAMPLE}\n${CODE}`), { filePath });
-      expect(content).toBe(file(`---\ntitle: Garden plan\ntype: note\n---\n\n${EXAMPLE}\n${CODE}`));
+      expect(content).toBe(file(`---\ntitle: Garden plan\n\ntype: note\n---\n\n${EXAMPLE}\n${CODE}`));
       expect(fixes).toEqual([{ code: 'SLUG_MISMATCH', description: 'Removed mismatched slug field (was "other/page", expected "notes/garden-plan")' }]);
     });
   });
@@ -44,7 +44,7 @@ for (const [name, eol] of [['LF', '\n'], ['CRLF', '\r\n']] as const) {
 
 test('gbrain repair frontmatter --include-ambiguous proposes only the slug line', () => {
   const { interpretive } = frontmatterCandidates(`---\ntitle: Garden plan\nslug: other/page\n---\n\n${EXAMPLE}\n${CODE}`, filePath, { expectedSlug: 'notes/garden-plan', slugExempt: () => false });
-  expect(interpretive?.content).toBe(`---\ntitle: Garden plan\n---\n\n${EXAMPLE}\n${CODE}`);
+  expect(interpretive?.content).toBe(`---\ntitle: Garden plan\n\n---\n\n${EXAMPLE}\n${CODE}`);
 });
 
 describe('gbrain frontmatter validate --fix', () => {
