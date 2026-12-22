@@ -83,15 +83,19 @@ ${content.trim()}
 `;
 
   // Two reports of one type can share a minute: the later one takes the next free name, never the earlier one's (#13378).
-  for (let n = 1; ; n++) {
-    const filepath = join(reportDir, `${dateStr}-${timeStr}${n === 1 ? '' : `-${n}`}.md`);
-    try {
-      writeFileSync(filepath, page, { flag: 'wx' });
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw e;
-    }
-    console.log(filepath);
-    return;
+  const base = join(reportDir, `${dateStr}-${timeStr}`);
+  let filepath = `${base}.md`;
+  for (let n = 2; !createFile(filepath, page); n++) filepath = `${base}-${n}.md`;
+  console.log(filepath);
+}
+
+/** Writes a new file. False when the name is taken. */
+function createFile(filepath: string, content: string): boolean {
+  try {
+    writeFileSync(filepath, content, { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw e;
   }
 }
