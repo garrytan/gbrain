@@ -39,6 +39,7 @@ import { finishRedactions, secretPublishMaintenance, settlePublishRedactions } f
 import { purgeSecretsForSlugs, recordOccurrence, reveal, seal } from '../src/core/secret-store/store.ts';
 import { computeIsoWeekFilename } from '../src/core/audit/audit-writer.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { FAKE_TELEGRAM_TOKEN } from './helpers/telegram-tokens.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const PG_URL = process.env.DATABASE_URL;
@@ -108,6 +109,23 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
     await inHome(r, () => expect(openSpooled(marker[2]!)!.value).toBe(token));
     expect(JSON.stringify(result)).not.toContain(token);
   }, 60_000);
+
+  test('text beside a claimed credential is not rewritten anywhere else in the unpushed files or messages (#13182)', async () => {
+    const plain = 'Read https://docs.example/setup and/or docs/usage. Due 2026/12/22.';
+    for (const secret of [token, FAKE_TELEGRAM_TOKEN]) for (const line of [`Authorization: Bearer ${secret}/`, `Authorization: Bearer ${secret}.`, `git clone https://user:${secret}@git.example/a/b`]) {
+      const r = repo();
+      commit(r.root, 'notes.md', `${plain}\n\n${line}\n`, `notes for docs/setup. Token ${secret}`);
+      commit(r.root, 'other.md', `${plain}\n\n${secret}\n`);
+      writeFileSync(join(r.root, 'notes.md'), `local edit: ${plain}\n${plain}\n\n${line}\n${secret}\n`);
+      expect((await publish(r)).outcome).toBe('pushed');
+      const local = readFileSync(join(r.root, 'notes.md'), 'utf8');
+      expect(local.split('\n').slice(0, 2)).toEqual([`local edit: ${plain}`, plain]);
+      expect(local).not.toContain(secret);
+      for (const file of ['notes.md', 'other.md']) expect({ line: line.replace(secret, 'S'), text: git(r.remote, 'show', `main:${file}`).split('\n')[0]! }).toEqual({ line: line.replace(secret, 'S'), text: plain });
+      expect(git(r.remote, 'log', '-1', '--format=%s', 'main~1')).toMatch(/^notes for docs\/setup\. Token <REDACTED:[a-z_]+:ss_[0-9a-f]{12}>$/);
+      expect(remoteObjects(r)).not.toContain(secret);
+    }
+  }, 120_000);
 
   test('a value in a commit message is redacted in the rebuilt message', async () => {
     const r = repo();

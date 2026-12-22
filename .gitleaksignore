@@ -119,3 +119,10 @@ cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:gener
 # read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129
+# GBRA-1978 (#13182): synthetic test fixture literals in test/secret-scan-telegram-13182.test.ts (commit 4d33c3c2) read as
+# generic-api-key; the tree now builds them with a join. These history-only fingerprints are not secrets.
+4d33c3c26807e4952f7bf1f8fb7af195af57fd70:test/secret-scan-telegram-13182.test.ts:generic-api-key:137
+4d33c3c26807e4952f7bf1f8fb7af195af57fd70:test/secret-scan-telegram-13182.test.ts:generic-api-key:227
+4d33c3c26807e4952f7bf1f8fb7af195af57fd70:test/secret-scan-telegram-13182.test.ts:generic-api-key:231
+4d33c3c26807e4952f7bf1f8fb7af195af57fd70:test/secret-scan-telegram-13182.test.ts:generic-api-key:232
+4d33c3c26807e4952f7bf1f8fb7af195af57fd70:test/secret-scan-telegram-13182.test.ts:generic-api-key:239

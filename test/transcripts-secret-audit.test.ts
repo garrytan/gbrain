@@ -16,6 +16,8 @@ import {
   loadTranscriptSecretAudit,
   saveTranscriptSecretAudit,
 } from '../src/core/transcripts/secret-audit.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { runTranscriptsAuditSecrets } from '../src/commands/transcripts-audit.ts';
 import { transcriptSecretExposureCheck } from '../src/commands/doctor/checks/transcript-secrets.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -96,6 +98,19 @@ describe('transcripts audit-secrets next steps', () => {
     await conversation('conversations/sessions/2026-01-05-codex-dddddddddddd', `key ${PROVIDER_KEY_SHAPES[0]!.make()}`);
     expect((await actions()).map((a) => a.action)).toEqual(['review', 'redact', 'edit', 'remove', 'rotate']);
     expect(await run([])).toContain('gbrain repair secret-spans --source');
+  });
+
+  test('an opt-in rule is named in the suggested command, and that preview lists the page', async () => {
+    const slug = 'conversations/sessions/2026-01-07-codex-ffffffffffff';
+    await conversation(slug, `password: ${PW}`);
+    const redact = JSON.parse(await run(['--json'])).next_actions.find((a: { action: string }) => a.action === 'redact') as { argv: string[]; why: string };
+    expect(redact.argv.slice(-2)).toEqual(['--rules', 'labeled_credential']);
+    expect(redact.why).toContain('.netrc');
+    expect(await run([])).toContain('--slug <slug> --rules labeled_credential`');
+    const scope = await resolveRepairScope(engine, 'default');
+    const preview = await (await repairRunner(engine, { apply: false, logger: { info() {}, warn() {}, error() {} } }))
+      .run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [slug], rules: ['labeled_credential'] });
+    expect(preview.listing!.map((entry) => entry.class)).toEqual(['redact']);
   });
 
   test('a page with only a cookie value offers edit, never a repair that would find nothing', async () => {

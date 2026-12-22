@@ -203,14 +203,14 @@ export function trailingDanglingLabel(text: string, opts: DanglingOpts): Danglin
 }
 
 /**
- * #7997: an importer redaction marker (`<REDACTED:kind>`) with its colon swapped, the same length, so the label
+ * #7997: an importer redaction marker (`<REDACTED:kind>`, or the store-backed `<REDACTED:kind:ss_…>`) with its colons swapped, the same length, so the label
  * patterns read it as one word. Its colon used to split it into a claimed `user:pass` pair, while a credential written
  * beside a marker (`login <REDACTED:user-pattern> / s3cret!`) still matches. A marker glued to more text
  * (`<REDACTED:x>s3cret!`) is left alone, so that text is still claimed as it was before. Punctuation after a marker
  * ends it only when whitespace or the line end follows (`<REDACTED:x>.` ends a sentence; `<REDACTED:x>,s3cret!` is glued).
  */
 export function neutralizeRedactionMarkers(line: string): string {
-  return line.includes('<REDACTED:') ? line.replace(/<REDACTED:(?=[A-Za-z0-9_-]{1,64}>[*_]{0,2}(?:[\s/:"'`]|[.,;!?)\]}]{1,8}(?:\s|$)|$))/g, '<REDACTED_') : line;
+  return line.includes('<REDACTED:') ? line.replace(/<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?(?=>[*_]{0,2}(?:[\s/:"'`]|[.,;!?)\]}]{1,8}(?:\s|$)|$))/g, (marker) => marker.replace(/:/g, '_')) : line;
 }
 
 /** Cheap gate before the label regexes run on a line. */

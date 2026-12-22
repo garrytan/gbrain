@@ -56,7 +56,7 @@ import { isQuarantined } from '../quarantine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentHash } from '../utils.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
-import { redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
+import { copiesToFind, redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { allowedMatcher, markerOf, recordOccurrence, seal } from '../secret-store/store.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
@@ -294,31 +294,13 @@ function changeDetail(page: PlannedPage): string {
     + `; originals kept in the secret store; ${page.versions} retained version(s), searched for the same values`;
 }
 
-/** A piece shorter than this, left beside a claimed credential, is ordinary text (a `/`, a `.`) anywhere else. */
-const MIN_PIECE_CHARS = 8;
-
-/**
- * What other stored copies of one page are searched for, kept in memory only: the text to find, and the value or
- * values it is made of. Spans that touch are one credential claimed in pieces, so a short piece is looked for only together
- * with its neighbours, never alone.
- */
-function copiesOf(planned: Planned): Map<string, string[]> {
-  const copies = new Map<string, string[]>();
-  const add = (parts: string[]) => {
-    const text = parts.join('');
-    if (!copies.has(text)) copies.set(text, parts);
-  };
-  for (const [index, result] of planned.results.entries()) {
-    const { text } = planned.read.fields[index]!;
-    for (let at = 0; at < result.spans.length;) {
-      const run = [result.spans[at++]!];
-      while (at < result.spans.length && result.spans[at]!.start === run.at(-1)!.end) run.push(result.spans[at++]!);
-      const parts = run.map(span => text.slice(span.start, span.end));
-      add(parts);
-      if (parts.length > 1) for (const part of parts) if (part.length >= MIN_PIECE_CHARS) add([part]);
-    }
-  }
-  return copies;
+/** The secret values of one page's spans, kept in memory only: chunk and derivation rows holding one are deleted. */
+function valuesOf(planned: Planned): string[] {
+  const values = new Set<string>();
+  planned.results.forEach((result, index) => {
+    for (const span of result.spans) values.add(planned.read.fields[index]!.text.slice(span.start, span.end));
+  });
+  return [...values];
 }
 
 async function* once(text: string): AsyncIterable<Uint8Array> { if (text) yield Buffer.from(text, 'utf8'); }
@@ -376,7 +358,7 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
   }
   // Rows holding a value are matched here, never in SQL, so no secret is ever sent as a statement parameter (which a
   // server's slow-statement log would keep).
-  const values = [...copiesOf(planned).keys()];
+  const values = valuesOf(planned);
   const holds = (text: string | null | undefined) => !!text && values.some(value => text.includes(value));
   if (page.body_storage !== 'segmented') {
     const chunks = await listChunkTextsForRedaction(tx, page.id);
@@ -426,9 +408,17 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
   }
   // Retained versions: every stored copy of a value becomes its marker (longest value first, so a value inside another
   // keeps the longer one's marker). Matched here, never in SQL.
-  const ordered = [...copiesOf(planned)].sort((a, b) => b[0].length - a[0].length)
-    .map(([text, parts]) => [text, parts.map(part => entries.get(part)!).map(entry => markerOf(entry.rule, entry.id)).join('')] as const);
-  const swap = (text: string) => ordered.reduce((out, [value, markers]) => out.split(value).join(markers), text);
+  const copies = copiesToFind(planned.results.map((result, index) => ({ text: planned.read.fields[index]!.text, spans: result.spans }))).map(({ text, spans }) => {
+    const parts: string[] = [];
+    let at = 0;
+    for (const span of spans) {
+      const entry = entries.get(text.slice(span.start, span.end))!;
+      parts.push(text.slice(at, span.start), markerOf(entry.rule, entry.id));
+      at = span.end;
+    }
+    return { text, replacement: parts.join('') + text.slice(at) };
+  });
+  const swap = (text: string) => copies.reduce((out, copy) => out.split(copy.text).join(copy.replacement), text);
   let versions = 0, segmented = 0;
   for (const row of await listVersionBodiesForRedaction(tx, page.id)) {
     if (row.body_storage === 'segmented') { segmented++; continue; }

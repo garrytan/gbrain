@@ -104,7 +104,7 @@ function expectNoToken(name: string, reads: Record<string, string>): void {
 }
 
 describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
-  test('transcripts ingest: no table stores the token, and search, get_page and recall return the marker', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('transcripts ingest: no table stores the token, and search and get_page return the marker', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
       const result = await runTranscriptsIngest(engine, { paths: [hermesStore()], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt' });
       expect({ name, imported: result.pages.imported, redactions: result.redactions }).toEqual({ name, imported: 3, redactions: 3 });
@@ -124,13 +124,15 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
     for (const { name, engine } of engines) {
       await importFromContent(engine, OLD_SLUG, `---\ntype: conversation\ntitle: bot setup\ntranscript_import:\n  harness: hermes\n  session_id: old-13182\n---\n\n${OLD_BODY}\n`, { noEmbed: true, sourceId: 'default' });
       await engine.createVersion(OLD_SLUG, { sourceId: 'default' });
-      await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,source_markdown_slug,fact,context,source,kind) VALUES ('default',$1,$2,$3,$4,'test','fact')`,
+      await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,source_markdown_slug,fact,context,source,kind,visibility) VALUES ('default',$1,$2,$3,$4,'test','fact','world')`,
         [ENTITY, OLD_SLUG, `The bot token is ${TOKEN}`, `pasted as ${API}bot${TOKEN}/getMe`]);
       await engine.executeRaw(`INSERT INTO raw_data(page_id,source,data) SELECT id,'transcript:hermes',$2::text::jsonb FROM pages WHERE source_id='default' AND slug=$1`,
         [OLD_SLUG, JSON.stringify({ botToken: TOKEN })]);
       expect(await tablesHolding(engine), name).toEqual(expect.arrayContaining(['content_chunks', 'facts', 'page_versions', 'pages', 'raw_data']));
       // get_page and a local recall return stored text as written, for every credential kind; search and agent recall redact.
-      expectNoToken(name, Object.fromEntries(Object.entries(await readBack(engine, OLD_SLUG)).filter(([read]) => read.startsWith('search') || (read.startsWith('recall') && read.endsWith('remote=true')))));
+      const unrepaired = Object.fromEntries(Object.entries(await readBack(engine, OLD_SLUG)).filter(([read]) => read.startsWith('search') || (read.startsWith('recall') && read.endsWith('remote=true'))));
+      expectNoToken(name, unrepaired);
+      expect(Object.entries(unrepaired).find(([read]) => read.startsWith('recall'))![1], name).toContain(`The bot token is ${MARKER}`);
 
       const audit = await auditTranscriptSecrets(engine);
       expect(audit.pages.map((page) => [page.slug, page.hits]), name).toEqual([[OLD_SLUG, { [TELEGRAM_RULE]: 2 }]]);
@@ -159,12 +161,12 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
     }
   }), 120_000);
 
-  test('a character left beside a claimed token is not rewritten elsewhere in retained versions', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  for (const rules of [undefined, ['high_entropy_assignment', TELEGRAM_RULE], ['high_entropy_assignment']]) test(`text beside a claimed token is not rewritten elsewhere in retained versions (rules: ${rules?.join() ?? 'default'})`, () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const { name, engine } of engines) {
-      const slug = 'notes/bot-header-13182';
+      const slug = `notes/bot-header-13182-${rules?.length ?? 0}`;
       const page = (body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: bot header\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
-      const older = 'Read docs/setup and/or docs/usage before 2026/12/22.';
-      const header = `Authorization: Bearer ${TOKEN}/`;
+      const older = 'Read https://docs.example/setup and/or docs/usage before 2026/12/22.';
+      const header = `Authorization: Bearer ${TOKEN}/\n\nhttps://${TOKEN}@api.example/v1\n\nTOKEN=${TOKEN}/`;
       await page(older);
       await engine.createVersion(slug, { sourceId: 'default' });
       await page(`${header}\n\n${older}`);
@@ -176,7 +178,7 @@ describe('#13182 a Telegram bot token pasted into a Hermes chat', () => {
 
       const scope = await resolveRepairScope(engine, 'default');
       const run = (apply: boolean, expectHash?: string) => repairRunner(engine, { apply, logger })
-        .then((runner) => runner.run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [slug], ...(expectHash ? { expect: expectHash } : {}) }));
+        .then((runner) => runner.run('secret-spans', scope, { explicit: true, sourceFlag: 'default', slugs: [slug], ...(rules ? { rules } : {}), ...(expectHash ? { expect: expectHash } : {}) }));
       await run(true, (await run(false)).preview_hash);
       const after = await versions();
       expect(after.length, name).toBe(before.length);

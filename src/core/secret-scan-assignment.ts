@@ -106,7 +106,7 @@ const STORE_MARKER_TAIL_RE = /^ss_[0-9a-f]{12}>/;
 /** Shortest text after that tail that can be a credential of its own (the rule's value floor). */
 const ASSIGNMENT_MIN_CHARS = 12;
 /** A URL path or markup after a marker (`/sendMessage?chat_id=123`): a separator, then only words, numbers and words with trailing digits. */
-const PLAIN_CONTINUATION_RE = /^(?:[^A-Za-z0-9][A-Za-z]*[0-9]*)*$/;
+const PLAIN_CONTINUATION_RE = /^(?:(?:[^A-Za-z0-9%]|%[0-9A-Fa-f]{2}|%(?![0-9A-Fa-f]{2}))[A-Za-z]*[0-9]*)*$/;
 /** A dotted member path in code (`process.env.DB_PASSWORD_2`): every segment an identifier. */
 const DOTTED_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/;
 

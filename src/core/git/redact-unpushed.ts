@@ -44,6 +44,7 @@ import { loadConfigFileOnly } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { NAMED_SECRET_RULES, SCAN_MAX_FILE_BYTES, scanTextSpans } from '../secret-scan.ts';
+import { copiesToFind, markPieces } from '../secret-spans.ts';
 import { pathAllowlisted, ruleAllowEntry, SCAN_ALLOW_FILENAME } from '../secret-scan-allowlist.ts';
 import { markerOf } from '../secret-store/store.ts';
 import { addSpoolOccurrences, allowedLocally, spoolValue, type SpoolOccurrence } from '../secret-store/spool.ts';
@@ -135,7 +136,7 @@ class Race extends Error {}
 
 interface Entry { mode: string; name: Buffer; id: string }
 interface Commit { sha: string; parents: string[]; tree: string; raw: Buffer; signed: boolean }
-interface Span { start: number; end: number; value: string; rule: string }
+interface Span { start: number; end: number; value: string; rule: string; within?: { start: number; end: number } }
 
 function run(root: string, args: string[], deadline: number, opts: { input?: string | Buffer; env?: NodeJS.ProcessEnv; allowFail?: boolean } = {}): { status: number; stdout: Buffer } {
   const timeout = deadline - Date.now();
@@ -194,29 +195,29 @@ function splice(source: string, spans: Span[], ids: ReadonlyMap<string, string>)
 /** The scanner's named-rule claims in `source` that the allowlist leaves (`rel`: the path below the scanned root, null for a message). */
 function claims(source: string, allowlist: string[], rel: string | null): Span[] {
   const named = new Set(NAMED_SECRET_RULES);
-  return scanTextSpans(source, { allowlist }).flatMap(hit => !hit.finding || !named.has(hit.finding.pattern) || (rel !== null && ruleAllowEntry(rel, hit.finding.pattern, allowlist) !== null)
-    ? [] : [{ start: hit.start, end: hit.end, value: source.slice(hit.start, hit.end), rule: hit.finding.pattern }]);
+  const hits = scanTextSpans(source, { allowlist }).sort((a, b) => a.start - b.start);
+  return markPieces(hits, hits.flatMap((hit): Span[] => !hit.finding || !named.has(hit.finding.pattern) || (rel !== null && ruleAllowEntry(rel, hit.finding.pattern, allowlist) !== null)
+    ? [] : [{ start: hit.start, end: hit.end, value: source.slice(hit.start, hit.end), rule: hit.finding.pattern }]));
 }
 
-/** Every claim plus, between them, each known value (longest first) wherever it appears bare. */
-function spansIn(source: string, own: Span[], values: ReadonlyMap<string, string>): Span[] {
-  const known = [...values].sort((a, b) => b[0].length - a[0].length);
-  const head = known.length ? Math.min(16, ...known.map(([value]) => value.length)) : 0;
-  const byHead = new Map<string, Array<[string, string]>>();
+/** Every claim plus, between them, each known copy (longest first) wherever it appears bare. */
+function spansIn(source: string, own: Span[], known: ReturnType<typeof copiesToFind>): Span[] {
+  const head = known.length ? Math.min(16, ...known.map(({ text }) => text.length)) : 0;
+  const byHead = new Map<string, Array<typeof known[number]>>();
   for (const entry of known) {
-    const list = byHead.get(entry[0].slice(0, head));
-    if (list) list.push(entry); else byHead.set(entry[0].slice(0, head), [entry]);
+    const list = byHead.get(entry.text.slice(0, head));
+    if (list) list.push(entry); else byHead.set(entry.text.slice(0, head), [entry]);
   }
-  const firsts = new Set(known.map(([value]) => value.charCodeAt(0)));
+  const firsts = new Set(known.map(({ text }) => text.charCodeAt(0)));
   const out: Span[] = [];
   const gap = (from: number, to: number) => {
     if (!head) return;
     for (let at = from; at + head <= to;) {
       const hit = firsts.has(source.charCodeAt(at))
-        ? byHead.get(source.slice(at, at + head))?.find(([value]) => at + value.length <= to && source.startsWith(value, at)) : undefined;
+        ? byHead.get(source.slice(at, at + head))?.find(({ text }) => at + text.length <= to && source.startsWith(text, at)) : undefined;
       if (!hit) { at++; continue; }
-      out.push({ start: at, end: at + hit[0].length, value: hit[0], rule: hit[1] });
-      at += hit[0].length;
+      for (const span of hit.spans) out.push({ start: at + span.start, end: at + span.end, value: hit.text.slice(span.start, span.end), rule: span.rule });
+      at += hit.text.length;
     }
   };
   let cur = 0;
@@ -239,7 +240,9 @@ interface Plan {
   allowedFingerprints: string[];
   touched: Set<string>; held: Map<string, HeldReason>; dropped: Set<string>;
   blobs: Map<string, { path: string; blob: string; data: Buffer; text: string; spans: Span[]; first: string }>;
-  messages: Map<string, { split: number; text: string; spans: Span[] }>; values: Map<string, string>; hash: string;
+  messages: Map<string, { split: number; text: string; spans: Span[] }>; values: Map<string, string>;
+  /** What a copy outside the scanned claims is searched for (another blob, a message, a local edit). */
+  known: ReturnType<typeof copiesToFind>; hash: string;
 }
 
 /** Reads the range, scans it with the remote's allowlist and plans every splice; writes nothing. */
@@ -350,11 +353,13 @@ function plan(root: string, base: string, deadline: number, allowed: (value: str
     allowedFingerprints.push(`sha256:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`);
   }
   const keep = (spans: Span[]) => spans.filter(s => values.has(s.value));
-  for (const [key, b] of blobs) b.spans = spansIn(b.text, keep(own.get(key) ?? []), values);
-  for (const [sha, m] of messages) m.spans = spansIn(m.text, keep(ownMessage.get(sha) ?? []), values);
+  for (const [key, b] of blobs) b.spans = keep(own.get(key) ?? []);
+  for (const [sha, m] of messages) m.spans = keep(ownMessage.get(sha) ?? []);
+  const known = copiesToFind([...blobs.values(), ...messages.values()]);
+  for (const target of [...blobs.values(), ...messages.values()]) target.spans = spansIn(target.text, target.spans, known);
   const hash = createHash('sha256').update(JSON.stringify(['redact-unpushed-v1', head, base, commits.length,
     scan.findings.map(f => [f.commit, f.path, f.line, f.pattern, f.fingerprint]).sort(), [...held].sort()])).digest('hex').slice(0, 16);
-  return { root, top, prefix, branch: text(branch), head, base, format, idBytes, commits, scan, allowlist, trees, baseTree, parentTrees, allowedFingerprints, touched, held, dropped, blobs, messages, values, hash };
+  return { root, top, prefix, branch: text(branch), head, base, format, idBytes, commits, scan, allowlist, trees, baseTree, parentTrees, allowedFingerprints, touched, held, dropped, blobs, messages, values, known, hash };
 }
 
 function entryAt(trees: Map<string, Entry[]>, tree: string | null, path: string): Entry | null {
@@ -684,7 +689,6 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     if (!moved) { try { closeSync(fd); } catch { /* closed */ } try { unlinkSync(lock); } catch { /* gone */ } }
     try { unlinkSync(scratch); } catch { /* none */ }
   }
-  const known = [...ids].sort((a, b) => b[0].length - a[0].length);
   const blobData = new Map([...p.blobs.values()].map(b => [b.blob, b.data]));
   const written = new Map(changes.map(c => [c.path, Buffer.from(splice(p.blobs.get(`${c.path}\0${c.oldId}`)!.text, p.blobs.get(`${c.path}\0${c.oldId}`)!.spans, ids), 'utf8')]));
   for (const c of changes) {
@@ -697,7 +701,8 @@ function moveBranch(p: Plan, newHead: string, blobMap: ReadonlyMap<string, strin
     else {
       const local = utf8(bytes);
       if (local === null) continue;
-      const redacted = known.reduce((out, [value, id]) => out.split(value).join(markerOf(p.values.get(value)!, id)), local);
+      const rel = c.path.startsWith(p.prefix) ? c.path.slice(p.prefix.length) : null;
+      const redacted = splice(local, spansIn(local, claims(local, p.allowlist, rel).filter(span => ids.has(span.value)), p.known), ids);
       if (redacted !== local) next = Buffer.from(redacted, 'utf8');
     }
     if (!next) continue;

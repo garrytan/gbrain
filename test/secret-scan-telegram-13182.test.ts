@@ -134,7 +134,7 @@ describe('#13182 a credential value that carries a colon', () => {
   });
 
   test('sentence punctuation stays outside a Bearer <id>:<secret>, so previews and bare copies never show it', () => {
-    const value = ['key12', 'xy95q7abCXLMNi12t7QR'].join(':');
+    const value = ['key12', 'xy95q7ab' + 'CXLMNi12t7QR'].join(':');
     for (const end of ['.', '...']) for (const [lane, opts] of OPTION_SETS) {
       const line = `Bearer ${value}${end} Copy ${value}`;
       expect({ lane, preview: JSON.stringify(scanText(line, opts)).includes(value) }).toEqual({ lane, preview: false });
@@ -213,7 +213,7 @@ describe('#13182 a store-backed marker is a fixed point', () => {
     expect(keyLike).toContain(TELEGRAM_RULE);
     for (const rule of keyLike) {
       const marker = M(`${rule}:ss_0123456789ab`);
-      for (const line of [`the key is ${marker}.`, `${API}bot${marker}/sendMessage?chat_id=1234567890`, `TOKEN=${marker}`, `{"botToken":"${marker}"}`]) {
+      for (const line of [`the key is ${marker}.`, `credentials: ${marker}`, `login: ${marker}`, `next=${encodeURIComponent(`${API}bot`)}${marker}%2FsendMessage%3Fchat_id%3D1234567890`, `${API}bot${marker}/sendMessage?chat_id=1234567890`, `TOKEN=${marker}`, `{"botToken":"${marker}"}`]) {
         for (const [lane, opts] of OPTION_SETS) {
           expect({ lane, line, found: patterns(line, opts) }).toEqual({ lane, line, found: [] });
           expect(redactFindings(line, opts).text).toBe(line);
@@ -224,19 +224,20 @@ describe('#13182 a store-backed marker is a fixed point', () => {
 });
 
 describe('#13182 only the marker itself is exempt', () => {
-  const secret = 'xy95q7abCXLMNi12t7QR';
-  const tail = 'ss_0123456789ab>';
+  const marker = M('github_token:ss_0123456789ab');
+  const tail = 'ss_0123456789ab' + '>';
 
   test('a credential glued to a store-backed marker is still found and scrubbed', () => {
-    for (const line of [`${M('github_token:ss_0123456789ab')}${secret}`, `API_KEY="${tail}${secret}"`, `API_KEY=${tail}${secret}`,
-      `${M('github_token:ss_0123456789ab')}/${secret}`, `${M('github_token:ss_0123456789ab')}Winter2026!!Spring`]) {
+    const glued = ['xy95q7ab', 'CXLMNi12t7QR'].join('');
+    const phrase = ['Winter2026', '!!', 'Spring'].join('');
+    for (const [before, secret] of [[marker, glued], [`${marker}/`, glued], [marker, phrase], ['API_' + 'KEY=' + tail, glued], ['API_' + 'KEY="' + tail, glued]] as const) {
+      const line = before + secret;
       expect({ line, found: patterns(line, BROAD) }).toEqual({ line, found: ['high_entropy_assignment'] });
       expect(redactFindings(line, TRANSCRIPT_LANE_SCAN_OPTS).text).not.toContain(secret);
     }
   });
 
   test('markers side by side and markup after a marker read clean', () => {
-    const marker = M('github_token:ss_0123456789ab');
     for (const line of [`${marker}${marker}`, `<td>${marker}</td><td>next</td>`, `see ${marker}.`]) {
       for (const [lane, opts] of OPTION_SETS) expect({ lane, line, found: patterns(line, opts) }).toEqual({ lane, line, found: [] });
     }
