@@ -1052,8 +1052,8 @@ and keeps stable between one day and one week behind what matters:
   train carries it); a label added after the merge counts too. Anything else,
   a regression only alpha has or a fix that unblocks one setup included, rides
   the weekly floor unless a maintainer promotes by hand. The rule: an
-  important fix reaches stable within a day once it passes the full gate and
-  soak; everything else rides a weekly cut; stable never sits more than seven
+  important fix reaches stable at the first check once it passes the full gate and
+  soak and stable has not moved that UTC day or for 23 hours; everything else rides a weekly cut; stable never sits more than seven
   days behind gated changes on master. It finds those PRs with GitHub's
   search, so the workflow's token needs `pull-requests: read`; each run logs
   how many labelled PRs the search returned, and if the search sees no merged
@@ -1112,6 +1112,28 @@ and keeps stable between one day and one week behind what matters:
   (its `red-from` line) and on nothing else; the record's `reason` names the
   excused from-versions. Everything else waits for the nightly run to close
   the issue, or for a maintainer's promotion.
+- **At most once a day.** Stable moves forward at most once per UTC day. The next move
+  opens at the later of 23 hours after the last one (`MIN_HOURS_BETWEEN_PROMOTIONS` in
+  `scripts/promote-stable.ts`) and the start of the next UTC day. It is 23 hours and not 24 so
+  the 05:17 check can move stable every day even when a run starts up to an hour late.
+  No fix is exempt, and a maintainer's promotion through `promote-stable.yml` is held
+  to it too. The hours count from the last forward move in the history of the
+  `stable-record` branch, which every move adds a `stable.json` to. Each promotion
+  re-reads that branch from GitHub just before it moves the tag, and its push is
+  refused when `stable` or the branch changed after that. Moving back to an older
+  release is not limited and does not count. Restoring a release that was stable
+  before is not limited either, but it starts the limit again. `rollback=true` on a
+  newer release that was never stable is held to the limit. A release that qualifies
+  too soon waits, and the first check after the limit chooses again, newest first; until
+  then the check still starts a missing soak on the newest release. A `stable.json` in that history without a
+  readable `version` and `promoted_at` refuses the promotion.
+- **Missing record branch.** While `stable` exists but `stable-record` is missing or
+  cannot be fetched, every forward move is refused, `rollback=true` on a newer release
+  included; a rollback to an older release still works. If the branch was deleted, push
+  its last commit back with `git push origin <commit>:refs/heads/stable-record`. The
+  repository's Activity page and any clone's `origin/stable-record` still name that
+  commit. Do it before the next daily check, which otherwise starts a new record from
+  the stable tag without the withdrawn releases.
 - **Who.** A schedule event runs only the workflow file as merged on the
   default branch, so a scheduled run promotes by rule without a maintainer. A
   manual dispatch defaults to `dry_run` (report only); `dry_run=false` needs an
