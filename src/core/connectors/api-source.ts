@@ -221,11 +221,18 @@ async function assertNoUncommittedLocalEdit(
   indexed: { content_hash?: string | null } | null,
 ): Promise<void> {
   if (incoming !== null && disk.text === incoming) return;
-  if (indexed && ctx.dir) {
-    const { git } = await import('../git/git-run.ts');
-    if (isCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath))) return;
+  if (indexed) {
+    if (ctx.dir) {
+      const { git } = await import('../git/git-run.ts');
+      if (isCommittedBlob(git, root, checkoutPath(root, ctx.dir, relPath))) return;
+    }
+    throw new OperationError(
+      'revision_conflict',
+      `Working-tree file ${relPath} has uncommitted local edits.`,
+      `Commit or discard local edits to ${relPath}, then re-run gbrain sync --source ${ctx.sourceId} (or gbrain sources retry-held ${ctx.sourceId} if the item is held).`,
+    );
   }
-  await assertReplaceableWorkingFile(ctx, root, relPath, disk, incoming, indexed?.content_hash, !!indexed);
+  await assertReplaceableWorkingFile(ctx, root, relPath, disk, incoming, null, false);
 }
 
 async function isIncomingUnchanged(
@@ -473,25 +480,46 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (!isPrivate && existsSync(filePath) && await isIncomingUnchanged(engine, sourceId, existing, markdown, relPath)) return 'unchanged';
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       if (isPrivate) {
-        if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
+        if (existsSync(filePath)) {
+          const { git } = await import('../git/git-run.ts');
+          const relCheckout = checkoutPath(root, ctx.dir, relPath);
+          if (!isCommittedBlob(git, root, relCheckout)) {
+            process.stderr.write(`[${ctx.tag}] ${sourceId}: ${relPath} became private and was removed from the checkout (it had uncommitted local edits)\n`);
+          }
+          rmSync(filePath);
+          commitPathsLocked(ctx.dir, [relCheckout], page.privateMessage, { lockWaitMs: 30_000 });
+        }
       } else {
         const disk = readWorkingFile(filePath);
         if (disk) await assertNoUncommittedLocalEdit(ctx, root, relPath, disk, markdown, existing);
         const expectedFileSha = disk?.sha ?? null;
-        commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, {
-          lockWaitMs: 30_000,
-          beforeCommit: () => {
-            if (sha256FileIfExists(filePath) !== expectedFileSha) {
-              throw new OperationError(
-                'revision_conflict',
-                `Working-tree file ${relPath} changed before sync could commit.`,
-                `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
-              );
-            }
-            mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
-            atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
-          },
-        });
+        const writtenSha = createHash('sha256').update(markdown, 'utf8').digest('hex');
+        let wrote = false;
+        try {
+          commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, {
+            lockWaitMs: 30_000,
+            beforeCommit: () => {
+              if (sha256FileIfExists(filePath) !== expectedFileSha) {
+                throw new OperationError(
+                  'revision_conflict',
+                  `Working-tree file ${relPath} changed before sync could commit.`,
+                  `Commit or discard local changes to ${relPath} and re-run gbrain sync --source ${sourceId}.`,
+                );
+              }
+              mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
+              atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
+              wrote = true;
+            },
+          });
+        } catch (error) {
+          if (wrote && sha256FileIfExists(filePath) === writtenSha) {
+            try {
+              if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+              else rmSync(filePath, { force: true });
+            } catch { /* keep the original commit error */ }
+          }
+          throw error;
+        }
       }
     }
     const { importFromContent } = await import('../import-file.ts');

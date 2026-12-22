@@ -14,11 +14,12 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { CONNECTOR_DB_CURSOR_OP } from '../src/core/connectors/db-cursor.ts';
+import { requestHoldRetry } from '../src/core/connectors/item-holds-store.ts';
 import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
@@ -243,19 +244,24 @@ function registerSuite(backend: TestBackend) {
       expect(r3.connectorHolds?.held).toBe(1);
       expect(readFileSync(fullPath, 'utf8')).toContain('quarterly numbers before Friday');
 
-      const [cursor] = await engine.executeRaw<{ keys: Array<{ state: { item_holds: { items: Record<string, { state: string; code: string }> } } }> }>(
+      const [cursor] = await engine.executeRaw<{ keys: Array<{ state: { item_holds: { items: Record<string, { state: string; code: string; message: string }> } } }> }>(
         'SELECT completed_keys AS keys FROM op_checkpoints WHERE op=$1 AND completed_keys::text LIKE $2',
         [CONNECTOR_DB_CURSOR_OP, '%mtg-r2%'],
       );
       expect(cursor!.keys[0]!.state.item_holds.items['mtg-r2']).toMatchObject({ state: 'held', code: 'revision_conflict' });
+      expect(cursor!.keys[0]!.state.item_holds.items['mtg-r2']!.message).toContain('uncommitted local edits');
 
-      // Once the user discards their uncommitted local edit, a full sync updates the page cleanly.
-      git('checkout', '--', fullPath);
-      const recovered = await sync(NOW + 4 * 3_600_000, { full: true });
+      // Once the user commits their local edit and requests retry-held, a normal sync updates the page cleanly.
+      git('add', '--', fullPath);
+      git('commit', '-q', '-m', 'notes: commit local edits before retry-held');
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['m-row2']);
+      await requestHoldRetry(engine, 'm-row2', srcRow!.incarnation, ['mtg-r2']);
+      const recovered = await sync(NOW + 4 * 3_600_000);
       expect(recovered.status).toBe('synced');
       expect(recovered.modified).toBe(1);
       expect(recovered.failedFiles ?? 0).toBe(0);
       expect(readFileSync(fullPath, 'utf8')).toContain('Launch moved to August.');
+      expect(git('log', '-p', '--', fullPath)).toContain('quarterly numbers before Friday');
     });
 
     async function captureStderr<T>(fn: () => Promise<T>): Promise<{ result: T; stderr: string }> {
@@ -515,10 +521,41 @@ function registerSuite(backend: TestBackend) {
       appendFileSync(fullPath, LOCAL_NOTE);
 
       general.isPrivate = true;
-      const next = await sync(NOW + 3_600_000);
+      const { result: next, stderr: privStderr } = await captureStderr(() => sync(NOW + 3_600_000));
       expect(next.failedFiles ?? 0).toBe(0);
       expect((await pageRow())!.visibility).toBe('private');
       expect(existsSync(fullPath)).toBe(false);
+      expect(privStderr).toContain('became private and was removed from the checkout');
+    });
+
+    test('Adversarial: commit hook failure rolls back connector render so a later upstream change recovers cleanly', async () => {
+      const meetings: FakeMeeting[] = [
+        { id: 'mtg-hook', title: 'Hook recovery', at: NOW - DAY, overview: 'Version one.' },
+      ];
+      const { sync, pageFile } = await createMeetingsSource('m-adv-hook', meetings);
+      await sync(NOW);
+      const { fullPath } = await pageFile();
+
+      const hookPath = join(repo, '.git', 'hooks', 'pre-commit');
+      writeFileSync(hookPath, '#!/bin/sh\nexit 1\n');
+      chmodSync(hookPath, 0o755);
+      try {
+        meetings[0]!.overview = 'Version two rejected by hook.';
+        const failed = await sync(NOW + 3_600_000);
+        expect(failed.status).toBe('partial');
+        expect(failed.failedFiles).toBe(1);
+        expect(readFileSync(fullPath, 'utf8')).toContain('Version one.');
+        expect(git('status', '--porcelain', '--', fullPath).trim()).toBe('');
+      } finally {
+        rmSync(hookPath, { force: true });
+      }
+
+      meetings[0]!.overview = 'Version three after hook removed.';
+      const recovered = await sync(NOW + 2 * 3_600_000);
+      expect(recovered.status).toBe('synced');
+      expect(recovered.modified).toBe(1);
+      expect(recovered.failedFiles ?? 0).toBe(0);
+      expect(readFileSync(fullPath, 'utf8')).toContain('Version three after hook removed.');
     });
 
     if (backend === 'pglite') {

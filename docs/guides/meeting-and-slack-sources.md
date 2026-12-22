@@ -91,15 +91,18 @@ never re-inferred later.
   meetings stay database-only even on a Git-recorded source.
 
 On an unmanaged Git-recorded source, a page file with uncommitted local edits
-is not silently overwritten or deleted. When nothing changed upstream, sync
-leaves the file as-is (`up_to_date`). When an item changes upstream while its
-file has uncommitted local edits, that item fails with `revision_conflict`
-(held after three runs and listed in `gbrain sources status`) until the edits
-are committed or discarded; committed notes on an indexed page stay in Git
-history and allow later upstream updates to replace the working-tree file. When
-an item is deleted upstream while its file has uncommitted local edits, the
-page and its facts are removed from the brain while the file stays on disk with
-a warning naming the kept path.
+is not silently overwritten or deleted (except when a public channel or meeting
+becomes private, which removes the checkout file with a warning so private
+content does not remain in Git). When nothing changed upstream, sync leaves the
+file as-is (`up_to_date`). When an item changes upstream while its file has
+uncommitted local edits, that item fails with `revision_conflict` (held after
+three runs and listed in `gbrain sources status`); commit or discard the local
+edits, then run `gbrain sync --source <id>` (or `gbrain sources retry-held
+<id>` once held). Committed notes on an indexed page stay in Git history and
+allow later upstream updates to replace the working-tree file. When an item is
+deleted upstream while its file has uncommitted local edits, the page and its
+facts are removed from the brain while the file stays on disk with a warning
+naming the kept path.
 
 ## What is imported
 
