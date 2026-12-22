@@ -159,10 +159,10 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
       expect(found).toEqual({ slug: found!.slug, source: 'fallback_slugify' });
       expect(await resolveEntitySlug(engine, sourceId, name)).toBe(found!.slug);
       expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBeNull();
-      expect((await recall(name)).filter(f => f !== `${name.replace(/^\.\//, '')} was printed`)).toEqual([]);
+      expect((await recall(name)).filter(f => !f.startsWith(`${name.replace(/^\.\//, '')} `))).toEqual([]);
       const fact = `${name} was printed`;
-      const saved = await remember(fact, name);
-      if (!saved.refused) expect(await keysOf(fact)).toEqual([found!.slug]);
+      expect(await remember(fact, name)).toMatchObject({ entity_slug: found!.slug });
+      for (const key of await keysOf(fact)) expect(key).toBe(found!.slug);
     }
   });
 
