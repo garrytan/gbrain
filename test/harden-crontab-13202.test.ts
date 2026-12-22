@@ -140,8 +140,9 @@ describe('#13202 gbrain sources harden and the crontab', () => {
     }, 60_000);
   }
 
+  const unwritable = join(repo, 'a-file', 'long-'.repeat(40));
   for (const [name, account, why] of [
-    ['cannot be written', repo + '/a-file', "its lock file can't be opened, " + join(repo, 'a-file', '.gbrain', 'crontab.lock')],
+    ['cannot be written', unwritable, "its lock file can't be opened, " + join(unwritable, '.gbrain', 'crontab.lock')],
     ['is unknown', '', 'names no home folder to lock it in'],
   ] as const) {
     test('writes nothing when the home folder in the account record ' + name, async () => {

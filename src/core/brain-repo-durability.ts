@@ -1109,7 +1109,7 @@ export function installDurabilityCron(
     });
     return edited.length > 0 ? { status: 'needs_attention', detail: editedCronNote(edited, sourceId, wrapper, repoPath) } : { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
-    return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
+    return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 'status' in (e as Error) ? 160 : undefined)}` }; // cut only what crontab says
   }
 }
 
