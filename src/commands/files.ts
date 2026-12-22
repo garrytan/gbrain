@@ -13,7 +13,7 @@ import {
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
   inspectFileUploadOwnership,
-  isEarlierPictureSize,
+  inspectStoredPicture,
   isOwnImagePageRow,
   isStoragePathUnrecorded,
   normalizeFileHash,
@@ -24,7 +24,6 @@ import {
   resolveSyncedFileTarget,
   storagePathConcurrentClaimError,
   storagePathExistsError,
-  type FileUploadOwnerRow,
 } from '../core/engine-sql/file-upload-guard.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { humanSize } from '../core/file-resolver.ts';
@@ -637,28 +636,6 @@ async function signedUrl(args: string[]) {
   const storage = await createStorage(config.storage as any);
   const url = await storage.getUrl(storagePath);
   console.log(url);
-}
-
-/**
- * What storage holds for an image page's own picture. Importing a changed picture replaces the row's hash and drops
- * its upload record without storing any bytes, so only a row that still names its storage lane vouches for the object.
- */
-async function inspectStoredPicture(
-  engine: BrainEngine,
-  storage: StorageBackend,
-  row: FileUploadOwnerRow,
-  storagePath: string,
-): Promise<'current' | 'absent' | 'earlier' | 'unknown'> {
-  if (row.storage_lane !== null) return 'current';
-  let stored: Awaited<ReturnType<typeof hashStoredObject>>;
-  try {
-    if (!(await storage.exists(storagePath))) return 'absent';
-    stored = await hashStoredObject(storage, storagePath);
-  } catch { // silent-read-ok: an object that cannot be read is reported as a conflict, never overwritten
-    return 'unknown';
-  }
-  if (stored.sha256 === normalizeFileHash(row.content_hash)) return 'current';
-  return await isEarlierPictureSize(engine, row.page_id, stored.size) ? 'earlier' : 'unknown';
 }
 
 async function syncFiles(engine: BrainEngine, args: string[]) {

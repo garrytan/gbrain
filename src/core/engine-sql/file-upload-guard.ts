@@ -12,6 +12,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { hashStoredObject, type StorageBackend } from '../storage.ts';
 import { slugifyPath } from '../sync.ts';
 import { normalizeSlug } from '../utils.ts';
 
@@ -324,13 +325,31 @@ export function isOwnImagePageRow(row: FileUploadOwnerRow, storagePath: string):
     && row.owner_page_slug === normalizeSlug(storagePath);
 }
 
-/** True when an earlier version of the image page recorded a picture of exactly this many bytes (importImageFile). */
-export async function isEarlierPictureSize(exec: RawExec, pageId: number | null, sizeBytes: number): Promise<boolean> {
-  const rows = await exec.executeRaw(
+/**
+ * What storage holds for an image page's own picture. Importing a changed picture replaces the row's hash and drops
+ * its upload record without storing any bytes, so only a row that still names its storage lane vouches for the object.
+ * An unrecorded object counts as an earlier copy when a version of the page recorded a picture of that many bytes.
+ */
+export async function inspectStoredPicture(
+  exec: RawExec,
+  storage: StorageBackend,
+  row: FileUploadOwnerRow,
+  storagePath: string,
+): Promise<'current' | 'absent' | 'earlier' | 'unknown'> {
+  if (row.storage_lane !== null) return 'current';
+  let stored: Awaited<ReturnType<typeof hashStoredObject>>;
+  try {
+    if (!(await storage.exists(storagePath))) return 'absent';
+    stored = await hashStoredObject(storage, storagePath);
+  } catch { // silent-read-ok: an object that cannot be read is reported as a conflict, never overwritten
+    return 'unknown';
+  }
+  if (stored.sha256 === normalizeFileHash(row.content_hash)) return 'current';
+  const earlier = await exec.executeRaw(
     `SELECT 1 FROM page_versions WHERE page_id = $1 AND frontmatter->>'bytes' = $2 LIMIT 1`,
-    [pageId, String(sizeBytes)],
+    [row.page_id, String(stored.size)],
   );
-  return rows.length > 0;
+  return earlier.length > 0 ? 'earlier' : 'unknown';
 }
 
 export async function claimUnboundFileOwner(
