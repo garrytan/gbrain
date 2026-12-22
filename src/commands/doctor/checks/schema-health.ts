@@ -220,6 +220,20 @@ async function runSchemaVersion(ctx: DoctorContext): Promise<Check[]> {
     if (timeout) {
       const advice = migrationTimeoutAdvice(timeout, doctorVerify('schema_version'));
       checks.push({ name: 'schema_version', status: 'warn', message: `Version ${schemaVersion}, latest is ${LATEST_VERSION}. ${advice.message}`, details: { migration_timeout: timeout }, fix: advice.fix });
+    } else if (schemaVersion < LATEST_VERSION) {
+      const { probeOwnedTableShapeMismatch } = await import('../../../core/engine-sql/bootstrap.ts');
+      const foreignErr = await probeOwnedTableShapeMismatch(engine);
+      if (foreignErr) {
+        checks.push({
+          name: 'schema_version',
+          status: 'fail',
+          message: `Version ${schemaVersion}, latest is ${LATEST_VERSION}. ${foreignErr.message}`,
+          details: { schema_version: schemaVersion, latest_version: LATEST_VERSION, code: foreignErr.code, foreign_table: foreignErr.detail },
+          ...(foreignErr.fix ? { fix: foreignErr.fix } : {}),
+        });
+      } else {
+        checks.push({ name: 'schema_version', ...schemaVersionHealth(schemaVersion, LATEST_VERSION) });
+      }
     } else {
       checks.push({ name: 'schema_version', ...schemaVersionHealth(schemaVersion, LATEST_VERSION) });
     }
