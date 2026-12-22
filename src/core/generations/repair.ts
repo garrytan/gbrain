@@ -37,7 +37,8 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, type HeldReason, type ProposedItem } from './contract.ts';
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
-import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
+import { TRANSCRIPT_KEY_PREFIX } from './adapters/atoms.ts';
+import { SYNTHESIS_CLEANUP_RETIRED_BY, SYNTHESIS_KIND } from './adapters/synthesis.ts';
 import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { deleteOrphanedOriginHoldRow, listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS, readHeldProposalsByIds, type HeldGenerationInspectRow } from '../engine-sql/generation-holds.ts';
 import { fenceSlugOf } from './fence.ts';
@@ -576,8 +577,14 @@ export const managedReleasable = (kind: string, ownerKey: string): boolean =>
 
 /** Kinds whose adapters cannot publish from `derived_generations.proposal` without live producer context. */
 const NON_SELF_CONTAINED_RELEASE_KINDS = new Set<string>([
-  'fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report', 'synthesis', 'consolidation',
+  'fact_fence', 'take_fence', 'dream_summary', 'think_synthesis', 'drift_report', 'consolidation',
 ]);
+
+function needsProducerForRelease(kind: string, ownerKey: string): boolean {
+  // Transcript synthesis records pages the producer already wrote in place.
+  if (kind === SYNTHESIS_KIND) return !ownerKey.startsWith(TRANSCRIPT_KEY_PREFIX) || ownerKey.length === TRANSCRIPT_KEY_PREFIX.length;
+  return NON_SELF_CONTAINED_RELEASE_KINDS.has(kind);
+}
 
 /** Synchronous release-held refusal check shared by doctor `generation_held` and `repair generations --mode release-held`. */
 export function syncReleaseHeldRefusal(
@@ -588,7 +595,7 @@ export function syncReleaseHeldRefusal(
   if (!RELEASABLE_HELD_REASONS.has(reason)) return `${row.owner_key}: ${reason} is not releasable`;
   if (row.items === null) return `${row.owner_key}: no retained proposal`;
   if (opts.managed && !managedReleasable(row.kind, row.owner_key)) return `${row.owner_key}: ${MANAGED_RELEASE_SUPPORTED_ONLY}`;
-  if (!opts.managed && NON_SELF_CONTAINED_RELEASE_KINDS.has(row.kind)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
+  if (!opts.managed && needsProducerForRelease(row.kind, row.owner_key)) return `${row.owner_key}: release-held is not supported for ${row.kind} holds without a fresh producer run`;
   if (row.origin_slug === null && (row.owner_key === 'source_slug:' || row.owner_key === 'depth:' || row.owner_key.startsWith('page:'))) return `${row.owner_key}: malformed origin key`;
   if (row.origin_slug !== null && row.origin_live !== true) return `${row.owner_key}: origin page ${row.origin_slug} is gone; the held result cannot publish`;
   if (reason === 'oversize' && row.items > opts.maxItems) return `${row.owner_key}: oversize until generations.max_items is raised`;
