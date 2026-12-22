@@ -14,10 +14,11 @@ import { opTransport } from './op-fix.ts';
 import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
-import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
+import { withScopedEngineRead } from './scoped-raw-read.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
 import {
   enforceSubagentSlugFence,
@@ -150,12 +151,14 @@ const get_timeline: Operation = {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const entries = await ctx.engine.getTimeline(targetSlug, {
       ...scope,
+      ...(appliesRemoteReadPolicy(ctx.remote) ? { excludeDiary: true } : {}),
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
-    return quoteTimelineRows(ctx, targetSlug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
+    const stamped = await withScopedEngineRead(ctx.engine, scope, tx => stampRowTrust(tx, 'timeline_entries', entries, e => (e as { id: number }).id));
+    return quoteTimelineRows(ctx, targetSlug, stamped, scope);
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },
