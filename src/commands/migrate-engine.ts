@@ -47,7 +47,7 @@ import {
   verifyFilesParity,
   type MigrateSimpleTableResult,
 } from './migrate-files.ts';
-import { checkResume, makeManifestKey, readPageVersions, targetIsCurrent } from './migrate-resume.ts';
+import { checkResume, makeManifestKey, readPageVersions, recordCopiedPage, targetIsCurrent } from './migrate-resume.ts';
 export { copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationFiles, type MigrateSimpleTableResult };
 
 interface MigrateOpts {
@@ -98,10 +98,8 @@ function getManifestPath(): string {
 
 export interface MigrateManifest {
   completed_slugs: string[];
-  /** The version of each completed page when it was copied (readPageVersions). Absent in manifests of older versions. */
-  page_versions?: Record<string, string>;
-  /** The body hash of each page whose copy failed, which may already be on the target. */
-  failed_pages?: Record<string, string>;
+  /** Each completed page with the source version it was copied from and what landed on the target (recordCopiedPage). Absent in manifests of older versions. */
+  copied_pages?: Array<[key: string, version: string, held: string]>;
   target_engine: string;
   target_id?: string;
   schema_version?: number;
@@ -710,7 +708,7 @@ export async function copyMigrationPages(
   manifest: MigrateManifest,
   rowCounts: PageCopyCounts,
   progress: ProgressReporter,
-  versions: ReadonlyMap<string, { content_hash: string | null; version: string }> = new Map(),
+  versions: ReadonlyMap<string, string> = new Map(),
 ): Promise<{ migrated: number; failures: MigratePageFailure[]; vanished: MigratePageRef[] }> {
   let migrated = 0;
   const failures: MigratePageFailure[] = [];
@@ -726,16 +724,12 @@ export async function copyMigrationPages(
         rowCounts.tags += counts.tags;
         rowCounts.timeline_entries += counts.timeline_entries;
         rowCounts.raw_data += counts.raw_data;
-        const key = makeManifestKey(page.source_id, page.slug), copied = versions.get(key);
-        manifest.completed_slugs.push(key);
-        if (copied) (manifest.page_versions ??= {})[key] = copied.version;
+        await recordCopiedPage(targetEngine, manifest, page, versions);
         saveManifest(manifest);
         migrated++;
       }
     } catch (e) {
       failures.push({ source_id: ref.source_id, slug: ref.slug, reason: e instanceof Error ? e.message : String(e) });
-      const key = makeManifestKey(ref.source_id, ref.slug), hash = versions.get(key)?.content_hash;
-      if (hash) { (manifest.failed_pages ??= {})[key] = hash; saveManifest(manifest); }
     }
     progress.tick(1, ref.slug);
   }

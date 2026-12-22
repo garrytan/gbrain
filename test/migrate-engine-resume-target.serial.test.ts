@@ -63,7 +63,7 @@ describe('gbrain migrate continues only when the target is still what the first 
     } as typeof originalGetRawData;
     expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
     PGLiteEngine.prototype.getRawData = originalGetRawData;
-    expect(JSON.parse(readFileSync(manifestPath, 'utf8')).completed_slugs.sort()).toEqual(['notes/deleted', 'notes/edited', 'notes/kept', ...more.map((slug) => `default::${slug}`)].sort());
+    expect(JSON.parse(readFileSync(manifestPath, 'utf8')).completed_slugs.sort()).toEqual(['notes/deleted', 'notes/edited', 'notes/kept', ...more.map((slug) => (slug.includes('::') ? `default::${slug}` : slug))].sort());
     output.length = 0;
   }
 
@@ -82,12 +82,12 @@ describe('gbrain migrate continues only when the target is still what the first 
     expect(existsSync(manifestPath)).toBe(false);
   }, 180_000);
 
-  test('nothing changed: the retry copies only the page that failed, also when that page was corrected on the source first', async () => {
+  test('nothing changed: the retry copies only the page that failed', async () => {
+    await source.addTag('notes/fails-once', 'landed-before-the-failure');
     await interruptedRun();
-    await source.putPage('notes/fails-once', note('corrected'));
     expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
     expect(output.join('\n')).toContain('Migrating 1 pages (4 total, 3 already done)');
-    expect(await onTarget(async (target) => (await target.getPage('notes/fails-once'))?.compiled_truth)).toBe('corrected');
+    expect(await onTarget((target) => target.getTags('notes/fails-once'))).toEqual(['landed-before-the-failure']);
   }, 180_000);
 
   /** The retry refuses, names the page and changes nothing on the target; --force then copies the source as it is now. */
@@ -116,7 +116,19 @@ describe('gbrain migrate continues only when the target is still what the first 
   test('a page that failed halfway and was then deleted on the source', async () => {
     await interruptedRun();
     await source.softDeletePage('notes/fails-once');
-    await expectRefused('edited or deleted on the source', '"notes/fails-once"');
+    await expectRefused('not on it', '"notes/fails-once"');
+  }, 180_000);
+
+  test('a page that failed halfway and was then corrected on the source leaves none of its old tags behind', async () => {
+    await source.addTag('notes/fails-once', 'old-private-tag');
+    await interruptedRun();
+    await source.removeTag('notes/fails-once', 'old-private-tag');
+    await source.putPage('notes/fails-once', note('corrected'));
+    await expectRefused('differ from the source', '"notes/fails-once"');
+    await onTarget(async (target) => {
+      expect((await target.getPage('notes/fails-once'))?.compiled_truth).toBe('corrected');
+      expect(await target.getTags('notes/fails-once')).toEqual([]);
+    });
   }, 180_000);
 
   test('a source restored from an older backup, or emptied, never takes the newer notes off the target', async () => {
@@ -144,7 +156,7 @@ describe('gbrain migrate continues only when the target is still what the first 
 
   test('a manifest from an older version, which recorded only names', async () => {
     await interruptedRun();
-    const { page_versions: _dropped, ...older } = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const { copied_pages: _dropped, ...older } = JSON.parse(readFileSync(manifestPath, 'utf8'));
     writeFileSync(manifestPath, JSON.stringify(older));
     await expectRefused('older gbrain version');
   }, 180_000);
@@ -160,7 +172,7 @@ describe('gbrain migrate continues only when the target is still what the first 
   test('a note written into the half-copied target', async () => {
     await interruptedRun();
     await onTarget((target) => target.putPage('notes/written-there', note('only here')));
-    await expectRefused('did not copy', '"notes/written-there"');
+    await expectRefused('not on it', '"notes/written-there"');
   }, 180_000);
 
   test('a copied page edited on the target, also when the source deleted it', async () => {
@@ -179,7 +191,59 @@ describe('gbrain migrate continues only when the target is still what the first 
     await interruptedRun();
     await source.putPage('notes/new', note('from the source'));
     await onTarget((target) => target.putPage('notes/new', note('from the target')));
-    await expectRefused('did not copy', '"notes/new"');
+    await expectRefused('differ from the source', '"notes/new"');
+  }, 180_000);
+
+  test.each([
+    ['an entry added to a page the first run did not reach', async (target: PGLiteEngine): Promise<unknown> => {
+      await source.putPage('notes/new', note('same'));
+      const [{ created_at, updated_at }] = await source.executeRaw<{ created_at: string; updated_at: string }>("SELECT created_at, updated_at FROM pages WHERE slug = 'notes/new'");
+      await target.putPage('notes/new', note('same'));
+      await target.executeRaw("UPDATE pages SET created_at = $1, updated_at = $2 WHERE slug = 'notes/new'", [created_at, updated_at]);
+      await target.addTimelineEntry('notes/new', { date: '2026-01-02', source: 'test', summary: 'Only here', detail: '' });
+    }, 'notes/new'],
+    ['a copied page put back to an older version', async (target: PGLiteEngine) => {
+      await target.executeRaw("UPDATE pages SET compiled_truth = 'older', updated_at = now() WHERE slug = 'notes/kept'");
+    }, 'notes/kept'],
+    ['a tag added to a copied page', (target: PGLiteEngine) => target.addTag('notes/kept', 'only-here'), 'notes/kept'],
+    ['a fact', async (target: PGLiteEngine) => { await target.insertFact({ fact: 'synthetic fact only here', kind: 'fact', source: 'test' }, { source_id: 'default' }); }, 'facts table has 1 row(s)'],
+    ['a muted sender', (target: PGLiteEngine) => target.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')"), 'loop_suppressions table has 1 row(s)'],
+  ])('%s, only on the target', async (_what, write, named) => {
+    await interruptedRun();
+    await onTarget(write);
+    await expectRefused(named);
+  }, 180_000);
+
+  test('a brain with only facts that replaced the target keeps them, whatever the manifest says', async () => {
+    await interruptedRun();
+    writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), completed_slugs: [], copied_pages: undefined }));
+    rmSync(join(root, 'target'), { recursive: true, force: true });
+    await onTarget(async (target) => { await target.initSchema(); await target.insertFact({ fact: 'synthetic fact only here', kind: 'fact', source: 'test' }, { source_id: 'default' }); });
+    expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+    expect(await onTarget((target) => target.executeRaw('SELECT fact FROM facts'))).toEqual([{ fact: 'synthetic fact only here' }]);
+  }, 180_000);
+
+  test('facts and muted senders the first run copied do not block the retry', async () => {
+    await source.insertFact({ fact: 'synthetic fact', kind: 'fact', source: 'test' }, { source_id: 'default' });
+    await source.executeRaw("INSERT INTO loop_suppressions (source_id, kind, value) VALUES ('default', 'sender', 'alice@example.com')");
+    await interruptedRun();
+    expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+    expect(await onTarget((target) => target.executeRaw('SELECT (SELECT count(*)::int FROM facts) AS facts, (SELECT count(*)::int FROM loop_suppressions) AS mutes'))).toEqual([{ facts: 1, mutes: 1 }]);
+  }, 180_000);
+
+  test('page names that JavaScript objects already use are recorded like any other', async () => {
+    for (const slug of ['constructor', '__proto__']) await source.putPage(slug, note(slug));
+    await interruptedRunKeeping('constructor', '__proto__');
+    expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+    expect(output.join('\n')).toContain('Migrating 1 pages (6 total, 5 already done)');
+  }, 180_000);
+
+  test('a setting that opens private pages and was removed on the source since keeps the brain where it is', async () => {
+    await source.setConfig('search.remote_private_pages', 'visible');
+    await interruptedRun();
+    await source.unsetConfig('search.remote_private_pages');
+    expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+    expect(output.join('\n')).toContain('the target has the setting search.remote_private_pages and the source does not');
   }, 180_000);
 
   test('two pages whose names look the same with their source in front are kept apart', async () => {
