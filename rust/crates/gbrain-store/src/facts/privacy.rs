@@ -2200,7 +2200,9 @@ fn lineage_private(
         }
         if let Some(origin) = read_page(read, source, &slug)? {
             if !snapshot_allows(&origin, honor_aliases)
-                || (derived_page(&origin) && concept_inputs_private(read, &origin)?)
+                || (origin.page_type != "atom"
+                    && derived_page(&origin)
+                    && concept_inputs_private(read, &origin)?)
             {
                 return Ok(true);
             }

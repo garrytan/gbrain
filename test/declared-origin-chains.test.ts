@@ -28,7 +28,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { windowDependents } from '../src/core/repair/private-labels.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
 import { v360 } from '../src/core/schema-migrations/v360-declared-lineage-private.ts';
-import { __resetPrivateVisibilityCacheForTests, DECLARED_LINEAGE_PRIVATE_SINCE, HONOR_ALIASES_KEY, LINEAGE_NAME_LIMIT, privacyPartSql, readHonorAliases, withSchemaVersion } from '../src/core/search/private-visibility.ts';
+import { DECLARED_LINEAGE_PRIVATE_SINCE, LINEAGE_NAME_LIMIT } from '../src/core/search/page-lineage.ts';
+import { __resetPrivateVisibilityCacheForTests, HONOR_ALIASES_KEY, privacyPartSql, readHonorAliases, withSchemaVersion } from '../src/core/search/private-visibility.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -239,7 +240,7 @@ for (const backend of testBackends()) {
       await call(false, 'restore_page', { slug: 'archive/plan', expected_revision: (await pageOf(s, 'archive/plan')).revision }, s);
       await hidden(s, 'notes/digest');
       await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter - 'visibility' WHERE source_id = $1 AND slug = 'notes/digest'`, [s]);
-      await call(false, 'delete_page', { slug: 'archive/plan', purge: true, expected_revision: (await pageOf(s, 'archive/plan')).revision }, s);
+      expect(await call(false, 'delete_page', { slug: 'archive/plan', purge: true, expected_revision: (await pageOf(s, 'archive/plan')).revision }, s)).toContain('"pages":1');
       expect(await pageOf(s, 'archive/plan')).toBeUndefined();
       expect((await pageOf(s, 'notes/digest')).frontmatter.visibility).toBe('private');
       await hidden(s, 'notes/digest');

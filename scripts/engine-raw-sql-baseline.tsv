@@ -5,7 +5,7 @@
 # Counts fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows. docs/ci-guards.md#engine-raw-sql-ratchet
 src/cli/enforced-commit-push.ts	execute_raw	1
 src/cli/enforced-member.ts	execute_raw	6
-src/commands/access-derived.ts	execute_raw	3	GST-7149: the read-only list of gbrain access derived; it renders the lineage predicate of private-visibility.ts, which has no typed member yet
+src/commands/access-derived.ts	execute_raw	3	GST-7149: the read-only list of gbrain access derived; it renders the lineage predicate of page-lineage.ts, which has no typed member yet
 src/commands/access-read-by-nobody.ts	execute_raw	2
 src/commands/access-read-log.ts	execute_raw	4	GST-2476 gap 1: the access read log readers (access log, who-read) over the new access_read_log table (v331); the access area is still raw SQL (access.ts, access-rules.ts) and converts with it
 src/commands/access-rules.ts	execute_raw	4

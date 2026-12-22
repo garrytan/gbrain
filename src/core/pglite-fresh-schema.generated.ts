@@ -544,7 +544,7 @@ CREATE OR REPLACE FUNCTION public.gbrain_concept_lineage_private(p_id integer, p
  SET plan_cache_mode TO 'force_generic_plan'
 AS \$function\$
 BEGIN
-  RETURN gbrain_concept_inputs_private(p_id) OR COALESCE((SELECT gbrain_declared_lineage_private(concept.source_id, (SELECT jsonb_agg(input_page.slug) FROM links input_link
+  RETURN COALESCE((SELECT gbrain_declared_lineage_private(concept.source_id, (SELECT jsonb_agg(input_page.slug) FROM links input_link
       JOIN pages input_page ON input_page.id = input_link.to_page_id AND input_page.source_id = concept.source_id
       WHERE input_link.from_page_id = concept.id AND input_link.link_source = 'concept-provenance' AND input_link.link_type = 'synthesized_from'), p_honor_aliases)
     FROM pages concept WHERE concept.id = p_id), false);
@@ -598,16 +598,16 @@ CREATE OR REPLACE FUNCTION public.gbrain_declared_lineage_private(p_source_id te
 AS \$function\$
 BEGIN
   RETURN EXISTS (
-    WITH RECURSIVE lineage(slug) AS (SELECT regexp_replace(declared.slug, '\\.md\$', '') AS slug FROM jsonb_array_elements_text(
+    WITH RECURSIVE lineage(slug) AS (SELECT regexp_replace(declared.slug, '\\.md\$', '') AS slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
     CASE jsonb_typeof(p_derived_from) WHEN 'array' THEN p_derived_from
-      WHEN 'string' THEN jsonb_build_array(p_derived_from) ELSE '[]'::jsonb END) AS declared(slug)
+      WHEN 'string' THEN jsonb_build_array(p_derived_from) ELSE '[]'::jsonb END))) AS declared(slug)
       UNION SELECT step.slug FROM lineage CROSS JOIN LATERAL (
         SELECT renamed.canonical_slug AS slug FROM slug_aliases renamed
           WHERE renamed.source_id = p_source_id AND renamed.alias_slug = lineage.slug AND renamed.notes = 'rename'
         UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p_source_id AND moved.old_slug = lineage.slug
-        UNION ALL SELECT origin.slug FROM pages lineage_page CROSS JOIN LATERAL (SELECT regexp_replace(declared.slug, '\\.md\$', '') AS slug FROM jsonb_array_elements_text(
+        UNION ALL SELECT origin.slug FROM pages lineage_page CROSS JOIN LATERAL (SELECT regexp_replace(declared.slug, '\\.md\$', '') AS slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
     CASE jsonb_typeof(lineage_page.frontmatter->'derived_from') WHEN 'array' THEN lineage_page.frontmatter->'derived_from'
-      WHEN 'string' THEN jsonb_build_array(lineage_page.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)
+      WHEN 'string' THEN jsonb_build_array(lineage_page.frontmatter->'derived_from') ELSE '[]'::jsonb END))) AS declared(slug)
             UNION ALL SELECT lineage_page.frontmatter->>'source_slug' WHERE lineage_page.type = 'atom'
             UNION ALL SELECT lineage_page.frontmatter->'event'->>'depth' WHERE (lineage_page.type = 'event' AND lineage_page.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
             UNION ALL SELECT inputs.slug FROM (SELECT input_page.slug FROM links input_link JOIN pages input_page ON input_page.id = input_link.to_page_id AND input_page.source_id = lineage_page.source_id
@@ -620,7 +620,7 @@ BEGIN
     WHERE named.n > 10000 OR (declared_origin.id IS NOT NULL AND (NOT (COALESCE(declared_origin.frontmatter->>'visibility', CASE WHEN (declared_origin.type IN ('atom', 'question') OR (declared_origin.type = 'concept' AND declared_origin.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'
     AND NOT COALESCE(declared_origin.frontmatter ? 'pinned_question', false)
     AND NOT (p_honor_aliases AND declared_origin.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(declared_origin.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e2' || '8082e28083e28084e28085e2' || '8086e28087e28088e28089e2' || '808ae280a8e280a9e280afe2' || '819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(declared_origin.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e2' || '8082e28083e28084e28085e2' || '8086e28087e28088e28089e2' || '808ae280a8e280a9e280afe2' || '819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))))
-      OR ((declared_origin.type IN ('atom', 'question') OR (declared_origin.type = 'concept' AND declared_origin.frontmatter->>'synthesized_by' IS NOT NULL)) AND gbrain_concept_inputs_private(declared_origin.id::integer))
+      OR (declared_origin.type <> 'atom' AND (declared_origin.type IN ('atom', 'question') OR (declared_origin.type = 'concept' AND declared_origin.frontmatter->>'synthesized_by' IS NOT NULL)) AND gbrain_concept_inputs_private(declared_origin.id::integer))
       OR ((declared_origin.type = 'event' AND declared_origin.frontmatter->>'captured_via' LIKE 'life-chronicle:%') AND NOT EXISTS (SELECT 1 FROM pages event_origin WHERE event_origin.source_id = p_source_id AND event_origin.slug = declared_origin.frontmatter->'event'->>'depth')))));
 END
 \$function\$;

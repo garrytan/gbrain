@@ -1,13 +1,14 @@
 /**
  * GST-7149: `gbrain access derived`, the read-only list of the pages only the owner reads because of a page they were
- * derived from (hiddenByLineageSql, src/core/search/private-visibility.ts), each with the way to the private page and
+ * derived from (hiddenByLineageSql, src/core/search/page-lineage.ts), each with the way to the private page and
  * why that one is private. `newly_hidden` marks the pages that joined with migration v360's wider rule
  * (hiddenBeforeLineageWalkSql); doctor's derived_pages_owner_only counts them.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { usageError } from '../cli/cli-error.ts';
-import { hiddenBeforeLineageWalkSql, hiddenByLineageSql, LINEAGE_NAME_LIMIT, originPrivateReasonSql, pageOriginSlugsSql, readHonorAliases, withoutCallerAccess } from '../core/search/private-visibility.ts';
+import { hiddenBeforeLineageWalkSql, hiddenByLineageSql, LINEAGE_NAME_LIMIT, originPrivateReasonSql, pageOriginSlugsSql } from '../core/search/page-lineage.ts';
+import { readHonorAliases, withoutCallerAccess } from '../core/search/private-visibility.ts';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
