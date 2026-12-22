@@ -34,9 +34,14 @@ export const CONNECTOR_AUTHOR_KINDS: readonly string[] = ['google', 'imessage', 
 export const CONNECTOR_AUTHOR_PREFIX = 'connector:';
 /**
  * Author of a note that `gbrain import` converted from a document; only such a note is replaced when its document is
- * imported again. The importer alone declares it: the put_page operation drops it from a caller's `ingested_via` (#13341).
+ * imported again.
  */
 export const DOCUMENT_IMPORT_AUTHOR = 'import-document';
+/** A caller's put_page params without the importer's name in `ingested_via`: only the importer itself may declare it (#13341). */
+export function withoutDocumentImportClaim(p: Record<string, unknown>): Record<string, unknown> {
+  const { ingested_via: channel, ...rest } = p;
+  return channel === DOCUMENT_IMPORT_AUTHOR ? rest : p;
+}
 /**
  * The backfill's author for a page the rule before GST-4056 trusted only through its first-ingest stamp (the live
  * revision carries no importer request): speaker markers honor it as before, fence acceptance does not.

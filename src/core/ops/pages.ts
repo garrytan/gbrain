@@ -387,11 +387,8 @@ const put_page: Operation = {
     }
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
-    // #13341: only `gbrain import` authors a converted note, so a put that names its channel is recorded as any other put.
-    const { DOCUMENT_IMPORT_AUTHOR } = await import('../persistence/content-author-schema.ts');
-    const { ingested_via: channel, ...unattributed } = p;
-    const params = channel === DOCUMENT_IMPORT_AUTHOR ? unattributed : p;
-    return submitPageMutation(ctx, { operation: 'put_page', params, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
+    const { withoutDocumentImportClaim } = await import('../persistence/content-author-schema.ts');
+    return submitPageMutation(ctx, { operation: 'put_page', params: withoutDocumentImportClaim(p), unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };
