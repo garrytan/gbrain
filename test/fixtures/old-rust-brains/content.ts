@@ -6,10 +6,10 @@ export const PAGES = [
   { folder: 'pages', source: 'default', slug: 'notes/beta', type: 'note', title: 'Beta', compiled_truth: 'Beta text', timeline: '', frontmatter: {} },
   { folder: 'pages', source: 'second', slug: 'notes/beta', type: 'note', title: 'Beta two', compiled_truth: 'Second source beta', timeline: '', frontmatter: {} },
   { folder: 'deleted-pages', source: 'default', slug: 'notes/gone', type: 'note', title: 'Gone', compiled_truth: 'Deleted text', timeline: '', frontmatter: {} },
-  { folder: 'owner-only-pages', source: 'secretbox', slug: 'notes/secret', type: 'note', title: 'Secret', compiled_truth: 'Owner text', timeline: '', frontmatter: {} },
-  // Owner-only because it was synthesized from an owner-only page, and because the purge of such a page marked it.
-  { folder: 'owner-only-pages', source: 'default', slug: 'concepts/derived', type: 'concept', title: 'Derived', compiled_truth: 'Derived from owner text', timeline: '', frontmatter: {} },
-  { folder: 'owner-only-pages', source: 'default', slug: 'concepts/marked', type: 'concept', title: 'Marked', compiled_truth: 'Marked when its input was purged', timeline: '', frontmatter: {} },
+  { folder: 'pages', source: 'secretbox', slug: 'notes/secret', type: 'note', title: 'Secret', compiled_truth: 'Owner text', timeline: '', frontmatter: {} },
+  // The engine kept these for the owner: one was synthesized from an owner-only page, the other marked when such a page was purged.
+  { folder: 'pages', source: 'default', slug: 'concepts/derived', type: 'concept', title: 'Derived', compiled_truth: 'Derived from owner text', timeline: '', frontmatter: {} },
+  { folder: 'pages', source: 'default', slug: 'concepts/marked', type: 'concept', title: 'Marked', compiled_truth: 'Marked when its input was purged', timeline: '', frontmatter: {} },
 ] as const;
 
 export const SEGMENTED = { slug: 'notes/segmented', title: 'Segmented', truth: ['# One 東京\nfirst\n', '## New two\nreplaced\n'], replaced: '## Two\nold\n', timeline: '- 2026-03-01: seg entry\n' };
