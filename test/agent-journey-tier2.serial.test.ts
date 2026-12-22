@@ -66,7 +66,7 @@ describe('H1b: --json parses, every WARN has an executable fix, every plan comma
     const ran: string[] = [];
     for (const c of notOk) {
       const fix = c.fix!;
-      expect(fix.argv![0], `${c.name}: fixes are gbrain commands or a two-step plan`).toMatch(/^(gbrain|kill)$/);
+      expect(fix.argv![0], `${c.name}: fixes are gbrain commands or a two-step plan`).toBe('gbrain');
       if (fix.argv![0] === 'gbrain') {
         const help = await gb(home, [fix.argv![1]!, '--help']);
         expect(help.exitCode, `${c.name}: \`gbrain ${fix.argv![1]} --help\``).toBe(0);
@@ -136,10 +136,12 @@ describe('H1b: one embedding-enable command on every surface', () => {
     try {
       // Over MCP the serve itself holds the lock, so the exclusive enable command rides
       // behind the two-step plan (stop this server, then the command): compare the command step.
-      const step = (fix: Fix | undefined) => (fix?.argv?.[0] === 'kill' ? fix.then : fix)?.argv;
+      const step = (fix: Fix | undefined) => (fix && !fix.argv ? fix.then : fix)?.argv;
       const caps = JSON.parse(((await s.client.readResource({ uri: "gbrain://capabilities" })).contents[0] as { text: string }).text);
       const capFix = caps.readiness.find((r: { capability: string }) => r.capability === 'embeddings')?.fix as Fix | undefined;
-      expect(capFix?.argv).toEqual(['kill', String(s.pid)]);
+      expect(capFix).toMatchObject({ actor: 'user', ask_user: true });
+      expect(capFix?.argv).toBeUndefined();
+      expect(capFix?.user_message).toContain(`PID ${s.pid}`);
       surfaces['MCP gbrain://capabilities'] = step(capFix);
       const mw = await call(s, 'whoami');
       expect(mw.isError).toBeFalsy();

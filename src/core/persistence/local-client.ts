@@ -36,7 +36,7 @@ function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: stri
  * #12508: the serve must not answer this read, and the engine path cannot either (the serve holds the lock), so the refusal
  * names the variables that differ and how to run the read without stopping the user's agent. Never a value.
  */
-function readEnvRefusal(operation: string, holder: LockHolderInfo, differences: readonly BehaviorEnvDifference[]): OperationError {
+export function readEnvRefusal(operation: string, holder: LockHolderInfo, differences: readonly BehaviorEnvDifference[]): OperationError {
   const list = (names: string[]) => names.join(', ');
   const shellOnly = differences.filter(d => d.inCli && !d.inServe).map(d => d.name);
   const serveOnly = differences.filter(d => d.inServe && !d.inCli).map(d => d.name);
@@ -151,20 +151,50 @@ export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
   options: { timeoutMs?: number; startupWaitMs?: number } = {},
 ): Promise<LocalDelegationResult> {
+  const owner = await localAdministrationOwner(operation, config, options);
+  return owner ? { handled: true, result: await owner.call(params, options.timeoutMs) } : { handled: false };
+}
+
+/** A resident owner that answers one administration operation for this CLI, any number of times. */
+export interface LocalAdministrationOwner {
+  holder: LockHolderInfo;
+  readEnv: PersistenceIpcCapabilities['read_env'];
+  call(params: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
+}
+
+/**
+ * The owner `maybeDelegateLocalAdministration` sends to; null when the caller opens the brain itself.
+ * `read`: a command that can also run on its own engine, so a short-lived command holding the lock is waited for
+ * there instead of refused, and `unsupported` words the refusal of a serve too old for the operation.
+ */
+export async function localAdministrationOwner(
+  operation: PersistenceAdminOperation, config: GBrainConfig,
+  options: { startupWaitMs?: number; read?: { unsupported: (holder: LockHolderInfo) => OperationError } } = {},
+): Promise<LocalAdministrationOwner | null> {
   // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its
   // persistence socket (resident-owner.ts); any other owner leaves the command to the engine path.
   const owner = await persistenceResidentOwner(config);
-  if (!owner) return { handled: false };
+  if (!owner) return null;
   const { holder, socketPath } = owner;
   if (!socketPath) throw noDiscoveryPath('The PGLite owner has no persistence discovery path.', holder);
-  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs);
-  if (!ownerAdministers(capability, operation)) throw new OperationError('owner_unavailable',
-    'The running owner does not support this local administration command.', 'Upgrade and restart the owner before administering this brain.');
+  let capability: PersistenceIpcCapabilities;
+  try { capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs); }
+  catch (error) {
+    if (options.read && error instanceof PersistenceIpcTransportError && !error.sent && holder.serve !== true) return null;
+    throw error;
+  }
+  if (!ownerAdministers(capability, operation)) {
+    if (options.read && (owner.engine === 'rust' || holder.serve !== true)) return null;
+    throw options.read?.unsupported(holder) ?? new OperationError('owner_unavailable',
+      'The running owner does not support this local administration command.', 'Upgrade and restart the owner before administering this brain.');
+  }
   const registration = readPersistenceCliRegistration(capability.brain_id);
-  const result = await requestPersistenceAdministration(socketPath, {
-    version: 1, kind: 'administration', brain_id: capability.brain_id, operation, params, registration,
-  }, options.timeoutMs);
-  return { handled: true, result };
+  return {
+    holder, readEnv: capability.read_env,
+    call: (params, timeoutMs) => requestPersistenceAdministration(socketPath, {
+      version: 1, kind: 'administration', brain_id: capability.brain_id, operation, params, registration,
+    }, timeoutMs),
+  };
 }
 
 /**

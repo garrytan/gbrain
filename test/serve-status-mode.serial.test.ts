@@ -126,7 +126,9 @@ describe('status-only serve: lock contention → recovery in place (a)', () => {
     expect(status.user_message).toBeTruthy();
     expect(status.decisions[0].options.map((o: { id: string }) => o.id)).toEqual(['close_owner', 'share_http']);
     // The executable shared-HTTP plan: stop the owner → serve --http → rewire harnesses.
-    expect(status.share_http_plan.argv).toEqual(['kill', String(status.lock_owner.pid)]);
+    expect(status.share_http_plan.next).toBe('ask_user');
+    expect(status.share_http_plan.argv).toBeUndefined();
+    expect(status.share_http_plan.why).toContain(`PID ${status.lock_owner.pid}`);
     expect(status.share_http_plan.then.argv).toEqual(['gbrain', 'serve', '--http']);
     expect(status.share_http_plan.then.then.argv).toEqual(['gbrain', 'bootstrap', 'harness', '--harness', 'all', '--yes']);
 

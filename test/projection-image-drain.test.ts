@@ -270,9 +270,11 @@ for (const backend of backends) {
         const holder = { held: true, pid: 4242, subcommand: 'serve' } as Parameters<typeof residentDrainAction>[0];
         const check = residentProjectionReadiness(4242, status, 'STOP-DRAIN-RESTART', residentDrainAction(holder, 'host', status));
         expect(check.status).toBe('warn');
-        expect(check.fix).toMatchObject({ argv: ['kill', '4242'], actor: 'user', requires_exclusive: false,
+        expect(check.fix).toMatchObject({ ask_user: true, actor: 'user', requires_exclusive: false,
           then: { argv: ['gbrain', 'projections', 'drain', '--limit', String(projectionDrainLimit(4))], actor: 'user', requires_exclusive: true,
             verify: { argv: ['gbrain', 'doctor', '--only', 'text_projection_readiness', '--json'] } } });
+        expect(check.fix!.argv).toBeUndefined();
+        expect(check.fix!.why).toContain('pid 4242');
         expect(check.fix!.user_message).toContain('3000 image page(s) the drain can seal and 4 queued text page(s)');
         expect(check.fix!.user_message).toContain('stopped for about 3 second(s) per drain run; harnesses connected through that serve disconnect');
       });

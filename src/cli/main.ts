@@ -2408,6 +2408,8 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
     if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(tryLoadConfig(), args)) return null;
   }
   if (command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(tryLoadConfig(), args)) return null;
+  if (command === 'recall' && enforcedClass === undefined && getCliOptions().as === undefined && getCliOptions().room === undefined
+    && await (await import('../commands/recall-owner.ts')).maybeRecallThroughOwner(tryLoadConfig(), args)) return null;
   if (command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(tryLoadConfig(), args)) return null;
   if (command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(tryLoadConfig(), args)) return null;
 

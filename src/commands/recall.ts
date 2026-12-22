@@ -59,6 +59,7 @@ import {
   type RecallLocalHelpers,
 } from './recall-local-federated.ts';
 import type { EntityCandidate } from '../core/facts/question-recall.ts';
+import type { RecallOwner } from './recall-owner.ts';
 
 // Same kebab-case shape gate the source-resolver applies. v0.32: applied
 // locally on thin-client where the canonical resolver's assertSourceExists
@@ -87,6 +88,8 @@ export interface ParsedFlags {
   today: boolean;
   /** True when --today synthesized `since`, false when an explicit --since was passed. */
   todayImplicitSince?: boolean;
+  /** #13254: the caller's own `recallTodayDate`, set by a serve answering for a shell whose time zone may differ. */
+  todayDate?: Date | null;
   supersessions: boolean;
   includeExpired: boolean;
   asContext: boolean;
@@ -368,13 +371,15 @@ Options: --limit N, --include-expired, --json, --as-context, --source <id>,
 Withdraw a fact with gbrain forget <fact-id>.
 `;
 
-export async function runRecall(engine: BrainEngine, args: string[], opts?: { timeoutMs?: number }): Promise<void> {
+/** `owner`: the running serve that holds this brain (recall-owner.ts); every brain read goes to it and `engine` is never touched. */
+export async function runRecall(engine: BrainEngine, args: string[], opts?: { timeoutMs?: number; owner?: RecallOwner }): Promise<void> {
   if (helpFlagRequested(args)) { process.stdout.write(RECALL_HELP); return; }
   const flags = parseFlags(args);
   const routing = callerRouting(opts?.timeoutMs);
+  const owner = opts?.owner;
   if (isOneShotRecall(flags)) {
     try {
-      await renderRecallVerbResult(flags, await oneShotRecallResult(engine, flags, routing));
+      await renderRecallVerbResult(flags, owner ? await owner.verb(flags) : await oneShotRecallResult(engine, flags, routing));
     } catch (error) {
       await reportOneShotRecallError(error, flags);
     }
@@ -392,7 +397,16 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
     );
   }
 
-  const { sourceId, sourceIds, pinned } = await resolveRecallSourceScope(engine, flags.source, thinClient, flags.sourceExplicit, routing);
+  if (owner && isRecallVerbForm(flags)) {
+    try {
+      await renderRecallVerbResult(flags, await owner.verb(flags));
+    } catch (error) {
+      await reportOneShotRecallError(error, flags);
+    }
+    return;
+  }
+
+  const { sourceId, sourceIds, pinned } = owner ? await owner.scope() : await resolveRecallSourceScope(engine, flags.source, thinClient, flags.sourceExplicit, routing);
 
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
@@ -406,11 +420,11 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
   }
 
   if (flags.watchSeconds !== null) {
-    if (!thinClient && process.env.GBRAIN_ENFORCED_MEMBER === undefined) { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
-    await runWatchLoop(engine, flags, sourceId, thinClient, flags.watchSeconds, sourceIds, pinned);
+    if (!thinClient && !owner && process.env.GBRAIN_ENFORCED_MEMBER === undefined) { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
+    await runWatchLoop(engine, flags, sourceId, thinClient, flags.watchSeconds, sourceIds, pinned, owner);
     return;
   }
-  await runRecallOnce(engine, flags, sourceId, thinClient, 'briefing', undefined, sourceIds, pinned);
+  await runRecallOnce(engine, flags, sourceId, thinClient, 'briefing', undefined, sourceIds, pinned, owner);
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
@@ -452,6 +466,9 @@ export async function oneShotRecallResult(engine: BrainEngine, flags: ParsedFlag
   return recallVerbResult(engine, flags, sourceId, routing);
 }
 
+export const recallSourceError = (error: SourceTargetError, verbError: typeof import('../core/operations.ts').verbError) => verbError('not_found', error.message,
+  'Choose an active source with the source selector, or repair your local source configuration.', 'unknown_source');
+
 /** How a one-shot recall failure is reported (exit code and envelope); rethrows what it does not own. */
 export async function reportOneShotRecallError(error: unknown, flags: ParsedFlags): Promise<void> {
   const { MEMORY_VERBS_VERSION, verbError } = await import('../core/operations.ts');
@@ -465,10 +482,7 @@ export async function reportOneShotRecallError(error: unknown, flags: ParsedFlag
     setCliExitVerdict(1);
     return;
   }
-  if (error instanceof SourceTargetError) {
-    error = verbError('not_found', error.message,
-      'Choose an active source with the source selector, or repair your local source configuration.', 'unknown_source');
-  }
+  if (error instanceof SourceTargetError) error = recallSourceError(error, verbError);
   if (!await reportPersistenceCliError(error, flags.json)) throw error;
 }
 
@@ -477,8 +491,7 @@ export async function reportOneShotRecallError(error: unknown, flags: ParsedFlag
  * non-one-shot form resolves (with its stderr fallback notice) and the op.
  * The warm CLI socket's serve-side half; the CLI renders what it returns.
  */
-export async function recallVerbForCaller(engine: BrainEngine, args: string[], routing: RecallRouting): Promise<RecallVerbResult | null> {
-  const flags = parseFlags(args);
+export async function recallVerbForCaller(engine: BrainEngine, args: string[], routing: RecallRouting, flags = parseFlags(args)): Promise<RecallVerbResult | null> {
   if (!isRecallVerbForm(flags)) return null;
   if (isOneShotRecall(flags)) return oneShotRecallResult(engine, flags, routing);
   return recallVerbResult(engine, flags, await resolveSourceForRecall(engine, flags.source, false, flags.sourceExplicit, routing), routing);
@@ -505,7 +518,8 @@ export type RecallVerbResult = {
  * prints facts + search results with the budget footer. `--json` prints the
  * raw envelope.
  */
-function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
+export function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
+  if (flags.todayDate !== undefined) return flags.todayDate;
   if (!flags.today || flags.sinceLastRun || flags.supersessions || !resolvedSince || flags.todayImplicitSince === false) return null;
   const day = new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate()));
   return day < resolvedSince ? day : null;
@@ -718,18 +732,16 @@ function noteEntityTextFallback(entity: string, matched: number): void {
  * multi-word positional that matched nothing is ranked as a question, with a
  * note. Brains with embeddings keep their output and get a hint instead.
  */
-async function keylessQuestionFallback(engine: BrainEngine, flags: ParsedFlags, sourceId: string): Promise<boolean> {
+async function keylessQuestionFallback(engine: BrainEngine, flags: ParsedFlags, sourceId: string, routing: RecallRouting, providersDiffer: boolean): Promise<RecallRows['answered'] | null> {
   const question = flags.entity?.trim() ?? '';
-  if (!/\s/.test(question) || !entityTextFallbackApplies(flags, 0) || flags.since || flags.sinceLastRun || flags.today || flags.asContext || flags.rollup) return false;
+  if (!/\s/.test(question) || !entityTextFallbackApplies(flags, 0) || flags.since || flags.sinceLastRun || flags.today || flags.asContext || flags.rollup) return null;
   const { factRecallIsKeywordOnly } = await import('../core/facts/keyword-only.ts');
-  if (!await factRecallIsKeywordOnly(engine, tryLoadConfig())) {
+  if (providersDiffer || !await factRecallIsKeywordOnly(engine, tryLoadConfig())) {
     process.stderr.write(`[recall] no entity or fact text matched '${question}'. To rank facts against it as a question: gbrain recall --question ${JSON.stringify(question)}\n`);
-    return false;
+    return null;
   }
   process.stderr.write(`[recall] no entity or fact text matched '${question}'; ranked facts by relevance to it as a question (keyword-only: this brain has no embeddings).\n`);
-  const questionFlags = { ...flags, entity: null, question };
-  await renderRecallVerbResult(questionFlags, await recallVerbResult(engine, questionFlags, sourceId));
-  return true;
+  return { question, result: await recallVerbResult(engine, { ...flags, entity: null, question }, sourceId, routing) };
 }
 
 /**
@@ -808,6 +820,7 @@ async function runRecallOnce(
   cursorOverride?: RecallCursor | null,
   sourceIds: string[] = [sourceId],
   pinned = false,
+  owner?: RecallOwner,
 ): Promise<RecallCursor> {
   // Codex round 1 #2: T_start is captured BEFORE the first read SQL fires.
   // Facts inserted during render/write get included by the next run.
@@ -830,7 +843,7 @@ async function runRecallOnce(
 
   let rows: FactRow[];
   let pendingCount: number | undefined;
-  const ambiguous: { candidates: EntityCandidate[] | null } = { candidates: null };
+  let ambiguousEntity: EntityCandidate[] | null = null;
 
   if (thinClient || enforced) {
     const cfg = tryLoadConfig();
@@ -886,28 +899,15 @@ async function runRecallOnce(
     }
     if (todayFilter) rows = rows.slice(0, flags.limit);
   } else {
-    const localHelpers: RecallLocalHelpers = {
-      entityFactSlugs,
-      entityTextFallbackApplies,
-      noteEntityTextFallback,
-      splitMayMatch,
-      entitySplitApplies,
-      entitySplitSpans,
-      noteEntitySplit,
-      rankByTopic,
-      onAmbiguousEntity: (candidates) => { ambiguous.candidates = candidates; },
-      ...(todayFilter ? { rowFilter: todayFilter } : {}),
-    };
-    rows = pageable
-      // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
-      ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
-      : await fetchRowsLocal(engine, flags, sourceIds, readSince, localHelpers);
-    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, readSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, readSince, localHelpers), localHelpers);
-    if (rows.length === 0 && !ambiguous.candidates && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
-    if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
-    if (flags.pending) {
-      pendingCount = await countUnconsolidatedFederated(engine, sourceIds);
+    const query: RecallRowsQuery = { sourceId, sourceIds, cursor, since: resolvedSince, todayDate, variant: cursorVariant };
+    const read = owner ? await owner.rows(query) : await readRecallRows(engine, flags, query, callerRouting());
+    if (read.answered) {
+      await renderRecallVerbResult({ ...flags, entity: null, question: read.answered.question }, read.answered.result);
+      return wallClockCursor(tStart);
     }
+    rows = read.rows;
+    pendingCount = read.pendingCount;
+    ambiguousEntity = read.ambiguous;
   }
 
   // `--grep` narrows in SQL before LIMIT on every engine path (op params,
@@ -920,7 +920,6 @@ async function runRecallOnce(
 
   const rollup = flags.rollup ? computeRollup(rows) : null;
 
-  const ambiguousEntity = ambiguous.candidates;
   if (flags.json) {
     const payload: Record<string, unknown> = {
       facts: rows.map(factRowToJson),
@@ -952,6 +951,59 @@ async function runRecallOnce(
   if (ambiguousEntity) return cursor ?? wallClockCursor(tStart);
   await markRecallMiss(flags, rows.length);
   return cursor ? advanceCursor(cursorKey, cursorVariant, rows, flags.limit, pageable, thinClient, tStart, pinnedCursorWrite) : wallClockCursor(tStart);
+}
+
+/** One list read of the brain, in the caller's clock and scope: what the CLI worked out before it needs the brain. */
+export interface RecallRowsQuery {
+  sourceId: string;
+  sourceIds: string[];
+  /** The --since-last-run / --watch position; null for any other form. */
+  cursor: RecallCursor | null;
+  since: Date | null;
+  todayDate: Date | null;
+  variant: 'briefing' | 'watch';
+  /** #13254: the asking shell's providers differ from this process's, so no question is ranked with them. */
+  providersDiffer?: boolean;
+}
+
+export interface RecallRows {
+  rows: FactRow[];
+  ambiguous: EntityCandidate[] | null;
+  pendingCount?: number;
+  /** Cat 41 run 4: the positional was ranked as a question instead (keylessQuestionFallback). */
+  answered?: { question: string; result: RecallVerbResult };
+}
+
+/** The local brain's half of a list recall: everything that reads the engine, nothing that renders or moves a cursor. */
+export async function readRecallRows(engine: BrainEngine, flags: ParsedFlags, query: RecallRowsQuery, routing: RecallRouting): Promise<RecallRows> {
+  const { sourceId, sourceIds, cursor, since, todayDate, variant } = query;
+  const readSince = todayDate ?? since;
+  const todayFilter = todayDate && since ? (rs: FactRow[]) => rs.filter(r => keepTodayRow(r, todayDate, since)) : undefined;
+  const pageable = cursor !== null && !flags.supersessions;
+  const ambiguous: { candidates: EntityCandidate[] | null } = { candidates: null };
+  const localHelpers: RecallLocalHelpers = {
+    entityFactSlugs,
+    entityTextFallbackApplies,
+    noteEntityTextFallback,
+    splitMayMatch,
+    entitySplitApplies,
+    entitySplitSpans,
+    noteEntitySplit,
+    rankByTopic,
+    onAmbiguousEntity: (candidates) => { ambiguous.candidates = candidates; },
+    ...(todayFilter ? { rowFilter: todayFilter } : {}),
+  };
+  let rows = pageable
+    // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
+    ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
+    : await fetchRowsLocal(engine, flags, sourceIds, readSince, localHelpers);
+  if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, readSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, readSince, localHelpers), localHelpers);
+  if (rows.length === 0 && !ambiguous.candidates && variant === 'briefing') {
+    const answered = await keylessQuestionFallback(engine, flags, sourceId, routing, query.providersDiffer === true);
+    if (answered) return { rows, ambiguous: null, answered };
+  }
+  if (variant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
+  return { rows, ambiguous: ambiguous.candidates, ...(flags.pending ? { pendingCount: await countUnconsolidatedFederated(engine, sourceIds) } : {}) };
 }
 
 /**
@@ -1077,6 +1129,7 @@ async function runWatchLoop(
   intervalSec: number,
   sourceIds: string[] = [sourceId],
   pinned = false,
+  owner?: RecallOwner,
 ): Promise<void> {
   const isTty = process.stdout.isTTY === true;
   let sigintReceived = false;
@@ -1128,6 +1181,7 @@ async function runWatchLoop(
           priorTickStart,
           sourceIds,
           pinned,
+          owner,
         );
         priorTickStart = tStart;
         consecutiveFailures = 0;

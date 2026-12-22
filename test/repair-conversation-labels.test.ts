@@ -216,6 +216,8 @@ test('under a live serve the refusal names stop → repair → restart', () => {
   const error = new LiveServeLockError('GBrain\'s local database is already open through `gbrain serve`.', { pid: 4242, transport: 'stdio' });
   const argv = ['gbrain', 'repair', 'conversation-labels', '--apply', '--expect', 'abc', '--yes', '--json'];
   const fix = exclusiveFix({ argv, consent: [], actor: 'agent', requires_exclusive: true, why: 'Re-runs this command once it has the brain to itself.' }, liveServeOwner(error));
-  expect(fix).toMatchObject({ argv: ['kill', '4242'], actor: 'user', then: { argv } });
+  expect(fix).toMatchObject({ ask_user: true, actor: 'user', then: { argv } });
+  expect(fix.argv).toBeUndefined();
+  expect(fix.why).toContain('PID 4242');
   expect(fix.why).toContain('Reopen the agent session');
 });

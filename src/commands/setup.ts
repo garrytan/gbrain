@@ -751,8 +751,8 @@ function liveServeConflict(live: NonNullable<Target['live_owner']>, harness: Set
     http
       ? { actor: 'agent', argv: ['gbrain', 'bootstrap', 'harness', '--harness', harness, '--yes'], consent: ['persistent_install', 'credentials'],
         why: `Connect ${HARNESS_LABEL[harness]} to the running shared server instead of starting a second owner.`, verify: { argv: ['gbrain', 'doctor', '--only', 'harness_wiring', '--json'] } }
-      : { actor: 'user', argv: ['kill', String(live.pid)],
-        why: 'Stop the server that holds the brain (quit the agent session that started it), then run setup again.',
+      : { actor: 'user', ask_user: true,
+        why: 'Another agent session\'s healthy server holds the brain: that session has to be closed before setup runs again.',
         user_message: `gbrain's database is in use by another server (PID ${live.pid}). Please quit the agent session that started it, then I'll run setup again.`,
         verify: verifyDryRun(harness, name) });
 }

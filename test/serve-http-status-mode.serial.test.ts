@@ -196,7 +196,9 @@ describe('serve --http: lock held → status-only → recovery on the same port'
     const doctor = cli(['doctor', '--only', 'harness_wiring', '--json'], env);
     const wiring = JSON.parse(doctor.stdout).checks.find((c: { name: string }) => c.name === 'harness_wiring');
     expect(wiring.details).toMatchObject({ reason: 'serve_status_only', transport: 'http', port, status_reason: 'lock_held' });
-    expect(wiring.fix.argv).toEqual(['kill', holderPid]);
+    expect(wiring.fix.next).toBe('ask_user');
+    expect(wiring.fix.argv).toBeUndefined();
+    expect(wiring.fix.why).toContain(`PID ${holderPid}`);
 
     // The thin client renders the envelope and its host-admin fix (cold credentials: discovery answers 503).
     const thinEnv = { ...envFor(thinHome) };

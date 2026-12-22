@@ -169,12 +169,12 @@ export function writeFatalCliError(e: unknown, opts: { argv?: readonly string[];
   if (busy?.code === 'pglite_busy') {
     const next = 'Wait for the current command or server to close, then retry. Do not remove a live lock.';
     // A7: a live serve owns the brain (usually an agent session's stdio serve), so
-    // waiting never ends; the fix is the two-step plan: stop that serve, then re-run this command.
+    // waiting never ends; the fix is the two-step plan: the user closes that serve when they can, then this command re-runs.
     const owner = liveServeOwner(e);
     const fix = owner ? exclusiveFix({ argv: ['gbrain', ...argv], consent: [], actor: 'agent', requires_exclusive: true,
       why: 'Re-runs this command once it has the brain to itself.' }, owner) : undefined;
     const suggestion = fix
-      ? 'A live gbrain serve owns this brain, so waiting does not end. Ask the user to stop it (fix), then re-run this command (fix.then). Do not remove a live lock.'
+      ? 'A healthy gbrain serve owns this brain, so waiting does not end and this command cannot run beside it. If the connected gbrain MCP server has a tool for this, call it: it works now. Otherwise ask the user when that server can be closed (fix), then re-run this command (fix.then). Do not remove a live lock.'
       : next;
     const err = opError('pglite_busy', String(busy.message ?? 'The brain is busy.'), suggestion, {
       ...(typeof busy.reason === 'string' ? { reason: busy.reason } : {}),

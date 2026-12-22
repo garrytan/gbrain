@@ -542,11 +542,7 @@ gbrain returns these content blocks:
         },
         {
           "id": "share_http",
-          "label": "Run one shared `gbrain serve --http` and connect every harness to it (writes harness config, mints tokens); the full plan is share_http_plan.",
-          "argv": [
-            "kill",
-            "48213"
-          ]
+          "label": "Run one shared `gbrain serve --http` and connect every harness to it (writes harness config, mints tokens); the full plan is share_http_plan."
         }
       ],
       "default": "close_owner",
@@ -554,14 +550,9 @@ gbrain returns these content blocks:
     }
   ],
   "share_http_plan": {
-    "argv": [
-      "kill",
-      "48213"
-    ],
-    "command": "kill 48213",
     "consent": [],
     "actor": "user",
-    "why": "Stop another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session first (or quit that session); the shared server needs the brain's single-writer lock.",
+    "why": "First close the session that runs another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; the shared server needs the brain's single-writer lock.",
     "requires_exclusive": false,
     "then": {
       "argv": [
@@ -759,9 +750,11 @@ tool over MCP, and `next: tell_user_to_run`; the human line reads
 (`init --force --embedding-model`, `doctor --remediate`, `import`, `reindex-*`,
 `pglite-repair`, `migrate-embeddings`). Where gbrain can, it routes the work
 through the running `gbrain serve` that holds the lock and the fix just works.
-Otherwise the fix is a two-step plan: step one (actor `user`) stops the serve
-that owns the brain, and `then` carries the command to run once it has
-stopped. Run the steps in order and run `then.verify` at the end.
+Otherwise the fix is a two-step plan: step one (`next: ask_user`, no `argv`)
+asks the user to close the serve that owns the brain when they can spare it,
+and `then` carries the command to run once it has closed. That serve is
+healthy: never kill it, and prefer its own MCP tool when it has one for the
+job. Run the steps in order and run `then.verify` at the end.
 
 ## Notices
 

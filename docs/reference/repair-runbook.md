@@ -5459,7 +5459,7 @@ whether or not the drain failed:
 | `gbrain serve` service, systemd | `systemctl --user stop gbrain-serve.service && { gbrain projections drain; systemctl --user start gbrain-serve.service; }` |
 | autopilot, launchd | `launchctl bootout gui/$(id -u)/com.gbrain.autopilot && { gbrain projections drain; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.gbrain.autopilot.plist; }` |
 | autopilot, systemd | `systemctl --user stop gbrain-autopilot.service && { gbrain projections drain; systemctl --user start gbrain-autopilot.service; }` |
-| a manual `gbrain serve` | stop it (`kill <pid>`), run `gbrain projections drain`, then start `gbrain serve` again |
+| a manual `gbrain serve` | stop it (Ctrl-C in its terminal, or close the agent session that started it), run `gbrain projections drain`, then start `gbrain serve` again |
 
 The rows above show the default brain's names. The refusal prints these
 commands filled in: with `--brain <id>` for a mounted brain, and with this

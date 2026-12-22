@@ -1597,6 +1597,15 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
+            "condition": "command === 'recall' && enforcedClass === undefined && getCliOptions().as === undefined && getCliOptions().room === undefined && await (await import('../commands/recall-owner.ts')).maybeRecallThroughOwner(tryLoadConfig(), args)",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": []
+          },
+          {
             "condition": "command === 'recall' && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,

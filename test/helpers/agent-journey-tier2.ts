@@ -65,4 +65,4 @@ export async function sh(home: string, command: string, bin: string, timeoutMs =
 }
 
 export interface Check { name: string; status: string; message: string; fix?: Fix; fix_unavailable_reason?: string }
-export interface Fix { argv?: string[]; command?: string; consent: string[]; actor: string; next: string; inputs?: unknown[]; verify?: { argv?: string[] }; then?: Fix; requires_exclusive?: boolean }
+export interface Fix { argv?: string[]; command?: string; consent: string[]; actor: string; next: string; user_message?: string; inputs?: unknown[]; verify?: { argv?: string[] }; then?: Fix; requires_exclusive?: boolean }

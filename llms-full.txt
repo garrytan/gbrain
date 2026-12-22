@@ -1174,11 +1174,7 @@ gbrain returns these content blocks:
         },
         {
           "id": "share_http",
-          "label": "Run one shared `gbrain serve --http` and connect every harness to it (writes harness config, mints tokens); the full plan is share_http_plan.",
-          "argv": [
-            "kill",
-            "48213"
-          ]
+          "label": "Run one shared `gbrain serve --http` and connect every harness to it (writes harness config, mints tokens); the full plan is share_http_plan."
         }
       ],
       "default": "close_owner",
@@ -1186,14 +1182,9 @@ gbrain returns these content blocks:
     }
   ],
   "share_http_plan": {
-    "argv": [
-      "kill",
-      "48213"
-    ],
-    "command": "kill 48213",
     "consent": [],
     "actor": "user",
-    "why": "Stop another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session first (or quit that session); the shared server needs the brain's single-writer lock.",
+    "why": "First close the session that runs another `gbrain serve` (PID 48213, started 2026-10-03T16:20:00.000Z), usually started by another agent session; the shared server needs the brain's single-writer lock.",
     "requires_exclusive": false,
     "then": {
       "argv": [
@@ -1391,9 +1382,11 @@ tool over MCP, and `next: tell_user_to_run`; the human line reads
 (`init --force --embedding-model`, `doctor --remediate`, `import`, `reindex-*`,
 `pglite-repair`, `migrate-embeddings`). Where gbrain can, it routes the work
 through the running `gbrain serve` that holds the lock and the fix just works.
-Otherwise the fix is a two-step plan: step one (actor `user`) stops the serve
-that owns the brain, and `then` carries the command to run once it has
-stopped. Run the steps in order and run `then.verify` at the end.
+Otherwise the fix is a two-step plan: step one (`next: ask_user`, no `argv`)
+asks the user to close the serve that owns the brain when they can spare it,
+and `then` carries the command to run once it has closed. That serve is
+healthy: never kill it, and prefer its own MCP tool when it has one for the
+job. Run the steps in order and run `then.verify` at the end.
 
 ## Notices
 
@@ -2613,9 +2606,9 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
 
-Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or `--http`) runs, everyday CLI reads (`find`, `list`, `search`, `query`, `get`, `tags`, `links`, `backlinks`, `timeline`, `history`, `graph`, `whois`, `entity`, `search-exact`, `waiting`) and `put`/`remember` forward through the live server and print the notices they print without one. Admin commands (`access`, `sources`, `auth`) and other exclusive commands refuse with `pglite_busy` (`reason: live_serve`) naming the server's PID: stop the server, run the command, and restart it (never delete the lock of a running server). For multi-person `serve --http` brains, migrate to Postgres ([guide](guides/move-to-postgres.md)) so admin commands run alongside the server.
+Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or `--http`) runs, everyday CLI reads (`find`, `list`, `search`, `query`, `get`, `tags`, `links`, `backlinks`, `timeline`, `history`, `graph`, `whois`, `entity`, `search-exact`, `waiting`), every form of `gbrain recall` and `put`/`remember` forward through the live server and print the notices they print without one. Admin commands (`access`, `sources`, `auth`) and other exclusive commands refuse with `pglite_busy` (`reason: live_serve`) naming the server's PID. That server is healthy, so never kill it or delete its lock: use its own MCP tool when it has one for the job, or close it when you can spare it (end the agent session, or stop the shared server the way it was started), run the command, and start it again. For multi-person `serve --http` brains, migrate to Postgres ([guide](guides/move-to-postgres.md)) so admin commands run alongside the server.
 
-- **A provider key set on only one side.** Only `search` and `query` can call a provider, so only they are refused (`pglite_busy`, `detail: read_env_differs=<names>`); the message names the variable and the way to run the read (`env -u <NAME> gbrain …`, or the same tool over MCP). Never stop the server for it. `search --match keyword` and every other read above run. A read-affecting `GBRAIN_*` setting that differs refuses each of them except `get` the same way.
+- **A provider key set on only one side.** Only `search`, `query` and `recall --question`/`--query` can call a provider, so only they are refused (`pglite_busy`, `detail: read_env_differs=<names>`); the message names the variable and the way to run the read (`env -u <NAME> gbrain …`, or the same tool over MCP). Never stop the server for it. `search --match keyword` and every other read above run. A read-affecting `GBRAIN_*` setting that differs refuses each of them except `get` the same way; for the other `recall` forms only `GBRAIN_SCHEMA_PACK` does.
 - **Many commands at once.** The server runs 8 at a time; the rest wait for a turn inside their own timeout. One that never gets a turn ends with `queue_capacity` and `not_admitted: true`: nothing was written, so run it again with the same `request_id`.
 - **One long call.** Between two statements of a long call (`run_doctor`) the server answers other clients and `/health`. A single long statement still blocks them until it ends; Postgres has no such limit.
 

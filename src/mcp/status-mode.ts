@@ -270,10 +270,10 @@ export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'):
   }
   if (t === 'http') {
     // This process is the shared HTTP server: once the owner stops, it opens the brain and the harnesses move to it.
-    const user_message = `Your gbrain brain is open in ${owner.replace(/`/g, '')}, so the shared gbrain server can't open it. Should I stop that session so every agent shares the server?`;
+    const user_message = `Your gbrain brain is open in ${owner.replace(/`/g, '')}, so the shared gbrain server can't open it. Can you close that session, so every agent shares the server?`;
     return { user_message, fix: {
-      ...(state.lock_owner?.pid !== undefined ? { argv: ['kill', String(state.lock_owner.pid)] } : {}), consent: [], actor: 'user', requires_exclusive: false, user_message,
-      why: `Stop ${owner} (or quit that session); ${recheck(t)}. Then wire the harnesses to it.`, then: wireHarnesses,
+      ask_user: true, consent: [], actor: 'user', requires_exclusive: false, user_message,
+      why: `Close the session that runs ${owner} when the user can spare it; ${recheck(t)}. Then wire the harnesses to it.`, then: wireHarnesses,
     } };
   }
   const startHttp: Action = {
@@ -282,8 +282,8 @@ export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'):
     then: wireHarnesses,
   };
   const shareHttp: Action = state.lock_owner?.pid !== undefined
-    ? { argv: ['kill', String(state.lock_owner.pid)], consent: [], actor: 'user', requires_exclusive: false,
-      why: `Stop ${owner} first (or quit that session); the shared server needs the brain's single-writer lock.`, then: startHttp }
+    ? { ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
+      why: `First close the session that runs ${owner}; the shared server needs the brain's single-writer lock.`, then: startHttp }
     : startHttp;
   const waitFix: Action = {
     ...statusCall(t), consent: [], actor: 'user', requires_exclusive: false,

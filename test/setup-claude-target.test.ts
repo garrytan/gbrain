@@ -77,7 +77,9 @@ describe('gbrain setup claude-code: target first', () => {
       const r = await setup(b, ['claude-code', '--json']);
       expect(r.exitCode).toBe(1);
       expect(r.doc).toMatchObject({ code: 'setup_owner_conflict', reason: 'live_serve' });
-      expect(r.doc.fix.argv).toEqual(['kill', String(serve.pid)]);
+      expect(r.doc.fix.next).toBe('ask_user');
+      expect(r.doc.fix.argv).toBeUndefined();
+      expect(r.doc.fix.user_message).toContain(`PID ${serve.pid}`);
       expect(existsSync(claudeJson(b))).toBe(false);
       expect(existsSync(receipt(b))).toBe(false);
     } finally {

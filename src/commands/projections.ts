@@ -145,7 +145,7 @@ export function residentDrainSteps(pid: number | undefined, brain = 'host', limi
     `  serve service (systemd): ${cycle(`systemctl --user stop ${SERVE_SYSTEMD_UNIT}`, `systemctl --user start ${SERVE_SYSTEMD_UNIT}`)}`,
     `  autopilot (launchd): ${cycle(`launchctl bootout gui/${uid}/${launchd}`, `launchctl bootstrap gui/${uid} ~/Library/LaunchAgents/${launchd}.plist`)}`,
     `  autopilot (systemd): ${cycle(`systemctl --user stop ${systemd}`, `systemctl --user start ${systemd}`)}`,
-    `  a manual gbrain serve: stop it${pid ? ` (kill ${pid})` : ''}, run ${drain}, then start gbrain serve again`,
+    `  a manual gbrain serve: stop it${pid ? ` (pid ${pid}; Ctrl-C in its terminal, or close the agent session that started it)` : ''}, run ${drain}, then start gbrain serve again`,
   ].join('\n');
 }
 
@@ -170,7 +170,7 @@ export function residentDrainAction(holder: LockHolderInfo, brain = 'host', stat
     verify: { argv: ['gbrain', 'doctor', ...brainArgs, '--only', 'text_projection_readiness', '--json'] },
   };
   return {
-    ...(holder.pid ? { argv: ['kill', String(holder.pid)] } : {}), consent: [], actor: 'user', requires_exclusive: false,
+    ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
     why: `${owner} holds this PGLite brain and drains text only; sealing images needs the database to itself. Stop it, run the next step, then start it again (the commands are in the error hint).`,
     user_message: `This brain has ${counts}. The running gbrain owner, ${owner}, drains text only, so sealing needs it stopped for about ${seconds} second(s) per drain run; harnesses connected through that serve disconnect until it restarts. Please stop it, run \`${argv.join(' ')}\`, then start it again.`,
     then: drain,
