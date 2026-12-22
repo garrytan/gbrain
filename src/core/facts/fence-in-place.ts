@@ -16,16 +16,18 @@ import {
   HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
+import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
 import { rewriteLossyFactsBlock } from './withdrawal-overlay.ts';
 
 type NumberedRow = NewFactRow & { rowNum: number };
 
 /** What the index says about the fact that a row held when the page was last read. */
-export interface IndexedFact { fact: string; entity_slug: string | null }
+export interface IndexedFact { fact: string; source: string | null; entity_slug: string | null }
 
-/** Whether `row` still says what `fact` was indexed from: the same claim and, on a holding page, about the same entity. */
+/** Whether `row` is still the one `fact` was indexed from: the same claim and source and, on a holding page, the same entity. */
 export function rowHoldsFact(row: ParsedFact, fact: IndexedFact, slug: string | null | undefined): boolean {
   return normalizeClaimWhitespace(row.claim) === normalizeClaimWhitespace(fact.fact)
+    && (row.source ?? FENCE_SOURCE_DEFAULT) === (fact.source ?? FENCE_SOURCE_DEFAULT)
     && (!isHoldingSlug(slug) || (row.entity ?? null) === fact.entity_slug);
 }
 

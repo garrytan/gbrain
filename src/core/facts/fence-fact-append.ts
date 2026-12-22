@@ -337,7 +337,7 @@ export async function assertFileBackedRetirementWorktree(
  * row is gone (nothing in a file to strike). The page write is prepared unprojected, as remember's own is.
  */
 export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, slug: string,
-  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean; facts?: ReadonlyArray<IndexedFact & { row_num: number | null; source: string | null }> }, signal?: AbortSignal):
+  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean; facts?: ReadonlyArray<IndexedFact & { row_num: number | null }> }, signal?: AbortSignal):
   Promise<(CompanionPage & { mutation: PreparedMutation }) | null> {
   const retired = new Set([retire.rowNum].flat()), drop = new Set(retire.drop ?? []);
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
@@ -356,7 +356,7 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // not ended. Its rows are ended beside a person's own text in the table; every other caller refuses there.
   for (const fact of retire.facts ?? []) {
     const now = parsed.facts.find(f => f.rowNum === fact.row_num && f.active);
-    if (now && (!rowHoldsFact(now, fact, slug) || (now.source ?? '').trim() !== (fact.source ?? '').trim())) {
+    if (now && !rowHoldsFact(now, fact, slug)) {
       throw opError('revision_conflict', `Facts row ${fact.row_num} on page ${slug} is not the fact this write ends.`,
         `The page changed after the fact was indexed, so request ${row.request_id} in source ${row.source_id} changed nothing. Submit the write again with a new request_id once the page's facts are indexed again.`,
         { fix: requestReceiptFix(row as WriteRequest) });

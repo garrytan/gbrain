@@ -1,7 +1,8 @@
 import { isConnectorSourceKind } from './connector-identity.ts';
 import type { BrainEngine, NewFact } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
-import { hasRepeatedSectionFactsFence, parseFactsFenceFor } from '../facts-fence.ts';
+import { normalizeTargetFences } from '../fence-repair/import-step.ts';
+import { wholeBodySnapshot } from './segmented-apply.ts';
 import type { FactsBackstopCtx } from '../facts/backstop.ts';
 import { factEventTime } from '../facts/event-time.ts';
 import { ENTITY_HINTS_CAP, type ExtractedFact, type FactEmbeddingSignature } from '../facts/extract.ts';
@@ -553,7 +554,7 @@ export async function resumeManagedFacts(engine: BrainEngine, session: ManagedFa
   const files = session.fileRefusalRetry ? await followFileRefusals(engine, session, stored) : stored;
   const embedded = session.fileRefusalRetry || session.inputKeyed ? await followEmbeddingRefusals(engine, session, files) : files;
   const rows = session.inputKeyed ? await followWithdrawalRefusals(engine, session, embedded) : embedded;
-  return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, await followRepairedFences(engine, session, rows)) : rows);
+  return collectManagedFacts(engine, session, session.entityMoveRetry ? await followRepairedFences(engine, session, await followEntityMoves(engine, session, rows)) : rows);
 }
 
 /**
@@ -915,14 +916,25 @@ const settleBatch = (engine: BrainEngine, session: ManagedFactsSession) => async
 /**
  * #13339: the same walk for facts refused because their page's facts table had a row nobody could read. The stored refusal
  * would replay after the table is repaired, so the session behind it would wait forever. The retained facts are re-admitted
- * as #7602's are, once every refused page's table reads cleanly; until then nothing is admitted. No extraction runs again.
+ * as #7602's are, once every refused page's table passes the check the write itself makes; until then nothing is admitted.
+ * It runs after the entity walk, whose follow-ups can meet the same table, and follows a page that moves again. No
+ * extraction runs again.
  */
 async function followRepairedFences(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<WriteRequest[]> {
   const settle = settleBatch(engine, session);
-  return followRefusals(engine, session, await settle(rows), 'fence-repaired-retry', row => refusedFence(row.slug, row.error_message).length > 0, async (db, followUp, refused) => {
-    for (const { slug } of refused) {
-      const page = await db.getPage(slug, { sourceId: session.authority.sourceId });
-      if (page && [page.compiled_truth, page.timeline ?? ''].some(text => hasRepeatedSectionFactsFence(text) || parseFactsFenceFor(text, { slug }).warnings.length)) return null;
+  const unread = (row: WriteRequest) => isEntityRequest(row) && refusedFence(row.slug, row.error_message).length > 0;
+  const settled = await settle(rows);
+  if (!settled.some(unread)) return settled;
+  const { sourceId } = session.authority;
+  return followRefusals(engine, session, settled, 'fence-repaired-retry', row => unread(row) || isEntityMovedRefusal(row), async (db, followUp, refused) => {
+    for (const { slug } of refused.filter(unread)) {
+      try {
+        const snapshot = await wholeBodySnapshot(db, await db.readPageSnapshot(slug, { sourceId }), 'facts fence write');
+        if (snapshot) await normalizeTargetFences(db, { sourceId, slug, kind: 'facts', page: snapshot.page });
+      } catch (refusal) {
+        if (refusal instanceof OperationError) return null;
+        throw refusal;
+      }
     }
     return readmitMovedFacts(db, followUp, refused);
   }, settle);

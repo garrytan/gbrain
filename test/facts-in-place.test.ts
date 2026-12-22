@@ -95,8 +95,10 @@ describe('one row of a facts table that holds other text', () => {
 describe('the edges of an edit beside text', () => {
   test('a row that no longer says what the ending fact says is left alone, with and without other text', () => {
     for (const body of [table(HEADER, RULE, ONE, TWO), table(HEADER, RULE, ONE, TWO, NOTE)]) {
-      expect(endFactRow(body, 2, end, { claim: 'Alice adopted a cat' })).toBeNull();
-      expect(facts(endFactRow(body, 2, end, { claim: ' Alice runs the lab\r\n' })!)[1]!.active).toBe(false);
+      const fact = { fact: ' Alice runs the lab\r\n', source: facts(body)[1]!.source ?? null, entity_slug: null };
+      expect(endFactRow(body, 2, end, { fact: { ...fact, fact: 'Alice adopted a cat' } })).toBeNull();
+      expect(endFactRow(body, 2, end, { fact: { ...fact, source: 'example-connector' } })).toBeNull();
+      expect(facts(endFactRow(body, 2, end, { fact })!)[1]!.active).toBe(false);
     }
   });
 

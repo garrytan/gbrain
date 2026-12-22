@@ -610,7 +610,9 @@ export async function recordCorpusFailure(
   const deterministic = CORPUS_DETERMINISTIC_FAILURE_CODES.includes(code);
   const held = same && corpusFailureHeld(prev);
   const retried = same && (prev!.upgrade_retried === true || (held && prev!.build !== VERSION));
-  const count = same && !rearm && !(held && !deterministic) ? prev!.count + 1 : 1;
+  // The first failure of another kind after a held refusal starts the paid retries; the ones after it count toward the cap.
+  const fresh = held && !deterministic && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(prev!.last_code);
+  const count = same && !rearm && !fresh ? prev!.count + 1 : 1;
   const record: CorpusFailureRecord = {
     version: 1,
     key,

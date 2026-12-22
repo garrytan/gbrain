@@ -55,6 +55,7 @@ interface FactDbRow {
   expired_at: Date | null;
   visibility: string;
   fact: string;
+  source: string | null;
 }
 
 interface SourceRow {
@@ -201,7 +202,7 @@ export async function forgetFactInFence(
     : opts.retired !== undefined ? retiredFact(fact, today, opts.retired) : withdrawnFact(fact, today, reason);
 
   const readFact = (db: BrainEngine) => db.executeRaw<FactDbRow>(
-    `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility, fact
+    `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility, fact, source
        FROM facts WHERE id = $1`,
     [factId],
   );
@@ -224,13 +225,10 @@ export async function forgetFactInFence(
   // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
   // first, or the row left a world-only call's scope) and the strike does not run.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
-  // Nobody asked to end what a row says now, so a retirement strikes only the claim this fact holds. A supersession
-  // does so in a table that holds other text; in a table of rows only it goes by the row's number, as a forget does.
-  const endRow = (body: string, rowNum: number, end = strike) => {
-    const page = { slug: row.source_markdown_slug };
-    const byFact = opts.retired !== undefined || (supersession !== undefined && !!parseFactsFenceFor(body, page).rewriteWarnings?.length);
-    return endFactRow(body, rowNum, end, { ...page, fact: byFact ? row : undefined });
-  };
+  // A person's forget strikes the row they named by number. Nobody asked to end what a row says now in a retirement or a
+  // supersession, so those strike it only while it still is the row this fact was indexed from.
+  const endRow = (body: string, rowNum: number, end = strike) =>
+    endFactRow(body, rowNum, end, { slug: row.source_markdown_slug, fact: expiresOnly ? row : undefined });
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(

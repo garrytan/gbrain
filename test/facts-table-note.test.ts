@@ -26,7 +26,7 @@ import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { corpusFileStat, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
-import { corpusRefusedPages, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
+import { CORPUS_FAILURE_SUFFIX, corpusRefusedPages, readCorpusFailure } from '../src/core/context/corpus-segments.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
@@ -327,7 +327,8 @@ for (const backend of testBackends()) {
         expectOtherLinesKept(NOTED, file(brain), [TICKET]);
       }), 180_000);
 
-      if (kind === 'unmanaged') for (const [layout, text] of [['alone', NOTED], ['above a timeline table with an unreadable row', SPLIT(NOTED, page('Alice', UNREADABLE))]] as const) {
+      if (kind === 'unmanaged') for (const [layout, text] of [['alone', NOTED], ['above a timeline table with an unreadable row', SPLIT(NOTED, page('Alice', UNREADABLE))],
+        ['in a table of rows only, above a timeline table with a note', SPLIT(page('Alice', COMMITMENT, TICKET), page('Alice', NOTE))]] as const) {
         test(`a row that took the number of a replaced fact is left alone (${layout})`, () => onBrain({ [ALICE]: NOTED }, async (brain) => {
           const { id } = await factAt(brain, 2);
           const changed = text.replace(TICKET, CAT);
@@ -485,6 +486,25 @@ for (const backend of testBackends()) {
     }
   });
 }
+
+test('after an upgrade retries a held session, other failures still stop at the cap', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'facts-refusal-'));
+  try {
+    const full = join(home, 'session-example.txt');
+    const raw = toCorpusText([{ role: 'user', text: 'Alice moved to Paris.' }]);
+    writeFileSync(full, raw);
+    let paid = 0;
+    const run = (now: number, extra: object) => runCorpusWindows({ full, raw, fileStat: corpusFileStat(statSync(full)), maxWindows: 8, overBudget: () => false, signal: new AbortController().signal,
+      failures: { fingerprint: 'example', now: () => now }, extract: async () => { paid++; return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], ...extra }; } });
+    await run(1, { fence_refused: 1, refused_fences: [{ slug: ALICE, where: 'the facts fence (body), row 3, at line 12' }] });
+    const held = readCorpusFailure(full)!;
+    expect(held).toMatchObject({ last_code: 'facts_refused', held: true });
+    writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...held, build: '0.0.0-example' }));
+    for (let i = 1; i <= 12; i++) await run(i * 86_400_000, { fence_refused: 1, refused_fences: [] });
+    expect(paid).toBe(1 + 5);
+    expect(readCorpusFailure(full)).toMatchObject({ last_code: 'facts_write_failed', held: true });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('a refusal with no unreadable table is retried with a delay, not held at once', async () => {
   const home = mkdtempSync(join(tmpdir(), 'facts-refusal-'));
