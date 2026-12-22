@@ -5,6 +5,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
+import { stripCodeBlocks } from '../markdown-code.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 
@@ -53,9 +54,10 @@ function readFrontmatter(stored: Record<string, unknown> | string | null, body: 
   }
 }
 
-/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; images and web addresses are not links to a page. */
+/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, images and web addresses are not links to a page. */
 export function firstBodyLink(body: string): string | undefined {
-  for (const [, wiki, target] of body.matchAll(/\[\[([^\]|]+)|(?<!!)\[[^\]]+\]\(([^)]+)\)/g)) {
+  const text = stripCodeBlocks(body).replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, 'image');
+  for (const [, wiki, target] of text.matchAll(/\[\[([^\]|]+)|\[[^\]]+\]\(([^)]+)\)/g)) {
     if (wiki) return wiki.trim();
     if (target && !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(target.trim())) return target.trim();
   }

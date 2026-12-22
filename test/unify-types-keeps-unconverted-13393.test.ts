@@ -245,8 +245,10 @@ for (const backend of testBackends()) {
         for (const slug of ['concepts/one', 'concepts/two', 'concepts/three']) await put(slug, 'concept');
         await put('concepts/old', 'concept-redirect', { body: 'Redirect: [one](concepts/one). Related: [[concepts/two]].' });
         await put('symlinks/example', 'symlink', { frontmatter: { target: 'concepts/three' }, body: '![logo](logo.png) From [the web](https://example.com/a), see [[concepts/two|two]] and [one](concepts/one).' });
+        await put('concepts/code', 'concept-redirect', { body: 'Do not use `[old](concepts/two)`. Redirect to [[concepts/one]].' });
+        await put('concepts/logo', 'concept-redirect', { body: '![[concepts/two]] Redirect: [![logo](concepts/two)](concepts/one).' });
         await run();
-        expect(await engine.resolveSlugWithAlias('concepts/old', 'default')).toBe('concepts/one');
+        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
         expect(await links()).toEqual(['default:concepts/two relates_to default:concepts/three']);
       });
     }, 60_000);
@@ -303,6 +305,27 @@ for (const backend of testBackends()) {
         expect(phases(result)).toEqual({ link: [2, 2], alias: [2, 2], kept: [] });
         expect(phases(preview)).toEqual({ link: [2, 0], alias: [2, 0], kept: [] });
         expect(await engine.executeRaw('SELECT alias_slug FROM slug_aliases ORDER BY 1')).toEqual([{ alias_slug: 'atoms/c' }, { alias_slug: 'atoms/d' }]);
+      });
+    }, 60_000);
+
+    test('the preview carries what an earlier rule stores and deletes into the later ones', async () => {
+      await withBrain(backend, [], async ({ put, run, pack, live }) => {
+        await put(ALICE, 'person');
+        await put(ACME, 'company');
+        await put('atoms/first', 'edge-a', { frontmatter: ends, body: 'Met at a conference.' });
+        await put('atoms/second', 'edge-b', { frontmatter: ends, body: 'Signed in spring.' });
+        await put('atoms/plain', 'edge-c', { frontmatter: { source: ACME, target: ALICE } });
+        await put('atoms/late-note', 'edge-b', { frontmatter: { source: ACME, target: ALICE }, body: 'Renewed in autumn.' });
+        await put('atoms/named', 'named', { frontmatter: { alias: 'atoms/first' }, body: `[[${ACME}]] is the page this name leads to.` });
+        await put('atoms/shadow', 'named', { frontmatter: { alias: ALICE }, body: `[[${ACME}]] is the page this name leads to.` });
+        const link = (from_type: string, preserve_notes: boolean) => ({ kind: 'page_to_link', from_type, link_type: 'partner_of', source_slug_from: { frontmatter_field: 'source' }, target_slug_from: { frontmatter_field: 'target' }, preserve_notes });
+        const target_pack = pack('order-pack', [link('edge-a', true), link('edge-c', false), link('edge-b', true), { kind: 'page_to_alias', from_type: 'named', canonical_from: 'body_first_link', alias_slug_from: { frontmatter_field: 'alias' } }]);
+        const preview = await run({ target_pack, apply: false });
+        const result = await run({ target_pack });
+        const kept = ['default:atoms/late-note note_not_stored', 'default:atoms/second note_not_stored', 'default:atoms/shadow alias_taken'];
+        expect(phases(result)).toEqual({ link: [2, 2], alias: [1, 1], kept });
+        expect(phases(preview)).toEqual({ link: [2, 0], alias: [1, 0], kept });
+        expect(await live()).toEqual(['default:atoms/late-note', 'default:atoms/second', 'default:atoms/shadow', `default:${ACME}`, `default:${ALICE}`]);
       });
     }, 60_000);
 

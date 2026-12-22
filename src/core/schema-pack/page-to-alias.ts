@@ -110,7 +110,7 @@ type AliasTargets = Map<string, string>;
 interface PlannedAlias { page: ConversionPage; alias: string; canonical: string; notes: string | undefined }
 
 /** Which of `pages` can become aliases and which must stay; read-only apart from adding each planned alias to `aliases`. `hold` keeps the canonical page live until the transaction ends. */
-async function planAliases(engine: BrainEngine, rule: PageToAliasRule, pages: ConversionPage[], replacedTypes: ReadonlySet<string>, aliases: AliasTargets, hold = false) {
+async function planAliases(engine: BrainEngine, rule: PageToAliasRule, pages: ConversionPage[], replacedTypes: ReadonlySet<string>, aliases: AliasTargets, replaced: ReadonlySet<string>, hold = false) {
   const planned: PlannedAlias[] = [];
   const kept: KeptPage<PageToAliasKeptReason>[] = [];
   const keep = ({ slug, source_id }: ConversionPage, reason: PageToAliasKeptReason) => { kept.push({ slug, source_id, reason }); };
@@ -129,7 +129,7 @@ async function planAliases(engine: BrainEngine, rule: PageToAliasRule, pages: Co
     const type = live.get(pageRef({ source_id: page.source_id, slug: canonical }));
     const aliasRef = pageRef({ source_id: page.source_id, slug: alias });
     const reason = type === undefined ? 'canonical_missing' : replacedTypes.has(type) ? 'canonical_converted'
-      : (aliases.get(aliasRef) ?? canonical) !== canonical || (alias !== page.slug && live.has(aliasRef)) ? 'alias_taken'
+      : (aliases.get(aliasRef) ?? canonical) !== canonical || (alias !== page.slug && live.has(aliasRef) && !replaced.has(aliasRef)) ? 'alias_taken'
         : dependedOn.has(pageRef(page)) ? 'still_linked' : null;
     if (reason) keep(page, reason);
     else aliases.set(aliasRef, canonical);
@@ -140,7 +140,7 @@ async function planAliases(engine: BrainEngine, rule: PageToAliasRule, pages: Co
 
 /** Stores the alias that replaces `page` and reads it back; returns why the page must stay, or null. */
 async function storeAlias(tx: BrainEngine, rule: PageToAliasRule, page: ConversionPage, replacedTypes: ReadonlySet<string>): Promise<PageToAliasKeptReason | null> {
-  const { convertible: [planned], kept } = await planAliases(tx, rule, [page], replacedTypes, new Map(), true);
+  const { convertible: [planned], kept } = await planAliases(tx, rule, [page], replacedTypes, new Map(), new Set(), true);
   if (!planned) return kept[0]!.reason;
   // An alias already stored is left as it is; the no-op update returns the page it leads to.
   const [stored] = await tx.executeRaw<{ canonical_slug: string }>(
@@ -179,7 +179,7 @@ export async function runPageToAliasCore(
       aliasesRead.add(source_id);
       for (const row of await ctx.engine.listSlugAliases(source_id)) aliases.set(pageRef({ source_id, slug: row.alias_slug }), row.canonical_slug);
     }
-    const { convertible, kept: unresolved } = await planAliases(ctx.engine, rule, pages, replacedTypes, aliases);
+    const { convertible, kept: unresolved } = await planAliases(ctx.engine, rule, pages, replacedTypes, aliases, replaced);
     let aliased = 0;
     for (const { page } of convertible) {
       // D15: do NOT rewriteLinks. Alias table IS the resolver.

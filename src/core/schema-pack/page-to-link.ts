@@ -113,13 +113,16 @@ function resolveSlug(
   return undefined;
 }
 
+/** The note of each link stored or planned: `type source:from to` to the note. */
+type LinkNotes = Map<string, string>;
+
 interface PlannedLink { page: ConversionPage; from: string; to: string; note: string }
 
-/** The manual links of `linkType` between these pages: `source:from to` to the link's note. */
-async function readStoredLinks(engine: BrainEngine, linkType: string, links: PlannedLink[]): Promise<Map<string, string>> {
+/** The manual links of `linkType` between these pages. */
+async function readStoredLinks(engine: BrainEngine, linkType: string, links: PlannedLink[]): Promise<LinkNotes> {
   if (!links.length) return new Map();
   const rows = await engine.executeRaw<{ ref: string; context: string | null }>(
-    `SELECT f.source_id || ':' || f.slug || ' ' || t.slug AS ref, l.context
+    `SELECT l.link_type || ' ' || f.source_id || ':' || f.slug || ' ' || t.slug AS ref, l.context
      FROM (SELECT DISTINCT * FROM unnest($1::text[], $2::text[], $3::text[]) AS u(source_id, from_slug, to_slug)) r
      JOIN pages f ON f.source_id = r.source_id AND f.slug = r.from_slug JOIN pages t ON t.source_id = r.source_id AND t.slug = r.to_slug
      JOIN links l ON l.from_page_id = f.id AND l.to_page_id = t.id
@@ -129,10 +132,10 @@ async function readStoredLinks(engine: BrainEngine, linkType: string, links: Pla
   return new Map(rows.map(row => [row.ref, row.context ?? '']));
 }
 
-const linkRef = ({ page, from, to }: PlannedLink) => `${page.source_id}:${from} ${to}`;
+const linkRef = (linkType: string, { page, from, to }: PlannedLink) => `${linkType} ${page.source_id}:${from} ${to}`;
 
-/** Which of `pages` can become links and which must stay; read-only, so the preview and the run decide alike. `hold` keeps both ends live until the transaction ends. */
-async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: ConversionPage[], replacedTypes: ReadonlySet<string>, hold = false) {
+/** Which of `pages` can become links and which must stay; read-only apart from adding each planned link to `notes`, so the preview and the run decide alike. `hold` keeps both ends live until the transaction ends. */
+async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: ConversionPage[], replacedTypes: ReadonlySet<string>, notes: LinkNotes, hold = false) {
   const planned: PlannedLink[] = [];
   const kept: KeptPage<PageToLinkKeptReason>[] = [];
   const keep = ({ slug, source_id }: ConversionPage, reason: PageToLinkKeptReason) => { kept.push({ slug, source_id, reason }); };
@@ -149,16 +152,16 @@ async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: Conve
   const live = await readLivePageTypes(engine, planned.flatMap(({ page: { source_id }, from, to }) => [{ source_id, slug: from }, { source_id, slug: to }]), hold);
   const dependedOn = await readDependedOn(engine, planned.map(({ page }) => page));
   // One link holds one note, so a page whose note differs from the link's keeps it.
-  const notes = rule.preserve_notes ? await readStoredLinks(engine, rule.link_type, planned) : new Map<string, string>();
+  if (rule.preserve_notes) for (const [ref, note] of await readStoredLinks(engine, rule.link_type, planned)) notes.set(ref, note);
   const convertible = planned.filter(link => {
     const { page, from, to, note } = link;
     const fromType = live.get(pageRef({ source_id: page.source_id, slug: from }));
     const toType = live.get(pageRef({ source_id: page.source_id, slug: to }));
     const reason = fromType === undefined ? 'source_missing' : toType === undefined ? 'target_missing'
       : replacedTypes.has(fromType) ? 'source_converted' : replacedTypes.has(toType) ? 'target_converted'
-        : dependedOn.has(pageRef(page)) ? 'still_linked' : note && (notes.get(linkRef(link)) ?? note) !== note ? 'note_not_stored' : null;
+        : dependedOn.has(pageRef(page)) ? 'still_linked' : note && (notes.get(linkRef(rule.link_type, link)) ?? note) !== note ? 'note_not_stored' : null;
     if (reason) keep(page, reason);
-    else if (rule.preserve_notes && !notes.has(linkRef(link))) notes.set(linkRef(link), note);
+    else if (!notes.has(linkRef(rule.link_type, link))) notes.set(linkRef(rule.link_type, link), note);
     return !reason;
   });
   return { convertible, kept };
@@ -166,7 +169,7 @@ async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: Conve
 
 /** Stores the link that replaces `page` and reads it back; returns why the page must stay, or null. */
 async function storeLink(tx: BrainEngine, rule: PageToLinkRule, page: ConversionPage, replacedTypes: ReadonlySet<string>): Promise<PageToLinkKeptReason | null> {
-  const { convertible: [link], kept } = await planLinks(tx, rule, [page], replacedTypes, true);
+  const { convertible: [link], kept } = await planLinks(tx, rule, [page], replacedTypes, new Map(), true);
   if (!link) return kept[0]!.reason;
   await tx.addLinksBatch([{ // gbrain-allow-direct-insert: page-to-link mapping_rules under unify-types convert edge-shaped pages to canonical link rows; PROTECTED Minion handler, source-scoped, atomic per page
     from_slug: link.from,
@@ -177,7 +180,7 @@ async function storeLink(tx: BrainEngine, rule: PageToLinkRule, page: Conversion
     from_source_id: page.source_id,
     to_source_id: page.source_id,
   }]);
-  const stored = (await readStoredLinks(tx, rule.link_type, [link])).get(linkRef(link));
+  const stored = (await readStoredLinks(tx, rule.link_type, [link])).get(linkRef(rule.link_type, link));
   return stored === undefined ? 'link_not_stored' : link.note && stored !== link.note ? 'note_not_stored' : null;
 }
 
@@ -196,11 +199,12 @@ export async function runPageToLinkCore(
 
   const per_rule: PerPageToLinkResult[] = [];
   const replaced = opts.replaced ?? new Set<string>();
+  const notes: LinkNotes = new Map();
 
   for (let i = 0; i < opts.rules.length; i++) {
     const rule = opts.rules[i];
     const { pages, limited } = await readConversionPages(ctx.engine, rule.from_type, opts.sourceId, limit, replaced);
-    const { convertible, kept: unresolved } = await planLinks(ctx.engine, rule, pages, replacedTypes);
+    const { convertible, kept: unresolved } = await planLinks(ctx.engine, rule, pages, replacedTypes, notes);
     let converted = 0;
     for (const { page } of convertible) {
       const reason = apply && await replacePage(ctx.engine, page, rule.from_type, (tx, current) => storeLink(tx, rule, current, replacedTypes));
