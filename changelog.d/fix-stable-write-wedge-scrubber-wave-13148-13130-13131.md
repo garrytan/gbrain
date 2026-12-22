@@ -1,6 +1,7 @@
 ---
 important: regression
 ---
+<!-- public-surface: no-behavior-change: additive env.gbrain_direct_database_url diagnostic field in engine status --json (#13130) -->
 **Fix v357 foreign tasks-table upgrade failure, mismatched GBRAIN_DIRECT_DATABASE_URL write splits, and stripped Claude Code slash-command args.**
 
 ### Fixed
