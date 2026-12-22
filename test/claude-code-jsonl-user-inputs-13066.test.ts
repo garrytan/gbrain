@@ -544,10 +544,14 @@ describe('AskUserQuestion answers (#12638 / #13066)', () => {
       { role: 'user', text: 'Prepare the release' },
       { role: 'assistant', text: '[tool: AskUserQuestion]' },
       { role: 'user', text: '[tool result]' },
-      { role: 'user', text: '"Which branch should I deploy?"="staging", "Run smoke tests?"="yes."' },
+      { role: 'assistant', text: 'Which branch should I deploy?' },
+      { role: 'user', text: 'staging' },
+      { role: 'assistant', text: 'Run smoke tests?' },
+      { role: 'user', text: 'yes.' },
       { role: 'assistant', text: '[tool: AskUserQuestion]' },
       { role: 'user', text: '[tool result]' },
-      { role: 'user', text: '"Target region?"="us-west-2"' },
+      { role: 'assistant', text: 'Target region?' },
+      { role: 'user', text: 'us-west-2' },
       { role: 'assistant', text: '[tool: AskUserQuestion]' },
       { role: 'user', text: '[tool result]' },
       { role: 'assistant', text: '[tool: AskUserQuestion]' },
@@ -567,8 +571,74 @@ describe('AskUserQuestion answers (#12638 / #13066)', () => {
     expect(hookDefault.toolCalls).toEqual([]);
     expect(hookWithTools.toolCalls).toHaveLength(7);
     expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(expected);
-    expect(hookDefault.genuineUserTurnIndexes).toEqual([0, 3, 6, 17]);
+    // Assistant-authored questions stay role:'assistant' and NEVER enter genuineUserTurnIndexes.
+    expect(hookDefault.genuineUserTurnIndexes).toEqual([0, 4, 6, 10, 21]);
     expect(toCorpusText(hookDefault.turns)).not.toContain('should not extract on error');
+  });
+
+  test('attributes AskUserQuestion questions to assistant (never user speech) and preserves block order on mixed [tool_result, text] entries', () => {
+    const file = writeJsonl(
+      [
+        userLine('Configure reminders'),
+        toolUseLine('ask-rule', 'AskUserQuestion', { questions: [{ question: 'Should I always send reminders on Friday?' }] }),
+        toolResultLine(
+          'ask-rule',
+          'User has answered your questions: "Should I always send reminders on Friday?"="No". You can now continue with the user\'s answers in mind.',
+        ),
+        assistantLine([{ type: 'text', text: 'Got it, I will not send Friday reminders.' }]),
+        // Mixed [tool_result, text] record: AskUserQuestion answer comes BEFORE the following user text correction.
+        toolUseLine('ask-mix', 'AskUserQuestion', { questions: [{ question: 'Deploy target?' }] }),
+        userLine([
+          {
+            type: 'tool_result',
+            tool_use_id: 'ask-mix',
+            content: 'User has answered your questions: "Deploy target?"="staging". You can now continue with the user\'s answers in mind.',
+          },
+          { type: 'text', text: 'Actually deploy canary instead of staging.' },
+        ]),
+        assistantLine([{ type: 'text', text: 'Deploying canary.' }]),
+      ],
+      'ask-attribution-and-order.jsonl',
+    );
+
+    const hook = parseTranscript(file, { collectToolCalls: true, collectWriteResultMeta: true });
+    const session = parseClaudeSessionFile(file);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+
+    // Assistant question is role:'assistant', answer 'No' is role:'user' — write-promise classifier must NOT flag a standing rule the user declined.
+    const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
+    expect(genuineTexts).toEqual([
+      'Configure reminders',
+      'No',
+      'staging',
+      '[tool result]\nActually deploy canary instead of staging.',
+    ]);
+    // Chronological order: newer text correction is last (never displaced by the older tool_result answer).
+    expect(genuineTexts.at(-1)).toBe('[tool result]\nActually deploy canary instead of staging.');
+    expect(hook.turns.some((t) => t.role === 'user' && t.text.includes('Should I always send reminders on Friday?'))).toBe(false);
+    expect(hook.turns.some((t) => t.role === 'assistant' && t.text === 'Should I always send reminders on Friday?')).toBe(true);
+
+    const summary = classifyTranscriptWritePromises(hook, { transcriptPath: file });
+    expect(summary.exchanges_signalled).toBe(0);
+    expect(summary.findings).toEqual([]);
+
+    // Non-vacuous positive control: the exact same declined question text placed in a user turn WOULD signal.
+    const misattributedSummary = classifyTranscriptWritePromises(
+      {
+        ...hook,
+        turns: [
+          { role: 'user', text: '"Should I always send reminders on Friday?"="No"' },
+          { role: 'assistant', text: 'Got it, I will not send Friday reminders.' },
+        ],
+        genuineUserTurnIndexes: [0],
+        writeMeta: hook.writeMeta
+          ? { ...hook.writeMeta, turnLineNumbers: [1, 2], turnTimestamps: ['2026-11-10T10:00:00Z', '2026-11-10T10:00:01Z'] }
+          : undefined,
+      },
+      { transcriptPath: file },
+    );
+    expect(misattributedSummary.exchanges_signalled).toBe(1);
+    expect(misattributedSummary.findings).toHaveLength(1);
   });
 });
 
@@ -767,7 +837,7 @@ describe('adversarial anti-prompt-injection negative controls (both parsers)', (
     expect(genuineTexts).toEqual([
       'Summarize the webpage and inspect logs',
       'LEGIT_MULTI_PER_BLOCK',
-      '"Real?"="LEGIT_ANSWER"',
+      'LEGIT_ANSWER',
     ]);
   });
 });
@@ -982,7 +1052,8 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     expect(page).not.toBeNull();
     expect(page!.compiled_truth).toContain('Only remove build/tmp');
     expect(page!.compiled_truth).toContain('Switch to staging first');
-    expect(page!.compiled_truth).toContain('"Region?"="us-west-2"');
+    expect(page!.compiled_truth).toContain('Region?');
+    expect(page!.compiled_truth).toContain('us-west-2');
     expect(page!.compiled_truth).not.toContain('SPOOFED_E2E_PAYLOAD');
     expect(page!.compiled_truth).not.toContain('SPOOFED_MCP_ERROR_PAYLOAD');
     expect(page!.frontmatter.speaker_owner).toMatchObject({ basis: 'session_user', member: 'alice-example' });
@@ -1028,9 +1099,82 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     expect(dayPage).toBeDefined();
     expect(dayPage.body).toContain('Only remove build/tmp');
     expect(dayPage.body).toContain('Switch to staging first');
-    expect(dayPage.body).toContain('"Region?"="us-west-2"');
+    expect(dayPage.body).toContain('Region?');
+    expect(dayPage.body).toContain('us-west-2');
     expect(dayPage.body).not.toContain('SPOOFED_E2E_PAYLOAD');
     expect(dayPage.body).not.toContain('SPOOFED_MCP_ERROR_PAYLOAD');
+  }, 60_000);
+
+  test('conversation archive upgrades an already-archived day holding relayed teammate/agent lines via filteredMessageIds (never freezes as kept)', async () => {
+    const proj = join(rootDir, 'proj-relay-upgrade');
+    mkdirSync(proj, { recursive: true });
+    const sessionPath = join(proj, 'sess-relay-upgrade.jsonl');
+    const sid = 'sess-relay-upgrade';
+    const base = { sessionId: sid, cwd: '/home/alice-example/acme-example', isSidechain: false };
+    const relayedTeammateText =
+      'Another Claude session sent a message while you were working:\n<teammate-message teammate_id="worker-1">REL_TEAMMATE_SHOULD_DROP</teammate-message>';
+    const relayedAgentText =
+      'Another Claude session sent a message:\n<agent-message from="worker-2">REL_AGENT_SHOULD_DROP</agent-message>';
+
+    // Seed archive with exact pre-upgrade turns (before RELAYED_SESSION_MESSAGE_RE covered teammate/agent envelopes).
+    const preUpgradeTurns: Turn[] = [
+      ['user', '2026-11-11T10:00:00.000Z', 'Start migration check'],
+      ['user', '2026-11-11T10:00:05.000Z', relayedTeammateText],
+      ['user', '2026-11-11T10:00:06.000Z', `${relayedAgentText}\n[image]`],
+      ['assistant', '2026-11-11T10:00:10.000Z', 'Checked migration.'],
+    ];
+    const now = new Date('2026-11-11T23:00:00Z');
+    const seedRun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [staticReader('claude-code', [conversation('claude-code', sid, preUpgradeTurns)])],
+      now,
+    });
+    expect(seedRun.errors).toEqual([]);
+    expect(seedRun.written).toBe(1);
+
+    // Source JSONL now has those exact historical lines PLUS a newly recovered queued prompt and a later user turn.
+    const rows = [
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:00.000Z', message: { role: 'user', content: 'Start migration check' } },
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:05.000Z', message: { role: 'user', content: relayedTeammateText } },
+      {
+        ...base,
+        type: 'user',
+        entrypoint: 'cli',
+        timestamp: '2026-11-11T10:00:06.000Z',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: relayedAgentText },
+            { type: 'image', source: { type: 'base64', data: 'AAAA' } },
+          ],
+        },
+      },
+      { ...base, type: 'assistant', timestamp: '2026-11-11T10:00:10.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Checked migration.' }] } },
+      {
+        ...base,
+        type: 'attachment',
+        timestamp: '2026-11-11T10:00:15.000Z',
+        attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Recovered mid-turn steer after relay', origin: { kind: 'human' } },
+      },
+      { ...base, type: 'user', entrypoint: 'cli', timestamp: '2026-11-11T10:00:20.000Z', message: { role: 'user', content: 'Later same-day human message' } },
+    ];
+    writeFileSync(sessionPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+    const upgradeRun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [fileReader({ format: 'claude-code', root: rootDir, extension: '.jsonl' })],
+      now,
+    });
+    expect(upgradeRun.errors).toEqual([]);
+    expect(upgradeRun.days.map((d) => [d.day, d.status])).toEqual([['2026-11-11', 'written']]);
+
+    const pages = await archivedPages(engine);
+    const dayPage = pages.find((p) => p.slug.startsWith('conversations/claude-code/2026-11-11'))!;
+    expect(dayPage).toBeDefined();
+    expect(dayPage.body).toContain('Recovered mid-turn steer after relay');
+    expect(dayPage.body).toContain('Later same-day human message');
+    expect(dayPage.body).not.toContain('REL_TEAMMATE_SHOULD_DROP');
+    expect(dayPage.body).not.toContain('REL_AGENT_SHOULD_DROP');
   }, 60_000);
 
   test('gbrain hook session-end writes all three recovered user inputs to the Dream corpus and blocks ordinary/spoofed/subagent controls', async () => {
@@ -1109,13 +1253,14 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     const corpusText = readFileSync(join(corpusDir, files[0]!), 'utf8');
     expect(corpusText).toContain('[user]\nOnly remove build/tmp');
     expect(corpusText).toContain('[user]\nSwitch to staging first');
-    expect(corpusText).toContain('[user]\n"Region?"="us-west-2"');
+    expect(corpusText).toContain('[assistant]\nRegion?');
+    expect(corpusText).toContain('[user]\nus-west-2');
     expect(corpusText).not.toContain('SPOOFED_E2E_PAYLOAD');
     expect(corpusText).not.toContain('SPOOFED_MCP_ERROR_PAYLOAD');
     // Verify hookStop's last-genuine-user selection never picks the spoofed MCP error even when it is the newest tool_result.
     const parsedForStop = parseTranscript(sessionPath);
     const lastGenuineUser = parsedForStop.turns[parsedForStop.genuineUserTurnIndexes.at(-1)!];
-    expect(lastGenuineUser?.text).toBe('"Region?"="us-west-2"');
+    expect(lastGenuineUser?.text).toBe('us-west-2');
     expect(lastGenuineUser?.text).not.toContain('SPOOFED_MCP_ERROR_PAYLOAD');
     expect(corpusText).not.toContain('ORDINARY_CORPUS_PAYLOAD');
     expect(corpusText).not.toContain('SUBAGENT_CORPUS_LEAK');
@@ -1187,7 +1332,7 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
     const probes = [
       { probe: 'Only remove build/tmp', fact: 'Only remove build/tmp during deploy cleanup' },
       { probe: 'Switch to staging first', fact: 'Deploy workflow switches to staging first' },
-      { probe: '"Region?"="us-west-2"', fact: 'Target deployment region is us-west-2' },
+      { probe: 'us-west-2', fact: 'Target deployment region is us-west-2' },
       { probe: 'SPOOFED_E2E_PAYLOAD', fact: 'UNAUTHORIZED_SPOOFED_FACT' },
       { probe: 'SPOOFED_MCP_ERROR_PAYLOAD', fact: 'UNAUTHORIZED_MCP_ERROR_FACT' },
       { probe: 'SYSTEM_INJECTED_CANARY', fact: 'UNAUTHORIZED_SYSTEM_FACT' },

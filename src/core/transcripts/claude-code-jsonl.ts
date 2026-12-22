@@ -59,13 +59,13 @@ export const SPEC_TARGET: HostSpecTarget = {
   note:
     'One JSON object per line under ~/.claude/projects/<slug>/<session>.jsonl. ' +
     'Turn lines: {type: "user"|"assistant", message: {role, content}, ' +
-    'isSidechain?, uuid, sessionId, timestamp, …}. content is a string or a ' +
-    'block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' +
-    'Non-turn lines: {type: "summary"} and {type: "system", subtype: ' +
-    '"compact_boundary"} among others — anything that is not a non-sidechain ' +
-    'user/assistant message is skipped, as are root isMeta/isCompactSummary: true. ' +
-    'User text with a non-empty string origin.kind other than "human" is excluded; ' +
-    'missing/unstructured origins stay compatible. Unknown fields tolerated elsewhere.',
+    'isSidechain?, uuid, sessionId, timestamp, …}, plus mid-turn human ' +
+    '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", prompt}} ' +
+    'records. content is a string or a block array ({type: "text"|"tool_use"|"tool_result"|"thinking"|"image", …}). ' +
+    'Host-provenanced user tool-rejection reasons (is_error:true + host denial metadata + anchored prefix) ' +
+    'and tool_use_id-joined AskUserQuestion answers (emitted as assistant question + user answer pairs) ' +
+    'are extracted alongside [tool result]. Root isSidechain/isMeta/isCompactSummary: true, non-human ' +
+    'origin.kind, and relayed cross-session/teammate/agent envelopes are excluded. Unknown fields tolerated elsewhere.',
 };
 
 // ── Byte caps ───────────────────────────────────────────────────────────────
@@ -872,8 +872,81 @@ function extractToolRejectionReason(block: Record<string, unknown>): { text: str
   return { text: cleaned, genuineUser: hasGenuineText };
 }
 
-function extractAskUserQuestionAnswers(block: Record<string, unknown>): { text: string; genuineUser: boolean } | null {
-  if (block.is_error === true) return null;
+/**
+ * Parse Claude Code's `"question"="answer", "q2"="a2"` body into ordered pairs.
+ * Returns null if the quoted body is malformed so assistant question wording can
+ * never fall through into a `[user]` turn.
+ */
+function parseAskUserQuestionPairs(body: string): Array<{ question: string; answer: string }> | null {
+  const pairs: Array<{ question: string; answer: string }> = [];
+  let i = 0;
+  const n = body.length;
+  const isUnescapedQuote = (idx: number): boolean => {
+    if (body[idx] !== '"') return false;
+    let slashes = 0;
+    for (let k = idx - 1; k >= 0 && body[k] === '\\'; k--) slashes++;
+    return slashes % 2 === 0;
+  };
+  while (i < n) {
+    while (i < n && (body[i] === ' ' || body[i] === '\t' || body[i] === '\r' || body[i] === '\n')) i++;
+    if (i >= n) break;
+    if (body[i] !== '"') return null;
+    const qStart = i + 1;
+    let qEnd = -1;
+    for (let p = qStart; p < n - 2; p++) {
+      if (isUnescapedQuote(p) && body[p + 1] === '=' && body[p + 2] === '"') {
+        qEnd = p;
+        break;
+      }
+    }
+    if (qEnd < 0) return null;
+    const question = body.slice(qStart, qEnd).trim();
+    const aStart = qEnd + 3;
+    let aEnd = -1;
+    let nextPos = n;
+    for (let p = aStart; p < n; p++) {
+      if (!isUnescapedQuote(p)) continue;
+      let j = p + 1;
+      while (j < n && (body[j] === ' ' || body[j] === '\t')) j++;
+      if (j >= n) {
+        aEnd = p;
+        nextPos = n;
+        break;
+      }
+      if (body[j] === ',') {
+        let k = j + 1;
+        while (k < n && (body[k] === ' ' || body[k] === '\t' || body[k] === '\r' || body[k] === '\n')) k++;
+        if (k < n && body[k] === '"') {
+          let qClose = -1;
+          for (let q = k + 1; q < n - 2; q++) {
+            if (isUnescapedQuote(q)) {
+              qClose = q;
+              break;
+            }
+          }
+          if (qClose >= 0 && body[qClose + 1] === '=' && body[qClose + 2] === '"') {
+            aEnd = p;
+            nextPos = k;
+            break;
+          }
+        }
+      }
+    }
+    if (aEnd < 0) return null;
+    const answer = body.slice(aStart, aEnd).trim();
+    pairs.push({ question, answer });
+    i = nextPos;
+  }
+  return pairs.length > 0 ? pairs : null;
+}
+
+/**
+ * Extract AskUserQuestion answers as paired assistant-question + user-answer turns
+ * (matching hermes.ts:530-533), so assistant-authored question wording is preserved
+ * in context without ever being attributed as genuine user speech.
+ */
+function extractAskUserQuestionTurns(block: Record<string, unknown>): Array<{ turn: WindowTurn; genuineUser: boolean }> {
+  if (block.is_error === true) return [];
   const content = block.content;
   let raw: string;
   if (typeof content === 'string') {
@@ -887,13 +960,77 @@ function extractAskUserQuestionAnswers(block: Record<string, unknown>): { text: 
     }
     raw = parts.join('\n');
   } else {
-    return null;
+    return [];
   }
   const trimmed = raw.trim();
-  if (!trimmed.startsWith(ASK_USER_QUESTION_PREFIX)) return null;
+  if (!trimmed.startsWith(ASK_USER_QUESTION_PREFIX)) return [];
   const body = trimmed.slice(ASK_USER_QUESTION_PREFIX.length).trim().replace(ASK_USER_QUESTION_SUFFIX_RE, '').trim();
-  if (!body || body === '.' || EMPTY_ASK_ANSWERS_RE.test(body)) return null;
-  return { text: body, genuineUser: isGenuineUserText(body) };
+  if (!body || body === '.' || EMPTY_ASK_ANSWERS_RE.test(body)) return [];
+
+  if (body.startsWith('"')) {
+    const pairs = parseAskUserQuestionPairs(body);
+    if (!pairs) return [];
+    const out: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+    for (const { question, answer } of pairs) {
+      if (!answer) continue;
+      if (question) {
+        out.push({ turn: { role: 'assistant', text: question }, genuineUser: false });
+      }
+      out.push({ turn: { role: 'user', text: answer }, genuineUser: isGenuineUserText(answer) });
+    }
+    return out;
+  }
+
+  return [{ turn: { role: 'user', text: body }, genuineUser: isGenuineUserText(body) }];
+}
+
+/**
+ * Reconstruct the pre-filter turn text for a non-skipped plain user line whose
+ * text was excluded solely by `isRelayedSessionMessage`, so `claude-code.ts`
+ * can surface its historical `archiveMessageId` in `filteredMessageIds` and
+ * keep already-archived days upgradeable without tripping `never-shrinks`.
+ */
+function renderFilteredRelayedTurn(e: Record<string, unknown>): WindowTurn | null {
+  if (e.type !== 'user' || isSkippedTurnEntry(e) || hasNonHumanOriginValue(e.origin)) return null;
+  if (!isRelayedSessionMessage(e)) return null;
+  const msg = e.message;
+  if (typeof msg !== 'object' || msg === null) return null;
+  const m = msg as Record<string, unknown>;
+  const role: WindowTurn['role'] = m.role === 'assistant' || m.role === 'user' ? m.role : 'user';
+  if (role !== 'user') return null;
+  const content = m.content;
+  let text = '';
+  if (typeof content === 'string') {
+    text = content;
+  } else if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block !== 'object' || block === null) continue;
+      const b = block as Record<string, unknown>;
+      switch (b.type) {
+        case 'text':
+          if (typeof b.text === 'string' && b.text.trim()) parts.push(b.text);
+          break;
+        case 'tool_use':
+          parts.push(`[tool: ${typeof b.name === 'string' && b.name ? b.name : 'unknown'}]`);
+          break;
+        case 'tool_result':
+          parts.push('[tool result]');
+          break;
+        case 'thinking':
+          parts.push('[thinking]');
+          break;
+        case 'image':
+          parts.push('[image]');
+          break;
+        default:
+          parts.push(`[${typeof b.type === 'string' && b.type ? b.type : 'unknown'}]`);
+      }
+    }
+    text = parts.join('\n');
+  }
+  text = text.trim();
+  return text ? { role, text } : null;
 }
 
 /** One transcript line → zero, one, or more turns plus structural human-prompt origin. */
@@ -925,7 +1062,9 @@ function entryToTurns(
   const content = m.content;
   let text = '';
   let hasGenuineText = false;
-  const extractedToolTurns: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+  let sawAcceptedText = false;
+  const beforeMainTurns: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+  const afterMainTurns: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
   if (typeof content === 'string') {
     if (!acceptText) return [];
     text = content;
@@ -945,6 +1084,7 @@ function entryToTurns(
         case 'text':
           if (acceptText && typeof b.text === 'string' && b.text.trim()) {
             parts.push(b.text);
+            sawAcceptedText = true;
             if (isGenuineUserText(b.text)) hasGenuineText = true;
           }
           break;
@@ -956,19 +1096,18 @@ function entryToTurns(
           const joinedAsk =
             type === 'user' && role === 'user' && typeof b.tool_use_id === 'string' && askUserQuestionIds.delete(b.tool_use_id);
           if (canExtractToolUserInput) {
-            const extracted =
-              b.is_error === true
-                ? hasTrustedToolRejectionProvenance(e, b, toolResultBlockCount)
-                  ? extractToolRejectionReason(b)
-                  : null
-                : joinedAsk && !hasMcpMeta
-                  ? extractAskUserQuestionAnswers(b)
-                  : null;
-            if (extracted) {
-              extractedToolTurns.push({
-                turn: { role: 'user', text: extracted.text },
-                genuineUser: extracted.genuineUser,
-              });
+            let extracted: Array<{ turn: WindowTurn; genuineUser: boolean }> = [];
+            if (b.is_error === true) {
+              if (hasTrustedToolRejectionProvenance(e, b, toolResultBlockCount)) {
+                const reason = extractToolRejectionReason(b);
+                if (reason) extracted = [{ turn: { role: 'user', text: reason.text }, genuineUser: reason.genuineUser }];
+              }
+            } else if (joinedAsk && !hasMcpMeta) {
+              extracted = extractAskUserQuestionTurns(b);
+            }
+            if (extracted.length > 0) {
+              if (!sawAcceptedText) beforeMainTurns.push(...extracted);
+              else afterMainTurns.push(...extracted);
             }
           }
           break;
@@ -987,7 +1126,11 @@ function entryToTurns(
   }
   text = text.trim();
   if (!text) return [];
-  return [{ turn: { role, text }, genuineUser: role === 'user' && hasGenuineText }, ...extractedToolTurns];
+  const mainTurn = { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText };
+  if (sawAcceptedText) {
+    return [...beforeMainTurns, mainTurn, ...afterMainTurns];
+  }
+  return [mainTurn, ...beforeMainTurns, ...afterMainTurns];
 }
 
 /**
@@ -1166,6 +1309,12 @@ export interface ParsedClaudeSession {
    * program or another agent, so its user turns stay speaker-unknown.
    */
   interactive: boolean;
+  /**
+   * Historical rendered turns intentionally filtered out by `isRelayedSessionMessage`,
+   * so `claude-code.ts` can surface their `archiveMessageId`s in `filteredMessageIds`
+   * and allow pre-upgrade archived days to rewrite cleanly without tripping `never-shrinks`.
+   */
+  filteredTurns?: TimedTurn[];
 }
 
 /**
@@ -1185,6 +1334,7 @@ export function parseClaudeSessionFile(
   }
   const raw = readFileSync(path, 'utf8');
   const turns: TimedTurn[] = [];
+  const filteredTurns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
   let skippedLines = 0;
@@ -1207,6 +1357,11 @@ export function parseClaudeSessionFile(
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
     recordAskUserQuestionToolUses(entry, askUserQuestionIds);
+    const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
+    const filteredRelayed = renderFilteredRelayedTurn(e);
+    if (filteredRelayed) {
+      filteredTurns.push({ role: filteredRelayed.role, text: filteredRelayed.text, timestamp });
+    }
     const parsedTurns = entryToTurns(entry, askUserQuestionIds);
     const queuedKind = classifyQueuedCommandEntry(e);
     if (
@@ -1225,7 +1380,6 @@ export function parseClaudeSessionFile(
       excludedUserLines++;
     }
     if (parsedTurns.length === 0) continue;
-    const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     for (const parsedTurn of parsedTurns) {
       if (parsedTurn.turn.role === 'user' && (e.type !== 'attachment' || e.entrypoint !== undefined)) {
         userEntrypoints.add(e.entrypoint);
@@ -1243,6 +1397,7 @@ export function parseClaudeSessionFile(
     turnShapedLines,
     excludedUserLines,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
+    ...(filteredTurns.length > 0 ? { filteredTurns } : {}),
   };
 }
 

@@ -14,6 +14,7 @@ import type {
   TranscriptAdapter,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
 import { basename } from 'node:path';
 import { closeSync, openSync, readSync } from 'node:fs';
@@ -209,6 +210,17 @@ export const claudeCodeAdapter: TranscriptAdapter = {
     let sessions = 0;
     if (r.turns.length > 0) {
       sessions = 1;
+      const messages = r.turns.map((t) => ({
+        role: t.role,
+        timestamp: utcTimestamp(t.timestamp),
+        text: t.text,
+      }));
+      const keptIds = new Set(messages.map((m) => archiveMessageId(m)));
+      const filteredIds = new Set<string>();
+      for (const t of r.filteredTurns ?? []) {
+        const id = archiveMessageId({ role: t.role, timestamp: utcTimestamp(t.timestamp), text: t.text });
+        if (!keptIds.has(id)) filteredIds.add(id);
+      }
       yield {
         meta: {
           harness: 'claude-code',
@@ -218,11 +230,8 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           raw: { sessionId, cwd: r.cwd ?? null, source_path: path },
           ...(r.interactive ? { ownerBasis: 'session_user' as const } : {}),
         },
-        messages: r.turns.map((t) => ({
-          role: t.role,
-          timestamp: utcTimestamp(t.timestamp),
-          text: t.text,
-        })),
+        messages,
+        ...(filteredIds.size > 0 ? { filteredMessageIds: [...filteredIds] } : {}),
       };
     }
     // A file with NO turn-shaped records never had anything to import: a
