@@ -468,7 +468,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         }
         if (existsSync(filePath)) {
           const repoRel = checkoutPath(root, ctx.dir, relPath);
-          if (!preserveWorkingFile && disk && readWorkingFile(filePath)?.sha !== disk.sha) preserveWorkingFile = true;
+          if (!preserveWorkingFile && readWorkingFile(filePath)?.sha !== (disk?.sha ?? null)) preserveWorkingFile = true;
           if (preserveWorkingFile) {
             const { git } = await import('../git/git-run.ts');
             if (git(root, ['ls-files', '--error-unmatch', '--', repoRel]).code === 0) {
@@ -529,11 +529,11 @@ export async function trackedConnectorDays(ctx: ConnectorPublishCtx, dirRelPrefi
   if (!root) return [];
   const { git } = await import('../git/git-run.ts');
   const prefix = checkoutPath(root, ctx.dir, dirRelPrefix);
-  const res = git(root, ['ls-files', '--', prefix]);
+  const res = git(root, ['ls-files', '-z', '--', prefix]);
   if (res.code !== 0 || !res.stdout) return [];
   const days: string[] = [];
-  for (const line of res.stdout.split('\n')) {
-    const m = /\/(\d{4}-\d{2}-\d{2})\.md$/.exec(line.trim());
+  for (const line of res.stdout.split('\0')) {
+    const m = /\/(\d{4}-\d{2}-\d{2})\.md$/.exec(line);
     if (m) days.push(m[1]!);
   }
   return days;

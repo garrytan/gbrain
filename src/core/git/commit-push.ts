@@ -830,7 +830,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     if (!opts.untrack && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
-  try { opts.beforeCommit?.();
+  try { opts.beforeCommit?.(); if (opts.untrack) settlePending(root, paths);
     const pending = opts.untrack ? [] : withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
     const scope: CommitScope = { roots, lockPath: lock.lockPath, markHeld: false, ...(opts.untrack ? { untrack: 'any' as const } : {}) };
     let commit: ReturnType<typeof commitPaths>;

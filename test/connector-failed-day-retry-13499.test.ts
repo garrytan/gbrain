@@ -869,6 +869,59 @@ function registerSuite(backend: TestBackend) {
         expect(spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout).not.toContain(rel12);
         expect(readFileSync(file12, 'utf8')).toContain('OLD DAY LOCAL EDIT');
       });
+
+      test('RT-4 residual: failed untrack drops prior pending-commit ledger entry immediately so another channel committing first never commits the private file or note', async () => {
+        const dir = join(home, `git-rt4-fail-${++seq}`);
+        initRepo(dir);
+        const CH_FIRST = 'CAAA000001';
+        const CH_PRIV = 'CZZZ000002';
+        const fake: FakeSlack = {
+          teamId: 'TACME00001',
+          users: { UALICE0001: { name: 'Alice Example' } },
+          calls: [],
+          channels: [
+            { id: CH_FIRST, name: 'aaa-pub', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'A initial.' }] },
+            { id: CH_PRIV, name: 'zzz-priv-soon', isPrivate: false, messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Z initial.' }] },
+          ],
+        };
+        const config = { kind: 'slack', s_channels: `${CH_FIRST},${CH_PRIV}`, s_record: 'git', s_dir: dir, federated: false };
+        const id = await makeSource(config, dir);
+        const sync = (nowMs: number) => runSlackSync(
+          engine,
+          id,
+          parseSlackSourceConfig(config, ''),
+          { ...options },
+          { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+        );
+        await sync(NOW);
+        const relPriv = slackPagePath(CH_PRIV, dayOf(1));
+        const filePriv = join(dir, relPriv);
+
+        // Step 1: outage starts (failing hook) and public commit on CH_PRIV fails -> enters pending ledger
+        const hook = join(dir, '.git', 'hooks', 'pre-commit');
+        writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+        chmodSync(hook, 0o755);
+        fake.channels[1]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Z second public.' });
+        expect((await sync(NOW + 1_800_000)).status).toBe('partial');
+
+        // Step 2: user adds uncommitted note to CH_PRIV's file
+        writeFileSync(filePriv, readFileSync(filePriv, 'utf8') + '\nUNCOMMITTED NOTE DURING OUTAGE\n');
+
+        // Step 3: CH_PRIV becomes private while hook STILL fails -> untrack fails too
+        fake.channels[1]!.isPrivate = true;
+        expect((await sync(NOW + 3_600_000)).status).toBe('partial');
+
+        // Step 4: hook recovers; CH_FIRST (earlier in channel order) gets a new message and commits FIRST
+        rmSync(hook);
+        fake.channels[0]!.messages.push({ ts: slackTs(at(1, 11)), user: 'UALICE0001', text: 'A new message.' });
+        const r4 = await sync(NOW + 5_400_000);
+        expect(r4.failedFiles ?? 0).toBe(0);
+        const headTree = spawnSync('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(headTree).not.toContain(relPriv);
+        const gitLog = spawnSync('git', ['log', '-p', '--', relPriv], { cwd: dir, encoding: 'utf8' }).stdout;
+        expect(gitLog).not.toContain('UNCOMMITTED NOTE DURING OUTAGE');
+        expect(readFileSync(filePriv, 'utf8')).toContain('UNCOMMITTED NOTE DURING OUTAGE');
+      });
     });
   });
 }
