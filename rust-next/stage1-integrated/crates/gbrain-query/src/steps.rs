@@ -50,7 +50,7 @@ impl<'a> Seen<'a> {
             us: vec![],
             found,
             count: self.ask.offset + self.ask.limit,
-            stages: Stages { links: stages.links && self.ask.mode != Mode::Vector, ..stages },
+            stages,
         };
         Ok(Some(gbrain_steps::run(self, &asked, &Limits::default())?))
     }
@@ -151,17 +151,7 @@ impl View for Seen<'_> {
     }
 
     fn dated(&self, span: &Span) -> io::Result<Pages> {
-        let near = self.lookup.near(span, self.gate.within());
-        let mut out = Pages::new();
-        for page in near {
-            if let Some(row) = self.row(page)?
-                && let Some(day) = lookup::date(&row).and_then(|d| self.ask.zone.day(d))
-                && span.holds(&Span::of(day, day))
-            {
-                out.insert(page);
-            }
-        }
-        Ok(out)
+        Ok(self.lookup.dated(span, &self.ask.zone, self.gate.within()))
     }
 
     fn named(&self, key: &str) -> io::Result<Vec<Name>> {
@@ -185,6 +175,7 @@ impl View for Seen<'_> {
         Ok(Part { items: vec![], more: false })
     }
 
+    /// The steps look words up in the keyword index in every mode. The mode says only which arms rank the results.
     fn find(&self, words: &str, within: &Pages, max: usize) -> io::Result<Part<Hit>> {
         let found = self.indexes.search_text(words, Some(&(within & self.gate.within())), max + 1)?;
         self.checked(found.hits, found.complete, max)

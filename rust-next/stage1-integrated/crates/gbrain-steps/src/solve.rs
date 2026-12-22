@@ -44,7 +44,10 @@ pub fn run(view: &dyn View, asked: &Asked, limits: &Limits) -> io::Result<Outcom
         Err(Stop::Io(e)) => return Err(e),
         Err(Stop::Broad(why)) => return solver.plain(why),
         Err(Stop::Unclear { what, choices }) => (Verdict::Unclear { what, choices }, vec![]),
-        Err(Stop::Missing(missing)) => (Verdict::Unsupported { missing }, vec![]),
+        Err(Stop::Missing(missing)) => {
+            let part = if solver.cut { ", in what could be read before a limit was reached" } else { "" };
+            (Verdict::Unsupported { missing: missing + part }, vec![])
+        }
     };
     Ok(solver.outcome(verdict, answers))
 }
@@ -403,31 +406,39 @@ impl Solver<'_> {
         Ok(out)
     }
 
-    /// Statements in the passages that have some of these words. With a time, notes from that time are read first, and only they decide
-    /// whether something may have been missed.
+    /// Statements in the passages that have some of these words. With a time, only notes from that time and notes without a date decide whether
+    /// something may have been missed. A few from other times are read too: they show what came close, and some give a date in the text.
     fn search(&mut self, words: &str, when: Option<Span>) -> io::Result<Vec<Statement>> {
-        let mut places: BTreeMap<Key, (u32, BTreeSet<u32>)> = BTreeMap::new();
-        let mut sets = vec![self.view.pages(None)?];
+        const OTHER_TIMES: usize = 50;
+        let all = self.view.pages(None)?;
+        let mut sets = vec![(all.clone(), self.limits.passages)];
         if let Some(when) = when {
-            sets.insert(0, self.view.dated(&when)?);
+            let undated = &all - self.view.dated(&Span { from: None, to: None })?;
+            sets = vec![(self.view.dated(&when)? | undated, self.limits.passages), (all, OTHER_TIMES)];
         }
-        for (i, within) in sets.iter().enumerate() {
-            let hits = self.view.find(words, within, self.limits.passages)?;
+        let mut places: Vec<(u32, u32)> = Vec::new();
+        for (i, (within, most)) in sets.iter().enumerate() {
+            let hits = self.view.find(words, within, *most)?;
             self.cut |= hits.more && i == 0;
-            for hit in hits.items {
-                if let Some(page) = self.page(hit.page)? {
-                    places.entry(key(&page)).or_insert((hit.page, BTreeSet::new())).1.insert(hit.number);
-                }
+            places.extend(hits.items.iter().map(|h| (h.page, h.number)));
+        }
+        self.read(places)
+    }
+
+    /// The statements in these passages, in an order that doesn't depend on page numbers.
+    fn read(&mut self, places: Vec<(u32, u32)>) -> io::Result<Vec<Statement>> {
+        let mut by_page: BTreeMap<Key, (Rc<Page>, BTreeSet<u32>)> = BTreeMap::new();
+        for (number, passage) in places {
+            if let Some(page) = self.page(number)? {
+                by_page.entry(key(&page)).or_insert((page, BTreeSet::new())).1.insert(passage);
             }
         }
         let mut out = Vec::new();
-        for (number, passages) in places.into_values() {
+        for (page, passages) in by_page.into_values() {
             if self.late() {
                 break;
             }
-            if let Some(page) = self.page(number)? {
-                out.extend(self.statements(&page, Some(&passages))?);
-            }
+            out.extend(self.statements(&page, Some(&passages))?);
         }
         Ok(out)
     }
@@ -584,7 +595,11 @@ impl Solver<'_> {
         }
         let day = |p: &Page, zone: &crate::day::Zone| p.date.as_deref().and_then(|d| zone.day(d));
         let since = happened.and_then(|h| h.from).or(day(note, &self.asked.zone));
-        for s in self.search(&thing.name, None)? {
+        // The passages that have both the name and one of these words come first, so a few are enough.
+        const READ: usize = 20;
+        let names = thing.page.iter().flat_map(|p| &p.aliases).fold(thing.name.clone(), |all, a| all + " " + a);
+        let found = self.view.find(&format!("{names} {}", said::DENIALS), &self.view.pages(None)?, READ)?;
+        for s in self.read(found.items.iter().map(|h| (h.page, h.number)).collect())? {
             let same_time = match (s.said.when, happened) {
                 (Some(a), Some(b)) => a.touches(&b),
                 _ => day(&s.page, &self.asked.zone).is_none_or(|d| since.is_none_or(|since| since <= d)),

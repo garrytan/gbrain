@@ -317,9 +317,10 @@ impl Reader<'_> {
         {
             return Some(want);
         }
-        let mut described = false;
+        let (mut described, mut all) = (false, false);
         while self.is(DETERMINERS) {
             described = true;
+            all |= self.is(&["every", "each", "all", "any"]);
             self.at += 1;
         }
         let status = self.status();
@@ -340,11 +341,11 @@ impl Reader<'_> {
                 let other = if self.take(&["of", "at", "behind", "in", "for", "to"]) { self.other()? } else { Other::Any };
                 let default = if r.link == "works_at" || r.link == "advises" { Status::Now } else { Status::Ever };
                 let tie = Tie { link: r.link, from: true, other, when: None, status: status.unwrap_or(default), at: vec![] };
-                return Some(Want { kind, about, ties: vec![tie], many, ..Want::default() });
+                return Some(Want { kind, about, ties: vec![tie], many: many || all, ..Want::default() });
             }
             if let Some((kind, many)) = kind_of(&noun) {
                 self.at += n + 1;
-                return Some(Want { kind: Some(kind), about, many, ..Want::default() });
+                return Some(Want { kind: Some(kind), about, many: many || all, ..Want::default() });
             }
             if !noun.chars().all(|c| c.is_alphanumeric() || c == '-') || is_common(&noun) {
                 break;

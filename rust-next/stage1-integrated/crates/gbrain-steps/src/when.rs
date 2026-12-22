@@ -36,14 +36,17 @@ pub fn words(text: &str) -> Vec<Word> {
             '"' => Some('"'),
             '“' => Some('”'),
             '‘' => Some('’'),
+            // An apostrophe is a quote only before a word and after one.
+            '\'' if i == 0 || chars[i - 1].1.is_whitespace() => Some('\''),
             _ => None,
         };
-        if quoted == Some(c) {
+        let ends = |i: usize| !matches!(chars[i].1, '\'' | '’') || chars.get(i + 1).is_none_or(|(_, c)| !c.is_alphanumeric());
+        if quoted == Some(c) && ends(i) {
             quoted = None;
             i += 1;
             continue;
         }
-        if quoted.is_none() && close.is_some_and(|close| chars[i + 1..].iter().any(|(_, c)| *c == close)) {
+        if quoted.is_none() && close.is_some_and(|close| (i + 1..chars.len()).any(|k| chars[k].1 == close && ends(k))) {
             quoted = close;
             i += 1;
             continue;
@@ -215,8 +218,13 @@ fn read(words: &[Word], i: usize, today: Day) -> Option<(usize, Span)> {
             let (n, a) = plain(words, i + 1, today)?;
             if matches!(at(n + 1), "and" | "to" | "through" | "until") {
                 let (m, b) = plain(words, i + n + 2, today)?;
-                // "between November and January 2026" starts in the year before.
+                // In "between March and June 2025" the year belongs to both, and "between November and January 2026" starts in the year before.
                 let (mut from, to) = (a.from?, b.to?);
+                let given = |from: usize, n: usize| (from..from + n).any(|k| year(at(k)).is_some());
+                if month(at(1)).is_some() && !given(1, n) && given(n + 2, m) {
+                    let (_, month, day) = from.ymd();
+                    from = Day::new(to.ymd().0, month, day)?;
+                }
                 if from > to {
                     let (y, month, day) = from.ymd();
                     from = Day::new(y - 1, month, day)?;
@@ -264,6 +272,12 @@ fn plain(words: &[Word], i: usize, today: Day) -> Option<(usize, Span)> {
             }
             if at(0) == "of" {
                 return None;
+            }
+            // "in the spring" is the last one that ended.
+            if at(1) == "the"
+                && let Some(span) = season(at(2), -1, today)
+            {
+                return Some((3, span));
             }
             let (n, span) = plain(words, i + 1, today)?;
             return Some((n + 1, span));
@@ -410,8 +424,9 @@ fn season(name: &str, step: i32, today: Day) -> Option<Span> {
         let (start, end) = match name {
             "spring" => (3, 5),
             "summer" => (6, 8),
+            "fall" | "autumn" => (9, 11),
             "winter" => (12, 2),
-            _ => (9, 11),
+            _ => return None,
         };
         Some(Span::of(Day::new(year, start, 1)?, Span::month(if end < start { year + 1 } else { year }, end)?.to?))
     };
@@ -449,7 +464,12 @@ mod tests {
         assert_eq!(spans("the June deadline since 2024-05-01"), ["2026-06-01 to 2026-06-30", "2024-05-01 or later"]);
         assert_eq!(spans("the last three months"), ["2026-09-23 to 2026-12-22"]);
         assert_eq!(spans("what may happen in may"), ["2026-05-01 to 2026-05-31"]);
-        assert_eq!(spans("notes on \"last year\" the film"), Vec::<String>::new());
+        assert_eq!(spans("who joined between March and June 2025"), ["2025-03-01 to 2025-06-30"]);
+        assert_eq!(spans("what did we ship in the spring"), ["2026-03-01 to 2026-05-31"]);
+        assert_eq!(spans("in the office this week"), ["2026-12-21 to 2026-12-27"]);
+        for quoted in ["notes on \"last year\" the film", "the song 'last year'", "Alice's 'it's last year' song"] {
+            assert_eq!(spans(quoted), Vec::<String>::new());
+        }
         assert_eq!(spans("a few people in two rooms"), Vec::<String>::new());
     }
 

@@ -142,6 +142,11 @@ fn a_meeting_that_was_cancelled_is_not_one() {
     assert!(why(&o).contains("notes/no says this didn't happen"), "{}", why(&o));
     let o = ask_with(&b, QUESTION, |asked, _| asked.stages.beliefs = false);
     assert_eq!(names(&o), ["Alice Example"]);
+    // The note can use another of the person's names.
+    let mut b = lisbon();
+    let no = b.page("notes/no", "note", "Correction", &["My 2025 meeting with Alice Example in Lisbon was cancelled."]);
+    b.on(no, "2025-03-05");
+    assert!(ask(&b, QUESTION).answers.is_empty());
 }
 
 #[test]

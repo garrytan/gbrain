@@ -269,7 +269,10 @@ impl<'a> Search<'a> {
         let mut outcome = None;
         if let Some(lookup) = self.lookup {
             let seen = Seen::new(gate, self.indexes, lookup, ask, caller.local);
-            outcome = seen.run(ranked.iter().map(|e| (e.page, e.chunk)).collect(), stages)?;
+            match seen.run(ranked.iter().map(|e| (e.page, e.chunk)).collect(), stages) {
+                Ok(o) => outcome = o,
+                Err(_) => answer.failed("steps_failed", "provider_error"),
+            }
             if let Some(o) = &outcome {
                 ranked = seen.placed(ranked, o, &within, &mut pages)?;
                 if !o.complete {
