@@ -198,7 +198,9 @@ edited.md` to remove the credential, or `gbrain delete <slug> --purge` after
 asking the user. Replace any real credential that reached a page where it was
 issued first: redacting the page does not make it safe (see
 ["If a secret reached the brain"](../../SECURITY.md#if-a-secret-reached-the-brain)),
-then re-run the audit.
+then re-run the audit. The repair covers `labeled_credential` and
+`high_entropy_assignment` hits only when `--rules` names them (the audit prints
+the list to use), and it has no rule for `cookie_header` hits; edit those pages.
 
 **Say to your agent:** *"Check my imported transcripts for passwords"* (your agent runs the audit, lists the pages by slug and asks before changing any).
 
