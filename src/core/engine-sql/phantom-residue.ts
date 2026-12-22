@@ -153,10 +153,11 @@ WHERE (
  * retention ($1::text hours) that carry unmoved residue rows.
  *
  * Matches ONLY unprefixed root pages soft-deleted by phantom redirect (via
- * durable op_checkpoints phantom-redirect-tombstone marker, slug_aliases
- * notes='rename', or uncompacted committed managed_maintenance_phantom_delete
- * receipt), excluding origin_twin tombstones (twin-merge intentionally leaves
- * import-owned frontmatter tags on the twin) and intentional user deletes.
+ * durable op_checkpoints phantom-redirect-tombstone marker, slug_aliases row
+ * for the root slug regardless of notes, or uncompacted committed
+ * managed_maintenance_phantom_delete receipt), excluding origin_twin tombstones
+ * (twin-merge intentionally leaves import-owned frontmatter tags on the twin)
+ * and intentional user deletes.
  */
 export const PHANTOM_REDIRECT_TOMBSTONE_OP = 'phantom-redirect-tombstone';
 
@@ -176,7 +177,7 @@ WHERE p.deleted_at IS NOT NULL
     )
     OR EXISTS (
       SELECT 1 FROM slug_aliases sa
-      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
+      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -260,7 +261,7 @@ WHERE p.id = $1::int
     )
     OR EXISTS (
       SELECT 1 FROM slug_aliases sa
-      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
+      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -392,7 +393,6 @@ JOIN pages p
  AND p.slug = sa.alias_slug
 WHERE sa.source_id = $1::text
   AND sa.canonical_slug = ANY($2::text[])
-  AND sa.notes = 'rename'
   AND p.deleted_at IS NOT NULL
   AND p.slug NOT LIKE '%/%'
   AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
@@ -501,7 +501,6 @@ JOIN pages c
   ON c.source_id = p.source_id
  AND c.slug = f.source_markdown_slug
  AND c.id <> p.id
- AND c.deleted_at IS NULL
  AND c.slug LIKE '%/%'
 WHERE p.id = $1::int
   AND p.deleted_at IS NOT NULL
@@ -520,18 +519,17 @@ WHERE p.id = $1::int
   AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
   AND p.folder_rule_ids IS NULL
   AND p.page_readers IS NULL
-  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by')
+  AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
   AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
   AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
-  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR c.frontmatter->>'visibility' = 'private')
-  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'))
+  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
+  AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
   AND (
     EXISTS (
       SELECT 1 FROM slug_aliases sa
       WHERE sa.source_id = p.source_id
         AND sa.alias_slug = p.slug
         AND sa.canonical_slug = c.slug
-        AND sa.notes = 'rename'
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -560,7 +558,6 @@ JOIN pages c
   ON c.source_id = p.source_id
  AND c.slug = f.source_markdown_slug
  AND c.id <> p.id
- AND c.deleted_at IS NULL
  AND c.slug LIKE '%/%'
 WHERE p.deleted_at IS NOT NULL
   AND p.deleted_at < now() - ($1 || ' hours')::interval
@@ -579,18 +576,17 @@ WHERE p.deleted_at IS NOT NULL
   AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
   AND p.folder_rule_ids IS NULL
   AND p.page_readers IS NULL
-  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by')
+  AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
   AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
   AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
-  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR c.frontmatter->>'visibility' = 'private')
-  AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'))
+  AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
+  AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
   AND (
     EXISTS (
       SELECT 1 FROM slug_aliases sa
       WHERE sa.source_id = p.source_id
         AND sa.alias_slug = p.slug
         AND sa.canonical_slug = c.slug
-        AND sa.notes = 'rename'
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -618,14 +614,14 @@ JOIN facts f
  AND f.expired_at IS NULL
 JOIN pages t
   ON t.source_id = p.source_id
- AND t.deleted_at IS NULL
  AND t.id <> p.id
  AND (t.slug = f.source_markdown_slug OR t.slug = f.entity_slug)
 WHERE p.id = ANY($1::int[])
   AND p.deleted_at IS NOT NULL
   AND p.slug NOT LIKE '%/%'
-  AND NOT (
-    t.slug = f.source_markdown_slug
+  AND NOT COALESCE((
+    f.source_markdown_slug IS NOT NULL
+    AND t.slug = f.source_markdown_slug
     AND t.slug LIKE '%/%'
     AND NOT pg_catalog.row_security_active('pages')
     AND NOT pg_catalog.row_security_active('facts')
@@ -640,18 +636,17 @@ WHERE p.id = ANY($1::int[])
     AND NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
     AND p.folder_rule_ids IS NULL
     AND p.page_readers IS NULL
-    AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by')
+    AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND p.frontmatter ? 'readable_by', false)
     AND NOT EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
     AND NOT EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
-    AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR t.frontmatter->>'visibility' = 'private')
-    AND NOT (jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'))
+    AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(t.frontmatter->>'visibility', '') = 'private')
+    AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
     AND (
       EXISTS (
         SELECT 1 FROM slug_aliases sa
         WHERE sa.source_id = p.source_id
           AND sa.alias_slug = p.slug
           AND sa.canonical_slug = t.slug
-          AND sa.notes = 'rename'
       )
       OR EXISTS (
         SELECT 1 FROM persistence_requests pr
@@ -663,7 +658,7 @@ WHERE p.id = ANY($1::int[])
           AND pr.intent->>'canonical_slug' = t.slug
       )
     )
-  )
+  ), false)
 ORDER BY p.id ASC, t.slug ASC
 `;
 
@@ -804,7 +799,7 @@ export const phantomResidueHeld = (
   code: PHANTOM_RESIDUE_HELD_CODE,
   reason: `This root page was soft-deleted by a phantom redirect while still holding unmoved data (attachments, raw data, takes, tags, entity identities, or related records), so the automatic purge keeps it. `
     + (derivedLiveTargets.length
-      ? `Purging this tombstone with --yes will also permanently remove derived facts from live page(s): ${derivedLiveTargets.join(', ')}. `
+      ? `Purging this tombstone with --yes will also permanently remove derived facts from other page(s) (live or soft-deleted and still restorable): ${derivedLiveTargets.join(', ')}. `
       : '')
     + `Restore it with gbrain restore ${row.slug} --source-id ${row.source_id} --force (add --detach on an unmanaged brain whose markdown file was removed), `
     + `or review with gbrain pages purge-deleted --older-than ${olderThanHours}h --dry-run and purge with --yes; a purged page can only come back from a backup.`,

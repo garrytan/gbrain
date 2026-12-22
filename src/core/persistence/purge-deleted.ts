@@ -127,7 +127,7 @@ export function purgeConsentRequest(count: number, olderThanHours: number, json:
   const retried = retryParked && parked > 0 ? `, including ${parked} parked page(s) retried once more` : '';
   const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and no live page has their content` : '';
   const phantom = phantomResidueUnreviewed > 0 ? `; ${phantomResidueUnreviewed} of them were soft-deleted by a phantom redirect while still holding unmoved data` : '';
-  const derivedLive = phantomDerivedLiveTargets.length > 0 ? `; purging will also permanently remove derived facts from live page(s): ${phantomDerivedLiveTargets.join(', ')}` : '';
+  const derivedLive = phantomDerivedLiveTargets.length > 0 ? `; purging will also permanently remove derived facts from other page(s) (live or soft-deleted and still restorable): ${phantomDerivedLiveTargets.join(', ')}` : '';
   return {
     command: 'pages purge-deleted', effects: ['destructive'], actor: 'agent',
     what: `Permanently purge ${count} soft-deleted page(s)${retried}${sync}${phantom}${derivedLive}`,
@@ -469,7 +469,7 @@ export interface PurgeSelection {
   phantom_residue_unreviewed?: number;
   /** #13009: source_id + slug pairs of selected candidates that are phantom-redirect tombstones still carrying unmoved data. */
   phantom_residue_pages?: Array<{ source_id: string; slug: string }>;
-  /** #13009: live page slugs whose active facts depend on selected phantom tombstones via unrepointable derivation edges. */
+  /** #13009: other page slugs (live or soft-deleted and still restorable) whose active facts depend on selected phantom tombstones via unrepointable derivation edges. */
   phantom_derived_live_targets?: string[];
   /** Per source in the scan: whether its writer passed the owner verification (the park rearm reads it). */
   writers: Record<string, boolean>;
