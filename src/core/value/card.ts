@@ -107,7 +107,7 @@ async function factsRow(r: Reader): Promise<Measure> {
 async function conversationsRow(r: Reader): Promise<Measure> {
   const archive = await import('../transcripts/archive.ts');
   const configured = await archive.configuredSource(r.ctx.engine);
-  const units = (await Promise.all([configured, configured + '-owner'].map(id => archive.readArchiveLedger(r.ctx.engine, id)))).flat().filter(e => e.hash && !e.held);
+  const units = (await Promise.all([configured, configured + '-owner'].map(id => archive.readArchiveLedger(r.ctx.engine, id)))).flat().filter(e => e.hash && !e.held && !e.deleted);
   if (!units.length && !await archive.archiveEnabled(r.ctx.engine)) {
     return off(['gbrain', 'transcripts', 'archive', 'on'], 'Archives one redacted page per conversation per day from your agent sessions.');
   }

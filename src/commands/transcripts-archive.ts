@@ -95,7 +95,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
       return;
     }
     const { loadConfig } = await import('../core/config.ts');
-    const ctx = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false as const, dryRun: false, logger: { info: console.log, warn: console.warn, error: console.error } };
+    const ctx = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false as const, dryRun: false, sourceId: sourceId ?? await archive.configuredSource(engine), logger: { info: console.log, warn: console.warn, error: console.error } };
     const { allowDeletedDay } = await import('../core/transcripts/archive-deleted.ts');
     const allowed = await allowDeletedDay(ctx, { slug, sourceId });
     if (!allowed) {

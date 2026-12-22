@@ -19,6 +19,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
+import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
@@ -105,6 +106,15 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await stays('2026-11-12T09', [...morning, noon, nextDay]);
     await stays('2026-11-13T09', [...morning, noon, nextDay], true);
     expect(JSON.stringify(await ledgerRows(engine))).not.toMatch(/marigold/i);
+  }, 120_000);
+
+  test.each([['deleted', false], ['purged', true]] as const)('unattended upkeep does not save a %s day again, in its forward run or its backfill', async (_, purge) => {
+    await remove(await save(), purge);
+    const upkeep = (at: string, turns: Turn[]) => local(() => runArchiveMaintenance(engine, { runner: 'serve', now: new Date(`${at}:00:00Z`), readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])] }));
+    expect((await upkeep('2026-11-10T13', [...morning, noon])).record).toMatchObject({ status: 'ok', written: 0, errors: [] });
+    expect((await upkeep('2026-11-11T09', [...morning, noon, nextDay])).record).toMatchObject({ status: 'ok', written: 1, errors: [] });
+    expect((await upkeep('2026-11-20T09', [...morning, noon, nextDay])).record).toMatchObject({ status: 'ok', written: 0, errors: [] });
+    expect((await pages()).map(p => p.frontmatter.date)).toEqual(['2026-11-11']);
   }, 120_000);
 
   test('a restored day goes on growing', async () => {

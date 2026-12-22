@@ -480,19 +480,20 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
       expect(await archivedPages(engine)).toEqual(before);
       await engine.softDeletePage((await day('codex'))!.slug, { sourceId });
       await engine.deletePage((await day('claude-code'))!.slug, { sourceId });
-      expect(await backfill(readers)).toMatchObject({ written: 0, unchanged: 2 });
+      expect(await backfill(readers)).toMatchObject({ written: 0, days: [{ status: 'deleted' }, { status: 'deleted' }] });
       expect(await day('codex')).toBeUndefined();
       expect(await day('claude-code')).toBeUndefined();
     });
 
-    test('a saved day the live run writes back keeps its content, which is what a purge record blocks it by', async () => {
+    test('a saved day whose page is gone is not written back by the live run', async () => {
       await seed();
-      const texts = async () => (await archivedPages(engine)).filter(p => !p.slug.startsWith('conversations/days/')).map(p => [p.slug, p.body]);
-      const before = await texts();
+      const slugs = async () => (await archivedPages(engine)).map(p => p.slug).filter(slug => !slug.startsWith('conversations/days/'));
       const sourceId = await archiveSource();
-      for (const [slug] of before) await engine.deletePage(slug!, { sourceId });
-      expect((await nextDay(wrongDays('purged'))).errors).toEqual([]);
-      expect(await texts()).toEqual(before);
+      for (const slug of await slugs()) await engine.deletePage(slug, { sourceId });
+      const run = await nextDay(wrongDays('purged'));
+      expect(run.errors).toEqual([]);
+      expect(run.days.map(d => d.status)).toEqual(['deleted', 'deleted']);
+      expect(await slugs()).toEqual([]);
     });
 
     test('a purged day stays purged when a private pattern matches the new speaker label', async () => {
@@ -509,8 +510,7 @@ for (const backend of testBackends()) describe(`[${backend}] pages (repo-less)`,
         leadFile('label-pattern');
         try {
           const refused = async (reader: ReturnType<typeof root>) => expect((await nextDay([reader])).days).toMatchObject([{ status: 'error', message: expect.stringContaining('purged_content') }]);
-          await refused(saved);
-          await refused(root('label-pattern', 'claude-code'));
+          for (const reader of [saved, root('label-pattern', 'claude-code')]) expect((await nextDay([reader])).days).toMatchObject([{ status: 'deleted' }]);
           await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
           await refused(root('label-pattern', 'claude-code'));
           expect(await day('claude-code')).toBeUndefined();
