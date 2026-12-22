@@ -15,6 +15,7 @@ export type PathDeliveryStatus =
   | 'skipped'
   | 'absent'
   | 'deleted'
+  /** Text index only. Never evidence that embeddings exist: embed.state is not_applicable and embed.matched is false. */
   | 'indexed'
   | 'embedding_pending'
   | 'embedding_complete'

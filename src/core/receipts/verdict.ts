@@ -221,6 +221,9 @@ export function evaluateRevisionReceipt(
   if (receipt.expected_write_request_id !== null && receipt.write_request_id !== receipt.expected_write_request_id) {
     failClosedReasons.push('write_request_id_mismatch');
   }
+  if (!Number.isSafeInteger(receipt.generation.generation_seq)) {
+    failClosedReasons.push('generation_seq_not_exact');
+  }
   if (
     receipt.expected_source_incarnation !== null &&
     receipt.source_incarnation !== receipt.expected_source_incarnation
@@ -247,7 +250,8 @@ export function evaluateRevisionReceipt(
     receipt.path_set.exhaustive !== true ||
     receipt.path_set.truncated === true ||
     receipt.path_set.omitted_count > 0 ||
-    receipt.path_set.returned_count !== receipt.paths.length
+    receipt.path_set.returned_count !== receipt.paths.length ||
+    receipt.path_set.returned_count + receipt.path_set.omitted_count !== receipt.path_set.requested_count
   ) {
     failClosedReasons.push('path_set_not_exhaustive');
   }

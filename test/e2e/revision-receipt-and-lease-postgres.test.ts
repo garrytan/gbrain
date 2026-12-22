@@ -17,6 +17,7 @@ import { JobEffectCheckpoint } from '../../src/core/work-lease/effect-checkpoint
 import { createFaultHarness } from '../../src/core/work-lease/fault-harness.ts';
 import { InjectedWorkFaultError, LeaseFencedError } from '../../src/core/work-lease/types.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
+import { proveExactReceiptBinding } from '../helpers/revision-receipt-exact-binding.ts';
 
 describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monotonic work leases', () => {
   let engine: BrainEngine;
@@ -261,6 +262,10 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     expect(releasedReceipt.holds_and_skips).toEqual([]);
     expect(releasedReceipt.effects.git.applied_version).toBe(releasedReceipt.checkpoint_coverage.git_published_rev);
     expect(Date.parse(releasedReceipt.generation.activated_at_utc)).toBeLessThanOrEqual(Date.parse(releasedReceipt.checkpoint_coverage.as_of_utc));
+  });
+
+  test('live Postgres page ids and generation clocks above 2^53 stay exact, and no page or hold drops out of a receipt', async () => {
+    await proveExactReceiptBinding(engine, 'exact-binding-pg');
   });
 
   test('live Postgres concurrent MonotonicLease race, fenced crash recovery, and MinionQueue generation fencing', async () => {

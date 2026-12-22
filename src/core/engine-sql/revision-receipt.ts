@@ -27,7 +27,7 @@ export interface PageReceiptRow {
   slug: string;
   source_path: string | null;
   content_hash: string | null;
-  generation: string | number;
+  generation: string;
   knowledge_revision: string;
   text_projection_revision: string | null;
   revision_write_request_id: string | null;
@@ -77,7 +77,9 @@ export interface PersistenceEffectRow {
 export interface SyncHoldRecordRow {
   path: string;
   slug?: string | null;
-  page_ids?: number[];
+  page_ids: string[];
+  /** The hold names a page id that cannot be read exactly, so no path can be ruled out. */
+  unidentified: boolean;
   reason_code: string;
   kind: 'held' | 'skipped';
   recoverable: boolean;
@@ -86,7 +88,16 @@ export interface SyncHoldRecordRow {
 export interface GenerationClockRow {
   generation_id: string;
   generation_seq: number;
+  /** False when the true clock exceeds the exact integer range; generation_id still carries it verbatim. */
+  exact: boolean;
   activated_at_utc: string | null;
+}
+
+/** Decimal-string key for a BIGINT page id. Never goes through a lossy Number conversion; null when the value is not an exact positive id. */
+export function canonicalPageId(v: unknown): string | null {
+  if (typeof v === 'bigint') return v > 0n ? v.toString() : null;
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v > 0 ? String(v) : null;
+  return typeof v === 'string' && /^[1-9][0-9]*$/.test(v) ? v : null;
 }
 
 function normalizePathToSlugCandidates(rawPath: string): { normalizedPath: string; slugCandidate: string } {
@@ -111,33 +122,26 @@ export async function readGenerationClockSql(
   engine: BrainEngine,
   sourceId: string,
 ): Promise<GenerationClockRow> {
-  const [seqRow] = await engine.executeRaw<{ seq: string | number | bigint }>(
+  const [seqRow] = await engine.executeRaw<{ seq: string }>(
     `SELECT COALESCE((SELECT last_value FROM page_generation_clock_seq), 0)::text AS seq`,
   );
-  const clockSeq = seqRow ? Number(seqRow.seq) : 0;
-  const [dg] = await engine.executeRaw<{ id: string; generation: number; updated_at: string }>(
-    `SELECT id::text AS id, generation, updated_at::text AS updated_at
+  const [dg] = await engine.executeRaw<{ id: string; generation: string; updated_at: string }>(
+    `SELECT id::text AS id, generation::text AS generation, updated_at::text AS updated_at
      FROM derived_generations
      WHERE source_id = $1 AND state = 'live'
-     ORDER BY generation DESC, updated_at DESC
+     ORDER BY derived_generations.generation DESC, derived_generations.updated_at DESC
      LIMIT 1`,
     [sourceId],
   );
-  const effectiveSeq = Math.max(
-    Number.isFinite(clockSeq) ? clockSeq : 0,
-    dg && Number.isFinite(Number(dg.generation)) ? Number(dg.generation) : 0,
-  );
-  if (dg) {
-    return {
-      generation_id: `gen-${sourceId}-${dg.id}`,
-      generation_seq: effectiveSeq,
-      activated_at_utc: new Date(dg.updated_at).toISOString(),
-    };
-  }
+  const clockSeq = BigInt(seqRow?.seq ?? '0');
+  const liveSeq = BigInt(dg?.generation ?? '0');
+  const effectiveSeq = clockSeq > liveSeq ? clockSeq : liveSeq;
+  const exact = effectiveSeq <= BigInt(Number.MAX_SAFE_INTEGER);
   return {
-    generation_id: `gen-${sourceId}-${effectiveSeq}`,
-    generation_seq: effectiveSeq,
-    activated_at_utc: null,
+    generation_id: `gen-${sourceId}-${dg && exact ? dg.id : effectiveSeq}`,
+    generation_seq: exact ? Number(effectiveSeq) : 0,
+    exact,
+    activated_at_utc: dg ? new Date(dg.updated_at).toISOString() : null,
   };
 }
 
@@ -183,7 +187,7 @@ export async function readSourcePagesForReceiptSql(
   const rowOffset = typeof opts.offset === 'number' && opts.offset > 0 ? opts.offset : 0;
 
   const rows = await engine.executeRaw<PageReceiptRow>(
-    `SELECT p.id, p.source_id, p.slug, p.source_path, p.content_hash, p.generation,
+    `SELECT p.id, p.source_id, p.slug, p.source_path, p.content_hash, p.generation::text AS generation,
             p.knowledge_revision::text AS knowledge_revision,
             p.text_projection_revision::text AS text_projection_revision,
             p.revision_write_request_id::text AS revision_write_request_id,
@@ -357,6 +361,8 @@ export async function probeDeletedDerivedViewsSql(
   };
 }
 
+const UNBOUND_HOLD_PATH = 'unbound-hold';
+
 export async function readSourceHoldsSql(
   engine: BrainEngine,
   sourceId: string,
@@ -364,8 +370,10 @@ export async function readSourceHoldsSql(
 ): Promise<SyncHoldRecordRow[]> {
   const out: SyncHoldRecordRow[] = [];
   const [syncHolds, gateHolds] = await Promise.all([
-    engine.executeRaw<{ record: Record<string, unknown> }>(
-      `SELECT completed_keys->0 AS record FROM op_checkpoints
+    engine.executeRaw<{ record: Record<string, unknown>; page_id: string | null }>(
+      `SELECT completed_keys->0 AS record,
+              COALESCE(completed_keys->0->>'page_id', completed_keys->0->'meta'->>'page_id') AS page_id
+       FROM op_checkpoints
        WHERE op = 'sync-hold'
          AND completed_keys->0->>'source_id' = $1
          AND completed_keys->0->>'incarnation' = $2`,
@@ -374,23 +382,14 @@ export async function readSourceHoldsSql(
     engine.executeRaw<{
       slug: string | null;
       reason_families: string[] | null;
-      page_id: string | number | bigint | null;
-      page_candidates: Array<string | number | bigint> | null;
+      page_id: string | null;
+      page_candidates: string[] | null;
     }>(
       `SELECT slug, reason_families, page_id::text AS page_id, page_candidates::text[] AS page_candidates FROM write_gate_holds
        WHERE source_id = $1 AND status = 'held'`,
       [sourceId],
     ),
   ]);
-
-  const toPositivePageId = (v: unknown): number | null => {
-    if (v === null || v === undefined) return null;
-    if (typeof v === 'bigint') {
-      return v > 0n && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null;
-    }
-    const n = typeof v === 'number' ? v : typeof v === 'string' && /^[0-9]+$/.test(v.trim()) ? Number(v.trim()) : NaN;
-    return Number.isSafeInteger(n) && n > 0 ? n : null;
-  };
 
   for (const row of syncHolds) {
     const rec = row.record ?? {};
@@ -411,10 +410,8 @@ export async function readSourceHoldsSql(
         : typeof meta?.slug === 'string' && meta.slug
           ? normalizeSlug(meta.slug)
           : null;
-    const recPageId = toPositivePageId(rec.page_id ?? meta?.page_id);
-    const pageIds = recPageId !== null ? [recPageId] : [];
-    const path = rawPath || (rawSlug ? `${rawSlug}.md` : recPageId !== null ? `pg-${recPageId}` : '');
-    if (!path) continue;
+    const recPageId = canonicalPageId(row.page_id);
+    const path = rawPath || (rawSlug ? `${rawSlug}.md` : recPageId !== null ? `pg-${recPageId}` : UNBOUND_HOLD_PATH);
     const code = typeof rec.code === 'string' && rec.code ? rec.code : null;
     const metaReason = typeof meta?.reason === 'string' && meta.reason ? meta.reason : null;
     const topReason = typeof rec.reason === 'string' && rec.reason ? rec.reason : null;
@@ -429,7 +426,8 @@ export async function readSourceHoldsSql(
     out.push({
       path,
       slug: rawSlug,
-      page_ids: pageIds,
+      page_ids: recPageId !== null ? [recPageId] : [],
+      unidentified: row.page_id !== null && recPageId === null,
       kind: isSkip ? 'skipped' : 'held',
       reason_code: reason,
       recoverable: !isSkip,
@@ -437,21 +435,14 @@ export async function readSourceHoldsSql(
   }
 
   for (const g of gateHolds) {
-    const pageIds: number[] = [];
-    const primaryId = toPositivePageId(g.page_id);
-    if (primaryId !== null) pageIds.push(primaryId);
-    if (Array.isArray(g.page_candidates)) {
-      for (const c of g.page_candidates) {
-        const cid = toPositivePageId(c);
-        if (cid !== null && !pageIds.includes(cid)) pageIds.push(cid);
-      }
-    }
+    const rawIds = [g.page_id, ...(g.page_candidates ?? [])].filter((id) => id !== null && id !== undefined);
+    const pageIds = [...new Set(rawIds.map(canonicalPageId).filter((id): id is string => id !== null))];
     const normSlug = g.slug && g.slug.trim().length > 0 ? normalizeSlug(g.slug) : null;
-    if (!normSlug && pageIds.length === 0) continue;
     out.push({
-      path: normSlug ? (normSlug.endsWith('.md') ? normSlug : `${normSlug}.md`) : `pg-${pageIds[0]}`,
+      path: normSlug ? (normSlug.endsWith('.md') ? normSlug : `${normSlug}.md`) : pageIds[0] ? `pg-${pageIds[0]}` : UNBOUND_HOLD_PATH,
       slug: normSlug,
       page_ids: pageIds,
+      unidentified: rawIds.some((id) => canonicalPageId(id) === null),
       kind: 'held',
       reason_code: g.reason_families?.[0] ? `write_gate_${g.reason_families[0]}` : 'write_gate_hold',
       recoverable: true,

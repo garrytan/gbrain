@@ -25,6 +25,8 @@ import {
 } from '../src/core/receipts/verdict.ts';
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import { planReplayActions, replayRevisionEffects } from '../src/core/receipts/replay-plan.ts';
+import { canonicalPageId, readSourceHoldsSql } from '../src/core/engine-sql/revision-receipt.ts';
+import { proveExactReceiptBinding } from './helpers/revision-receipt-exact-binding.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { enforceReadTrustFloor, OP_READ_TRUST } from '../src/core/eligibility/registry.ts';
@@ -185,6 +187,20 @@ describe('T-RC-1: v1.2 canonical receipt verdict and structural invariants', () 
       path_set: { completeness: 'sampled', exhaustive: false, requested_count: 10, returned_count: 2, omitted_count: 8, truncated: true, cursor: 'cur-2' },
     });
     expect(evaluateRevisionReceipt(r)).toMatchObject({ verdict: 'fail_closed', verified_complete: false });
+  });
+
+  test('NEG-1b: a returned page set smaller than the requested set never passes, even when it claims to be exhaustive', () => {
+    const base = basePassReceipt();
+    const shortSet = basePassReceipt({ path_set: { ...base.path_set, requested_count: 3 } });
+    const ev = evaluateRevisionReceipt(shortSet);
+    expect(ev.verdict).toBe('fail_closed');
+    expect(ev.reasons).toContain('path_set_not_exhaustive');
+  });
+
+  test('NEG-5b: a generation_seq that is not an exact integer fails closed', () => {
+    const base = basePassReceipt();
+    const ev = evaluateRevisionReceipt(basePassReceipt({ generation: { ...base.generation, generation_seq: 2 ** 53 } }));
+    expect(ev.verdict).toBe('fail_closed');
   });
 
   test('NEG-2: unknown effect or path state forces fail_closed', () => {
@@ -1291,5 +1307,27 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
       `SELECT slug FROM page_projection_jobs WHERE slug = 'custom/canonical-renamed-slug' AND reason = 'replay_revision_effects'`,
     );
     expect(leakedHeldProj).toEqual([]);
+  });
+
+  test('T-RC-9: page ids and generation clocks above 2^53 stay exact, and no page or hold drops out of a receipt', async () => {
+    expect(canonicalPageId(9007199254740993n)).toBe('9007199254740993');
+    expect(canonicalPageId('9007199254740993')).toBe('9007199254740993');
+    expect(canonicalPageId('9223372036854775807')).toBe('9223372036854775807');
+    expect(canonicalPageId(42)).toBe('42');
+    for (const bad of [2 ** 53, 0, -1, 1.5, NaN, 0n, -5n, '0', '007', '1.0', '1e3', '', null, undefined, {}]) {
+      expect(canonicalPageId(bad)).toBeNull();
+    }
+    await proveExactReceiptBinding(engine, 'exact-binding-lite');
+  });
+
+  test('T-RC-10: hold ids delivered as JS bigint keep neighbours above 2^53 distinct', async () => {
+    const stub = {
+      executeRaw: async (sql: string) =>
+        sql.includes('write_gate_holds')
+          ? [9007199254740992n, 9007199254740993n].map((page_id) => ({ slug: '', reason_families: ['secret_scan'], page_id, page_candidates: null }))
+          : [],
+    } as unknown as PGLiteEngine;
+    const holds = await readSourceHoldsSql(stub, 'default', randomUUID());
+    expect(holds.map((h) => h.page_ids)).toEqual([['9007199254740992'], ['9007199254740993']]);
   });
 });

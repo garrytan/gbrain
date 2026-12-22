@@ -41,7 +41,7 @@ function optStringArray(v: unknown): string[] | undefined {
 function optNonNegInt(v: unknown, name: string): number | undefined {
   if (v === undefined || v === null || v === '') return undefined;
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
-  if (!Number.isInteger(n) || n < 0) {
+  if (!Number.isSafeInteger(n) || n < 0) {
     throw opError('invalid_params', `${name} must be a non-negative integer.`, `Pass a non-negative integer for ${name}, or omit it.`);
   }
   return n;
@@ -112,7 +112,7 @@ const get_revision_receipt: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict.',
+  description: 'Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence, deletion clearance proofs, and fail-closed verdict. A path with status indexed proves only the text index; only embedding_complete with matched embed evidence proves embeddings.',
   scope: 'read',
   area: 'pages',
   cliHints: { name: 'revision-receipt' },
