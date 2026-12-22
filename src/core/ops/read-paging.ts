@@ -24,17 +24,17 @@ import { invalidParam } from './op-fix.ts';
 export const GET_CHUNKS_DEFAULT_LIMIT = 50;
 export const GET_CHUNKS_REMOTE_MAX_LIMIT = 500;
 /** Multiline JSON char ceiling for remote get_chunks (leaves headroom under _meta["anthropic/maxResultSizeChars"] = 300,000). */
-const ENFORCED_MEMBER_CONTEXTS = new WeakSet<object>();
+const ENFORCED_MEMBER_CTX_SYMBOL = Symbol.for('gbrain.enforcedMemberContext');
 
-/** Mark an OperationContext as local enforced-member CLI dispatch (exempts MCP size/listing caps without altering public OperationContext .d.ts or trust policy). */
+/** Mark an OperationContext as local enforced-member CLI dispatch (exempts MCP size/listing caps without altering public OperationContext .d.ts, module state, or trust policy). */
 export function markEnforcedMemberContext<T extends object>(ctx: T): T {
-  ENFORCED_MEMBER_CONTEXTS.add(ctx);
+  Object.defineProperty(ctx, ENFORCED_MEMBER_CTX_SYMBOL, { value: true, enumerable: false, configurable: true });
   return ctx;
 }
 
 /** True when ctx originated from local enforced-member CLI dispatch (GBRAIN_ENFORCED_MEMBER). */
 export function isEnforcedMemberContext(ctx: object): boolean {
-  return ENFORCED_MEMBER_CONTEXTS.has(ctx);
+  return (ctx as Record<symbol, unknown>)[ENFORCED_MEMBER_CTX_SYMBOL] === true;
 }
 
 export const GET_CHUNKS_REMOTE_MAX_CHARS = 280_000;
