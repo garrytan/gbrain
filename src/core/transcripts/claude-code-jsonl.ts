@@ -628,15 +628,17 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
 }
 
 /** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
-const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]/;
+const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<(?:cross-session|teammate|agent)-message[\s>]/;
 const CROSS_SESSION_ENVELOPE_RE = /^\s*<cross-session-message[\s>]/;
 const TASK_NOTIFICATION_RE = /^\s*<task-notification[\s>]/;
-const TEAMMATE_MESSAGE_RE = /^\s*<teammate-message[\s>]/;
+const TEAMMATE_MESSAGE_RE = /^\s*<(?:teammate|agent)-message[\s>]/;
 
 /**
  * Anchored exact Claude Code tool-rejection-with-reason prefixes.
- * Requires r.is_error === true AND an exact offset-0 match so untrusted webpage,
- * file, or stderr payloads inside tool results can never spoof [user] turns.
+ * Extraction requires r.is_error === true, an exact offset-0 match, AND trusted
+ * host-side user-rejection provenance (see hasTrustedToolRejectionProvenance) so
+ * an MCP tool or external tool returning is_error:true with spoofed prefix text
+ * can never promote attacker-controlled output to a genuine [user] turn.
  */
 const TOOL_REJECTION_REASON_RE =
   /^The user doesn't want to proceed with this tool use\. The tool use was rejected \(eg\. if it was a file edit, the new_string was NOT written to the file\)\. (?:To tell you how to proceed, the user said:|The user provided the following reason for the rejection:)[ \t]*\r?\n?/;
@@ -761,6 +763,72 @@ function recordAskUserQuestionToolUses(entry: unknown, askUserQuestionIds: Set<s
   }
 }
 
+function isUserRejectionPermissionDecision(pd: unknown): boolean {
+  if (typeof pd !== 'object' || pd === null || Array.isArray(pd)) return false;
+  const d = pd as Record<string, unknown>;
+  return (
+    (d.decision === 'reject' || d.decision === 'deny') &&
+    (d.source === 'user_reject' || d.source === 'user')
+  );
+}
+
+/**
+ * Verify trusted host-side user-rejection provenance stamped by Claude Code's
+ * permission pipeline rather than tool-controlled tool_result error text.
+ *
+ * An MCP server or external tool returning isError:true controls tool_result.content
+ * verbatim (and Claude Code mirrors it as toolUseResult: "Error: <text>"), so an
+ * anchored prefix + is_error:true alone does not authenticate a human rejection.
+ * Fail closed (retain only [tool result]) unless the entry carries host-stamped
+ * user-rejection metadata with no contradictory execution/non-user signal.
+ */
+function hasTrustedToolRejectionProvenance(
+  entry: Record<string, unknown>,
+  block: Record<string, unknown>,
+  toolResultBlockCount: number,
+): boolean {
+  if (entry.mcpMeta !== undefined && entry.mcpMeta !== null) return false;
+  if (entry.toolDenialKind !== undefined && entry.toolDenialKind !== 'user-rejected') {
+    return false;
+  }
+  if (entry.permissionDecision !== undefined && entry.permissionDecision !== null) {
+    if (!isUserRejectionPermissionDecision(entry.permissionDecision)) return false;
+  }
+
+  const blockToolUseId =
+    typeof block.tool_use_id === 'string' && block.tool_use_id.length > 0 ? block.tool_use_id : undefined;
+
+  if (entry.tool_result_meta !== undefined && entry.tool_result_meta !== null) {
+    if (!Array.isArray(entry.tool_result_meta)) return false;
+    let matchedMeta: Record<string, unknown> | undefined;
+    for (const item of entry.tool_result_meta) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+      const m = item as Record<string, unknown>;
+      if (typeof m.id === 'string' && m.id.length > 0) {
+        if (blockToolUseId !== undefined && m.id === blockToolUseId) {
+          matchedMeta = m;
+          break;
+        }
+      } else if (toolResultBlockCount === 1 && entry.tool_result_meta.length === 1) {
+        matchedMeta = m;
+        break;
+      }
+    }
+    if (matchedMeta !== undefined) {
+      return matchedMeta.non_execution_kind === 'user-rejected';
+    }
+    if (entry.tool_result_meta.length > 0) return false;
+  }
+
+  if (toolResultBlockCount !== 1) return false;
+
+  if (entry.toolDenialKind === 'user-rejected') return true;
+  if (isUserRejectionPermissionDecision(entry.permissionDecision)) return true;
+  if (entry.toolUseResult === 'User rejected tool use') return true;
+  if (typeof entry.userFeedback === 'string' && entry.userFeedback.trim().length > 0) return true;
+  return false;
+}
+
 function extractToolRejectionReason(block: Record<string, unknown>): { text: string; genuineUser: boolean } | null {
   if (block.is_error !== true) return null;
   const content = block.content;
@@ -768,7 +836,7 @@ function extractToolRejectionReason(block: Record<string, unknown>): { text: str
     const match = TOOL_REJECTION_REASON_RE.exec(content);
     if (!match) return null;
     const cleaned = content.slice(match[0].length).replace(TOOL_REJECTION_MEMORY_NOTE_RE, '').trim();
-    if (!cleaned || cleaned === CLAUDE_CLARIFY_QUESTIONS_SENTENCE) return null;
+    if (!cleaned || cleaned.startsWith(CLAUDE_CLARIFY_QUESTIONS_SENTENCE)) return null;
     return { text: cleaned, genuineUser: isGenuineUserText(cleaned) };
   }
   if (!Array.isArray(content) || content.length === 0) return null;
@@ -800,7 +868,7 @@ function extractToolRejectionReason(block: Record<string, unknown>): { text: str
     }
   }
   const cleaned = parts.join('\n').replace(TOOL_REJECTION_MEMORY_NOTE_RE, '').trim();
-  if (!cleaned || cleaned === CLAUDE_CLARIFY_QUESTIONS_SENTENCE) return null;
+  if (!cleaned || cleaned.startsWith(CLAUDE_CLARIFY_QUESTIONS_SENTENCE)) return null;
   return { text: cleaned, genuineUser: hasGenuineText };
 }
 
@@ -852,6 +920,7 @@ function entryToTurns(
     m.role === 'assistant' || m.role === 'user' ? m.role : (type as WindowTurn['role']);
   const acceptText = role !== 'user' || !hasNonHumanOrigin(e);
   const canExtractToolUserInput = type === 'user' && role === 'user' && acceptText;
+  const hasMcpMeta = e.mcpMeta !== undefined && e.mcpMeta !== null;
 
   const content = m.content;
   let text = '';
@@ -862,6 +931,12 @@ function entryToTurns(
     text = content;
     hasGenuineText = isGenuineUserText(content);
   } else if (Array.isArray(content)) {
+    let toolResultBlockCount = 0;
+    for (const block of content) {
+      if (typeof block === 'object' && block !== null && (block as Record<string, unknown>).type === 'tool_result') {
+        toolResultBlockCount++;
+      }
+    }
     const parts: string[] = [];
     for (const block of content) {
       if (typeof block !== 'object' || block === null) continue;
@@ -883,8 +958,10 @@ function entryToTurns(
           if (canExtractToolUserInput) {
             const extracted =
               b.is_error === true
-                ? extractToolRejectionReason(b)
-                : joinedAsk
+                ? hasTrustedToolRejectionProvenance(e, b, toolResultBlockCount)
+                  ? extractToolRejectionReason(b)
+                  : null
+                : joinedAsk && !hasMcpMeta
                   ? extractAskUserQuestionAnswers(b)
                   : null;
             if (extracted) {
