@@ -53,7 +53,7 @@ import { GIT_PATHSPEC_ENV_VARS, gitChildEnv } from './git-env.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 import { acquireNativeLockSync } from './persistence/native-lock.ts';
-import { generateBrainPullPlist, hasCronMarker, plistMatchesWrapper, pullScriptRepoPath, saysNoCrontab } from './brain-pull-schedule.ts';
+import { claimCronLines, editedCronNote, generateBrainPullPlist, hasCronMarker, plistMatchesWrapper, saysNoCrontab } from './brain-pull-schedule.ts';
 export { generateBrainPullPlist, plistMatchesWrapper };
 
 export { execFileBounded, type BoundedExecOptions } from './bounded-child-exec.ts';
@@ -68,8 +68,6 @@ export interface DurabilityStep {
   step: StepName;
   status: StepStatus;
   detail: string; // ALWAYS redacted — never contains the PAT
-  /** Set when teardown left something of ours or someone else's behind, or could not check for it. */
-  note?: string;
 }
 
 export interface DurabilityReport {
@@ -1027,12 +1025,11 @@ exec '${q(cli)}' sources pull --path '${q(repoPath)}' --branch '${q(branch)}'
 `;
 }
 
-function writeCronWrapper(sourceId: string, repoPath: string, branch: string): string {
+function writeCronWrapper(sourceId: string, repoPath: string, branch: string): void {
   const wrapper = cronWrapperPath(sourceId);
   const body = renderCronWrapper(sourceId, repoPath, branch, resolveGbrainCliPath(), pushLogPath());
   mkdirSync(dirname(wrapper), { recursive: true });
   writeFileSync(wrapper, body, { mode: 0o755 });
-  return wrapper;
 }
 
 /** This user's crontab, '' when there is none. Throws on any other failure, and never quotes the table, which can hold credentials. */
@@ -1049,18 +1046,17 @@ function readCrontab(env: NodeJS.ProcessEnv): string {
 
 /**
  * Replace this user's crontab with `change(table)`. Writing replaces the whole table, so nothing is written unless it was
- * just read (#13202), and one lock keeps two gbrain processes from dropping each other's line. `cleanup` runs last, also
- * after a failure, and still under the lock if it was free. The environment is passed explicitly: Bun otherwise finds
- * `crontab` on the PATH the process started with.
+ * just read (#13202), and one lock keeps two gbrain processes from dropping each other's line. The environment is passed
+ * explicitly: Bun otherwise finds `crontab` on the PATH the process started with.
  */
-export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string, cleanup: () => void = () => {}): void {
+export function updateCrontab(env: NodeJS.ProcessEnv, change: (table: string) => string): void {
   const lock = acquireNativeLockSync(join(ensureGbrainHome(), 'crontab.lock'), { timeoutMs: 30_000 });
+  if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
   try {
-    if (!lock) throw new Error('another gbrain process is still changing the crontab, so it was left unchanged; retry once it finishes');
     const table = readCrontab(env);
     const next = change(table);
     if (next !== table) execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'pipe'], timeout: 15_000, env });
-  } finally { try { cleanup(); } finally { lock?.release(); } }
+  } finally { lock.release(); }
 }
 
 export function installDurabilityCron(
@@ -1084,10 +1080,11 @@ export function installDurabilityCron(
         'Run `gbrain sources harden <id>` on a persistent machine to add the scheduled pull.',
     };
   }
-  if (platform !== 'darwin' && /[\r\n]/.test(cronWrapperPath(sourceId))) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
+  const wrapper = cronWrapperPath(sourceId);
+  if (platform !== 'darwin' && /[\r\n]/.test(wrapper)) return { status: 'needs_attention', detail: 'crontab install refused: wrapper path contains a newline' };
   const runtimeEnv = process.env;
   if (platform === 'darwin') {
-    const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
+    if (!dryRun) writeCronWrapper(sourceId, repoPath, branch);
     const plistPath = launchdPlistPath(sourceId);
     if (dryRun) return { status: 'fixed', detail: `would install launchd ${cronLabel(sourceId)} every ${intervalSec}s (dry-run)` };
     mkdirSync(dirname(plistPath), { recursive: true });
@@ -1099,18 +1096,51 @@ export function installDurabilityCron(
   // Linux: crontab line, deduped on the label marker.
   const minutes = Math.max(1, Math.round(intervalSec / 60));
   const marker = `# ${cronLabel(sourceId)}`;
-  const cronLine = `*/${minutes} * * * * ${shq(cronWrapperPath(sourceId)).replace(/%/g, '\\%')} ${marker}`;
+  const command = shq(wrapper).replace(/%/g, '\\%');
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
   try {
+    let edited: number[] = [];
     updateCrontab(runtimeEnv, (table) => {
+      const claimed = claimCronLines(table, [command, wrapper], marker);
+      edited = claimed.edited;
+      if (edited.length > 0) return table;
       writeCronWrapper(sourceId, repoPath, branch);
-      const kept = table ? table.replace(/\n$/, '').split('\n').filter(l => !hasCronMarker(l, marker)) : [];
-      return [...kept, cronLine, ''].join('\n');
+      return [...claimed.kept, `*/${minutes} * * * * ${command} ${marker}`, ''].join('\n');
     });
-    return { status: 'fixed', detail: `crontab every ${minutes}m` };
+    return edited.length === 0 ? { status: 'fixed', detail: `crontab every ${minutes}m` } : { status: 'needs_attention', detail: editedCronNote(edited, sourceId) };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 160)}` };
   }
+}
+
+function parseSingleQuotedShellArg(line: string, flag: string): string | null {
+  const needle = `${flag} '`;
+  const start = line.indexOf(needle);
+  if (start === -1) return null;
+  let i = start + needle.length;
+  let out = '';
+  while (i < line.length) {
+    if (line[i] === "'") {
+      if (line.slice(i, i + 4) === "'\\''") {
+        out += "'";
+        i += 4;
+        continue;
+      }
+      return out;
+    }
+    out += line[i]!;
+    i++;
+  }
+  return null;
+}
+
+export function extractCronWrapperRepoPath(body: string): string | null {
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('exec ') || !trimmed.includes(' sources pull ')) continue;
+    return parseSingleQuotedShellArg(trimmed, '--path');
+  }
+  return null;
 }
 
 function canonicalComparePath(p: string): string {
@@ -1122,84 +1152,73 @@ function canonicalComparePath(p: string): string {
   }
 }
 
-/** Whether a source's pull script is one gbrain wrote for this repository ('ours'), missing, or `why` it isn't ours. */
-function pullScriptOwner(sourceId: string, repoPath: string): 'ours' | 'missing' | { why: string } {
+function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string): boolean {
+  if (!expectedRepoPath || !isHostAbsolutePath(expectedRepoPath)) return false;
+  const wrapper = cronWrapperPath(sourceId);
+  if (!existsSync(wrapper)) return false;
   let body: string;
-  try { body = readFileSync(cronWrapperPath(sourceId), 'utf-8'); } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : { why: 'it could not be read' };
+  try { body = readFileSync(wrapper, 'utf-8'); } catch { // silent-read-ok: unreadable wrapper fails closed (cannot prove ownership)
+    return false;
   }
-  const captured = pullScriptRepoPath(body, sourceId);
-  if (!captured || !isHostAbsolutePath(captured)) return { why: 'its content is not what gbrain writes for this source' };
-  const pulls = canonicalComparePath(captured);
-  if (isHostAbsolutePath(repoPath)) {
-    if (pulls === canonicalComparePath(repoPath)) return 'ours';
-    try { if (pulls === canonicalComparePath(resolveRepoRoot(repoPath))) return 'ours'; } catch { // silent-read-ok: checkout may already be deleted or outside a git repo; direct match above already ran
-    }
+  const captured = extractCronWrapperRepoPath(body);
+  if (!captured || !isHostAbsolutePath(captured)) return false;
+  const capturedCanon = canonicalComparePath(captured);
+  if (capturedCanon === canonicalComparePath(expectedRepoPath)) return true;
+  try {
+    if (capturedCanon === canonicalComparePath(resolveRepoRoot(expectedRepoPath))) return true;
+  } catch { // silent-read-ok: checkout may already be deleted or outside a git repo; direct match above already ran
   }
-  return { why: `it pulls ${captured}, not ${repoPath || 'a folder of this source'}` };
+  return false;
 }
 
-/**
- * Remove a source's scheduled pull and its script. A script that gbrain did not write for this repository stays, with its
- * schedule. `note` says what was left, or that nothing here shows a schedule but the crontab could not be checked.
- */
-export function removeDurabilityCron(sourceId: string, dryRun: boolean, repoPath: string, platform: NodeJS.Platform = process.platform, note: (text: string) => void = () => {}): boolean {
+export function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) return false;
   const runtimeEnv = process.env;
   const wrapper = cronWrapperPath(sourceId);
-  const marker = `# ${cronLabel(sourceId)}`;
-  let owner = pullScriptOwner(sourceId, repoPath);
-  const hadScript = owner === 'ours';
+  const defangWrapper = () => {
+    try { if (existsSync(wrapper)) rmSync(wrapper); } catch { // silent-read-ok: best-effort wrapper defang; preserve primary plist/crontab error
+    }
+  };
   let removed = false;
-  const deleteScript = () => {
-    if (dryRun || (owner = pullScriptOwner(sourceId, repoPath)) !== 'ours') return;
-    rmSync(wrapper);
-    removed = true;
-  };
-  const notOurs = () => (typeof owner === 'object' ? owner.why : null);
-  const left = (why: string): false => {
-    note(`gbrain left the scheduled pull ${wrapper} in place: ${why}. If you no longer want it, delete that file and ${platform === 'darwin' ? launchdPlistPath(sourceId) : `the crontab line ending in "${marker}" (crontab -e)`}`);
-    return false;
-  };
-  const other = notOurs();
-  if (other) return left(other);
   if (platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (existsSync(plistPath)) {
-      let owned = false;
-      try { owned = plistMatchesWrapper(readFileSync(plistPath, 'utf-8'), wrapper); } catch { // silent-read-ok: unreadable plist fails closed (cannot prove ownership)
-      }
-      if (owned && !dryRun) {
-        try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { // silent-read-ok: launchd job may already be unloaded
+      let owned = expectedRepoPath === undefined;
+      if (!owned) {
+        try { owned = plistMatchesWrapper(readFileSync(plistPath, 'utf-8'), wrapper); } catch { // silent-read-ok: unreadable plist fails closed (cannot prove ownership)
+          owned = false;
         }
-        try { rmSync(plistPath); } finally { deleteScript(); }
       }
-      if (!owned) note(`gbrain left ${plistPath} in place: it does not run ${wrapper}`);
-      removed = owned;
+      if (owned) {
+        if (!dryRun) {
+          try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { // silent-read-ok: launchd job may already be unloaded
+          }
+          try { rmSync(plistPath); } catch (err) { defangWrapper(); throw err; }
+        }
+        removed = true;
+      }
     }
-    deleteScript();
-    return removed || hadScript;
-  }
-  if (!hadScript && !binaryOnPath('crontab')) return false;
-  let hadLine = false;
-  const without = (table: string): string => {
-    owner = pullScriptOwner(sourceId, repoPath);
-    if (notOurs()) return table;
-    const isOurs = (l: string) => hasCronMarker(l, marker) && (l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
-    const lines = table.split('\n');
-    hadLine = lines.some(isOurs);
-    return lines.filter(l => !isOurs(l)).join('\n');
-  };
-  try { if (dryRun) without(readCrontab(runtimeEnv)); else updateCrontab(runtimeEnv, without, deleteScript); }
-  catch (err) {
-    const why = (err as Error).message;
-    if (!notOurs()) {
-      if (hadScript || hadLine) throw new Error(removed ? `${why}. The pull script is deleted, so a crontab line ending in "${marker}" no longer pulls anything; remove it with crontab -e` : why);
-      note(`the crontab could not be checked for a scheduled pull (${why}). If it has a line ending in "${marker}", remove it with crontab -e`);
-      return false;
+  } else {
+    const marker = `# ${cronLabel(sourceId)}`;
+    let cur = '';
+    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    }
+    const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
+    const lines = cur.split('\n');
+    if (lines.some(l => l && matchesCronLine(l))) {
+      if (!dryRun) {
+        const kept = lines.filter(l => l && !matchesCronLine(l));
+        const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
+        try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
+      }
+      removed = true;
     }
   }
-  const replaced = notOurs();
-  return replaced ? left(replaced) : hadScript || hadLine;
+  if (existsSync(wrapper)) {
+    if (!dryRun) rmSync(wrapper);
+    removed = true;
+  }
+  return removed;
 }
 
 // ── PAT acceptance (D8) ─────────────────────────────────────────────────────
@@ -1444,14 +1463,7 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
       steps.push({ step, status: 'needs_attention', detail: `${step} teardown failed: ${err.message.slice(0, 120)}` });
     }
   };
-  const notes: string[] = [];
-  // A deleted source without a pull script gets no crontab check: most sources never had a scheduled pull.
-  const checkCron = !opts.verifyCronOwnership || existsSync(cronWrapperPath(sourceId));
-  runStep('cron', () => checkCron && removeDurabilityCron(sourceId, dryRun, repoPath, process.platform, (text) => notes.push(text)), 'cron', 'no cron');
-  if (notes.length > 0) {
-    const [cron, note] = [steps[0]!, notes.join('. ')];
-    Object.assign(cron, { note, detail: cron.status === 'skipped' ? note : `${cron.detail}. ${note}` });
-  }
+  runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
   const gitRepo = isGitRepo(repoPath);
   runStep('hook', () => (gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false), 'hook', 'no gbrain hook');
   runStep('credential', () => (gitRepo ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)) : false), 'credential wiring', 'no gbrain credential wiring');
@@ -1473,8 +1485,12 @@ export async function teardownDeletedSourceDurability(
 ): Promise<void> {
   if (!repoPath || !isHostAbsolutePath(repoPath)) return;
   try {
-    const steps = await unhardenBrainRepo({ repoPath, sourceId, verifyCronOwnership: true, ...(logger ? { logger } : {}) });
-    if (!logger) for (const s of steps) if (s.note) console.error(`[gbrain] source "${sourceId}": ${s.note}`);
+    await unhardenBrainRepo({
+      repoPath,
+      sourceId,
+      verifyCronOwnership: true,
+      ...(logger ? { logger } : {}),
+    });
   } catch (e) {
     console.error(
       `[gbrain] source row "${sourceId}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}. ` +

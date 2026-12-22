@@ -1973,7 +1973,6 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
     try {
       const { unhardenBrainRepo } = await import('../core/brain-repo-durability.ts');
       const steps = await unhardenBrainRepo({ repoPath: ws, sourceId: durabilitySourceId });
-      for (const s of steps) if (s.note) console.error(`note: ${s.note}`);
       const acted = steps.filter((s) => s.status === 'fixed');
       if (acted.length > 0) {
         console.log(`durability wiring removed: ${acted.map((s) => s.step).join(', ')} (committed helper + AGENTS rules stay — repo content is yours)`);

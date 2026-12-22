@@ -868,11 +868,9 @@ cron, `--json` emits a machine report, `--all` hardens every source with a
 remote (same-account only).
 `--no-harden` on `sources add` opts out of auto-harden.
 
-Removing the scheduled pull deletes only a pull script that GBrain wrote for
-that source's folder. If you changed the script, or it pulls another folder, it
-stays with its schedule and the command names it. If the crontab can't be read,
-it is left unchanged: GBrain still deletes its own script, so nothing is pulled
-any more, and names the crontab line to remove by hand.
+Hardening writes your crontab only after reading all of it, and replaces only
+its own line. If you edited that line, or `crontab -l` fails, it changes nothing
+in the crontab, says why, and exits non-zero.
 
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine
 with an already-hardened source to refresh its local hook and
