@@ -70,9 +70,8 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     return { isError: result.isError ?? false, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
   }
 
-  async function pageWithTake(): Promise<{ slug: string; pageId: number }> {
+  async function pageWithTake(row = `| 1 | ${CLAIM} | bet | world | 0.8 | 2026-01 | meeting |`): Promise<{ slug: string; pageId: number }> {
     const slug = `notes/${randomUUID()}`;
-    const row = `| 1 | ${CLAIM} | bet | world | 0.8 | 2026-01 | meeting |`;
     const text = ['Note.', '', '## Takes', '', TAKES_FENCE_BEGIN, '| # | claim | kind | who | weight | since | source |', '|---|---|---|---|---|---|---|', row, TAKES_FENCE_END].join('\n');
     const page = await engine.putPage(slug, { type: 'note', title: 'Note', compiled_truth: text }, { sourceId: 'default' });
     const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
@@ -147,7 +146,46 @@ for (const backend of testBackends()) describe(`a take graded only in the databa
     const before = await state(slug, pageId);
     const { isError, body } = await call('takes_update', { slug, row_num: 1, weight: 0.3 });
     expect([isError, body.error]).toEqual([true, 'invalid_params']);
-    expect(body.message).toContain('Resolved takes are immutable');
+    expect(body.message).toContain('the page no longer says what was graded');
     expect(await state(slug, pageId)).toEqual(before);
+  }, 60_000);
+
+  for (const [operation, params] of [['takes_update', { row_num: 2, weight: 0.3 }], ['takes_add', { claim: 'acme-example hires a CFO', kind: 'bet', holder: 'world' }]] as const) {
+    test(`${operation} on another row leaves a graded take alone when it also tidies that take's row on the page`, async () => {
+      const { slug, pageId } = await pageWithTake('| 1 | a rewritten claim | prediction | world | 0.1 | 2026-01 | meeting |\n| 2 | acme-example opens an office | bet | world | 0.6 | 2026-01 | meeting |');
+      await engine.addTakesBatch([{ page_id: pageId, row_num: 2, claim: 'acme-example opens an office', kind: 'bet', holder: 'world', weight: 0.6, since_date: '2026-01', source: 'meeting' }]);
+      await grade(pageId);
+      const [graded] = (await state(slug, pageId)).takes;
+      expect((await call(operation, { slug, ...params })).isError).toBe(false);
+      const after = await state(slug, pageId);
+      expect(after.takes[0]).toEqual(graded);
+      expect(after.text).toContain('a rewritten claim | bet |');
+      expect(after.takes).toHaveLength(operation === 'takes_add' ? 3 : 2);
+    }, 60_000);
+  }
+
+  test('a take the page shows as graded without a date is refused too', async () => {
+    const { slug, pageId } = await pageWithTake();
+    const { page } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    await engine.putPage(slug, { type: 'note', title: 'Note', compiled_truth: page.compiled_truth!.replace('since | source |', 'since | source | quality |').replace('|---|---|---|---|---|---|---|', '|---|---|---|---|---|---|---|---|')
+      .replace('| meeting |', '| meeting | correct |') }, { sourceId: 'default' });
+    const { page: shown, tags } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    writeFileSync(join(repo, `${slug}.md`), serializePageToMarkdown(shown, tags), 'utf8');
+    const { isError, body } = await call('takes_update', { slug, row_num: 1, weight: 0.1 });
+    expect([isError, body.error]).toEqual([true, 'invalid_params']);
+    expect((await state(slug, pageId)).takes).toMatchObject([{ weight: expect.closeTo(0.8) }]);
+  }, 60_000);
+
+  test('a take that replaced the one being removed is kept', async () => {
+    const { slug, pageId } = await pageWithTake();
+    let replaced = false;
+    installFaultHook(async point => {
+      if (point !== 'consumer:prepared' || replaced) return;
+      replaced = true;
+      await engine.executeRaw('UPDATE takes SET claim = $2 WHERE page_id = $1', [pageId, 'another take']);
+    });
+    const { isError } = await call('takes_remove', { slug, row_num: 1 });
+    expect([replaced, isError]).toEqual([true, true]);
+    expect((await state(slug, pageId)).takes).toMatchObject([{ claim: 'another take' }]);
   }, 60_000);
 });
