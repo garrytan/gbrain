@@ -216,6 +216,11 @@ export function hasAnyWorkScope(scopes: readonly string[] | null | undefined): b
   return !!scopes && scopes.some((s) => WORK_SCOPES.has(s as Scope));
 }
 
+/** The scopes a stored grant really carries: any work_* scope drops every other scope. */
+export function workIsolatedScopes(scopes: readonly string[]): string[] {
+  return hasAnyWorkScope(scopes) ? scopes.filter((s) => WORK_SCOPES.has(s as Scope)) : [...scopes];
+}
+
 export function isWorkOperation(name: string): boolean {
   return Object.prototype.hasOwnProperty.call(WORK_OPERATION_REQUIRED_SCOPE, name);
 }
@@ -234,8 +239,12 @@ export function requiredWorkScopeForOperation(name: string): Scope | null {
  *
  * Unknown scopes in `granted` are ignored (forward-compat — pre-allowlist
  * tokens with bogus scopes don't crash hasScope; they just don't satisfy).
+ *
+ * A set holding any work_* scope satisfies work_* scopes only, whatever else
+ * it holds.
  */
 export function hasScope(grantedScopes: readonly string[], requiredScope: string): boolean {
+  if (hasAnyWorkScope(grantedScopes) && !WORK_SCOPES.has(requiredScope as Scope)) return false;
   for (const granted of grantedScopes) {
     if (!isScope(granted)) continue;
     const implied = IMPLIES[granted];

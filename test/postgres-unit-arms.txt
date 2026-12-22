@@ -1336,6 +1336,7 @@ test/withdrawal-publication-file.test.ts
 test/work-graph-findings.test.ts
 test/work-graph-mcp.test.ts
 test/work-graph-rules.test.ts
+test/work-scope-isolation.test.ts
 test/worktree-refresh-recovery-row-gbra130.test.ts
 test/worktree-refresh-unexpected-throw.test.ts
 test/write-gate-hold-recheck.test.ts
