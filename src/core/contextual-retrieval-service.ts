@@ -42,7 +42,6 @@
 import { createHash } from 'crypto';
 import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
-import { readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
 import { resolveContextualRetrievalMode } from './contextual-retrieval-resolver.ts';
 import {
@@ -64,7 +63,6 @@ import {
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
-import { SpendGroupPressureError } from './minions/spend-authorization.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -307,12 +305,7 @@ export interface ReembedPageArgs {
   chunkConcurrency?: number;
   /** @internal Synopsis generator seam (benchmark caching/metering); production callers omit this. */
   generateSynopsis?: typeof generatePerChunkSynopsis;
-  /** @internal How long a call waits for other jobs' live spend holds (default SPEND_PRESSURE_WAIT_MS); tests shorten it. */
-  spendPressureWaitMs?: number;
 }
-
-/** As long as the Minion handler's synopsis lease waits for a slot (contextual-reindex-per-chunk.ts maxAttempts). */
-const SPEND_PRESSURE_WAIT_MS = 60_000;
 
 /**
  * Re-embed one page through the active CR mode. Implements the D26 P0-2
@@ -342,45 +335,9 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
-/** Embed `texts`. After a wait for spend pressure only the texts without a vector are sent: the others are paid for. */
-async function sendEmbeddings(args: ReembedPageArgs, texts: string[]): Promise<Float32Array[]> {
-  const vectors: (Float32Array | null)[] = texts.map(() => null);
-  await waitOutSpendPressure(args, async () => {
-    await assertEmbeddingSendAllowed(args.engine);
-    const missing = texts.flatMap((_, i) => vectors[i] ? [] : [i]);
-    const keep = (got: readonly (Float32Array | null)[]) => got.forEach((vector, j) => { vectors[missing[j]!] = vector; });
-    try {
-      keep(await embedBatch(missing.map(i => texts[i]!), { abortSignal: args.abortSignal }));
-    } catch (err) {
-      keep(readPartialEmbedProgress(err)?.vectors ?? []);
-      throw err;
-    }
-  });
-  return vectors as Float32Array[];
-}
-
-/** True when live holds fill the spend cap, so the call fits once they settle; the caller then runs that call again. */
-function willRerunAfterPressure(err: unknown): boolean {
-  if (!(err instanceof SpendGroupPressureError)) return false;
-  err.rerun = true;
-  return true;
-}
-
-/**
- * #13113: run `call`, waiting while other jobs' live holds fill the spend cap. The page's finished synopses are only in
- * memory, so delaying the job pays for them again: that happens only once the holds have outlasted the wait. The caller
- * has no call of its own in flight, so two waiting jobs never hold the cap against each other.
- */
-async function waitOutSpendPressure<T>(args: ReembedPageArgs, call: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + (args.spendPressureWaitMs ?? SPEND_PRESSURE_WAIT_MS);
-  for (;;) {
-    try {
-      return await call();
-    } catch (err) {
-      if (args.abortSignal?.aborted || Date.now() >= deadline || !willRerunAfterPressure(err)) throw err;
-      await new Promise(resolve => setTimeout(resolve, Math.min(1000, Math.max(1, deadline - Date.now()))));
-    }
-  }
+async function sendEmbeddings(engine: BrainEngine, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
+  await assertEmbeddingSendAllowed(engine);
+  return embedBatch(texts, { abortSignal });
 }
 
 async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
@@ -621,7 +578,8 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
   const segments = await listLiveEmbedSegments(engine, page.id);
   const live = segments.map(s => ({ occurrenceId: s.occurrenceId, sha256: s.sha256,
     contextHash: segmentDerivationContextHash('synopsis', { entryState: s.entryState, page: inputs }) }));
-  const plan = planSegmentDerivations('synopsis', SYNOPSIS_DERIVATION_VERSION, live, await engine.readSegmentDerivations(page.id, { kind: 'synopsis' }));
+  const rows = await engine.readSegmentDerivations(page.id, { kind: 'synopsis' });
+  const plan = planSegmentDerivations('synopsis', SYNOPSIS_DERIVATION_VERSION, live, rows);
   const derivation = (segment: typeof live[number], state: 'done' | 'partial', windows: unknown[], receipt: unknown) =>
     engine.upsertSegmentDerivations([{ pageId: page.id, kind: 'synopsis', occurrenceId: segment.occurrenceId, version: SYNOPSIS_DERIVATION_VERSION,
       segmentSha256: segment.sha256, contextHash: segment.contextHash, state, output: { windows }, receipt }]);
@@ -633,6 +591,10 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
     await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: args.abortSignal });
     if (lease.busy) return { kind: 'transient_error', cause: 'db', detail: pageEmbeddingLeaseUnavailable(page.id, false).message };
     const anchors: Array<{ first_chunk: number; last_chunk: number; chunks: number; document_sha256: string; tier: EmbeddingTier }> = [];
+    // A run a budget stopped part-way settled some windows at the title tier: this run does not pay for those again.
+    const stopped = rows.find(r => r.occurrenceId === segment.occurrenceId && r.state === 'partial' && r.version === SYNOPSIS_DERIVATION_VERSION
+      && Buffer.compare(r.contextHash, segment.contextHash) === 0);
+    const titled = new Set((stopped?.output as { windows?: typeof anchors } | null)?.windows?.filter(w => w.tier === 'title').map(w => `${w.first_chunk}:${w.document_sha256}`));
     let segmentFallback: SynopsisFailureKind | null = null;
     for (const window of segmentSynopsisWindows(await listSegmentChunkRows(engine, page.id, segment.occurrenceId), lead)) {
       const provenance = { ...base, bodyHash: synopsisDocumentHash(window.document) };
@@ -640,6 +602,11 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
         document_sha256: provenance.bodyHash, tier: 'per_chunk_synopsis' as EmbeddingTier };
       const todo = window.chunks.filter(c => c.embedding_input_hash !== embeddingInputHash(provenance, 'per_chunk_synopsis', c));
       if (todo.length === 0) { anchors.push(anchor); continue; }
+      if (titled.has(`${anchor.first_chunk}:${anchor.document_sha256}`) && todo.every(c => c.embedding_input_hash === embeddingInputHash(base, 'title', c))) {
+        anchors.push({ ...anchor, tier: 'title' });
+        segmentFallback ??= (stopped?.receipt as { fallback_kind?: SynopsisFailureKind } | null)?.fallback_kind ?? null;
+        continue;
+      }
       const estimateUsd = todo.reduce((usd, c) => usd
         + (c.chunk_source === 'fenced_code' ? 0 : estimateSynopsisCallUsd(synopsisModel, window.document, c.chunk_text, synopsisMaxTokens)), 0)
         + estimatePageEmbedUsd(todo.reduce((n, c) => n + wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source).length + SYNOPSIS_WRAPPER_CHARS, 0), embedSignature);
@@ -649,7 +616,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
         const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
         try {
-          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args, inputTexts) };
+          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args.engine, inputTexts, args.abortSignal) };
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
@@ -657,7 +624,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
       unpricedModel = metered.unpricedModel ?? unpricedModel;
       if ('refused' in metered) {
         await derivation(segment, 'partial', anchors, { reason: unpricedModel ? 'unpriced_model' : metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'budget_limited', ...(unpricedModel ? { model: unpricedModel } : {}),
-          cap_usd: metered.refused.capUsd, estimate_usd: metered.refused.estimateUsd });
+          cap_usd: metered.refused.capUsd, estimate_usd: metered.refused.estimateUsd, ...(segmentFallback ? { fallback_kind: segmentFallback } : {}) });
         return { kind: 'skipped', reason: metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'budget_limited' };
       }
       const built = metered.value;
@@ -751,7 +718,7 @@ async function tryBuildPhase1(opts: {
     );
 
     try {
-      const embeddings = await sendEmbeddings(args, wrappedTexts);
+      const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
       return {
         kind: 'success',
         embeddedChunks: chunks.map((c, i) => ({
@@ -776,7 +743,7 @@ async function tryBuildPhase1(opts: {
 
   // All chunks synthesized successfully. Single batch embed (D27 P2-2).
   try {
-    const embeddings = await sendEmbeddings(args, wrappedTexts);
+    const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
     return {
       kind: 'success',
       embeddedChunks: chunks.map((c, i) => ({
@@ -797,11 +764,6 @@ type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_sour
 /**
  * The embedding input of each chunk under per-chunk synopsis over `sourceText`: a synopsis per chunk through a bounded
  * sliding pool (fenced code passes through raw), or the first failing chunk's Phase 1 result.
- *
- * #13113: each call holds its maximum cost against the job's spend cap until it settles, so a page's own calls can fill
- * a small cap. A chunk refused by such live holds runs again, one at a time, after the pool has settled this page's
- * calls. A refusal then comes from another job's holds: it is waited out (waitOutSpendPressure), then thrown, so the
- * queue delays this job.
  */
 async function synopsisWrappedTexts(opts: {
   chunks: readonly SynopsisChunk[];
@@ -813,34 +775,36 @@ async function synopsisWrappedTexts(opts: {
 }): Promise<string[] | Exclude<Phase1Result, Phase1Success>> {
   const { chunks, args } = opts;
   const wrappedTexts: string[] = new Array(chunks.length);
-  const pressured: number[] = [];
-  const build = async (i: number) => { wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: chunks[i]! }); };
-  const run = async (items: number[], workers: number, onItem: (i: number) => Promise<void>): Promise<Exclude<Phase1Result, Phase1Success> | null> => {
-    const poolResult = await runSlidingPool({
-      items,
-      workers,
-      signal: args.abortSignal,
-      onError: 'abort',
-      failureLabel: (i) => String(chunks[i]!.chunk_index),
-      onItem,
-    });
-
-    if (poolResult.failures.length > 0) {
-      const failure = [...poolResult.failures].sort((a, b) => a.idx - b.idx)[0].error;
-      if (failure instanceof ChunkSynopsisPhase1Error) {
-        return failure.result;
+  // A failed call keeps its spend hold, which can refuse the calls beside it: the chunk's failure decides the page then.
+  let failed: ChunkSynopsisPhase1Error | null = null;
+  const poolResult = await runSlidingPool({
+    items: [...chunks],
+    workers: clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
+    signal: args.abortSignal,
+    onError: 'abort',
+    failureLabel: (c) => String(c.chunk_index),
+    onItem: async (c, i) => {
+      try {
+        wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: c });
+      } catch (err) {
+        if (err instanceof ChunkSynopsisPhase1Error) failed ??= err;
+        throw err;
       }
-      throw failure;
+    },
+  }).catch(err => { if (failed && isAIInvocationPolicyError(err)) return failed.result; throw err; });
+  if ('kind' in poolResult) return poolResult;
+
+  if (poolResult.failures.length > 0) {
+    const failure = [...poolResult.failures].sort((a, b) => a.idx - b.idx)[0].error;
+    if (failure instanceof ChunkSynopsisPhase1Error) {
+      return failure.result;
     }
-    if (poolResult.aborted || args.abortSignal?.aborted) {
-      return { kind: 'transient', cause: 'timeout', detail: 'aborted' };
-    }
-    return null;
-  };
-  const failed = await run(chunks.map((_, i) => i), clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
-    i => build(i).catch(err => { if (!willRerunAfterPressure(err)) throw err; pressured.push(i); }))
-    ?? await run(pressured, 1, i => waitOutSpendPressure(args, () => build(i)));
-  return failed ?? wrappedTexts;
+    throw failure;
+  }
+  if (poolResult.aborted || args.abortSignal?.aborted) {
+    return { kind: 'transient', cause: 'timeout', detail: 'aborted' };
+  }
+  return wrappedTexts;
 }
 
 class ChunkSynopsisPhase1Error extends Error {

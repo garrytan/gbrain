@@ -15,7 +15,8 @@ import {
 } from './ai/gateway.ts';
 import { lookupEmbeddingPrice } from './embedding-pricing.ts';
 import { isEmbeddingZeroNormError, mergeZeroNormErrors, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
-import { attachPartialEmbedProgress, isAdmissionRefusal, readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
+import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { attachPartialEmbedProgress, readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
 
 // v0.27.1: re-export multimodal embedding so callers can pull both text and
 // image embedding APIs from `src/core/embedding`. import-image-file consumes
@@ -102,7 +103,7 @@ export async function embedBatch(
     try {
       slices.push({ offset: i, vectors: await gatewayEmbed(slice, gwOpts) });
     } catch (error) {
-      if (isAdmissionRefusal(error)) {
+      if (error instanceof BudgetExhausted) {
         const partial = readPartialEmbedProgress(error);
         if (slices.length > 0 || (partial && (partial.completed > 0 || partial.refused))) {
           const vectors: (Float32Array | null)[] = new Array(texts.length).fill(null);

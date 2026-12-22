@@ -22,7 +22,7 @@ import { DEFAULT_PAID_CAP_USD, resumeMaxUsd, type Authorization } from '../conse
 import { opError } from '../ops/contract.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
-import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend } from './budget-meter.ts';
+import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend, type Reservation } from './budget-meter.ts';
 import { actualCents, maximumInvocationCents, unboundedInvocationCause } from './delegated-spend.ts';
 import { UnrecoverableError } from './errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
@@ -42,6 +42,16 @@ let pressureRetryMs = Math.floor(RESERVATION_TTL_MS / MAX_PRESSURE_RENEWALS);
 export function __setGroupPressureRetryMsForTests(ms: number | null): void {
   pressureRetryMs = ms ?? Math.floor(RESERVATION_TTL_MS / MAX_PRESSURE_RENEWALS);
 }
+
+/**
+ * How long a call of these jobs waits, before it is sent, for live holds to settle (#13113). A page's synopses are only
+ * in memory until it is done, so delaying its job pays for them again. A waiting call has no hold of its own, so jobs
+ * never wait on each other; it keeps its synopsis lease, so the wait stays under that lease's 60 s.
+ */
+const PRESSURE_WAIT_MS: Record<string, number> = { contextual_reindex_per_chunk: 45_000 };
+const PRESSURE_POLL_MS = 500;
+let pressureWaitMs: number | null = null;
+export function __setGroupPressureWaitMsForTests(ms: number | null): void { pressureWaitMs = ms; }
 
 /** The record a consent-gated producer stores on each job it queues. */
 export function jobSpendAuthorization(
@@ -156,8 +166,6 @@ export class SpendGroupRefusedError extends UnrecoverableError {
 /** Live holds of sibling attempts fill the group: the job is delayed (no attempt burned) and retried. */
 export class SpendGroupPressureError extends RateLeaseUnavailableError {
   readonly tag = 'SPEND_GROUP_REFUSED';
-  /** Set by a handler that runs the refused call again itself: a later failure is then the job's own, not this pressure. */
-  rerun = false;
   constructor(budgetKey: string, liveCents: number, capCents: number) {
     super(budgetKey, Math.round(liveCents), Math.round(capCents), pressureRetryMs);
     this.name = 'SpendGroupPressureError';
@@ -321,12 +329,18 @@ export async function runWithJobSpend<T>(
           : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap. Register its rate with \`gbrain pricing set\` to meter it.\n`);
       }
     }
-    let hold;
-    try {
+    const deadline = Date.now() + (job.name in PRESSURE_WAIT_MS ? pressureWaitMs ?? PRESSURE_WAIT_MS[job.name]! : 0);
+    let hold: Reservation;
+    for (;;) try {
       hold = await reserveGroup(engine, { budgetKey, capCents, estimatedCents: max ?? 0, estimateKnown: max !== null,
         model: call.model, provider: call.model.split(':')[0] || 'unknown', jobId: job.id });
+      break;
     } catch (error) {
       if (!(error instanceof GroupBudgetRefusal)) throw error;
+      if (error.kind === 'pressure' && Date.now() < deadline && !ctx.signal.aborted) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(PRESSURE_POLL_MS, Math.max(1, deadline - Date.now()))));
+        continue;
+      }
       if (error.kind === 'pressure' && await pressureRenewals(engine, job.id, budgetKey) < MAX_PRESSURE_RENEWALS) {
         throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
       }
@@ -345,7 +359,8 @@ export async function runWithJobSpend<T>(
   try {
     result = await withAIInvocationGuard(guard, () => handler(spendCtx), { inherit: true });
   } catch (error) {
-    const refusal = seen.refusal instanceof SpendGroupPressureError && seen.refusal.rerun ? null : seen.refusal;
+    // A job that waits rethrows the pressure itself when it gives up, so any other error is its own failure.
+    const refusal = seen.refusal instanceof SpendGroupPressureError && job.name in PRESSURE_WAIT_MS ? null : seen.refusal;
     const typed = refusal ?? (error instanceof SpendGroupRefusedError ? error : null);
     if (typed instanceof SpendGroupRefusedError) await recordRefusal(engine, job, typed);
     throw typed ?? error;

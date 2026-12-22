@@ -274,6 +274,34 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     }
   }, 300_000);
 
+  test('#13113: a repair a page budget stops part-way keeps the window the model refused, so the next run pays only for the windows it never reached', async () => {
+    const brain = opts.getBrain();
+    await roomyCap();
+    const slug = 'notes/synopsis-resumed';
+    await brain.seed(slug, page(days(1_300_000).body));
+    const { id } = await pageRow(slug);
+    const all = await chunks(slug);
+    const lead = await segmentSynopsisLead(brain.engine, { id, slug, source_id: 'default' });
+    const [first, second] = segmentSynopsisWindows(all.filter(c => c.occurrence_id === all[0]!.occurrence_id), lead).map(w => w.chunks.map(c => c.chunk_index));
+    const spent = (usd: number) => brain.engine.executeRaw(`UPDATE page_derivation_spend SET spent_usd = $2 WHERE page_id = $1 AND family = 'synopsis'`, [id, usd]);
+    refuse = args => args.chunkIndex === first![0];
+    malformed = args => args.chunkIndex === second![0];
+    try {
+      await run(slug);
+      await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1 WHERE page_id = $1 AND pipeline = 'synopsis'`, [id]);
+      malformed = null;
+      onSynopsis = async args => { if (args.chunkIndex === first![0]) await spent(5000); };
+      expect(await run(slug)).toEqual({ kind: 'skipped', reason: 'budget_limited' });
+      onSynopsis = null;
+      await spent(0);
+      reset();
+      expect(await run(slug)).toMatchObject({ kind: 'page_fallback', fallback_kind: 'refusal', chunks_embedded: second!.length });
+      expect(calls.map(c => c.chunkIndex).sort((x, y) => x - y)).toEqual(second!);
+    } finally {
+      refuse = malformed = onSynopsis = null;
+    }
+  }, 300_000);
+
   const unitVectors = async (n: number) => {
     const dims = (await embeddingWriteTarget(opts.getBrain().engine)).column.dimensions;
     return Array.from({ length: n }, () => Float32Array.from({ length: dims }, (_, j) => (j === 1 ? 1 : 0)));

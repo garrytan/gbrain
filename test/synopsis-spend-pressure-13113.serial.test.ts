@@ -22,11 +22,10 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { runReindexSynopsis } from '../src/commands/reindex-synopsis.ts';
 import { makeContextualReindexHandler } from '../src/core/minions/handlers/contextual-reindex-per-chunk.ts';
-import { reembedPageWithContextualRetrieval } from '../src/core/contextual-retrieval-service.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { UnrecoverableError } from '../src/core/minions/errors.ts';
 import { reserveGroup, settle } from '../src/core/minions/budget-meter.ts';
-import { __setGroupPressureRetryMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
+import { __setGroupPressureRetryMsForTests, __setGroupPressureWaitMsForTests, jobSpendAuthorization, runWithJobSpend, SpendGroupPressureError } from '../src/core/minions/spend-authorization.ts';
 import { planSynopsisSweep, releaseUnsettledSweepKeys, SYNOPSIS_SWEEP_JOB, synopsisSweepKey } from '../src/core/synopsis-sweep.ts';
 import { readRecentSynopsisFailures } from '../src/core/audit-synopsis.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
@@ -35,10 +34,13 @@ import { testBackends } from './helpers/test-backends.ts';
 
 const DIMS = 1536;
 const MODEL = 'anthropic:claude-haiku-4-5-20251001';
+const GATEWAY = { embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test-fake', ANTHROPIC_API_KEY: 'sk-ant-test-fake' } };
+const FALLBACK = 'anthropic:claude-sonnet-4-6';
 const ENV = ['GBRAIN_HOME', 'GBRAIN_AUDIT_DIR', 'GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL', 'GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY'] as const;
 const saved = Object.fromEntries(ENV.map(name => [name, process.env[name]]));
 let home: string;
 let calls = 0;
+let fallbackCalls = 0;
 let stopReason: 'end' | 'refusal' = 'end';
 let afterCall: (() => Promise<void>) | null = null;
 const embedSizes: number[] = [];
@@ -50,17 +52,17 @@ beforeAll(() => {
   process.env.GBRAIN_AUDIT_DIR = join(home, 'audit');
   process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL = MODEL;
   delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
-  configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test-fake', ANTHROPIC_API_KEY: 'sk-ant-test-fake' } });
+  configureGateway(GATEWAY);
   __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
     embedSizes.push(values.length);
     await afterEmbed?.();
     return { embeddings: values.map(() => new Array(DIMS).fill(0.001)), usage: { tokens: values.length * 200 } };
   }) as never);
-  __setChatTransportForTests(async () => {
-    calls++;
+  __setChatTransportForTests(async ({ model }) => {
+    if (model === FALLBACK) fallbackCalls++; else calls++;
     await new Promise(resolve => setTimeout(resolve, 20));
     await afterCall?.();
-    return { text: 'Synopsis: a note about the example topic.', blocks: [], stopReason,
+    return { text: 'Synopsis: a note about the example topic.', blocks: [], stopReason: model === FALLBACK ? 'end' : stopReason,
       usage: { input_tokens: 500, output_tokens: 12, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' } as never;
   });
   __setGroupPressureRetryMsForTests(50);
@@ -75,7 +77,7 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-beforeEach(() => { calls = 0; embedSizes.length = 0; stopReason = 'end'; _resetCliExitVerdictForTests(); });
+beforeEach(() => { calls = fallbackCalls = 0; embedSizes.length = 0; stopReason = 'end'; _resetCliExitVerdictForTests(); });
 
 const body = (title: string, paragraphs = 18) => `---\ntype: note\ntitle: ${title}\n---\n\n${Array.from({ length: paragraphs }, (_, i) => `Paragraph ${i} about ${title}. `.repeat(30)).join('\n\n')}\n`;
 const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -103,8 +105,10 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: slug, expected_source_id: 'default' }, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
     const job = (await new MinionQueue(engine).claim('tok', 60_000, 'default', [SYNOPSIS_SWEEP_JOB]))!;
     const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as never;
-    const attempt = (spendPressureWaitMs: number) => quiet(() => runWithJobSpend(engine, job, ctx,
-      makeContextualReindexHandler({ engine, reembedPage: args => reembedPageWithContextualRetrieval({ ...args, spendPressureWaitMs }) })));
+    const attempt = async (waitMs: number) => {
+      __setGroupPressureWaitMsForTests(waitMs);
+      try { return await quiet(() => runWithJobSpend(engine, job, ctx, makeContextualReindexHandler({ engine }))); } finally { __setGroupPressureWaitMsForTests(null); }
+    };
     // Another job's hold over the whole cap, whatever this page has reserved: every later call is refused until it settles.
     const holdCap = async (ms: number) => {
       const id = (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
@@ -172,6 +176,22 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await drop();
   }, 120_000);
 
+  test('pressure on a fallback model does not send the primary model again', async () => {
+    await seed('notes/theta-example');
+    const total = await chunkCount('notes/theta-example');
+    const { attempt, holdCap, drop } = await claimed('notes/theta-example', 1);
+    configureGateway({ ...GATEWAY, chat_fallback_chain: [FALLBACK], chat_fallback_on_refusal: true });
+    stopReason = 'refusal';
+    let blocked: Promise<unknown> | null = null;
+    afterCall = async () => { blocked ??= holdCap(1200); };
+    try {
+      expect(await attempt(20_000)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    } finally { afterCall = null; configureGateway(GATEWAY); }
+    await blocked;
+    expect({ calls, fallbackCalls }).toEqual({ calls: total, fallbackCalls: total });
+    await drop();
+  }, 60_000);
+
   test('a rejected key after the page waited out spend pressure fails the job instead of delaying it', async () => {
     await seed('notes/eta-example');
     const { attempt, holdCap, drop } = await claimed('notes/eta-example', 0.5);
@@ -181,7 +201,7 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
       blocked = holdCap(300);
     };
     try {
-      expect(await attempt(20_000).catch(error => error)).toBeInstanceOf(UnrecoverableError);
+      expect(await attempt(2_000).catch(error => error)).toBeInstanceOf(UnrecoverableError);
     } finally { afterCall = null; }
     await blocked;
     await drop();
