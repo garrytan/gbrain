@@ -40,6 +40,7 @@ import { mayActForCovers, singleMemberAudience, type AudiencePrincipal } from '.
 import { linkMember, linkMemberByEmail, listMemberLinks, unlinkMember } from '../core/access/actor.ts';
 import { bindMemberSource, listMemberSources, unbindMemberSource } from '../core/access/member-sources.ts';
 import { clearOwner, ownerMemberId, ownerReadsRestrictedOn, ownerView, setOwner, setOwnerReadsRestricted, type OwnerView } from '../core/access/owner.ts';
+import { recheckSavedTurn1Task } from './continuity-turn1-snapshot.ts';
 import { stdioBindRoute } from '../core/access/stdio-bind-route.ts';
 import {
   addGroup, addMember, assertAccessId, disableMember, enableMember, existingMember, getMember, legacyTokenByName, listGroups, listMembers,
@@ -517,11 +518,13 @@ async function ownerCmd(engine: BrainEngine, sub: string | undefined, args: stri
     }
     case 'set': {
       const v = await setOwner(engine, positionals(args)[0]);
+      await recheckSavedTurn1Task(engine);
       await rescopeArchiveAfter(engine);
       return print(json, v, () => ownerLines(v));
     }
     case 'clear': {
       const v = await clearOwner(engine);
+      await recheckSavedTurn1Task(engine);
       return print(json, v, () => ownerLines(v));
     }
     case 'reads-restricted': {

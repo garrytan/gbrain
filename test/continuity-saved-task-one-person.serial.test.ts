@@ -11,9 +11,10 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import cookieParser from 'cookie-parser';
 import express from 'express';
+import { runAccess } from '../src/commands/access.ts';
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { mountAdminContinuity } from '../src/commands/serve-http-continuity.ts';
-import { addMember, disableMember } from '../src/core/access/members.ts';
+import { addMember, disableMember, enableMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { loadRegistry } from '../src/core/brain-registry.ts';
 import { approveAction, claimActionExecute, createTask, proposeAction } from '../src/core/continuity/index.ts';
@@ -189,6 +190,39 @@ for (const kind of testBackends()) describe(`the saved active task (${kind})`, (
       writeFileSync(saved(home), text);
       await recheck(engine, home);
       expect(existsSync(saved(home))).toBe(false);
+      // A member whose id is the one tasks get on a brain that names no owner.
+      await addMember(engine, 'owner');
+      await setOwner(engine, 'owner');
+      await mounted(engine, home, async (post) => { await post('tasks', asOwner('Of a member named owner')); });
+      expect(block(home)).toContain('Of a member named owner');
+      await disableMember(engine, 'owner');
+      await engine.unsetConfig(OWNER_MEMBER_KEY);
+      await recheck(engine, home);
+      expect(existsSync(saved(home))).toBe(false);
+    } finally {
+      await engine.unsetConfig(OWNER_MEMBER_KEY);
+      await engine.executeRaw("DELETE FROM access_members WHERE id IN ('alice-example', 'bob-example', 'owner')");
+    }
+  });
+
+  test('changing the owner with gbrain access removes the previous owner\'s saved task at once', async () => {
+    const access = (home: string, ...args: string[]) => withEnv({ GBRAIN_HOME: home }, () => runAccess(engine, args));
+    try {
+      await addMember(engine, 'alice-example');
+      await setOwner(engine, 'alice-example');
+      for (const change of [['owner', 'set', 'bob-example'], ['owner', 'clear']]) {
+        const home = newHome();
+        await mounted(engine, home, async (post) => { await post('tasks', { ...task('Of Alice'), owner_id: undefined }); });
+        await access(home, 'owner', 'set', 'alice-example');
+        expect(block(home)).toContain('Of Alice');
+        await disableMember(engine, 'alice-example');
+        if (change[1] === 'set') await addMember(engine, 'bob-example');
+        await access(home, ...change);
+        expect(existsSync(saved(home))).toBe(false);
+        await engine.executeRaw("DELETE FROM access_members WHERE id = 'bob-example'");
+        await enableMember(engine, 'alice-example');
+        await setOwner(engine, 'alice-example');
+      }
     } finally {
       await engine.unsetConfig(OWNER_MEMBER_KEY);
       await engine.executeRaw("DELETE FROM access_members WHERE id IN ('alice-example', 'bob-example')");
