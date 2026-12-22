@@ -36,17 +36,18 @@ export async function readClaimPurges(engine: BrainEngine, sourceId: string, vis
  * correction was forgotten, purged or ran out; the old claim is active again; an extraction, not a person, replaced it;
  * the page now dates the claim later than the correction (a new event, not the old line read again); or its figures
  * changed (the fingerprint folds the sign and separators of a number). A claim read without a person counts as the one
- * this page said of someone, unless it is active for anyone.
+ * this page said of someone, unless it is active for anyone. With `addedAt`, the claim was read in text added to the page
+ * then, so only a correction made afterwards counts.
  */
 export async function isClaimReplaced(engine: BrainEngine, sourceId: string, claim: ExtractedClaim, originalSubject: string | null | undefined,
-  originPages: readonly string[]): Promise<boolean> {
+  originPages: readonly string[], addedAt?: string): Promise<boolean> {
   if (!originPages.length) return false;
   const rows = await engine.executeRaw<{ fact: string; active: string[] | null }>(`WITH RECURSIVE origin AS MATERIALIZED (
       SELECT CASE WHEN derived_id ~ '^[0-9]{1,18}$' THEN derived_id::bigint END AS id FROM derivation_inputs WHERE derived_table='facts' AND input_table='pages' AND input_id=ANY($5::text[])),
     chain AS (
       SELECT old.fact, old.valid_from, old.superseded_by AS next_id, 1 AS depth
       FROM facts old JOIN facts correction ON correction.id=old.superseded_by AND correction.source_id=old.source_id
-      WHERE old.source_id=$1 AND old.expired_at IS NOT NULL AND old.id IN (SELECT id FROM origin)
+      WHERE old.source_id=$1 AND old.expired_at IS NOT NULL AND ($7::timestamptz IS NULL OR old.expired_at>$7::timestamptz) AND old.id IN (SELECT id FROM origin)
         AND gbrain_fact_fingerprint(old.fact)=gbrain_fact_fingerprint($2)
         AND (cardinality($3::text[])=0 OR old.entity_slug=ANY($3::text[]) OR old.entity_slug IS NULL AND correction.entity_slug=ANY($3::text[]))
         AND ($4::text IS NULL OR old.attributed_to IS NULL OR old.attributed_to=$4)
@@ -61,7 +62,7 @@ export async function isClaimReplaced(engine: BrainEngine, sourceId: string, cla
     FROM chain JOIN facts held ON held.id=chain.next_id AND held.source_id=$1
     WHERE held.superseded_by IS NULL AND held.expired_at IS NULL AND (held.valid_until IS NULL OR held.valid_until>now())
       AND gbrain_fact_fingerprint(held.fact)<>gbrain_fact_fingerprint($2)
-      AND ($6::timestamptz IS NULL OR $6::timestamptz<=held.created_at OR $6::timestamptz IS NOT DISTINCT FROM chain.valid_from)`, [sourceId, claim.fact, claimSubjects(claim.entity_slug, originalSubject), claim.attributed_to ?? null, originPages, claim.valid_from?.toISOString() ?? null]);
+      AND ($6::timestamptz IS NULL OR $6::timestamptz<=held.created_at OR $6::timestamptz IS NOT DISTINCT FROM chain.valid_from)`, [sourceId, claim.fact, claimSubjects(claim.entity_slug, originalSubject), claim.attributed_to ?? null, originPages, claim.valid_from?.toISOString() ?? null, addedAt ?? null]);
   const same = (fact: string) => figures(fact) === figures(claim.fact);
   return rows.some(row => same(row.fact) && !row.active?.some(same));
 }
@@ -70,7 +71,7 @@ export async function isClaimReplaced(engine: BrainEngine, sourceId: string, cla
 const figures = (claim: string): string => (claim.match(/[^\s\p{L}]*\d[^\s\p{L}]*/gu) ?? []).map(n => n.replace(/^["'\u2018\u201c([]+|["'\u2019\u201d)\].,;:!?]+$/g, '')).join(' ');
 
 /** Why the unmanaged pipeline leaves a claim out, or null when it is saved. A forgotten or purged claim counts at any visibility. */
-export async function settledClaim(engine: BrainEngine, sourceId: string, claim: ExtractedClaim, originalSubject: string | null, originPages: readonly string[]): Promise<SettledClaimReason | null> {
+export async function settledClaim(engine: BrainEngine, sourceId: string, claim: ExtractedClaim, originalSubject: string | null, originPages: readonly string[], addedAt?: string): Promise<SettledClaimReason | null> {
   if (await isBoundFactWithdrawn(engine, sourceId, null, claim.fact, claim.entity_slug, originalSubject)) {
     for (const subject of [claim.entity_slug, originalSubject]) {
       const purges = await readClaimPurges(engine, sourceId, [], claim.fact, subject);
@@ -78,7 +79,7 @@ export async function settledClaim(engine: BrainEngine, sourceId: string, claim:
     }
     return 'fact_withdrawn';
   }
-  return await isClaimReplaced(engine, sourceId, claim, originalSubject, originPages) ? 'claim_replaced' : null;
+  return await isClaimReplaced(engine, sourceId, claim, originalSubject, originPages, addedAt) ? 'claim_replaced' : null;
 }
 
 /** Counts a claim left out of `counts`, naming it unless it was forgotten (those were only ever counted, #6506). */

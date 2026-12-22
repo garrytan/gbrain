@@ -558,8 +558,8 @@ The claim is saved again when the correction was forgotten or ran out, when a
 different note states it, when a number in it changed, or when the note now
 dates it later than the correction. Repeating the old words in the same note
 without a later date does not count as a change. The exception is a note too
-long to read in one pass: text added to it that is read on its own counts as
-new. To go back to the old claim, `remember` it.
+long to read in one pass: text added to it after your correction and read on its
+own counts as new. To go back to the old claim, `remember` it.
 
 `gbrain forget <id> --purge` **purges**: an owner-only command on the brain
 host that removes the claim from the live stores gbrain controls and returns a

@@ -18,6 +18,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
+import { lineWindows } from '../src/core/facts/backstop-segments.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
 import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
@@ -129,6 +130,12 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     await b.remember(NEW, { replaces: OLD });
     await b.append(MARCH, `Update. ${OLD} again.`, [OLD]);
     expect(await b.recalled()).toEqual([OLD, NEW].sort());
+    // Text added before the correction and read after it is old text.
+    const { compiled_truth: soFar } = (await b.engine.getPage(MARCH, { sourceId: 'default' }))!;
+    await b.save(MARCH, `${soFar.trimEnd()}\n\nOnce more. ${OLD}.`, true);
+    await b.remember(NEWER, { replaces: OLD });
+    expect(await b.read(MARCH, [OLD, TRIP])).toMatchObject({ inserted: 1, skipped_claims: [replaced()] });
+    expect(await b.recalled()).toEqual([NEW, NEWER, TRIP].sort());
   });
 
   brain('a claim the automatic purge took refuses alone, by name, and the other facts are saved', async b => {
@@ -227,8 +234,10 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
 /** A page stored in segments: each run reads the windows no run has read, so an append also reads the window it grew. */
 for (const backend of testBackends()) describe(`${backend}, segmented page`, () => {
   const SLUG = 'notes/committee-log-example';
+  /** `cap`: the page's budget; `aborted`: the run is cancelled right after it saved a fact; `broken`: the second segment it reads fails. */
+  interface ReadOptions { cap?: string; aborted?: boolean; broken?: boolean }
   const lines = (tag: string, count: number) => Array.from({ length: count }, (_, i) => `${tag} ${i}: the committee went through the figures of the quarter once more.`).join('\n');
-  const large = (run: (b: { read(cap?: string): Promise<NoteRead>; append(text: string): Promise<void>; edit(from: string, to: string): Promise<void>;
+  const large = (run: (b: { read(opts?: ReadOptions): Promise<NoteRead>; lastSegment(): Promise<string>; segments(): Promise<number>; correct(replacement: string): Promise<void>; append(text: string): Promise<void>; edit(from: string, to: string): Promise<void>;
     active(): Promise<string[]> }) => Promise<void>, after = 300) => async () => {
     const brain = await openAppendBrain(backend);
     const { engine } = brain;
@@ -248,17 +257,33 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
       await brain.seed(SLUG, `---\ntitle: Committee log\ntype: note\n---\n\n${lines('Start', 15_000 - after)}\n${OLD}.\n${lines('Middle', after)}\n`);
       const [page] = await engine.executeRaw<{ id: number; body_storage: string }>('SELECT id,body_storage FROM pages WHERE slug=$1', [SLUG]);
       expect(page!.body_storage).toBe('segmented');
-      const read = async (cap = 'off') => {
-        await engine.setConfig(PAGE_DERIVATION_CAP_KEY, cap);
+      const read = async (opts: ReadOptions = {}) => {
+        await engine.setConfig(PAGE_DERIVATION_CAP_KEY, opts.cap ?? 'off');
+        const stopped = new AbortController(), { insertFact, readSegmentTexts } = engine;
+        if (opts.aborted) engine.insertFact = async function (this: typeof engine, ...args: Parameters<typeof insertFact>) { const saved = await insertFact.apply(this, args); stopped.abort(); return saved; } as typeof insertFact;
+        let first: string | undefined;
+        if (opts.broken) engine.readSegmentTexts = async (source, shas) => {
+          const asked = shas.map(sha => Buffer.from(sha).toString('hex')).join();
+          if ((first ??= asked) !== asked) throw new Error('synthetic read failure');
+          return readSegmentTexts.call(engine, source, shas);
+        };
         return await runFactsBackstop({ slug: SLUG, type: 'note', compiled_truth: `${OLD}. ${lines('Lead', 3)}`, frontmatter: {}, segmentedPageId: Number(page!.id) },
-          { engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline' }) as unknown as NoteRead;
+          { engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline', abortSignal: stopped.signal }).finally(() => { Object.assign(engine, { insertFact, readSegmentTexts }); }) as unknown as NoteRead;
       };
       const active = async () => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE expired_at IS NULL ORDER BY fact')).map(f => f.fact);
       expect(await read()).toMatchObject({ inserted: 1 });
-      const [old] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [OLD]);
-      await ok('remember', { fact: NEW, entity: ALICE, provenance: 'user, chat', visibility: 'private', replaces: String(old!.id) });
+      const correct = async (replacement: string) => {
+        const [old] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [OLD]);
+        await ok('remember', { fact: replacement, entity: ALICE, provenance: 'user, chat', visibility: 'private', replaces: String(old!.id) });
+      };
+      await correct(NEW);
       expect(await active()).toEqual([NEW]);
-      await run({ read, active,
+      await run({ read, correct, active,
+        segments: async () => (await engine.readManifest(Number(page!.id))).length,
+        lastSegment: async () => {
+          const at = (await engine.readManifest(Number(page!.id))).filter(row => row.region === 'truth').at(-1)!;
+          return Buffer.from((await brain.body(SLUG)).truth, 'utf8').subarray(at.byteStart, at.byteStart + at.byteLen).toString('utf8');
+        },
         append: async text => { await ok('append_page', { slug: SLUG, text }); },
         edit: async (from, to) => {
           const snapshot = await engine.readPageSnapshot(SLUG, { sourceId: 'default' });
@@ -267,21 +292,53 @@ for (const backend of testBackends()) describe(`${backend}, segmented page`, () 
     } finally { __setChatTransportForTests(null); await brain.close(); }
   };
 
-  test('an append that states the old claim again is saved, also when the first run had no budget left', large(async b => {
-    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('End', 300)}`);
-    expect(await b.read('0.000001')).toMatchObject({ inserted: 0 });
+  for (const [size, end, segments] of [['', 300, 2], ['also starts another segment and ', 14_000, 3]] as const) test(`an append that ${size}states the old claim again is saved, also when the first run had no budget left`, large(async b => {
+    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('End', end)}`);
+    expect(await b.segments()).toBe(segments);
+    expect(await b.read({ cap: '0.000001' })).toMatchObject({ inserted: 0 });
     expect(await b.active()).toEqual([NEW]);
     expect(await b.read()).toMatchObject({ inserted: 1 });
     expect(await b.active()).toEqual([OLD, NEW].sort());
   }), 240_000);
 
+  test('added text that was read before the user corrected it is old text on the next run', large(async b => {
+    await b.append(`${lines('Added', 300)}\n${OLD}.\n${lines('End', 300)}`);
+    await b.read({ aborted: true });
+    expect(await b.active()).toEqual([OLD, NEW].sort());
+    await b.correct(NEWER);
+    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced(), replaced()] });
+    expect(await b.active()).toEqual([NEWER, NEW].sort());
+  }), 240_000);
+
   for (const [where, after] of [['in the last segment', 300], ['in a segment the first run did not reach', 12_000]] as const) test(`an edit beside the old claim ${where} leaves it replaced when the first run had no budget left`, large(async b => {
     await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
     await b.append(lines('Added', 300));
-    expect(await b.read('0.000001')).toMatchObject({ inserted: 0 });
+    expect(await b.read({ cap: '0.000001' })).toMatchObject({ inserted: 0 });
     expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
     expect(await b.active()).toEqual([NEW]);
   }, after), 240_000);
+
+  test('an edit beside the old claim leaves it replaced after a run without budget and one that failed halfway', large(async b => {
+    await b.edit(`${OLD}.`, `${OLD}. The minutes are signed.`);
+    await b.append(lines('Added', 12_000));
+    await b.read({ cap: '0.000001' });
+    await expect(b.read({ broken: true })).rejects.toThrow('synthetic read failure');
+    expect(await b.read()).toMatchObject({ inserted: 0, skipped_claims: [replaced()] });
+    expect(await b.active()).toEqual([NEW]);
+  }, 12_000), 240_000);
+
+  test('added text the budget left unread stays new when a second append moves it to another window', large(async b => {
+    const before = await b.lastSegment();
+    const texts = Array.from({ length: 8_000 }, (_, pad) => `${lines('Added', 200)}\n${'x'.repeat(pad + 1)}\n${OLD}.`);
+    const text = texts.find(added => lineWindows(`${before.trimEnd()}\n\n${added}`, 8_000).at(-1)!.length === 8_000)!;
+    await b.append(text);
+    expect(lineWindows(await b.lastSegment(), 8_000).at(-1)).toHaveLength(8_000);
+    await b.read({ cap: '0.000001' });
+    await b.append('Next line for the log.');
+    expect(lineWindows(await b.lastSegment(), 8_000).at(-1)).toStartWith(OLD);
+    expect(await b.read()).toMatchObject({ inserted: 1 });
+    expect(await b.active()).toEqual([OLD, NEW].sort());
+  }), 240_000);
 
   test('a window that grew is read again with its old text, so the old claim in it stays replaced', large(async b => {
     await b.edit(`\n${lines('Middle', 300)}`, '');

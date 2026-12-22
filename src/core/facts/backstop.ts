@@ -250,8 +250,8 @@ interface PipelineInput {
   turnText: string;
   /** What the extractor reads when it is not `turnText`: the appended tail or a bounded window (extraction-watermark.ts). */
   extractText?: string;
-  /** #13259: only text added since the page was last read is read, so a claim in it is new, not the old line again. */
-  appendedOnly?: boolean;
+  /** #13259: only text added at this time is read, so a claim in it is new unless the user corrected it afterwards. */
+  addedAt?: string;
   isDreamGenerated: boolean;
   ref?: string;
   pageSlug?: string;
@@ -741,7 +741,7 @@ async function runPipeline(
   const { MAX_TURN_TEXT_CHARS } = await import('./extract.ts');
   const { stripProtectedFencesForLlmExtraction } = await import('./durable-coverage.ts');
   const extractableBody = stripProtectedFencesForLlmExtraction(parsedPage.compiled_truth);
-  const { pageId, stored, inputTruncated } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
+  const { pageId, stored, inputTruncated, writtenAt } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
   const plan = planExtraction(extractableBody, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
   if (!plan.text) {
     let noopSettled = false;
@@ -766,7 +766,7 @@ async function runPipeline(
     {
       turnText: parsedPage.compiled_truth,
       ...(plan.text !== parsedPage.compiled_truth ? { extractText: plan.text } : {}),
-      appendedOnly: plan.mode === 'tail',
+      ...(plan.mode === 'tail' && writtenAt ? { addedAt: writtenAt } : {}),
       isDreamGenerated: false,  // eligibility check already rejected dream pages
       ref: parsedPage.slug,
       // #4819: page provenance for DB-only rows. The turn-path entry
@@ -797,9 +797,10 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const observationDate = resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter });
   const { getFactsExtractionModel } = await import('./extract.ts');
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
+  const { writtenAt } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
-    model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
-    extract: (text, meta) => runPipelineWithBody({ turnText: text, appendedOnly: meta.appended, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
+    model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, writtenAt, signal: abortSignal,
+    extract: (text, meta) => runPipelineWithBody({ turnText: text, addedAt: meta.addedAt, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
@@ -1205,13 +1206,13 @@ async function runPipelineBodyInner(
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) {
     return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
-      visibility, input.pageSlug, { withdrawn: 'skip', ...(input.pageSlug && !input.appendedOnly ? { replaced: 'skip' as const } : {}), originalSubjects: binding.originalSubjects }) : null);
+      visibility, input.pageSlug, { withdrawn: 'skip', ...(input.pageSlug ? { replaced: 'skip' as const, addedAt: input.addedAt } : {}), originalSubjects: binding.originalSubjects }) : null);
   }
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
-  const originPages = input.pageSlug && !input.appendedOnly ? derivation.inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []) : [];
+  const originPages = input.pageSlug ? derivation.inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []) : [];
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -1242,7 +1243,7 @@ async function runPipelineBodyInner(
 
     // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written, nor (#13259) one the user replaced since this page was saved.
     const originalSubject = binding.originalSubjects.get(f) ?? null;
-    const left = await settledClaim(ctx.engine, ctx.sourceId, { ...f, entity_slug: resolvedSlug, valid_from: factEventTime(f, ctx) }, originalSubject, originPages);
+    const left = await settledClaim(ctx.engine, ctx.sourceId, { ...f, entity_slug: resolvedSlug, valid_from: factEventTime(f, ctx) }, originalSubject, originPages, input.addedAt);
     if (left) { countSettledClaim(counts, left, resolvedSlug, f.fact); continue; }
 
     // Dedup against DB candidates (correct per Codex Q7: fence rows

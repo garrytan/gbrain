@@ -35,8 +35,8 @@ export interface NoteFactsBrain {
   engine: BrainEngine;
   managed: boolean;
   op(name: string, params: Record<string, unknown>): Promise<Record<string, any>>;
-  /** Saves the page without reading it. */
-  save(slug: string, text: string): Promise<void>;
+  /** Saves the page without reading it; `whole` text gets no closing line of its own. */
+  save(slug: string, text: string, whole?: boolean): Promise<void>;
   /** Saves the note and extracts it; the model finds `said`. */
   note(slug: string, text: string, said: Array<string | SaidClaim>, opts?: { visibility?: 'private' | 'world' }): Promise<NoteRead>;
   /** Extracts the saved note once more, unchanged. */

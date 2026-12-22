@@ -128,7 +128,7 @@ async function managedSettledClaim(engine: BrainEngine, sourceId: string, fact: 
     if (p.withdrawn !== 'skip') await assertFactNotWithdrawn(engine, sourceId, subject);
     else if (await isFactWithdrawn(engine, sourceId, null, subject.fact, subject.entity_slug)) return { reason: 'fact_withdrawn', subject };
   }
-  return p.replaced === 'skip' && p.origin && await isClaimReplaced(engine, sourceId, fact, originalSubject, originPageKeys(sourceId, { id: p.origin.pageId, slug: p.origin.slug }))
+  return p.replaced === 'skip' && p.origin && await isClaimReplaced(engine, sourceId, fact, originalSubject, originPageKeys(sourceId, { id: p.origin.pageId, slug: p.origin.slug }), p.addedAt)
     ? { reason: 'claim_replaced', subject: fact } : null;
 }
 

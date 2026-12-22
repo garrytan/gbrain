@@ -104,8 +104,9 @@ export interface ManagedFactIntent extends Record<string, unknown> {
    * intent, so a replay and a resumed batch decide exactly as the admission did.
    */
   withdrawn?: 'skip';
-  /** #13259: automatic extraction that read `origin` again. A claim the user replaced since that page was saved is skipped and named. */
+  /** #13259: automatic extraction from `origin`. A claim the user replaced is skipped and named; with `addedAt` (only text added then was read), one replaced after it. */
   replaced?: 'skip';
+  addedAt?: string;
   /** #13259: on the completion, the claims `leaveOutPurged` kept out of the batch, without their text. */
   left_out?: SkippedClaim[];
   /**
@@ -1097,7 +1098,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
 
 export async function publishManagedFacts(engine: BrainEngine, session: ManagedFactsSession, ctx: FactsBackstopCtx,
   facts: ExtractedFact[], visibility: 'private' | 'world', pageSlug?: string,
-  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; replaced?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
+  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; replaced?: 'skip'; addedAt?: string; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
   const sourceId = session.authority.sourceId;
@@ -1138,7 +1139,7 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
       inputDigest: session.inputDigest, origin: session.origin, originalRequestId: session.originalRequestId,
       embedding: session.embedding ?? null, ...(options.supersede ? { supersede: true as const } : {}),
       ...(options.attributeFallback ? { attribute_fallback: true as const } : {}),
-      ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}), ...(options.replaced === 'skip' ? { replaced: 'skip' as const } : {}),
+      ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}), ...(options.replaced === 'skip' ? { replaced: 'skip' as const, ...(options.addedAt ? { addedAt: options.addedAt } : {}) } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}),
       ...(session.derivation ? { derivation: session.derivation } : {}),
       ...(snapshot ? { expected_revision: snapshot.revision } : {}), facts: group };
