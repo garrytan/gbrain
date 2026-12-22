@@ -4,6 +4,7 @@
  * day but stopped adding to it. A saved turn now stays, and new ones are added, whatever the tool. Synthetic chats only.
  * PGLite, and Postgres with DATABASE_URL; with and without a writer claim.
  */
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -604,12 +605,89 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     for (const value of hidden) expect(rows).not.toContain(value);
   }, 180_000);
 
+  test('a word of the same minute as a redacted one stays, in a chat that began without a secret', async () => {
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:word', list)])];
+    const [hello, lead]: Turn[] = [['user', at(0), 'Hello'], ['user', at(1), 'Here is my password:']];
+    await archive(13, reader([hello!]));
+    await archive(14, reader([hello!, lead!, ['user', at(2), 'hunter2'], ['user', at(3), `Authorization: Bearer ${SECRET}`], ['user', at(4), `Use ${SECRET}`]]));
+    const words = ['Deployment2026', 'Use postgres16'];
+    for (const hour of [15, 16]) {
+      await archive(hour, reader([['user', at(2), words[0]!], ['user', at(4), words[1]!]]));
+      const page = said(await archived())!;
+      for (const word of words) expect(page).toContain(word);
+      expect(page.filter(text => text.includes('<REDACTED:'))).toHaveLength(3);
+    }
+    writeCodex([[0, 'Hello?']]);
+    await ingest(codexFile);
+    writeCodex([[0, 'Hello?'], [1, 'Here is my password:'], [2, 'hunter2']]);
+    await ingest(codexFile);
+    writeCodex([[2, words[0]!]]);
+    await ingest(codexFile);
+    expect(said((await imported())[0]!.body)).toEqual(['Hello?', 'Here is my password:', '<REDACTED:labeled_credential>', words[0]!]);
+  }, 180_000);
+
+  test('a long word hours after a redacted one stays, in a Grok chat that began without a secret', async () => {
+    const pages = async () => [said((await imported())[0]!.body)!, said(await archived())!];
+    writeGrok(['Hello?', 'Hi!'], 5);
+    await ingest(grokFile);
+    await archive(13, files('grok'));
+    writeGrok(['Hello?', 'Hi!', 'Here is my password:', 'hunter2'], 10);
+    await ingest(grokFile);
+    await archive(14, files('grok'));
+    writeGrok(['release-2026-12-08-rc1', sha], 310);
+    for (const hour of [18, 19]) {
+      await ingest(grokFile);
+      await archive(hour, files('grok'));
+      for (const page of await pages()) expect(page).toEqual(['Hello?', 'Hi!', 'Here is my password:', '<REDACTED:labeled_credential>', 'release-2026-12-08-rc1', sha]);
+    }
+  }, 180_000);
+
+  test('a secret that is the start of another one, and stands next to a third, stays redacted', async () => {
+    const [short, long] = ['TokPrefix1234567890', 'TokPrefix1234567890_password=ab12345_TAIL'];
+    const use = `Use ${long} and ${SECRET} ?`;
+    writeGrok([`API_KEY="${short}" ?`, `API_SECRET="${long}" ?`, `Authorization: Bearer ${SECRET} ?`, use, 'Noted.'], 10);
+    await ingest(grokFile);
+    const first = said((await imported())[0]!.body)!;
+    for (let run = 0; run < 2; run++) {
+      writeGrok([use, 'Noted.', 'Done.'], 300);
+      await ingest(grokFile);
+      const page = said((await imported())[0]!.body)!;
+      for (const value of [short, 'ab12345', SECRET, SECRET.slice(0, 5), SECRET.slice(-5)]) expect(page.join('\n')).not.toContain(value);
+      expect(page).toEqual([...first, 'Done.']);
+    }
+  }, 180_000);
+
+  test('a page of an older version: a redacted message stays redacted, and a long word hours later stays as it is', async () => {
+    const forget = () => engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
+    const token = 'hunter2-long-password-1';
+    writeGrok(['Here is my password:', token, ready, 'And who owns the staging one?'], 10);
+    await ingest(grokFile);
+    await forget();
+    writeGrok([token, ready, 'And who owns the staging one?', 'Done.'], 300);
+    await ingest(grokFile);
+    expect((await imported())[0]!.body).not.toContain(token);
+    await forget();
+    writeGrok(['Next?', sha, 'All green.'], 600);
+    await ingest(grokFile);
+    expect(said((await imported())[0]!.body)).toEqual(['Here is my password:', '<REDACTED:labeled_credential>', ready, 'And who owns the staging one?', 'Done.', 'Next?', sha, 'All green.']);
+  }, 180_000);
+
+  test('what gbrain records of a redacted message does not let a short password be guessed quickly', async () => {
+    const key = { lane: 'import' as const, sourceId: 'default', harness: 'codex', id: 'guess' };
+    await redactAgain(engine, key, chat([say(0, 'Here is my password:', 'user'), say(1, 'hunter2', 'user')]), redact, { write: true });
+    const row = JSON.parse((await engine.getConfig('transcripts.archive.ledger.~redacted.import.default.codex.guess'))!);
+    expect(row.messages).toHaveLength(1);
+    const plain = createHash('sha256').update('user\u0000hunter2').digest('hex');
+    for (const hash of [row.messages[0].around, row.messages[0].whole, ...row.messages[0].shown]) expect(plain.startsWith(hash)).toBe(false);
+    expect(row.messages[0].weak).toBe(true);
+  });
+
   test('a word that was redacted once after a label is an ordinary word the next time', async () => {
     const lead = 'Here is my password:';
     const session = (list: TranscriptMessage[], raw?: Record<string, unknown>) => chat([say(0, lead, 'user'), ...list], raw ? 'grok' : 'codex', raw);
     for (const raw of [undefined, GROK]) {
       const key = { lane: 'import' as const, sourceId: 'default', harness: raw ? 'grok' : 'codex', id: 'word' };
-      const run = async (now: ParsedSession) => (await redactAgain(engine, key, now, redact, { write: true, savedBefore: () => false })).redacted.session.messages.map(m => m.text);
+      const run = async (now: ParsedSession) => (await redactAgain(engine, key, now, redact, { write: true })).redacted.session.messages.map(m => m.text);
       expect(await run(session([say(1, 'wait', 'user')], raw))).toEqual([lead, '<REDACTED:labeled_credential>']);
       expect(await run(session([say(1, 'wait', 'user'), say(2, 'ok'), say(9, 'wait', 'user')], raw))).toEqual([lead, '<REDACTED:labeled_credential>', 'ok', 'wait']);
       expect(await run(chat([say(1, 'wait', 'user'), say(2, 'ok'), say(9, 'wait', 'user')], raw ? 'grok' : 'codex', raw))).toEqual(['<REDACTED:labeled_credential>', 'ok', 'wait']);

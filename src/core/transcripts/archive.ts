@@ -974,7 +974,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     }
     let secrets: KnownRedaction;
     try {
-      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun, savedBefore: () => [...ledger.keys()].some(key => key.startsWith(conv.harness + '.' + hash + '.')) });
+      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);
       for (const o of outcomes) await hold(o, { code: 'archive_redaction_failed', message }, prior(o.day));
@@ -997,7 +997,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const { before, input: dayInput, ids, reread, parts: partsNow, state } = await keepSavedDay(engine, prior(outcome.day), {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, secrets.session, own, redact, secrets);
+      }, conv.session, own, redact, secrets.explains);
       if (state === 'waiting') { outcome.status = 'accepted'; continue; }
       let rendered = renderArchiveDay(dayInput);
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));

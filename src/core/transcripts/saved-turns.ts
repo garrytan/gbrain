@@ -23,7 +23,7 @@ import { isDatedTimelineLine } from '../timeline-citations.ts';
 import { MESSAGE_ANCHOR_RE, neutralizeOutsideText } from '../outside-content.ts';
 import { importerWroteLiveTextSql } from './importer-provenance.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
-import { namedByContext } from './known-secrets.ts';
+import { namedByContext, stripped } from './known-secrets.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 export interface SavedTurn { label: string; timestamp: string; text: string }
@@ -191,19 +191,18 @@ function fillLong(marked: string, text: string): Filler[] | null {
 
 const isMark = (value: string) => value.startsWith('<REDACTED:');
 const pageText = (text: string) => neutralizeOutsideText(text).trimEnd();
-const stripped = (text: string) => neutralizeOutsideText(text).replace(/\s+/g, '');
 const longerThanAPart = (text: string) => Buffer.byteLength(text, 'utf8') >= CONTINUED_MIN_BYTES;
 
 /**
  * The file's messages, with the ones the page shows redacted redacted again: the page can be the only place left that knows
- * the secret. `redactAgain` (known-secrets.ts) has done this for every message gbrain redacted since it keeps a record, so
- * this is for a page an `older` version saved, and for a message that was not in the file for a while. A text the page
- * shows word for word is never touched. A message is the page's when the archive's ledger names it (`onPage`), or when it
- * has the page's words around the mark, with one word in the mark's place, in the same minute. Without a time of its own it
- * is the page's, on a page of an older version, when a long secret with a digit is there.
+ * the secret. `redactAgain` (known-secrets.ts) has done this for every message its record knows, so only the redacted turns
+ * it cannot explain are looked at here (`unexplained`): the ones an older version saved. A text the page shows word for
+ * word is never touched. A message is the page's when the archive's ledger names it (`onPage`), or when it has the page's
+ * words around the mark, with one word in the mark's place, in the same minute. Without a time of its own it is the page's
+ * when a long secret with a digit is there and, for a turn that is nothing but a mark, the next turn is the same too.
  */
-function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean, older: boolean, onPage?: readonly boolean[]): { messages: TranscriptMessage[]; masked: number } {
-  if (!saved.some(turn => turn.text.includes('<REDACTED:'))) return { messages: [...messages], masked: 0 };
+function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], times: readonly string[], dated: boolean, unexplained: ReadonlySet<number>, onPage?: readonly boolean[]): { messages: TranscriptMessage[]; masked: number } {
+  if (!unexplained.size) return { messages: [...messages], masked: 0 };
   const idOf = (label: string, timestamp: string, text: string) => `${label}\u0000${dated ? minuteOf(timestamp) : ''}\u0000${stripped(text)}`;
   const shown = new Set(saved.map(turn => idOf(turn.label, turn.timestamp, turn.text)));
   const inFile = new Map<string, number>();
@@ -213,21 +212,23 @@ function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMes
     return shown.has(id);
   });
   // The marked turns the file does not have as the page has them. The blocks of a message longer than a part count as one.
-  const open: Array<{ label: string; minute: number; text: string; words: number; long: boolean }> = [];
-  const add = (turn: SavedTurn, text: string, long: boolean) =>
-    open.push({ label: turn.label, minute: minuteOf(turn.timestamp), text, words: stripped(text.replace(MARK_RE, '')).length, long });
+  const open: Array<{ label: string; minute: number; text: string; words: number; long: boolean; next?: SavedTurn }> = [];
+  const add = (turn: SavedTurn, text: string, long: boolean, next?: SavedTurn) =>
+    open.push({ next, label: turn.label, minute: minuteOf(turn.timestamp), text, words: stripped(text.replace(MARK_RE, '')).length, long });
   for (let i = 0; i < saved.length; i++) {
     const turn = saved[i]!;
-    if (turn.text.includes('<REDACTED:')) {
+    if (unexplained.has(i)) {
       const id = idOf(turn.label, turn.timestamp, turn.text);
       const n = inFile.get(id) ?? 0;
       if (n) inFile.set(id, n - 1);
-      else add(turn, pageText(turn.text), false);
+      else add(turn, pageText(turn.text), false, saved[i + 1]);
     }
     let whole = turn.text;
+    let marked = unexplained.has(i);
     for (let end = i + 1; end < saved.length && end - i < MAX_BLOCKS && saved[end]!.label === turn.label && saved[end]!.timestamp === turn.timestamp; end++) {
       whole += `\n${saved[end]!.text}`;
-      if (whole.includes('<REDACTED:') && longerThanAPart(whole)) add(turn, stripped(whole), true);
+      marked ||= unexplained.has(end);
+      if (marked && longerThanAPart(whole)) add(turn, stripped(whole), true);
     }
   }
   // The turn with the most words of its own first: a mark alone fits any message.
@@ -242,7 +243,9 @@ function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMes
       const fillers = (turn.long ? fillLong(turn.text, text) : onPage?.[i] ? fillWhole(turn.text, text) : fillWords(turn.text, text))?.filter(f => !isMark(text.slice(f.from, f.to)));
       if (!fillers?.some(f => namedByContext(f.rule))) continue;
       const secret = (f: Filler) => { const value = text.slice(f.from, f.to); return value.length >= 16 && /\d/.test(value) && !/^https?:/.test(value); };
-      if (!onPage?.[i] && !(fillers.every(f => namedByContext(f.rule)) && ((dated && turn.minute === minute) || (older && (!dated || !m.timestamp) && fillers.every(secret))))) continue;
+      const [next, after] = [turn.next, messages[i + 1]];
+      const inPlace = () => turn.words > 0 || (next ? !!after && (stripped(next.text) === stripped(after.text) || fillWords(pageText(next.text), pageText(after.text)) !== null) : i === 0);
+      if (!onPage?.[i] && !(fillers.every(f => namedByContext(f.rule)) && ((dated && turn.minute === minute) || ((!dated || !m.timestamp) && fillers.every(secret) && inPlace())))) continue;
       open.splice(k, 1);
       masked++;
       let [redacted, at] = ['', 0];
@@ -252,6 +255,24 @@ function keepMarks(saved: readonly SavedTurn[], messages: readonly TranscriptMes
     return m;
   });
   return { messages: out, masked };
+}
+
+/** The saved turns with a redaction mark that `explains` (known-secrets.ts) does not know, the blocks of one message together too. */
+function unexplainedTurns(saved: readonly SavedTurn[], explains: (label: string, strippedText: string) => boolean): Set<number> {
+  const out = new Set<number>();
+  const known = new Set<number>();
+  saved.forEach((turn, i) => {
+    if (turn.text.includes('<REDACTED:')) out.add(i);
+    let whole = '';
+    let marked = false;
+    for (let end = i; end < saved.length && end - i < MAX_BLOCKS && saved[end]!.label === turn.label && saved[end]!.timestamp === turn.timestamp; end++) {
+      whole += stripped(saved[end]!.text);
+      marked ||= saved[end]!.text.includes('<REDACTED:');
+      if (marked && (end === i || longerThanAPart(whole)) && explains(turn.label, whole)) for (let k = i; k <= end; k++) known.add(k);
+    }
+  });
+  for (const i of known) out.delete(i);
+  return out;
 }
 
 /** How surely a saved turn is this message of the file: 0 it is not, 10 the same words, 11 at the same time too. */
@@ -483,10 +504,10 @@ export const sameWords = (saved: SavedTurns, messages: readonly TranscriptMessag
  * The session to write: the file's messages with the saved turns it no longer holds. Null when it holds every one of
  * them, so the page is rendered from the file alone, as before. `only` are the message indexes of the page when the
  * session has more than one (the archive's days). `known` tells whether a message is on the page for certain (the
- * archive's ledger). `older`: a version without a record of what it redacted can have saved the page.
+ * archive's ledger), `explains` whether gbrain recorded a redacted turn (known-secrets.ts).
  */
 export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redacted: RedactedSession, redact: (session: ParsedSession) => RedactedSession, 
-  { only, known, older = true }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; older?: boolean } = {}): KeptSession | null {
+  { only, known, explains = () => false }: { only?: readonly number[]; known?: (message: TranscriptMessage) => boolean; explains?: (label: string, strippedText: string) => boolean } = {}): KeptSession | null {
   const pick = (r: RedactedSession, from = 0) => (only ?? r.session.messages.slice(from).map((_, i) => i)).map(i => r.session.messages[from + i]!);
   const dated = fileHasTimes(session);
   // As the renderer dates them: a message without a time carries the one before it.
@@ -498,7 +519,8 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const times = timesOf(mine);
   const turns = joinContinued(saved.turns, mine);
   const onPage = known && (only ?? session.messages.map((_, i) => i)).map(i => known(session.messages[i]!));
-  const safe = keepMarks(turns, mine, times, dated, older, onPage);
+  const unexplained = unexplainedTurns(turns, explains);
+  const safe = keepMarks(turns, mine, times, dated, unexplained, onPage);
   const first = merge(turns, safe.messages, times, [], dated);
   if (!first.kept && !first.restored && !safe.masked) return null;
   // One redaction over the saved turns, what was taken back and the file: a secret any of them names is removed from all.
@@ -515,9 +537,9 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   setScanOnlyTurns(joined, scanOnlyTurns(session) ?? new Map());
   const all = redact(joined);
   const redactedTurns = turns.map((turn, i): SavedTurn => ({ ...turn, text: all.session.messages[i]!.text }));
-  const file = keepMarks(redactedTurns, pick(all, lead.length), times, dated, older, onPage);
+  const file = keepMarks(redactedTurns, pick(all, lead.length), times, dated, unexplained, onPage);
   const taken = removed.map((_, i) => all.session.messages[turns.length + 1 + 2 * i]!);
-  const filtered = keepMarks(redactedTurns, taken, taken.map(m => m.timestamp || saved.turns[0]!.timestamp), dated, older).messages;
+  const filtered = keepMarks(redactedTurns, taken, taken.map(m => m.timestamp || saved.turns[0]!.timestamp), dated, unexplained).messages;
   const now = file.messages;
   const merged = merge(joinContinued(redactedTurns, [...now, ...filtered]), now, times, filtered.map((message, i) => ({ message, onPage: known?.(removed[i]!) === true })), dated);
   if (!merged.kept && !merged.restored && !file.masked) return null;

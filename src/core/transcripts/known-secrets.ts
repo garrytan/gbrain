@@ -3,122 +3,137 @@
  * longer in the chat file (#13414). Most rules know a secret by its context: a label, a header, or another message that
  * names it. Tools shorten their chat files, and the message with that context can be the one that goes.
  *
- * One config row per chat and lane (import, archive) holds, for each message with such a secret, a hash of its text and
- * where the secrets stand in it. No text and no secret is stored. A row only says something true about a text, so it is
- * written before the page and stays right when that write fails. The rows live under the archive ledger's prefix, which bulk
- * config reads leave out; a source id cannot start with `~`.
+ * One config row per chat and lane (import, archive) lists each message with such a secret: hashes that recognize it, and
+ * where the secrets stand in it. No text and no secret is stored, and a message with a secret that can be guessed is
+ * recognized by a salted scrypt hash. A row only says something true about a text, so it is written before the page and
+ * stays right when that write fails. The rows live under the archive ledger's prefix, which bulk config reads leave out; a
+ * source id cannot start with `~`.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
+import { neutralizeOutsideText } from '../outside-content.ts';
 import { VENDOR_ECHO_PATTERNS } from '../secret-scan.ts';
-import { scanOnlyTurns, setScanOnlyTurns, type RedactedSession, type RedactedSpan } from './render.ts';
-import { fileHasTimes, filteredMessages, setFilteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
+import { setKnownSpans, speakerLabel, type RedactedSession, type RedactedSpan } from './render.ts';
+import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 /** Whether a rule knows a secret by what stands around it. A vendor's key format is found wherever it stands, and a pattern the user removed no longer applies. */
 export const namedByContext = (rule: string) => rule !== 'user-pattern' && (rule === 'password_manager_share_link' || !VENDOR_ECHO_PATTERNS.has(rule));
+/** A text as it can be compared with what a page shows of it. */
+export const stripped = (text: string) => neutralizeOutsideText(text).replace(/\s+/g, '');
 
 interface KnownMessage {
   length: number;
   spans: RedactedSpan[];
+  /** Hash of the text without its secrets, which the page shows too. */
+  around: string;
+  /** Hash of the whole text, `weak` when one of its secrets can be guessed. */
+  whole: string;
+  weak?: true;
+  /** Hashes of the redacted forms a page can show. */
+  shown: string[];
   /** The chat's last message then, which can have grown since. */
   last?: true;
   /** For a message that is only a word any message can be (`onlyAWord`): the minute of each one that was redacted. */
   minutes?: Array<number | null>;
 }
-interface KnownSecrets {
-  /** The chat was saved before gbrain kept this row, so a page can show redactions the row does not know. */
-  older?: true;
-  messages: Record<string, KnownMessage>;
-}
+interface KnownSecrets { salt: string; messages: KnownMessage[] }
 
 export interface KnownSecretsKey { lane: 'import' | 'archive'; sourceId: string; harness: string; id: string }
 const rowKey = (key: KnownSecretsKey) => `${BULK_CONFIG_EXCLUDED_PREFIX}~redacted.${key.lane}.${key.sourceId}.${key.harness}.${key.id}`;
-const hashOf = (role: string, text: string) => createHash('sha256').update(`${role}\u0000${text}`).digest('hex').slice(0, 32);
+const hashOf = (label: string, text: string) => createHash('sha256').update(`${label}\u0000${text}`).digest('hex').slice(0, 32);
+const outside = (text: string, spans: readonly RedactedSpan[]) => {
+  let [out, at] = ['', 0];
+  for (const [from, to] of spans) { out += `${text.slice(at, from)}\u0000`; at = to; }
+  return out + text.slice(at);
+};
 /** Whether the secret is the whole message and could be an ordinary word: said again, it need not be the secret. */
 const onlyAWord = (text: string, spans: readonly RedactedSpan[]) =>
-  spans.length === 1 && !/[^\s"'`]/.test(text.slice(0, spans[0]![0]) + text.slice(spans[0]![1])) && !(spans[0]![1] - spans[0]![0] >= 16 && /\d/.test(text));
-const overlaps = (a: RedactedSpan, b: RedactedSpan) => a[0] < b[1] && b[0] < a[1];
+  spans.length === 1 && !/[^\s"'`\u0000]/.test(outside(text, spans)) && !(spans[0]![1] - spans[0]![0] >= 16 && /\d/.test(text));
 
 export interface KnownRedaction {
-  /** The chat with the secrets only the row knows already replaced. */
-  session: ParsedSession;
   redacted: RedactedSession;
-  older: boolean;
-  /** The message as the chat file has it. */
-  original: (message: TranscriptMessage) => TranscriptMessage;
+  /** Whether the page's redacted turn is one of the messages the row knows, so its message needs no other proof. */
+  explains: (label: string, strippedText: string) => boolean;
 }
 
 /** `redact(session)`, with every message redacted that gbrain redacted before, and the row brought up to date. */
-export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession,
-  opts: { write: boolean; savedBefore: () => boolean }): Promise<KnownRedaction> {
+export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean }): Promise<KnownRedaction> {
   const stored = await engine.getConfig(rowKey(key));
-  const row: KnownSecrets = stored ? JSON.parse(stored) as KnownSecrets : { ...(opts.savedBefore() ? { older: true } : {}), messages: {} };
-  const older = row.older === true;
-  const redacted = redact(session);
-  const growing = Object.entries(row.messages).filter(([, m]) => m.last && !m.minutes);
-  const known = (role: string, text: string): RedactedSpan[] => {
-    const whole = row.messages[hashOf(role, text)];
-    if (whole) return whole.spans;
-    const start = growing.find(([hash, m]) => m.length < text.length && hashOf(role, text.slice(0, m.length)) === hash)?.[1];
+  const row: KnownSecrets = stored ? JSON.parse(stored) as KnownSecrets : { salt: randomBytes(16).toString('hex'), messages: [] };
+  let redacted = redact(session);
+  const texts = new Map([...session.messages, ...filteredMessages(session)].map(m => [m, sanitizeForJsonb(m.text)]));
+  const hashes = new Map<string, string>();
+  const wholeOf = (role: string, text: string, weak?: true) => {
+    if (!weak) return hashOf(role, text);
+    const id = `${role}\u0000${text}`;
+    if (!hashes.has(id)) hashes.set(id, scryptSync(id, row.salt, 16, { N: 4096 }).toString('hex'));
+    return hashes.get(id)!;
+  };
+  const is = (known: KnownMessage, role: string, text: string) => known.length === text.length && known.around === hashOf(role, outside(text, known.spans)) && known.whole === wholeOf(role, text, known.weak);
+  const byLength = Map.groupBy(row.messages, m => m.length);
+  const growing = row.messages.filter(m => m.last && !m.minutes);
+  const find = (role: string, text: string) => byLength.get(text.length)?.find(m => is(m, role, text));
+  const spansOf = (role: string, text: string): RedactedSpan[] => {
+    const start = growing.find(m => m.length < text.length && is(m, role, text.slice(0, m.length)));
     // A secret at the end can have been cut off in the middle.
     return start?.spans.map(([from, to, rule]) => [from, to === start.length ? to + /^\S*/.exec(text.slice(to))![0].length : to, rule]) ?? [];
   };
-  const dated = fileHasTimes(session);
-  const minuteOf = (m: TranscriptMessage) => (dated && m.timestamp ? Math.floor(Date.parse(m.timestamp) / 60_000) : null);
-  // Without times, no more messages with the same word than were redacted, the ones redacted now included.
-  const free = new Map(Object.entries(row.messages).map(([hash, m]) => [hash, m.minutes?.length ?? 0]));
-  const take = (hash: string) => { const n = free.get(hash) ?? 0; free.set(hash, n - 1); return n > 0; };
-  if (free.size) session.messages.forEach((m, i) => { if (redacted.spans?.[i]?.length) take(hashOf(m.role, sanitizeForJsonb(m.text))); });
-  const originals = new Map<TranscriptMessage, TranscriptMessage>();
-  const recorded = Object.keys(row.messages).length > 0;
-  const masked = (m: TranscriptMessage, found: readonly RedactedSpan[]): TranscriptMessage => {
-    if (!recorded) return m;
-    const text = sanitizeForJsonb(m.text);
-    const minutes = row.messages[hashOf(m.role, text)]?.minutes;
-    if (minutes && !found.length) {
-      const minute = minuteOf(m);
-      if (minute !== null) { if (!minutes.some(at => at !== null && Math.abs(at - minute) <= 1)) return m; }
-      else if (!take(hashOf(m.role, text))) return m;
-    }
-    const missing = known(m.role, text).filter(span => !found.some(other => overlaps(span, other)));
-    if (!missing.length) return m;
-    let [out, at] = ['', 0];
-    for (const [from, to, rule] of missing) { out += `${text.slice(at, from)}<REDACTED:${rule}>`; at = to; }
-    const again = { ...m, text: out + text.slice(at) };
-    originals.set(again, m);
-    return again;
-  };
-  const messages = session.messages.map((m, i) => masked(m, redacted.spans?.[i] ?? []));
-  const filtered = filteredMessages(session).map(m => masked(m, []));
 
-  const next: KnownSecrets = { ...(older ? { older } : {}), messages: Object.fromEntries(Object.entries(row.messages).map(([hash, { last: _last, ...m }]) => [hash, m])) };
-  const words = new Map<string, Array<number | null>>();
-  session.messages.forEach((m, i) => {
-    const found = (redacted.spans?.[i] ?? []).filter(span => namedByContext(span[2]));
-    if (!found.length && messages[i] === m) return;
-    const text = sanitizeForJsonb(m.text);
-    const spans = [...found, ...(messages[i] === m ? [] : known(m.role, text))];
-    const all = [...spans, ...(row.messages[hashOf(m.role, text)]?.spans ?? [])].sort((a, b) => a[0] - b[0]);
-    const hash = hashOf(m.role, text);
-    const kept = all.filter((span, k) => !all.slice(0, k).some(other => overlaps(span, other)));
-    next.messages[hash] = { length: text.length, spans: kept, ...(i === session.messages.length - 1 ? { last: true } : {}) };
-    if (onlyAWord(text, kept)) words.set(hash, [...(words.get(hash) ?? []), minuteOf(m)]);
-  });
-  for (const [hash, now] of words) {
-    const before = row.messages[hash]?.minutes ?? [];
-    const undated = (list: Array<number | null>) => list.filter(minute => minute === null).length;
-    next.messages[hash]!.minutes = [...new Set([...before, ...now].filter(minute => minute !== null)), ...Array.from({ length: Math.max(undated(before), undated(now)) }, () => null)];
+  if (row.messages.length) {
+    const dated = fileHasTimes(session);
+    // Without times, no more messages with the same word than were redacted, the ones redacted now included.
+    const free = new Map(row.messages.map(m => [m, m.minutes?.length ?? 0]));
+    session.messages.forEach((m, i) => { const known = redacted.spans?.[i]?.length ? find(m.role, texts.get(m)!) : undefined; if (known) free.set(known, free.get(known)! - 1); });
+    let missing = false;
+    const again = (m: TranscriptMessage, found: readonly RedactedSpan[]) => {
+      const text = texts.get(m)!;
+      const known = find(m.role, text);
+      if (known?.minutes && !found.length) {
+        const minute = dated && m.timestamp ? minuteOf(m) : null;
+        if (minute !== null ? !known.minutes.some(at => at !== null && Math.abs(at - minute) <= 1) : free.get(known)! <= 0) return;
+        free.set(known, free.get(known)! - 1);
+      }
+      const spans = (known?.spans ?? spansOf(m.role, text)).filter(([from, to]) => !found.some(other => other[0] <= from && to <= other[1]));
+      if (!spans.length) return;
+      setKnownSpans(m, spans);
+      missing = true;
+    };
+    session.messages.forEach((m, i) => again(m, redacted.spans?.[i] ?? []));
+    for (const m of filteredMessages(session)) again(m, []);
+    if (missing) redacted = { ...redact(session), redactionCount: redacted.redactionCount };
   }
-  const value = JSON.stringify(next);
-  if (opts.write && Object.keys(next.messages).length && value !== stored) await engine.setConfig(rowKey(key), value);
 
-  const original = (m: TranscriptMessage) => originals.get(m) ?? m;
-  if (!originals.size) return { session, redacted, older, original };
-  const again: ParsedSession = { ...session, messages };
-  setFilteredMessages(again, filtered);
-  const scanOnly = scanOnlyTurns(session);
-  if (scanOnly) setScanOnlyTurns(again, new Map([...scanOnly].map(([m, texts]) => [m && messages[session.messages.indexOf(m)], texts])));
-  return { session: again, redacted: { ...redact(again), redactionCount: redacted.redactionCount }, older, original };
+  const messages = new Map(row.messages.map(({ last: _last, ...m }, i) => [row.messages[i]!, m as KnownMessage]));
+  const added: KnownMessage[] = [];
+  const minutes = new Map<KnownMessage, Array<number | null>>();
+  session.messages.forEach((m, i) => {
+    const spans = (redacted.spans?.[i] ?? []).filter(span => namedByContext(span[2]));
+    if (!spans.length) return;
+    const text = texts.get(m)!;
+    const shown = hashOf(speakerLabel(redacted.session.messages[i]!), stripped(redacted.session.messages[i]!.text));
+    const before = find(m.role, text);
+    let entry = before ? messages.get(before)! : added.find(a => is(a, m.role, text));
+    if (!entry) {
+      const weak = spans.some(([from, to]) => to - from < 20 || !/^\S*\d\S*$/.test(text.slice(from, to))) || undefined;
+      entry = { length: text.length, spans, around: hashOf(m.role, outside(text, spans)), whole: wholeOf(m.role, text, weak), ...(weak ? { weak } : {}), shown: [] };
+      added.push(entry);
+    }
+    if (!entry.shown.includes(shown)) entry.shown = [...entry.shown, shown];
+    if (i === session.messages.length - 1) entry.last = true;
+    if (onlyAWord(text, entry.spans)) minutes.set(entry, [...(minutes.get(entry) ?? []), fileHasTimes(session) && m.timestamp ? minuteOf(m) : null]);
+  });
+  for (const [entry, now] of minutes) {
+    const undated = (list: Array<number | null>) => list.filter(minute => minute === null).length;
+    const before = entry.minutes ?? [];
+    entry.minutes = [...new Set([...before, ...now].filter(minute => minute !== null)), ...Array.from({ length: Math.max(undated(before), undated(now)) }, () => null)];
+  }
+  const next: KnownSecrets = { salt: row.salt, messages: [...messages.values(), ...added] };
+  const value = JSON.stringify(next);
+  if (opts.write && next.messages.length && value !== stored) await engine.setConfig(rowKey(key), value);
+  const shown = new Set(next.messages.flatMap(m => m.shown));
+  return { redacted, explains: (label, text) => shown.has(hashOf(label, text)) };
 }
+
+const minuteOf = (m: TranscriptMessage) => Math.floor(Date.parse(m.timestamp) / 60_000);

@@ -372,10 +372,10 @@ export async function runTranscriptsIngest(
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const saved = stored.savedSlug ? await readSavedTurns(engine, opts.sourceId ?? 'default', stored.savedSlug, transcriptPartId(session.meta, 1, opts.provider).slice(0, -1)) : null;
           const secrets = opts.dryRun ? null : await redactAgain(engine, { lane: 'import', sourceId: opts.sourceId ?? 'default', harness: opts.provider ?? session.meta.harness, id: transcriptFullId(session.meta.sessionId, opts.provider) },
-            session, redact, { write: true, savedBefore: () => saved !== null });
+            session, redact, { write: true });
           let redacted = secrets?.redacted ?? redact(session);
           outcome.redactions = redacted.redactionCount;
-          const kept = saved && secrets && keepSavedTurns(saved, secrets.session, redacted, redact, { older: secrets.older });
+          const kept = saved && secrets && keepSavedTurns(saved, session, redacted, redact, { explains: secrets.explains });
           if (kept) {
             redacted = kept.redacted;
             if (kept.kept) outcome.keptTurns = kept.kept;

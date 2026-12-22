@@ -134,6 +134,12 @@ export interface RedactedSession {
 /** Start, end and rule of one redacted secret. */
 export type RedactedSpan = [from: number, to: number, rule: string];
 
+let known: WeakMap<TranscriptMessage, readonly RedactedSpan[]> | undefined;
+/** Places in a message that are redacted whatever the rules find there now (known-secrets.ts). */
+export function setKnownSpans(message: TranscriptMessage, spans: readonly RedactedSpan[]): void {
+  (known ??= new WeakMap()).set(message, spans);
+}
+
 export type ImportRedactionPattern = { regex: RegExp; source: string };
 
 export type ScanOnlyTurns = Map<TranscriptMessage | undefined, string[]>;
@@ -164,26 +170,6 @@ export function loadImportRedactionPatterns(userPatternsPath?: string): ImportRe
   return loadPatterns(userPatternsPath ?? defaultUserPatternsPath()).filter(
     (p) => !p.source.includes('(?:^|\\s)#'),
   );
-}
-
-/** Where `applyRedaction` put its marks: over each claimed span, and over the longest known value where one stands bare. */
-function redactedSpans(plan: RedactionPlan, out: string): RedactedSpan[] {
-  const spans: RedactedSpan[] = [];
-  if (out === plan.text) return spans;
-  const values = [...plan.echoValues].sort((a, b) => b[0].length - a[0].length);
-  let at = 0;
-  let from = 0;
-  for (const mark of out.matchAll(/<REDACTED:([A-Za-z0-9_.-]+)>/g)) {
-    at += mark.index - from;
-    from = mark.index;
-    if (plan.text.startsWith(mark[0], at)) continue;
-    const claim = plan.claimed.find(c => c.abs <= at && at < c.end && c.pattern === mark[1]);
-    const to = claim ? claim.end : at + (values.find(([value, rule]) => rule === mark[1] && plan.text.startsWith(value, at))?.[0].length ?? 0);
-    spans.push([at, to, mark[1]!]);
-    at = to;
-    from += mark[0].length;
-  }
-  return spans;
 }
 
 /**
@@ -248,8 +234,9 @@ export function redactSession(
 
   const apply = (p: RedactionPlan, into?: RedactedSpan[][]): string => {
     redactionCount += p.redactions.length;
-    let out = applyRedaction(p);
-    into?.push(redactedSpans(p, out));
+    const spans: RedactedSpan[] = [];
+    let out = applyRedaction(p, spans);
+    into?.push(spans);
     for (const { regex } of patterns) {
       out = out.replace(regex, () => {
         redactionCount++;
@@ -263,8 +250,9 @@ export function redactSession(
   const imperativeFlags: boolean[] = [];
   const turns = scanOnlyTurns(session);
   let leading: DanglingForm | null = null;
-  const planMessage = (text: string) => {
+  const planMessage = (text: string, spans?: readonly RedactedSpan[]) => {
     const planned = plan(text, leading);
+    if (spans) planned.claimed = [...planned.claimed, ...spans.map(([abs, end, pattern]) => ({ abs, end, pattern }))].sort((a, b) => a.abs - b.abs || b.end - a.end);
     leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
     return planned;
   };
@@ -276,7 +264,7 @@ export function redactSession(
     // Speaker labels are persisted into the anchor line, so they get the
     // same redaction as bodies (a secret or private name in a display name
     // must not bypass the scan).
-    return { m, text: planMessage(m.text), speaker: m.speaker ? plan(m.speaker) : undefined };
+    return { m, text: planMessage(m.text, known?.get(m)), speaker: m.speaker ? plan(m.speaker) : undefined };
   });
   for (const text of turns?.get(undefined) ?? []) planMessage(text);
   const titlePlan = session.meta.title ? plan(session.meta.title) : undefined;

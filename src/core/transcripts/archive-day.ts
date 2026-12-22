@@ -241,7 +241,7 @@ const ONLY_ON_PAGE = 'only-on-page';
  * (`ids`), the chat has them all, and the page knows nothing more (`reread` is false; a row from an older version does not say).
  */
 export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEntry | undefined, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession, secrets: Pick<KnownRedaction, 'older' | 'original'>): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains']): Promise<SavedDay> {
   const write: SavedDay = { before, input, ids: own, reread: holdsContextMarks(input.slice.messages), parts: before?.parts ?? 0, state: 'write' };
   if (!before) return write;
   const filtered = new Set(session.filteredMessageIds);
@@ -261,11 +261,8 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   // After a refused write the ledger can name messages that were never saved.
   const ids = before.hash && before.ids ? new Set(before.ids) : undefined;
   const lastTime = fileHasTimes(session) ? undefined : saved.lastTime;
-  const known = ids && ((message: TranscriptMessage) => {
-    const m = secrets.original(message);
-    return ids.has(archiveMessageId(m)) || (lastTime !== undefined && ids.has(archiveMessageId({ ...m, timestamp: lastTime })));
-  });
-  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, older: secrets.older });
+  const known = ids && ((m: TranscriptMessage) => ids.has(archiveMessageId(m)) || (lastTime !== undefined && ids.has(archiveMessageId({ ...m, timestamp: lastTime }))));
+  const merged = keepSavedTurns(saved, session, input.redacted, redact, { only: input.slice.indexes, known, explains });
   const parts = Math.max(write.parts, saved.parts);
   if (!merged) return { ...write, before, parts };
   const { messages } = merged.redacted.session;

@@ -343,11 +343,11 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
   one that an older gbrain version saved in another form, or a short answer in a Grok chat, whose file has no message
   times. Two identical, very long messages in a row can become one.
 - A secret that the page shows as `<REDACTED:...>` stays redacted when the turn that gave it away is no longer in the
-  file. For this, gbrain records for each such message a hash of its text and where the secret stands in it. The record
-  holds neither the text nor the secret.
+  file. For this, gbrain records for each such message hashes of its text and where the secret stands in it. The record
+  holds neither the text nor the secret, and a password that is easy to guess is behind a slow, salted hash.
 - A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
-  recognizes a redacted message by the words around the secret and by its minute. `gbrain transcripts ingest` cannot do
-  that in a Grok chat for a password that is short or has no digit, so that password can appear on the page. A single
+  recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
+  possible for a password that is short or has no digit, so an import can put that password on the page. A single
   word sent in the same minute as a redacted one can be redacted by mistake.
 - Turns that an earlier version already removed come back only if the tool still has them. gbrain cannot rebuild them
   from a shortened file.
