@@ -1832,7 +1832,6 @@ src/core/skillpack/bundle.ts#walkScaffoldFiles	catch_empty	1
 src/core/skillpack/copy.ts#walk	catch_empty	1
 src/core/skillpack/file-lock.ts#tryAcquire>release	catch_empty	1
 src/core/skillpack/harness-bridge.ts#runHarnessReference>slugMode	catch_empty	1
-src/core/skillpack/harvest.ts#rollbackHarvest	catch_empty	2
 src/core/skillpack/installer.ts#applyUninstall	catch_empty	1
 src/core/skillpack/installer.ts#diffSkill	catch_empty	1
 src/core/skillpack/installer.ts#planInstall<anon@1>	catch_empty	1
