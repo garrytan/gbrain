@@ -79,7 +79,7 @@ export async function runRestoredSources(engine: BrainEngine, sub: Sub, rest: st
     if (args.includeUntraced) await assertUntracedSupported(engine);
     const report = await checkRestoredSources(engine);
     const unknown = args.ids.find(id => !report.sources.some(s => s.source_id === id));
-    if (unknown) throw opError('invalid_params', `Source ${unknown} is not one a restore detached with settings to keep; nothing changed.`, `Name a source that ${USAGE['check-restored']} lists.`);
+    if (unknown) throw opError('invalid_params', `Source ${unknown} is not one a restore detached with settings to keep; nothing changed.`, 'Run the same command without a source id to see which sources it can repair.');
     if (args.apply) {
       const result: RestoredSourcesRepair = await repairRestoredSources(engine, { only: args.ids, includeUntraced: args.includeUntraced });
       const changed = result.repaired.length > 0 || result.marked_rows > 0;
