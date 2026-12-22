@@ -22,7 +22,8 @@ export interface EmbedAllTarget { signature: string | null; column: string }
 /** A run's start and end on the database's clock, as ISO UTC with microseconds: parsed the same under every DateStyle and time zone, and ordered as text. */
 export interface EmbedAllMark extends EmbedAllTarget { startedAt: string; finishedAt: string | null }
 
-const iso = (expr: string): string => `to_char((${expr}) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const NOW_ISO = trustedSql(`to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
+const CREATED_ISO = trustedSql(`to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
 
 /** Why a page that is not done was left: `left` means the run still owes it, every other state is deliberate. */
 export type EmbedAllPageState = 'done' | 'left' | 'archived' | 'embed_skip' | 'quarantined' | 'held' | 'rederiving';
@@ -60,12 +61,14 @@ export async function readEmbedAllRemainingText(raw: Raw, mark: EmbedAllMark, so
 
 /** The database's clock, for the moment a user asked for a run. */
 export async function embedAllClock(raw: Raw): Promise<string | undefined> {
-  return (await raw.executeRaw<{ at: string }>(`SELECT ${iso('now()')} AS at`) ?? [])[0]?.at;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${NOW_ISO} AS at`);
+  return (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
 }
 
 /** When a queued job was submitted. */
 export async function embedAllJobAskedAt(raw: Raw, jobId: number): Promise<string | undefined> {
-  return (await raw.executeRaw<{ at: string }>(`SELECT ${iso('created_at')} AS at FROM minion_jobs WHERE id = $1`, [jobId]) ?? [])[0]?.at;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${CREATED_ISO} AS at FROM minion_jobs WHERE id = ${jobId}`);
+  return (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
 }
 
 /** The scope's saved run, finished or not, or null. */
@@ -78,12 +81,11 @@ export async function readEmbedAllMark(raw: Raw, scope: string): Promise<EmbedAl
 
 /** Save a new run's start in place of the scope's last one; null when the engine returned no row for it. The caller holds the backfill locks. */
 export async function startEmbedAllMark(raw: Raw, scope: string, target: EmbedAllTarget): Promise<EmbedAllMark | null> {
-  const [row] = await raw.executeRaw<{ started_at: string }>(
-    `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
-     VALUES ($1, $2, jsonb_build_array(jsonb_build_object('started_at', ${iso('now()')}, 'signature', $3::text, 'column', $4::text)), now())
+  const { text, params } = renderFragment(sqlFragment`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+     VALUES (${EMBED_ALL_OP}, ${scope}, jsonb_build_array(jsonb_build_object('started_at', ${NOW_ISO}, 'signature', ${target.signature}::text, 'column', ${target.column}::text)), now())
      ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now(), completed_keys = EXCLUDED.completed_keys
-     RETURNING completed_keys->0->>'started_at' AS started_at`,
-    [EMBED_ALL_OP, scope, target.signature, target.column]) ?? [];
+     RETURNING completed_keys->0->>'started_at' AS started_at`);
+  const [row] = await raw.executeRaw<{ started_at: string }>(text, params) ?? [];
   return row ? { ...target, startedAt: row.started_at, finishedAt: null } : null;
 }
 
@@ -94,8 +96,9 @@ export async function touchEmbedAllMark(raw: Raw, scope: string): Promise<void> 
 
 /** Record that the run is finished. The row stays, so a repeated job finds its work done. */
 export async function finishEmbedAllMark(raw: Raw, scope: string, startedAt: string): Promise<void> {
-  await raw.executeRaw(`UPDATE op_checkpoints SET updated_at = now(), completed_keys = jsonb_build_array((completed_keys->0) || jsonb_build_object('finished_at', ${iso('now()')}))
-    WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'started_at' = $3`, [EMBED_ALL_OP, scope, startedAt]);
+  const { text, params } = renderFragment(sqlFragment`UPDATE op_checkpoints SET updated_at = now(), completed_keys = jsonb_build_array((completed_keys->0) || jsonb_build_object('finished_at', ${NOW_ISO}))
+    WHERE op = ${EMBED_ALL_OP} AND fingerprint = ${scope} AND completed_keys->0->>'started_at' = ${startedAt}`);
+  await raw.executeRaw(text, params);
 }
 
 /** Which of `pageIds` are done. A page of an archived source never is: the run reports it as refused. */
