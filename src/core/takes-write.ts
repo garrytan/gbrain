@@ -624,8 +624,8 @@ async function publishNewTakes(target: Pick<TakesWriteTarget, 'engine' | 'slug' 
   return undefined;
 }
 
-/** Compose the same append sequence used by the legacy md-first writer; the rows number from `firstRow` (`nextTakeRow`). */
-export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>, firstRow: number): { body: string; rowNums: number[] } {
+/** Compose the same append sequence used by the legacy md-first writer; the rows number from `firstRow` (`nextTakeRow`), or without it after the fence's last. */
+export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>, firstRow?: number): { body: string; rowNums: number[] } {
   for (const row of rows) {
     assertHolderAllowed(row.holder, null);
     assertSafeCellText('claim', row.claim);
@@ -640,7 +640,7 @@ export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeI
   const rowNums: number[] = [];
   for (const [i, row] of rows.entries()) {
     const result = upsertTakeRow(nextBody, {
-      rowNum: firstRow + i,
+      ...(firstRow !== undefined && { rowNum: firstRow + i }),
       claim: row.claim,
       kind: row.kind,
       holder: row.holder,

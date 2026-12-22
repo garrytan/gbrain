@@ -2,9 +2,9 @@
  * #12365: a take appended to a page never takes the row number of a take stored only in the database.
  *
  * Protects: on an unmanaged brain `consolidate` stores the take it promotes from facts in the `takes` table and not in
- * the page's takes fence. `think --take`, `takes extract --from-pages` (from the page's file, and from the database when
- * write-through is off) and the md-first supersede number their new rows past it, so its claim, id and holder stay and
- * its facts still point at it. Stored fact rows are passed over too, as `takes_add` does. A `consolidate` run that
+ * the page's takes fence. `think --take`, `takes extract --from-pages` and the md-first supersede number their new rows
+ * past it, so its claim, id and holder stay and its facts still point at it. With write-through off, extraction is
+ * refused on its page and writes nothing. Stored fact rows are passed over too, as `takes_add` does. A `consolidate` run that
  * overlaps an append, in either order, stores its take under another number, and one that overlaps another run promotes
  * a cluster once. An append without a named source writes the 'default' page or nothing, and keeps an edit saved to the
  * file meanwhile.
@@ -81,14 +81,14 @@ async function seedCluster(engine: BrainEngine, facts: string[], axis: number): 
   }
 }
 
-/** `engine` that runs `then` right after each of the first `times` statements matching `sql`, inside or outside a transaction. */
-function afterStatement(engine: BrainEngine, sql: RegExp, then: () => Promise<void>, times = 1): BrainEngine {
-  let left = times;
+/** `engine` that runs `then` right after the first statement matching `sql`, inside or outside a transaction. */
+function afterStatement(engine: BrainEngine, sql: RegExp, then: () => Promise<void>): BrainEngine {
+  let done = false;
   const wrap = (target: BrainEngine): BrainEngine => new Proxy(target, {
     get(inner, key) {
       if (key === 'executeRaw') return async (text: string, params?: unknown[]) => {
         const rows = await inner.executeRaw(text, params);
-        if (left > 0 && sql.test(text)) { left--; await then(); }
+        if (!done && sql.test(text)) { done = true; await then(); }
         return rows;
       };
       if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => inner.transaction(tx => fn(wrap(tx)));
@@ -154,17 +154,6 @@ for (const backend of testBackends()) {
       const added = [[4, EXTRACTED[0]], [5, EXTRACTED[1]]];
       expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], ...added]);
       expect(fenceRows(readFileSync(brain.path, 'utf8'))).toEqual([...FENCED, ...added]);
-    }), 180_000);
-
-    test('takes extract --from-pages with write-through off keeps the promoted take', () => promotedBrain(databaseUrl, async brain => {
-      await brain.engine.setConfig('sync.write_through', 'false');
-      _resetWriteThroughCacheForTest();
-      await claimWorktree(brain.engine, 'default', brain.root);
-      expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
-      await expectPromotedKept(brain);
-      const added = [[4, EXTRACTED[0]], [5, EXTRACTED[1]]];
-      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], ...added]);
-      expect(fenceRows((await brain.engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!.page.compiled_truth)).toEqual([...FENCED, ...added]);
     }), 180_000);
 
     test('the md-first supersede keeps the promoted take and numbers the replacement after it', () => promotedBrain(databaseUrl, async brain => {
@@ -294,34 +283,24 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw(`SELECT count(*)::int AS n FROM facts f JOIN takes t ON t.id = f.consolidated_into WHERE t.claim = $1`, [SECOND])).toEqual([{ n: 3 }]);
     }), 180_000);
 
-    for (const dropped of [false, true]) {
-      test(`takes extract --from-pages with write-through off keeps a take consolidate stores while it is ${dropped ? 'rebuilding a dropped takes section' : 'numbering'}`, () => promotedBrain(databaseUrl, async brain => {
-        await databaseOnly(brain);
-        if (dropped) await dropTakes(brain.engine);
-        await seedSecond(brain.engine);
-        const engine = afterStatement(brain.engine, dropped ? /resolved_by FROM takes WHERE page_id=\$1 ORDER BY row_num$/ : /FROM takes WHERE page_id=\$1$/,
-          async () => { expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 1 }); });
-        expect(await bootstrap(engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
-        await expectPromotedKept(brain);
-        expect((await claims(brain)).slice(0, 4)).toEqual([...FENCED, [3, PROMOTED], [4, SECOND]]);
-        expect((await claims(brain)).slice(4)).toEqual([[5, EXTRACTED[0]], [6, EXTRACTED[1]]]);
-      }), 180_000);
-    }
+    const refused = (engine: BrainEngine) => expect(bootstrap(engine)).rejects.toMatchObject({ code: 'take_row_collision' });
 
-    test('takes extract --from-pages with write-through off skips a page whose numbers are taken on every try and goes on to the next page', () => promotedBrain(databaseUrl, async brain => {
+    test('takes extract --from-pages with write-through off refuses the page of a promoted take and keeps it', () => promotedBrain(databaseUrl, async brain => {
       await databaseOnly(brain);
-      const OTHER = 'concepts/bob-example';
-      const other = await brain.engine.putPage(OTHER, { type: 'concept', title: 'Bob Example', compiled_truth: 'Bob Example builds gadgets at Acme Example. '.repeat(8), timeline: '' }, { sourceId: 'default' });
-      await brain.engine.executeRaw("UPDATE pages SET updated_at = now() - interval '1 day' WHERE id = $1", [other.id]);
-      const engine = afterStatement(brain.engine, /FROM takes WHERE page_id=\$1$/, async () => {
-        await brain.engine.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder)
-          SELECT $1, max(row_num) + 1, 'Stored meanwhile ' || (max(row_num) + 1), 'fact', 'self' FROM takes WHERE page_id = $1`, [brain.pageId]);
-      }, 3);
-      expect(await extractTakesFromPages(engine, { bootstrapEnabled: true, sourceIdFilter: 'default', maxPages: 2, includeCovered: true }))
-        .toMatchObject({ pages_scanned: 2, claims_extracted: 2, pages_skipped: 1, skipped: [{ slug: SLUG, reason: 'take_row_collision' }] });
+      await refused(brain.engine);
       await expectPromotedKept(brain);
-      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], ...[4, 5, 6].map(n => [n, `Stored meanwhile ${n}`])]);
-      expect(await claims({ ...brain, pageId: Number(other.id) })).toEqual([[1, EXTRACTED[0]], [2, EXTRACTED[1]]]);
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED]]);
+    }), 180_000);
+
+    test('takes extract --from-pages with write-through off keeps a take consolidate stores while it is rebuilding a dropped takes section', () => promotedBrain(databaseUrl, async brain => {
+      await databaseOnly(brain);
+      await dropTakes(brain.engine);
+      await seedSecond(brain.engine);
+      const engine = afterStatement(brain.engine, /resolved_by FROM takes WHERE page_id=\$1 ORDER BY row_num$/,
+        async () => { expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 1 }); });
+      await refused(engine);
+      await expectPromotedKept(brain);
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], [4, SECOND]]);
     }), 180_000);
 
     const importWithoutTakes = async ({ engine, path, pageId }: Brain) => {
@@ -340,17 +319,19 @@ for (const backend of testBackends()) {
       expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 2 });
       expect((await claims(brain)).map(([row]) => row)).toEqual([2, 3]);
       await databaseOnly(brain);
-      expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 2, pages_skipped: 0 });
-      expect((await claims(brain)).map(([, claim]) => claim).sort()).toEqual([FENCED[0]![1], ...TWO, ...EXTRACTED].sort());
+      await refused(brain.engine);
+      expect((await claims(brain)).map(([, claim]) => claim).sort()).toEqual([...TWO].sort());
       expect(await linked(brain.engine)).toEqual([...TWO].sort().map(claim => ({ claim, n: 3 })));
     }), 180_000);
 
-    test('takes extract --from-pages with write-through off skips a page whose section shares a number with a stored take', () => promotedBrain(databaseUrl, async brain => {
-      await importWithoutTakes(brain);
-      await brain.engine.addTakesBatch(TWO.map((claim, i) => ({ page_id: brain.pageId, row_num: i + 1, claim, kind: 'fact', holder: 'self', weight: 1 })));
+    test('consolidate promotes on a page stored in segments', () => promotedBrain(databaseUrl, async brain => {
       await databaseOnly(brain);
-      expect(await bootstrap(brain.engine)).toMatchObject({ claims_extracted: 0, pages_skipped: 1, skipped: [{ slug: SLUG, reason: 'take_row_collision' }] });
-      expect(await claims(brain)).toEqual(TWO.map((claim, i) => [i + 1, claim]));
+      await brain.engine.setConfig('pages.segmented_storage', 'on');
+      await put(brain.engine, `${PAGE}\n${'A long line of notes that is kept on the page.\n'.repeat(26_000)}`);
+      expect(await brain.engine.executeRaw('SELECT body_storage FROM pages WHERE id = $1', [brain.pageId])).toEqual([{ body_storage: 'segmented' }]);
+      await seedSecond(brain.engine);
+      expect((await runPhaseConsolidate(brain.engine, {})).details).toMatchObject({ takes_written: 1 });
+      expect(await claims(brain)).toEqual([...FENCED, [3, PROMOTED], [4, SECOND]]);
     }), 180_000);
 
     test('consolidate leaves new facts of a take it promoted before unconsolidated when the page is deleted while it runs', () => promotedBrain(databaseUrl, async brain => {
