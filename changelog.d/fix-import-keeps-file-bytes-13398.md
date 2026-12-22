@@ -8,7 +8,7 @@ important: data-loss
 
 ### Fixed
 - A note that is already in its source folder keeps every byte when it is imported. Before, the header lost comments, leading zeros (`02134`), trailing zeros (`1.10`), its date format and its key order. The body lost the first line's indentation, trailing spaces, blank lines and Windows line endings (#13398).
-- gbrain adds only what the page has and the file doesn't say, which is a tag set in the database or a corrected cell in a facts or takes table. If that would mean rewriting other lines, the file stays as it is and the import says so.
+- gbrain adds only what the page has and the file doesn't say, which is a tag set in the database or a corrected cell in a facts or takes table. If that would mean rewriting or losing other text, such as your own remark inside such a table, the file stays as it is and the import says so.
 - A file whose bytes don't change is not replaced, so its modification time stays too, and importing a clean Git checkout leaves it clean.
 
 To keep the text an older version changed, run `gbrain config set persistence.receipt_retention_days 365` now. The brain deletes that text 30 days after the import, or after 7 days when its write journal is large ([Text an older version changed](docs/guides/multi-source-brains.md#text-an-older-version-changed)).

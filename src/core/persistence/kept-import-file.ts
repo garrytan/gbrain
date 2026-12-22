@@ -18,7 +18,8 @@ export interface KeptImport { sourcePath: string; slug: string; page: ImportedPa
  * file keeps every byte of it: comments, key order, `02134`, `1.10`, dates, line endings, spacing and a missing frontmatter
  * block all stay. Only what the page holds and the file does not say is added in place: a tag the database alone has, and
  * the lines of a facts or takes table the import repaired or struck. An addition is made only when the edited text reads
- * back as exactly the page; otherwise, and for bytes that are not UTF-8, the file is left as it is.
+ * back as exactly the page and drops nothing else the table says; otherwise, and for bytes that are not UTF-8, the file is
+ * left as it is.
  */
 export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | string {
   const text = bytes.toString('utf8');
@@ -39,7 +40,7 @@ export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | strin
   return bytes;
 }
 const warnLeftAsItIs = ({ sourcePath, slug }: Pick<KeptImport, 'sourcePath' | 'slug'>) =>
-  console.warn(`[import] ${sourcePath} was left as it is: page ${slug} holds something the file does not say, and it could not be added without rewriting other lines. gbrain get ${slug} shows the page.`);
+  console.warn(`[import] ${sourcePath} was left as it is: page ${slug} differs from it, and the file could not be brought up to date without rewriting or losing other text in it. gbrain get ${slug} shows the page.`);
 
 /**
  * Whether the raw text of a note shows a secret that gbrain's own rendering of it does not (one in a YAML comment). gbrain's
@@ -72,15 +73,35 @@ function readImported(text: string, input: KeptImport): ImportedPage {
 const fields = (page: ImportedPage) => ({ type: page.type, title: sanitizeText(page.title).trim(), body: sanitizeText(page.compiled_truth).trim(), timeline: sanitizeText(page.timeline ?? '').trim(),
   frontmatter: withoutSafetyAssessments(comparableFrontmatter(page.frontmatter)), tags: [...new Set(page.tags)].sort() });
 
-/** `text` with the characters in which `from`, a run of it, differs from `to` replaced; null when `from` is not there exactly once. */
+/** `text` with the characters in which `from`, a run of it, differs from `to` replaced; null when `from` is not there exactly once or would lose text. */
 function replaceBody(text: string, from: string, to: string): string | null {
   if (from === to) return text;
   const at = from ? text.indexOf(from) : -1;
-  if (at < 0 || text.indexOf(from, at + 1) >= 0) return null;
+  if (at < 0 || text.indexOf(from, at + 1) >= 0 || losesText(from, to)) return null;
   let start = 0, end = 0;
   while (start < Math.min(from.length, to.length) && from[start] === to[start]) start++;
   while (end < Math.min(from.length, to.length) - start && from[from.length - 1 - end] === to[to.length - 1 - end]) end++;
   return text.slice(0, at + start) + to.slice(start, to.length - end) + text.slice(at + from.length - end);
+}
+
+/**
+ * Whether the lines in which `to` differs from `from` drop a line that is no table row, or a filled cell of a row that stays.
+ * Striking a withdrawn fact and leaving out a purged one render the whole table again, without what its parser does not
+ * read: a remark between the rows, a column the owner added (#13031).
+ */
+function losesText(from: string, to: string): boolean {
+  const [before, after] = [from, to].map(text => text.split('\n').map(line => line.trim())) as [string[], string[]];
+  let start = 0, end = 0;
+  while (start < Math.min(before.length, after.length) && before[start] === after[start]) start++;
+  while (end < Math.min(before.length, after.length) - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+  const kept = after.slice(start, after.length - end), cells = (line: string) => line.split('|').map(cell => cell.trim()).filter(Boolean);
+  const changed = before.slice(start, before.length - end).filter(line => {
+    const at = kept.indexOf(line);
+    if (at >= 0) kept.splice(at, 1);
+    return line && at < 0 && !line.includes('gbrain:');
+  });
+  const row = (line: string) => kept.find(other => other.startsWith('|') && cells(other)[0] === cells(line)[0]);
+  return changed.some(line => !line.startsWith('|') || cells(line).length > cells(row(line) ?? line).length);
 }
 
 /** `text`, with the frontmatter block its import infers (or an empty one) above it when it has none. */

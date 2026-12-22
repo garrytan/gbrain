@@ -140,6 +140,30 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     expect(await v.sync()).toMatchObject({ status: 'synced', added: 0 });
   }), 180_000);
 
+  test('a stale note keeps the text its facts and takes tables hold beside a withdrawn or purged row', () => vault(url, {}, async v => {
+    const row = '| 1 | Likes tea |', other = '| 2 | Likes jam | preference | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n';
+    const facts = (extra: string) => `Intro.\n\n${FACTS.replace('<!--- gbrain:facts:end -->', `${extra}${other}<!--- gbrain:facts:end -->`)}\n\nAfter.\n`;
+    const takes = (column: string) => `Intro.\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |${column && ' mine |'}\n|---|-------|------|-----|--------|-------|--------|${column && '---|'}\n| 1 | Tea is good | take | brain | 0.8 | 2026-01 | chat |${column}\n| 2 | Jam is good | take | brain | 0.7 | 2026-01 | chat |${column}\n<!--- gbrain:takes:end -->\n`;
+    const notes: Record<string, [string, string]> = {
+      'withdrawn.md': [facts('My own remark.\n'), '~~Likes tea~~'], 'purged.md': [facts('My own remark.\n'), '| 2 | Likes jam |'], 'column.md': [takes(' my own note |'), '| 2 | Jam is good |'],
+      'plain.md': [facts(''), '~~Likes tea~~'],
+    };
+    await v.engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash) SELECT $1,'world',s,gbrain_fact_fingerprint('Likes tea') FROM unnest(ARRAY['withdrawn','plain']) s`, [S]);
+    await v.engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason) VALUES($1,'world','purged',gbrain_fact_fingerprint('Likes tea'),'test','test')`, [S]);
+    await v.engine.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash) VALUES($1,'column',gbrain_fact_fingerprint('Tea is good'))`, [S]);
+    for (const [path, [text]] of Object.entries(notes)) v.write(path, text);
+    expect((await v.sync()).status).toBe('synced');
+    for (const [path, [text, held]] of Object.entries(notes)) {
+      const stored = (await page(v.engine, path.replace('.md', '')))!.compiled_truth;
+      expect([path, stored.includes(held), stored.includes(row), stored.includes('| Tea is good |')]).toEqual([path, true, false, false]);
+      if (path === 'plain.md') expect(v.read(path)).toBe(`${stored}\n`);
+      else expect(v.read(path)).toBe(text);
+    }
+    const before = Object.keys(notes).map(v.read);
+    expect((await v.sync()).status).toBe('synced');
+    expect(Object.keys(notes).map(v.read)).toEqual(before);
+  }), 180_000);
+
   test('an agent can still write to a page whose file was kept', () => vault(url, { 'notes/plain.md': NOTES['notes/plain.md']!, 'notes/windows.md': NOTES['notes/windows.md']!, 'people/alice-example.md': ALICE }, async v => {
     await v.sync();
     for (const slug of ['notes/plain', 'notes/windows', 'people/alice-example']) {
