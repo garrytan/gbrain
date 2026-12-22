@@ -355,6 +355,7 @@ src/core/embed-concurrency.ts	process_env	2	W6: settings plane out of the core
 src/core/embed-consent.ts	process_env	1	W6: settings plane out of the core
 src/core/embed-overlength-heal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/embed-overlength-heal.ts	process_env	1	W6: settings plane out of the core
+src/core/embed-run-breaker.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (#12514: what one import or sync run learned about its embedding provider)
 src/core/embed-stale-images.ts	process_env	1	W6: settings plane out of the core
 src/core/embed-stale-images.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/embed-stale-images.ts	spawn_import	1	W7: process-wide effects move to src/cli
