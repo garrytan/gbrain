@@ -197,7 +197,7 @@ fn the_wrong_keys_are_refused() {
 
 #[test]
 fn a_purge_is_unfinished_until_every_known_copy_has_followed() {
-    let d = folder("unreached");
+    let d = folder("unreached").canonicalize().unwrap();
     let (live, near, far) = (d.join("live"), d.join("a/keys.bin"), d.join("b/keys.bin"));
     let e = open(&live);
     for c in [&near, &far] {

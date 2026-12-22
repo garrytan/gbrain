@@ -14,7 +14,7 @@ The record store for the native engine. Opt-in and not used by anything yet: Pos
 
 ## Who may read
 
-`Snapshot::read_page`, `read_body`, `read_chunks` and `read_versions` ask `may_read`. `Newest::readable` gives search the set of pages a caller may read.
+`Snapshot::read_page`, `read_body`, `read_chunks` and `read_versions` ask `may_read`. `Newest::readable` gives search the set of pages a caller may read. An older version is also held to what the page was made from then, even when the page no longer says so.
 
 `Snapshot::unchecked` asks nobody. It is for importing, building indexes and tests. **Facts, links, timeline entries and takes have no checked read yet, so nothing may serve them from here.**
 

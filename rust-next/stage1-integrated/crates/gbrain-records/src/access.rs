@@ -363,6 +363,22 @@ impl Labels {
             .and_then(|x| x.writers.get(&page))
             .is_some_and(|w| r.me.as_ref() == Some(w))
     }
+    /// Whether what page `of` says now came from this one: not from a purged page that whoever wrote it couldn't read.
+    pub fn is_in(&self, of: u64) -> bool {
+        self.record
+            .as_ref()
+            .is_none_or(|r| r.pages.contains(&of) && !r.writers.contains_key(&of))
+    }
+    /// Names of the pages this one was made from, as far as they decide who reads it.
+    pub fn deciding_names(&self) -> impl Iterator<Item = Name> {
+        match self.made {
+            Made::Atom => self.taken_from,
+            Made::Event => self.meeting,
+            _ => None,
+        }
+        .into_iter()
+        .chain(self.declared.iter().flatten().copied())
+    }
     /// Names of the pages this one was made from.
     pub fn origin_names(&self) -> impl Iterator<Item = Name> {
         self.taken_from
@@ -416,6 +432,41 @@ pub trait Pages {
             }
         }
         Ok(out)
+    }
+}
+/// The other pages as an older version of page `id` has them: its names lead to what had them then, not to a page that took one since.
+struct AtVersion<'a, P> {
+    pages: &'a P,
+    id: u64,
+    version: &'a Labels,
+    made_from: &'a [(Option<Name>, u64)],
+}
+impl<P: Pages> Pages for AtVersion<'_, P> {
+    fn labels(&self, page: u64) -> Result<Option<Arc<Labels>>> {
+        self.pages.labels(page)
+    }
+    fn called(&self, name: &Name) -> Result<Vec<(u64, Called)>> {
+        if !self.version.deciding_names().any(|n| n == *name) {
+            return self.pages.called(name);
+        }
+        Ok(self
+            .made_from
+            .iter()
+            .filter(|(n, _)| n.as_ref() == Some(name))
+            .map(|(_, p)| (*p, Called::Now))
+            .collect())
+    }
+    fn inputs(&self, page: u64) -> Result<Vec<u64>> {
+        if page == self.id {
+            Ok(self
+                .made_from
+                .iter()
+                .filter(|(n, _)| n.is_none())
+                .map(|(_, p)| *p)
+                .collect())
+        } else {
+            self.pages.inputs(page)
+        }
     }
 }
 const ANY: &[Called] = &[Called::Now, Called::Deleted, Called::Before, Called::Alias];
@@ -605,28 +656,12 @@ impl Access {
         if r.local {
             return Ok(true);
         }
-        if !r.owner
-            && (self.is_owner_only(p)
-                || matches!(&*p.kind, "concept" | "question")
-                    && self
-                        .inputs(id, pages)?
-                        .iter()
-                        .any(|(_, i)| self.is_owner_only(i)))
+        if !r.owner && self.is_owner_only(p)
+            || self.closed(p)
+            || !self.allows(r, p, true)
+            || !self.origins_allow(r, id, p, pages)?
         {
             return Ok(false);
-        }
-        if self.closed(p) || !self.allows(r, p, true) {
-            return Ok(false);
-        }
-        for o in self.origins(id, p, pages)? {
-            let shut = if r.lineage.is_some() {
-                self.closed(&o) || !self.allows(r, &o, false)
-            } else {
-                self.restricted(&o)
-            };
-            if shut && !o.is_writer(r, id) {
-                return Ok(false);
-            }
         }
         if r.labelled_only
             && !self.names_caller(r, p)
@@ -639,13 +674,38 @@ impl Access {
             || !self.private(r, id, p, pages)?)
     }
 
-    /// An older version of a page is read by who may read the page, if the version itself allows it too.
+    fn origins_allow(&self, r: &Rights, id: u64, p: &Labels, pages: &impl Pages) -> Result<bool> {
+        if !r.owner
+            && matches!(&*p.kind, "concept" | "question")
+            && self
+                .inputs(id, pages)?
+                .iter()
+                .any(|(_, i)| self.is_owner_only(i))
+        {
+            return Ok(false);
+        }
+        for o in self.origins(id, p, pages)? {
+            let shut = if r.lineage.is_some() {
+                self.closed(&o) || !self.allows(r, &o, false)
+            } else {
+                self.restricted(&o)
+            };
+            if shut && !o.is_writer(r, id) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// An older version of a page is read by who may read the page, if the version itself and what it was made from allow it too. Of a purged page that
+    /// left no record for this one, nobody knows any more who could read it.
     pub fn may_read_version(
         &self,
         r: &Rights,
         id: u64,
         p: &Labels,
         version: &Labels,
+        made_from: &[(Option<Name>, u64)],
         pages: &impl Pages,
     ) -> Result<bool> {
         if !self.may_read(r, id, p, pages)? {
@@ -664,12 +724,28 @@ impl Access {
                 .is_some_and(|v| self.names_one(r, v))
             || self.rule_names_caller(r, p)
             || r.lineage.is_some() && self.origins_name_caller(r, id, p, pages)?;
-        Ok(listed
-            && labelled
+        if !listed || !labelled {
+            return Ok(false);
+        }
+        for (_, o) in made_from {
+            if pages
+                .labels(*o)?
+                .is_none_or(|o| o.kept_for().is_some_and(|p| !p.contains(&id)))
+            {
+                return Ok(false);
+            }
+        }
+        let then = AtVersion {
+            pages,
+            id,
+            version,
+            made_from,
+        };
+        Ok(self.origins_allow(r, id, version, &then)?
             && (!r.hide_private
                 || !version.pinned
                     && (r.private_sources.contains(&*p.source) && !p.pinned
-                        || !version.private(!self.settings.ignore_aliases))))
+                        || !self.private(r, id, version, &then)?)))
     }
 
     /// Its own readers and every rule over it name everyone the caller speaks for, or the owner reads what is kept for others. `own`: the page itself is

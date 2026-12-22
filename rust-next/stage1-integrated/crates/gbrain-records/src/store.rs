@@ -455,10 +455,18 @@ impl<'a> Snapshot<'a> {
             let (Some(r), Some(p)) = (&now_rights, &now_own) else {
                 break;
             };
-            if access.may_read_version(&rights, id, &own, &labels, &self.reader)?
-                && now.access.may_read_version(r, id, p, &labels, &*now)?
+            if access.may_read_version(&rights, id, &own, &labels, &v.made_from, &self.reader)?
+                && now
+                    .access
+                    .may_read_version(r, id, p, &labels, &v.made_from, &*now)?
             {
-                out.push((n, v));
+                out.push((
+                    n,
+                    Version {
+                        made_from: Vec::new(),
+                        ..v
+                    },
+                ));
             }
         }
         Ok(out)
@@ -527,22 +535,20 @@ impl<'a> Writer<'a, '_> {
                 });
         let old = old.map(|p| self.r.labels_of(p));
         self.index(id, old.as_ref(), Some(&new))?;
-        // Records of purged pages that it names, or named until now.
+        // Records of purged pages that it was made from by a link, or that it names, or named until now.
+        if changed {
+            for r in self.purged_inputs(id)? {
+                self.end_writer(r, id)?;
+            }
+        }
         for n in new.origin_names() {
             for (r, _) in self.r.called(&n)? {
                 let Some(l) = self.record(r)?.filter(|_| r != id) else {
                     continue;
                 };
                 if l.kept_for().is_some_and(|p| p.contains(&id)) {
-                    let me = self
-                        .by
-                        .as_ref()
-                        .filter(|_| changed)
-                        .map_or(Ok(None), |c| self.r.read_access().map(|a| a.rights(c)))?;
-                    if changed
-                        && let Some(ended) = l.end_writer(id, me.as_ref().and_then(|r| r.me()))
-                    {
-                        self.put_record(r, Some(&l), Some(ended))?;
+                    if changed {
+                        self.end_writer(r, id)?;
                     }
                     continue;
                 }
@@ -847,6 +853,36 @@ impl<'a> Writer<'a, '_> {
         self.put_record(record, Some(&l), Some(with))?;
         Ok(true)
     }
+    /// The page's text was changed, so its first writer reads it no longer, unless it was that writer again.
+    fn end_writer(&mut self, record: u64, page: u64) -> Result<()> {
+        let Some(l) = self.record(record)?.filter(|l| !l.is_in(page)) else {
+            return Ok(());
+        };
+        let me = self
+            .by
+            .as_ref()
+            .map_or(Ok(None), |c| self.r.read_access().map(|a| a.rights(c)))?;
+        if let Some(ended) = l.end_writer(page, me.as_ref().and_then(|r| r.me())) {
+            self.put_record(record, Some(&l), Some(ended))?;
+        }
+        Ok(())
+    }
+    /// What the page as it is now was made from.
+    fn made_from_now(&self, id: u64, page: &Page) -> Result<Vec<(Option<Name>, u64)>> {
+        let mut out: Vec<(Option<Name>, u64)> =
+            self.r.inputs(id)?.into_iter().map(|p| (None, p)).collect();
+        for n in self.r.labels_of(page).deciding_names() {
+            out.extend(self.r.called(&n)?.into_iter().map(|(p, _)| (Some(n), p)));
+        }
+        let mut kept = Vec::new();
+        for (n, p) in out {
+            if p != id && !kept.contains(&(n, p)) && self.r.labels(p)?.is_some_and(|l| l.is_in(id))
+            {
+                kept.push((n, p));
+            }
+        }
+        Ok(kept)
+    }
     /// Lets a page go from a record, unless the page, or what is left of it, still says in any way that it was made from the purged one.
     pub(crate) fn release(&mut self, record: u64, page: u64) -> Result<()> {
         if self.purged_inputs(page)?.contains(&record) {
@@ -1037,6 +1073,7 @@ impl<'a> Writer<'a, '_> {
                             reason: String::new(),
                             truth: was.truth,
                             timeline: was.timeline,
+                            made_from: self.made_from_now(page, old)?,
                         };
                         let id = self.next("version")?;
                         self.put(page, id, &v)?;

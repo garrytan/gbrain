@@ -157,6 +157,15 @@ fn change(op: &Value, pages: &BTreeMap<u64, u64>, n: usize) -> Change {
     }
 }
 
+/// What says where a page came from. An older version is compared as long as the page says the same as the version did; purge_record.rs covers the others.
+const ORIGIN_FIELDS: [&str; 5] = [
+    "source_slug",
+    "event",
+    "captured_via",
+    "derived_from",
+    "synthesized_by",
+];
+
 /// Every answer three ways: a direct read, the set search ranks within, and reads through snapshots as old as three changes.
 #[test]
 fn every_caller_reads_what_the_shipped_code_lets_it_read() {
@@ -165,8 +174,8 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
     });
     let file: File = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let r = &mut Random::new(5);
-    let (mut answers, mut old_answers, mut versions, mut readable, mut restarts) =
-        (0_u64, 0_u64, 0_u64, 0_u64, 0);
+    let (mut answers, mut old_answers, mut versions, mut compared, mut readable, mut restarts) =
+        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0);
     for (b, brain) in file.brains.iter().enumerate() {
         let d = dir(&format!("shipped-{b}"));
         let mut e = open(&d);
@@ -268,7 +277,13 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
                                 .read_versions(caller, *page)
                                 .unwrap()
                                 .iter()
-                                .map(|v| v.0 - 1)
+                                .map(|(n, v)| {
+                                    assert!(
+                                        v.made_from.is_empty(),
+                                        "a caller is never told the numbers of other pages"
+                                    );
+                                    n - 1
+                                })
                                 .collect();
                             let theirs: BTreeSet<u64> = view
                                 .unchecked()
@@ -280,7 +295,42 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
                                     may && want.as_ref().is_some_and(|w| w.versions.contains(v))
                                 })
                                 .collect();
-                            assert_eq!(own, theirs, "versions, {}", shown());
+                            let now = view.unchecked().get::<Page>(*page, 0).unwrap().unwrap();
+                            let linked: BTreeSet<u64> = view
+                                .unchecked()
+                                .children::<Link>(*page)
+                                .unwrap()
+                                .into_iter()
+                                .filter(|(_, l)| l.is_input())
+                                .map(|(_, l)| l.to)
+                                .collect();
+                            let same: BTreeSet<u64> = view
+                                .unchecked()
+                                .children::<Version>(*page)
+                                .unwrap()
+                                .into_iter()
+                                .filter(|(_, v)| {
+                                    v.kind == now.kind
+                                        && ORIGIN_FIELDS
+                                            .iter()
+                                            .all(|f| v.frontmatter.get(f) == now.frontmatter.get(f))
+                                        && v.made_from
+                                            .iter()
+                                            .filter(|(name, _)| name.is_none())
+                                            .map(|(_, p)| *p)
+                                            .collect::<BTreeSet<_>>()
+                                            == linked
+                                })
+                                .map(|v| v.0 - 1)
+                                .collect();
+                            assert!(own.is_subset(&theirs), "versions, {}", shown());
+                            assert_eq!(
+                                own.intersection(&same).collect::<Vec<_>>(),
+                                theirs.intersection(&same).collect::<Vec<_>>(),
+                                "versions, {}",
+                                shown()
+                            );
+                            compared += theirs.intersection(&same).count() as u64;
                             answers += 1;
                             readable += u64::from(may);
                             versions += own.len() as u64;
@@ -306,10 +356,10 @@ fn every_caller_reads_what_the_shipped_code_lets_it_read() {
         std::fs::remove_dir_all(&d).unwrap();
     }
     println!(
-        "{} brains, {answers} answers, {readable} readable, {versions} older versions readable, {old_answers} through older snapshots, {restarts} restarts",
+        "{} brains, {answers} answers, {readable} readable, {versions} older versions readable, {compared} of them compared, {old_answers} through older snapshots, {restarts} restarts",
         file.brains.len()
     );
-    assert!(readable > 1000 && readable < answers / 2 && versions > 100);
+    assert!(readable > 1000 && readable < answers / 2 && compared > 100);
 }
 
 fn page(slug: &str, kind: &str, frontmatter: Value, inputs: &[&str]) -> Change {
