@@ -108,9 +108,10 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
   const tagged: Array<[string, string, string]> = [
     ['a one-line list', ALICE, ALICE.replace('[team, advisor]', '[team, advisor, database-only]')],
     ['a one-line list with spaces inside', ALICE.replace('[team, advisor]', '[ team,advisor   ]'), ALICE.replace('[team, advisor]', '[ team,advisor, database-only   ]')],
+    ['words with commas', ALICE.replace('[team, advisor]', 'team, advisor'), ALICE.replace('[team, advisor]', 'team, advisor, database-only')],
     ['a block list', list, list.replace('  - advisor\n', '  - advisor\n  - database-only\n')],
     ['no tags key, Windows line endings', crlf, crlf.replace('02134\r\n', '02134\r\ntags: [database-only]\r\n')],
-    ['no frontmatter (what the import read is written above the text)', bare, `---\ntitle: N4\ntype: note\ntags: [database-only]\n---\n\n${bare}`],
+    ['no frontmatter (what the import read is written above the text)', bare, `---\ntitle: N5\ntype: note\ntags: [database-only]\n---\n\n${bare}`],
   ];
   test('a tag only the database holds is the one thing added', () => vault(url, Object.fromEntries(tagged.map(([, text], i) => [`misc/n${i}.md`, text])), async v => {
     await v.sync();
@@ -190,6 +191,18 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       inGit(v.dir, 'add', '.'); inGit(v.dir, 'commit', '-qm', `${round}, settled`, '--allow-empty');
       await v.sync();
     }
+  }, true), 180_000);
+
+  test('a full gbrain sync after gbrain import leaves a note without a header alone', () => vault(url, { 'docs/guides/setup.md': '# Setup\n\nRun it.\n', 'journal/day.md': 'A quiet day.\n' }, async v => {
+    await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+    const paths = ['docs/guides/setup.md', 'journal/day.md'], before = paths.map(v.read);
+    for (const path of paths) await importFile(v.engine, join(v.dir, path));
+    expect(await v.engine.getTags('docs/guides/setup', { sourceId: S })).toContain('guide');
+    await performSync(v.engine, { sourceId: S, noPull: true, noEmbed: true, full: true });
+    await settleManagedGitEffects(v.engine, S);
+    expect(paths.map(v.read)).toEqual(before);
+    expect(inGit(v.dir, 'status', '--porcelain', '-uall')).toBe('');
+    expect(inGit(v.dir, 'rev-list', '--count', 'HEAD').trim()).toBe('1');
   }, true), 180_000);
 
   test('gbrain sync of a Git checkout keeps the line endings Git does not store', () => vault(url, { '.gitattributes': '*.md text eol=crlf\n', 'seed.md': 'Seed.\r\n' }, async v => {

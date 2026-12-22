@@ -23,8 +23,11 @@ export interface KeptImport { sourcePath: string; slug: string; page: ImportedPa
 export function keptImportFile(bytes: Buffer, input: KeptImport): Buffer | string {
   const text = bytes.toString('utf8');
   if (!Buffer.from(text).equals(bytes)) return bytes;
-  const file = readImported(text, input);
-  const { page } = input, tags = [...new Set(input.tags)].sort();
+  const file = readImported(text, input), { page } = input;
+  let tags = [...new Set(input.tags)].sort();
+  // A tag an earlier `gbrain import` inferred from the folder of a note without frontmatter is in the page, but nobody set it.
+  const inferred = input.infers ? [] : readImported(text, { ...input, infers: true }).tags;
+  if (tags.every(tag => file.tags.includes(tag) || inferred.includes(tag))) tags = tags.filter(tag => file.tags.includes(tag));
   const wanted = digest(fields({ ...page, tags }));
   if (digest(fields(file)) === wanted) return bytes;
   let edited: string | null = text;
@@ -90,7 +93,7 @@ function withFrontmatter(text: string, { sourcePath, infers }: KeptImport): stri
 const FRONTMATTER = /^(\uFEFF?---[ \t]*(\r?\n))([\s\S]*?)(^---[ \t]*(?:\r?\n|$))/m;
 const TAG_LINE = /^tags[ \t]*:.*$/m;
 
-/** `text` with `tags` added to its frontmatter's `tags:` entry, in the form the file writes it, or as a new line; null when that entry is not a plain list. */
+/** `text` with `tags` added to its frontmatter's `tags:` entry, in the form the file writes it, or as a new line; null when that entry is neither a plain list nor plain words. */
 function addTags(text: string, tags: string[]): string | null {
   const items = tags.map(tag => /^[A-Za-z][\w/-]*$/.test(tag) && !/^(?:true|false|null|yes|no|on|off|y|n)$/i.test(tag) ? tag : JSON.stringify(tag));
   const head = FRONTMATTER.exec(text);
@@ -105,6 +108,8 @@ function addTags(text: string, tags: string[]): string | null {
     const held = flow[2]!.trimEnd();
     return put(`${flow[1]}${[held, ...items].filter(Boolean).join(', ')}${flow[2]!.slice(held.length)}${flow[3]}`, line[0].length);
   }
+  const words = /^(tags[ \t]*:[ \t]+[A-Za-z][\w/ ,-]*?)([ \t]*(?:[ \t]#.*)?\r?)$/.exec(line[0]);
+  if (words) return put(`${words[1]}, ${items.join(', ')}${words[2]}`, line[0].length);
   const list = /^tags[ \t]*:[ \t]*(?:#.*)?\r?\n(?:([ \t]*)-[ \t]+.*(?:\r?\n|$))+/.exec(block.slice(line.index));
   return list ? put(`${list[0]}${items.map(item => `${list[1]}- ${item}${eol}`).join('')}`, list[0].length) : null;
 }
