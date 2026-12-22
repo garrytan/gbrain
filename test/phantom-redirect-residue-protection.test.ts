@@ -102,6 +102,7 @@ interface UnmanagedTarget {
 }
 
 const unmanagedTargets: UnmanagedTarget[] = [];
+const neverOwnerOnlyTargets: UnmanagedTarget[] = [];
 let legacyEngine: PGLiteEngine | undefined;
 const backends = testBackends();
 
@@ -111,6 +112,10 @@ beforeAll(async () => {
     await lite.connect({});
     await lite.initSchema();
     unmanagedTargets.push({ label: 'pglite', engine: lite, close: () => lite.disconnect() });
+    const cleanLite = new PGLiteEngine();
+    await cleanLite.connect({});
+    await cleanLite.initSchema();
+    neverOwnerOnlyTargets.push({ label: 'pglite', engine: cleanLite, close: () => cleanLite.disconnect() });
   }
   legacyEngine = new PGLiteEngine();
   await legacyEngine.connect({});
@@ -118,12 +123,15 @@ beforeAll(async () => {
   if (backends.includes('postgres')) {
     const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
     unmanagedTargets.push({ label: 'postgres', engine: pg.engine, databaseUrl: pg.databaseUrl, close: async () => { await pg.engine.disconnect(); await pg.close(); } });
+    const cleanPg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+    neverOwnerOnlyTargets.push({ label: 'postgres', engine: cleanPg.engine, databaseUrl: cleanPg.databaseUrl, close: async () => { await cleanPg.engine.disconnect(); await cleanPg.close(); } });
   }
 }, 120_000);
 
 afterAll(async () => {
   await legacyEngine?.disconnect();
   for (const t of unmanagedTargets) await t.close();
+  for (const t of neverOwnerOnlyTargets) await t.close();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -172,6 +180,13 @@ describe('schema-coverage guard for phantom residue queries', () => {
       expect(PHANTOM_UNMOVED_ROWS_SQL).toContain('l.origin_page_id = $1::int');
       expect(PHANTOM_RESIDUE_TOMBSTONES_SQL).toContain('l.origin_page_id = p.id');
       expect(IS_PHANTOM_RESIDUE_TOMBSTONE_SQL).toContain('l.origin_page_id = p.id');
+      // v322/v328 non-owner contract: never plan a static FROM owner_only_marks scan; always use PL/pgSQL gbrain_owner_only_lineage + gbrain_owner_only_marks_denied
+      for (const sql of [PHANTOM_UNMOVED_ROWS_SQL, PHANTOM_RESIDUE_TOMBSTONES_SQL, IS_PHANTOM_RESIDUE_TOMBSTONE_SQL]) {
+        expect(sql).not.toMatch(/\bFROM\s+owner_only_marks\b/);
+        expect(sql).toContain('gbrain_owner_only_lineage');
+        expect(sql).toContain("gbrain_owner_only_marks_denied('r')");
+        expect(sql).toContain('gbrain_access_state_unreadable()');
+      }
     }
   });
 });
@@ -1005,6 +1020,273 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         expect((await tryRedirectPhantom(engine, carolDeriv, sourceId, brainDir, false)).outcome).toBe('not_phantom');
       });
       expect((await engine.getPage(carolDerivCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Private medical fact');
+    }
+  }, 180_000);
+
+  test('r4/p5 security regressions: access_rules, page_readers, access_pending_coverage, facts-level owner_only/derivation_inputs, needs_rederive, and cross-source open_loops (live + tombstone purge)', async () => {
+    for (const { label, engine } of unmanagedTargets) {
+      const sourceId = `p5sec-${label}-${randomUUID().slice(0, 6)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
+      const brainDir = join(root, `p5sec-${sourceId}`);
+      mkdirSync(join(brainDir, 'people'), { recursive: true });
+
+      const secretFence = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Restricted claim should never leak | fact | 1.0 | private | high | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->';
+      const seedPair = async (stub: string, canonical: string, stubFence = secretFence) => {
+        await engine.putPage(canonical, {
+          title: canonical, type: 'person' as never, compiled_truth: `# ${canonical}\n`, frontmatter: {}, timeline: '',
+        }, { sourceId });
+        writeFileSync(join(brainDir, `${canonical}.md`), `---\ntype: person\ntitle: ${canonical}\n---\n\n# ${canonical}\n`);
+        const body = stubFence ? `# ${stub}\n\n${stubFence}\n` : `# ${stub}\n`;
+        await engine.putPage(stub, {
+          title: stub, type: 'person' as never, compiled_truth: body, frontmatter: {}, timeline: '',
+        }, { sourceId });
+        writeFileSync(join(brainDir, `${stub}.md`), `---\ntype: person\ntitle: ${stub}\n---\n\n${body}`);
+        return {
+          stubPage: (await engine.getPage(stub, { sourceId }))!,
+          canonicalPage: (await engine.getPage(canonical, { sourceId }))!,
+        };
+      };
+
+      const softDeleteAsExpiredPhantom = async (stubId: number, stubSlug: string, canonicalSlug: string) => {
+        await engine.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, $3, 'rename') ON CONFLICT DO NOTHING",
+          [sourceId, stubSlug, canonicalSlug],
+        );
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [stubId]);
+      };
+
+      // 1a. access_rules page rule (--slug acrule) + folder_rule_ids must block redirect and hold tombstones
+      await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [sourceId]);
+      await engine.executeRaw(
+        "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'owner-only-stub', 'acrule', ARRAY['member:owner'], 1)",
+        [sourceId],
+      );
+      const { stubPage: acRule, canonicalPage: acRuleCanon } = await seedPair('acrule', 'people/acrule-example');
+      expect(await phantomHasResidue(engine, acRule)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, acRule, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(acRuleCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      await softDeleteAsExpiredPhantom(acRule.id, 'acrule', acRuleCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, acRule.id)).toBe(true);
+
+      // 1b. Direct access_rules match even if folder_rule_ids was not stamped on an existing row
+      const { stubPage: acRuleUnstamped, canonicalPage: acRuleUnstampedCanon } = await seedPair('acunstamped', 'people/acunstamped-example');
+      await engine.executeRaw(
+        "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'late-rule', 'acunstamped', ARRAY['member:owner'], 2)",
+        [sourceId],
+      );
+      expect(await phantomHasResidue(engine, acRuleUnstamped)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, acRuleUnstamped, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(acRuleUnstampedCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+
+      // 1c. access_pending_coverage matching root stub slug must block redirect and hold tombstones
+      const { stubPage: acPend, canonicalPage: acPendCanon } = await seedPair('acpend', 'people/acpend-example');
+      await engine.executeRaw(
+        "INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, 'acpend', 'pending', 1)",
+        [sourceId],
+      );
+      expect(await phantomHasResidue(engine, acPend)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, acPend, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(acPendCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      await softDeleteAsExpiredPhantom(acPend.id, 'acpend', acPendCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, acPend.id)).toBe(true);
+
+      // 1d. pages.page_readers restriction must block direct SQL check and tombstone purge
+      const { stubPage: acReaders, canonicalPage: acReadersCanon } = await seedPair('acreaders', 'people/acreaders-example');
+      await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(COALESCE(frontmatter, '{}'::jsonb), '{readable_by}', '["member:owner"]'::jsonb) WHERE id = $1`, [acReaders.id]);
+      expect(await phantomHasUnmovedRows(engine, acReaders.id, sourceId, 'acreaders', [1])).toBe(true);
+      await softDeleteAsExpiredPhantom(acReaders.id, 'acreaders', acReadersCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, acReaders.id)).toBe(true);
+
+      // 2a. facts-level owner_only_marks ('facts', fact.id) must block redirect and hold tombstones
+      const { stubPage: ooFactStub, canonicalPage: ooFactCanon } = await seedPair('oofact', 'people/oofact-example');
+      const [ooFactRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
+         VALUES ($1, 'oofact', 'oofact', 1, 'Restricted claim should never leak', 'fact', 'private', 'manual') RETURNING id`,
+        [sourceId],
+      );
+      await engine.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1)", [String(ooFactRow!.id)]);
+      expect(await phantomHasResidue(engine, ooFactStub)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, ooFactStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(ooFactCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      await softDeleteAsExpiredPhantom(ooFactStub.id, 'oofact', ooFactCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, ooFactStub.id)).toBe(true);
+
+      // 2b. facts-level derivation_inputs pointing to an external page must block redirect and hold tombstones
+      const { stubPage: derivFactStub, canonicalPage: derivFactCanon } = await seedPair('derivfact', 'people/derivfact-example');
+      const [derivFactRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
+         VALUES ($1, 'derivfact', 'derivfact', 1, 'Restricted claim should never leak', 'fact', 'private', 'manual') RETURNING id`,
+        [sourceId],
+      );
+      await engine.putPage('notes/origin-secret', { title: 'Origin Secret', type: 'note' as never, compiled_truth: '# Origin Secret\n', frontmatter: {}, timeline: '' }, { sourceId });
+      const originSecret = (await engine.getPage('notes/origin-secret', { sourceId }))!;
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, $3)",
+        [String(derivFactRow!.id), String(originSecret.id), sourceId],
+      );
+      expect(await phantomHasResidue(engine, derivFactStub)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, derivFactStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(derivFactCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      await softDeleteAsExpiredPhantom(derivFactStub.id, 'derivfact', derivFactCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, derivFactStub.id)).toBe(true);
+
+      // 2c. needs_rederive on pages OR facts must block redirect and hold tombstones
+      const { stubPage: nrPageStub, canonicalPage: nrPageCanon } = await seedPair('nrpage', 'people/nrpage-example');
+      await engine.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, $2, 'fact_purged')",
+        [String(nrPageStub.id), sourceId],
+      );
+      expect(await phantomHasResidue(engine, nrPageStub)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, nrPageStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(nrPageCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      await softDeleteAsExpiredPhantom(nrPageStub.id, 'nrpage', nrPageCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, nrPageStub.id)).toBe(true);
+
+      const { stubPage: nrFactStub, canonicalPage: nrFactCanon } = await seedPair('nrfact', 'people/nrfact-example');
+      const [nrFactRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
+         VALUES ($1, 'nrfact', 'nrfact', 1, 'Restricted claim should never leak', 'fact', 'private', 'manual') RETURNING id`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, $2, 'fact_purged')",
+        [String(nrFactRow!.id), sourceId],
+      );
+      expect(await phantomHasResidue(engine, nrFactStub)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, nrFactStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      expect((await engine.getPage(nrFactCanon.slug, { sourceId }))!.compiled_truth).not.toContain('Restricted claim');
+      await softDeleteAsExpiredPhantom(nrFactStub.id, 'nrfact', nrFactCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, nrFactStub.id)).toBe(true);
+
+      // 2d. Negative control: normal self-derived fence fact (extract-facts.ts:263 shape) on an unrestricted bare stub MUST still redirect
+      const openFence = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Open harmless fact | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |\n<!--- gbrain:facts:end -->';
+      const { stubPage: selfDerivStub } = await seedPair('selfderiv', 'people/selfderiv-example', openFence);
+      const [selfFactRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source)
+         VALUES ($1, 'selfderiv', 'selfderiv', 1, 'Open harmless fact', 'fact', 'world', 'manual') RETURNING id`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, $3)",
+        [String(selfFactRow!.id), String(selfDerivStub.id), sourceId],
+      );
+      expect(await phantomHasResidue(engine, selfDerivStub)).toBe(false);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, selfDerivStub, sourceId, brainDir, false)).outcome).toBe('redirected');
+      });
+
+      // 3. Cross-source open_loops via counterparty_source_id must block redirect and hold tombstones
+      const gmailSrc = `gmail-${label}-${randomUUID().slice(0, 6)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [gmailSrc, gmailSrc, '{}']);
+      const { stubPage: evaStub, canonicalPage: evaCanon } = await seedPair('eva', 'people/eva-example', '');
+      await engine.executeRaw(
+        `INSERT INTO open_loops (source_id, dedup_key, loop_type, page_slug, counterparty_source_id, counterparty_slug, summary, detector)
+         VALUES ($1, $2, 'commitment_owed_by_me', 'emails/thread-99', $3, 'eva', 'Follow up with Eva', 'manual')`,
+        [gmailSrc, `xsrc-eva-${label}`, sourceId],
+      );
+      expect(await phantomHasResidue(engine, evaStub)).toBe(true);
+      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
+        expect((await tryRedirectPhantom(engine, evaStub, sourceId, brainDir, false)).outcome).toBe('not_phantom');
+      });
+      await softDeleteAsExpiredPhantom(evaStub.id, 'eva', evaCanon.slug);
+      expect(await isPhantomResidueTombstone(engine, evaStub.id)).toBe(true);
+
+      // Verify automatic retention purge holds ALL protected tombstones above while purging none of them
+      const autoPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+      const heldSlugs = new Set(autoPurge.blocked.filter(b => b.source_id === sourceId).map(b => b.slug));
+      for (const expectedHeld of ['acrule', 'acpend', 'acreaders', 'oofact', 'derivfact', 'nrpage', 'nrfact', 'eva']) {
+        expect(heldSlugs.has(expectedHeld)).toBe(true);
+      }
+      expect(autoPurge.slugs.filter(s => ['acrule', 'acpend', 'acreaders', 'oofact', 'derivfact', 'nrpage', 'nrfact', 'eva'].includes(s))).toEqual([]);
+    }
+  }, 180_000);
+
+  test('r4/p5 non-owner privilege contract: role omitting SELECT ON owner_only_marks resolves without 42501 on never-owner-only brain and fails closed once owner-only held', async () => {
+    for (const { engine } of neverOwnerOnlyTargets) {
+        const sourceId = 'default';
+        await engine.putPage('people/clean-example', {
+          title: 'Clean Example', type: 'person' as never, compiled_truth: '# Clean Example\n', frontmatter: {}, timeline: '',
+        }, { sourceId });
+        await engine.putPage('cleanstub', {
+          title: 'cleanstub', type: 'person' as never, compiled_truth: '# cleanstub\n', frontmatter: {}, timeline: '',
+        }, { sourceId });
+        await engine.putPage('cleantomb', {
+          title: 'cleantomb', type: 'person' as never, compiled_truth: '# cleantomb\n', frontmatter: {}, timeline: '',
+        }, { sourceId });
+        const cleanStub = (await engine.getPage('cleanstub', { sourceId }))!;
+        const cleanTomb = (await engine.getPage('cleantomb', { sourceId }))!;
+        await engine.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, 'cleantomb', 'people/clean-example', 'rename')",
+          [sourceId],
+        );
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [cleanTomb.id]);
+
+        // Brain has NEVER held owner-only data
+        const [{ held: heldBefore }] = await engine.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_lineage() AS held');
+        expect(heldBefore).toBe(false);
+
+        const role = `gbrain_no_oom_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+        await engine.transaction(async tx => {
+          await tx.executeRaw(`CREATE ROLE "${role}" NOSUPERUSER NOBYPASSRLS`);
+          await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+          await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${role}"`);
+          await tx.executeRaw(`REVOKE ALL PRIVILEGES ON TABLE owner_only_marks FROM "${role}"`);
+          // Grant permissive read policies on pages/sources so the role can read pages while STILL lacking SELECT on owner_only_marks
+          await tx.executeRaw(`CREATE POLICY "p_${role}_pages" ON pages FOR SELECT TO "${role}" USING (true)`);
+          await tx.executeRaw(`CREATE POLICY "p_${role}_sources" ON sources FOR SELECT TO "${role}" USING (true)`);
+          await tx.executeRaw(`SET LOCAL ROLE "${role}"`);
+
+          // Subcase A (never-owner-only brain, NOBYPASSRLS omitting SELECT ON owner_only_marks): MUST resolve without 42501!
+          await expect(readPhantomResidueTombstones(tx, 72)).resolves.toBeInstanceOf(Array);
+          await expect(isPhantomResidueTombstone(tx, cleanTomb.id)).resolves.toEqual(expect.any(Boolean));
+          await expect(phantomHasUnmovedRows(tx, cleanStub.id, sourceId, 'cleanstub')).resolves.toEqual(expect.any(Boolean));
+
+          // Subcase A2 (never-owner-only brain, BYPASSRLS still omitting SELECT ON owner_only_marks): exact false (zero 42501, zero false positive)!
+          await tx.executeRaw('RESET ROLE');
+          const bypassRole = `gbrain_no_oom_br_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
+          await tx.executeRaw(`CREATE ROLE "${bypassRole}" NOSUPERUSER BYPASSRLS`);
+          await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${bypassRole}"`);
+          await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${bypassRole}"`);
+          await tx.executeRaw(`REVOKE ALL PRIVILEGES ON TABLE owner_only_marks FROM "${bypassRole}"`);
+          await tx.executeRaw(`SET LOCAL ROLE "${bypassRole}"`);
+          expect(await phantomHasUnmovedRows(tx, cleanStub.id, sourceId, 'cleanstub')).toBe(false);
+          expect(await isPhantomResidueTombstone(tx, cleanTomb.id)).toBe(false);
+          expect((await readPhantomResidueTombstones(tx, 72)).some(r => r.id === cleanTomb.id)).toBe(false);
+
+          // Subcase B (brain HAS held owner-only data): both roles STILL resolve without 42501 AND fail closed!
+          await tx.executeRaw('RESET ROLE');
+          await tx.executeRaw('SELECT gbrain_owner_only_hold()');
+          for (const checkRole of [role, bypassRole]) {
+            await tx.executeRaw(`SET LOCAL ROLE "${checkRole}"`);
+            expect(await phantomHasUnmovedRows(tx, cleanStub.id, sourceId, 'cleanstub')).toBe(true);
+            expect(await isPhantomResidueTombstone(tx, cleanTomb.id)).toBe(true);
+            const heldList = await readPhantomResidueTombstones(tx, 72);
+            expect(heldList.some(r => r.id === cleanTomb.id)).toBe(true);
+            await tx.executeRaw('RESET ROLE');
+          }
+
+          await tx.executeRaw(`DROP POLICY "p_${role}_pages" ON pages`);
+          await tx.executeRaw(`DROP POLICY "p_${role}_sources" ON sources`);
+          for (const cleanupRole of [role, bypassRole]) {
+            await tx.executeRaw(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM "${cleanupRole}"`);
+            await tx.executeRaw(`REVOKE USAGE ON SCHEMA public FROM "${cleanupRole}"`);
+            await tx.executeRaw(`DROP ROLE "${cleanupRole}"`);
+          }
+        });
     }
   }, 180_000);
 });
