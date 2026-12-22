@@ -89,7 +89,14 @@ export function chainLexiconWithLinkTypes(linkTypes: readonly LinkTypeChainDecla
   return out;
 }
 
+const IRREGULAR_PLURALS: Readonly<Record<string, string>> = {
+  person: 'people',
+  child: 'children',
+};
+
 function pluralizeNoun(word: string): string {
+  if (IRREGULAR_PLURALS[word]) return IRREGULAR_PLURALS[word];
+  if (/sis$/.test(word)) return `${word.slice(0, -3)}ses`;
   if (/(s|x|z|ch|sh)$/.test(word)) return `${word}es`;
   if (/[^aeiou]y$/.test(word)) return `${word.slice(0, -1)}ies`;
   return `${word}s`;

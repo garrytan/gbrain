@@ -183,6 +183,26 @@ describe('type nouns and entity names', () => {
     expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'alex partner example' } });
   });
 
+  test('irregular endpoint plurals classify the answer head', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'validates', chain: { subject_types: ['project'], object_types: ['analysis'], question: { verbs: ['validate'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which analyses do the projects Acme Example built validate?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'analysis' }, { name: 'project' }, { name: 'company' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['validates'], toward: 'object' },
+      ],
+    } });
+  });
+
   test('capitalized type nouns in explicit grammatical positions remain scaffold', () => {
     const r = parseRelationalPlan('Who founded the Companies that Widget Project Example invested in?');
     expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Widget Project Example' } });
