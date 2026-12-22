@@ -4,7 +4,8 @@ import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { rewriteLossyFactsBlock, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { WITHDRAWAL_LIMITS, ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { declareDurablePersistence } from '../persistence/protocol.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -115,7 +116,11 @@ export async function recordFactWithdrawal(
     // A managed caller takes this EXCLUSIVE source lock before authority,
     // counters and request rows. Repeating an already-held lock is safe.
     if (!opts.publication) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
+    // A publication ends its statements after 5 s, below discovery's own budget: a source scan that passed preparation
+    // was cancelled when repeated here. The repeat gets that budget; the publication's limit is back before any write.
+    if (opts.publication) await declareDurablePersistence(tx, undefined, `${WITHDRAWAL_LIMITS.scanMs}ms`);
     const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage);
+    if (opts.publication) await declareDurablePersistence(tx);
     if (!plan) {
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
