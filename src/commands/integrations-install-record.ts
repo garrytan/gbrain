@@ -2,10 +2,9 @@
  * The install record of `gbrain integrations install` (`.gbrain-source.json`): what gbrain wrote into the host repository,
  * so a refresh can tell the operator's edits from its own files (#13403).
  */
-import { createHash } from 'node:crypto';
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname as pathDirname, isAbsolute, relative, resolve as pathResolve, sep } from 'node:path';
-import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 
 export interface InstalledFileRecord {
   src: string;
@@ -67,21 +66,30 @@ export function settledRecord(record: GbrainSourceJson, updating: Set<string>): 
   return { ...record, record_format: INSTALL_RECORD_FORMAT, files };
 }
 
-/** Copies every file this refresh would update to a new `.gbrain-source.backup/`: any of them may be an edit an older release kept. */
-export function backUpBeforeUpdate(stale: string[], resolvedTarget: string, targetVoiceAgentDir: string): void {
-  if (stale.length === 0) return;
+/**
+ * Copies every file this refresh would update to a new `.gbrain-source.backup/`: any of them may be an edit an older
+ * release kept. Returns the ones whose copy has the hash the refresh saw; only those may be updated.
+ */
+export function backUpBeforeUpdate(stale: Array<{ target: string; hash: string }>, resolvedTarget: string, targetVoiceAgentDir: string): Set<string> {
+  const saved = new Set<string>();
+  if (stale.length === 0) return saved;
   let backupRoot = pathResolve(targetVoiceAgentDir, '.gbrain-source.backup');
   for (let n = 2; existsSync(backupRoot); n++) backupRoot = pathResolve(targetVoiceAgentDir, `.gbrain-source.backup-${n}`);
-  for (const target of stale) {
+  for (const { target, hash } of stale) {
     const backup = pathResolve(backupRoot, target);
     mkdirSync(pathDirname(backup), { recursive: true });
     copyFileSync(pathResolve(resolvedTarget, target), backup);
+    if (regularFileHash(backup) === hash) saved.add(target);
   }
   console.log(`  ${stale.length} file(s) about to be updated were copied to ${backupRoot}: an older gbrain wrote this install's record, and it could store your edit as if it were gbrain's file. Compare them if you edited any.`);
+  return saved;
 }
 
+/** Replaces the record in one step. A link at that path is replaced too; the file it points at stays as it is. */
 export function writeInstallRecord(path: string, record: GbrainSourceJson): void {
-  atomicWriteTextFile(path, JSON.stringify(record, null, 2) + '\n');
+  const tmp = `${path}.tmp-${randomBytes(6).toString('hex')}`;
+  writeFileSync(tmp, JSON.stringify(record, null, 2) + '\n', { flag: 'wx' });
+  renameSync(tmp, path);
 }
 
 /** The hash of a regular file; none for a link, a folder, or a file that is missing or unreadable, so those match nothing. */

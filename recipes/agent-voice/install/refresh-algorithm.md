@@ -30,7 +30,7 @@ State (and what refresh does about it):
                            → auto-installed (copied in)
 ```
 
-A link has no `host_hash`, so it is always `locally-modified`: refresh never writes to the file it points at, and `--auto take-theirs` replaces the link itself. A path that leads out of `<target-repo>`, for example through a linked folder, is listed and left alone, also with `--auto take-theirs`.
+A link has no `host_hash`, so it is always `locally-modified`: refresh never writes to the file it points at, and `--auto take-theirs` replaces the link itself. A path that leads out of `<target-repo>`, for example through a linked folder, is listed and left alone, also with `--auto take-theirs`. If `services/voice-agent` itself is a link to a folder outside, refresh stops before it writes anything.
 
 Refresh looks at a file again just before it writes. If you saved it in the meantime, your version stays and the output says so.
 

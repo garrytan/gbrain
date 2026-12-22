@@ -170,6 +170,37 @@ describe('an older record that the journal cannot vouch for', () => {
   }
 });
 
+describe('an older record, more', () => {
+  test('a file saved and undone while the refresh runs is never replaced without its own backup', async () => {
+    const mine = '// an edit nobody can tell from an old reference\n';
+    keptByOlderRelease(mine);
+    rmSync(at(JOURNAL));
+    const [log, append] = [console.log, fs.appendFileSync];
+    let undone = false;
+    const logSpy = spyOn(console, 'log').mockImplementation((...args) => {
+      if (String(args[0]).startsWith('[refresh]')) write(EDITED, '// saved after the scan\n');
+      log(...args);
+    });
+    const appendSpy = spyOn(fs, 'appendFileSync').mockImplementation(((...args: Parameters<typeof append>) => {
+      if (!undone) { undone = true; write(EDITED, mine); }
+      return append(...args);
+    }) as typeof append);
+    try { await refresh(); } finally { logSpy.mockRestore(); appendSpy.mockRestore(); }
+    await refresh();
+    expect(undone).toBe(true);
+    expect(read(EDITED)).toBe(mine);
+  });
+
+  test('a record format this gbrain does not know gets the same protection', async () => {
+    const mine = '// an edit nobody can tell from an old reference\n';
+    keptByOlderRelease(mine);
+    rmSync(at(JOURNAL));
+    editRecord((r) => { (r as { record_format: unknown }).record_format = 'v1'; });
+    await refresh();
+    expect(read(`${ROOT}/.gbrain-source.backup/${EDITED}`)).toBe(mine);
+  });
+});
+
 describe('a save made while the refresh runs', () => {
   /** Runs `save` once, when the refresh has scanned every file and is about to write its first journal line. */
   async function refreshWithSave(save: () => void) {
@@ -247,6 +278,31 @@ describe('nothing outside the managed files is touched', () => {
     await refresh({ autoMode: 'take-theirs' });
     expect(readFileSync(victim, 'utf8')).toBe('keep me\n');
     expect(readFileSync(join(outside, 'lib/context-builder.example.mjs'), 'utf8')).toBe(OLD);
+  });
+
+  test('a record or journal that links to a file elsewhere: that file stays as it is', async () => {
+    const [theirRecord, theirLog] = [join(outside, 'my-install.json'), join(outside, 'my.log')];
+    const text = JSON.stringify({ ...record(), notes: 'mine' });
+    writeFileSync(theirRecord, text);
+    writeFileSync(theirLog, 'mine\n');
+    rmSync(at(RECORD));
+    symlinkSync(theirRecord, at(RECORD));
+    symlinkSync(theirLog, at(JOURNAL));
+    await refresh();
+    expect(readFileSync(theirRecord, 'utf8')).toBe(text);
+    expect(readFileSync(theirLog, 'utf8')).toBe('mine\n');
+    expect(entry(EDITED)).toBeDefined();
+  });
+
+  test('an install folder that links out of the repository is refused before anything is written', async () => {
+    fs.cpSync(at(ROOT), join(outside, 'agent'), { recursive: true });
+    rmSync(at(ROOT), { recursive: true });
+    symlinkSync(join(outside, 'agent'), at(ROOT));
+    const before = fs.readdirSync(join(outside, 'agent')).sort();
+    const text = read(RECORD);
+    await expect(refresh({ autoMode: 'take-theirs' })).rejects.toThrow(/outside/);
+    expect(fs.readdirSync(join(outside, 'agent')).sort()).toEqual(before);
+    expect(read(RECORD)).toBe(text);
   });
 
   test('a file next to the record that looks like its temporary copy is kept', async () => {

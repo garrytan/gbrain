@@ -1259,6 +1259,7 @@ function classifyForRefresh(
 function appendRefreshLog(targetVoiceAgentDir: string, event: object) {
   try {
     const logPath = pathResolve(targetVoiceAgentDir, '.gbrain-source.refresh.log');
+    if (lstatSync(logPath, { throwIfNoEntry: false })?.isSymbolicLink()) return; // never append to a file elsewhere
     fsAppendFileSync(logPath, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
   } catch {
     /* non-fatal */
@@ -1301,6 +1302,10 @@ async function refreshRecipeIntoHostRepo(
     throw new Error(`.gbrain-source.json not found at ${sourceFilePath} — this target was never installed via copy-into-host-repo; run without --refresh first`);
   }
 
+  if (leavesRepo(resolvedTarget, join(manifest.target_root_relative_to_host_repo, '.gbrain-source.json'))) {
+    throw new Error(`${sourceFilePath} is outside ${resolvedTarget}, through a linked folder. Refresh only changes files inside the repository it is given; nothing was changed.`);
+  }
+
   let recorded: GbrainSourceJson;
   try {
     recorded = JSON.parse(readFileSync(sourceFilePath, 'utf8'));
@@ -1314,7 +1319,7 @@ async function refreshRecipeIntoHostRepo(
 
   const allManifestEntries: ManifestFileEntry[] = [...(manifest.files || []), ...(manifest.skills || [])];
   const targetVoiceAgentDir = pathResolve(resolvedTarget, manifest.target_root_relative_to_host_repo);
-  const olderRecord = (recorded.record_format ?? 1) < INSTALL_RECORD_FORMAT;
+  const olderRecord = recorded.record_format !== INSTALL_RECORD_FORMAT;
   let record: GbrainSourceJson = { ...recorded, files: recorded.files ?? [] };
   if (olderRecord) record = repairFromJournal(record, allManifestEntries, pathResolve(targetVoiceAgentDir, '.gbrain-source.refresh.log'));
   const classifications = classifyForRefresh(allManifestEntries, record.files, recipeBundleRoot, resolvedTarget);
@@ -1336,9 +1341,10 @@ async function refreshRecipeIntoHostRepo(
   }
 
   if (olderRecord) {
-    const updating = classifications.filter((c) => c.state === 'unchanged-stale').map((c) => c.target);
-    backUpBeforeUpdate(updating, resolvedTarget, targetVoiceAgentDir);
-    record = settledRecord(record, new Set(updating));
+    const stale = classifications.filter((c) => c.state === 'unchanged-stale');
+    const saved = backUpBeforeUpdate(stale.map((c) => ({ target: c.target, hash: c.currentHostSha! })), resolvedTarget, targetVoiceAgentDir);
+    for (const c of stale) if (!saved.has(c.target)) c.state = 'locally-modified'; // it changed since the scan
+    record = settledRecord(record, saved);
     // Before anything is copied or journaled, so a refresh that stops half-way leaves a record the next one can trust.
     writeInstallRecord(sourceFilePath, record);
   }
