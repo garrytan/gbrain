@@ -95,7 +95,7 @@ gbrain transcripts status                    # found vs imported, per harness
 `--since last` starts from the newest turn the previous clean run saw, or from the time that run started if that is
 earlier, so a turn written while it was reading is picked up by the next run. A session resumed into a new file (Claude
 Code, Codex) gets its own page beside the page of the session it continues, and a Gemini CLI session resumed from a
-legacy `.json` is read from the `.jsonl` beside it. Releases before these rules could overwrite one page with the
+legacy `.json` is read from that file and the `.jsonl` beside it together, whichever of the two you name. Releases before these rules could overwrite one page with the
 other file's text; `gbrain transcripts ingest --all` (without `--since`) rewrites those pages from the files you still
 have.
 

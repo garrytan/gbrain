@@ -1,19 +1,19 @@
 /**
  * #12640: Gemini CLI resumes a session saved as `<name>.json` in `<name>.jsonl` beside it: it copies every message
  * there, then appends, and leaves the `.json` as it was. `transcripts ingest` read both, and the one read last won.
- * One file of the pair is now read: the `.jsonl`, unless a resume cut short left it with fewer messages than the
- * `.json` and nothing of its own. PGLite, and Postgres with DATABASE_URL; synthetic sessions only.
+ * Either file now yields the whole session, the `.json` with the `.jsonl` applied on top, so neither a copy cut short
+ * nor the order the files are read in loses a turn. PGLite, and Postgres with DATABASE_URL; synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runTranscripts } from '../src/commands/transcripts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
+import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
-import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
+import { fileArchiveReaders, loadSession } from '../src/core/transcripts/archive-readers.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { archivedPages, openTranscriptEngine } from './helpers/transcript-archive.ts';
 
@@ -52,18 +52,17 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
   for (const i of [0, 1]) test(`the page holds the whole session and a re-run leaves it unchanged (${i ? '.jsonl' : '.json'} read first)`, async () => {
     writeFileSync(jsonl, line(header) + before.map(line).join('') + line({ $set: { sessionId: SID } }) + after.map(line).join(''));
     const first = await ingest(orders()[i]!);
-    expect(first).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true, driftFiles: 0 });
+    expect(first).toMatchObject({ pages: { imported: 1, skipped: 1 }, cleanScan: true, driftFiles: 0 });
     const stored = await bodies();
     expect(stored).toHaveLength(1);
     for (const m of [...before, ...after]) expect(stored[0]).toContain(m.content[0]!.text);
-    expect((await ingest(orders()[i]!)).pages).toMatchObject({ imported: 0, skipped: 1 });
+    expect((await ingest(orders()[i]!)).pages).toMatchObject({ imported: 0, skipped: 2 });
   }, 120_000);
 
   test('selecting only the .json imports the whole session from the .jsonl beside it', async () => {
     writeFileSync(jsonl, line(header) + before.map(line).join('') + after.map(line).join(''));
     const result = await ingest([json]);
     expect(result).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true });
-    expect(result.files.map(f => f.path)).toEqual([json, jsonl]);
     expect((await bodies()).join('\n')).toContain('Moved.');
   }, 120_000);
 
@@ -79,30 +78,105 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
   for (const only of [false, true]) test(`a copy that finishes between the two reads imports the session${only ? ' when only the .jsonl was named' : ''}`, async () => {
     writeFileSync(jsonl, cut);
     const result = await runTranscriptsIngest(engine, { paths: only ? [jsonl] : [jsonl, json], sourceId: 'default', onFileDone: n => { if (n === 1) writeFileSync(jsonl, copied); } });
-    expect(result).toMatchObject({ sessionsSeen: 1, sessionsImported: 1, cleanScan: true });
+    expect(result).toMatchObject({ cleanScan: true });
     expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
   }, 120_000);
 
-  test('a pair that never settles during a run is read again by the next --since last run', async () => {
-    writeFileSync(join(json, '..', 'session-2026-12-09T09-00-ab123456.jsonl'), line({ ...header, sessionId: 'ab123456-1111-4222-8333-444455556666' }) + line({ ...before[0], timestamp: '2026-12-09T09:00:00.000Z' }));
-    const sinceLast = async () => {
-      const log = spyOn(console, 'log').mockImplementation(() => {});
-      try {
-        await runTranscripts(engine, ['ingest', join(base, '.gemini', 'tmp'), '--format', 'gemini-cli', '--source-id', 'default', '--since', 'last', '--json', '--quiet']);
-        return JSON.parse(String(log.mock.calls.at(-1)![0])) as { sessionsImported: number; cleanScan: boolean };
-      } finally { log.mockRestore(); }
-    };
+  test('messages without an id are kept each, and copied once', async () => {
+    const bare = [...before, ...after, { ...before[0], content: [{ text: 'yes' }] }, { ...before[0], content: [{ text: 'yes' }] }].map(({ type, content }) => ({ type, content }));
+    writeFileSync(json, JSON.stringify({ ...header, messages: bare }));
+    for (const [copied, extra] of [[2, []], [bare.length, [{ type: 'user', content: [{ text: 'yes' }] }]]] as const) {
+      writeFileSync(jsonl, line(header) + bare.slice(0, copied).map(line).join('') + extra.map(line).join(''));
+      await ingest([json, jsonl]);
+      const body = (await bodies()).join('\n');
+      for (const m of [...before, ...after]) expect(body.split(m.content[0]!.text)).toHaveLength(2);
+      expect(body.match(/: yes$/gm)).toHaveLength(2 + extra.length);
+    }
+  }, 120_000);
+
+  test('a copy cut short and then written to never shortens the page, whichever file is named', async () => {
+    await ingest([json]);
+    writeFileSync(jsonl, line(header) + line(before[0]) + line(after[0]));
+    for (const paths of [[json], [jsonl], [json, jsonl], [jsonl, json]]) {
+      expect((await ingest(paths)).cleanScan).toBe(true);
+      const body = (await bodies()).join('\n');
+      for (const m of [...before, after[0]!]) expect(body).toContain(m.content[0]!.text);
+    }
+  }, 120_000);
+
+  test('the archive catches up a pair whose copy finishes while it reads', async () => {
+    await setArchiveEnabled(engine, true);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-12-08T09:00:00.000Z', through: '2026-12-08' }));
     writeFileSync(jsonl, cut);
     const parse = geminiCliAdapter.parse.bind(geminiCliAdapter);
-    const unsettled = spyOn(geminiCliAdapter, 'parse').mockImplementation((path, opts) => {
-      if (path === json || path === jsonl) writeFileSync(jsonl, path === json ? copied : cut);
+    const settling = spyOn(geminiCliAdapter, 'parse').mockImplementation((path, opts) => {
+      writeFileSync(jsonl, path === json ? copied : cut); // the two reads see a different state of the copy, in either order
       return parse(path, opts);
     });
-    try { expect(await sinceLast()).toMatchObject({ sessionsImported: 1, cleanScan: false }); } finally { unsettled.mockRestore(); }
-    expect((await bodies()).join('\n')).not.toContain('Milestone 1 ships next week.');
-    writeFileSync(jsonl, copied);
-    expect(await sinceLast()).toMatchObject({ cleanScan: true });
-    expect((await bodies()).join('\n')).toContain('Milestone 1 ships next week.');
+    const readers = fileArchiveReaders([{ format: 'gemini-cli', root: join(base, '.gemini', 'tmp'), extension: '.jsonl', extensions: ['.jsonl', '.json'] }]).filter(r => r.harness === 'gemini-cli');
+    try { await runArchiveMaintenance(engine, { runner: 'test', now: new Date('2026-12-16T09:00:00Z'), readers }); } finally { settling.mockRestore(); }
+    const body = (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/gemini-cli/')).map(p => p.body).join('\n');
+    for (const m of before) expect(body.split(m.content[0]!.text)).toHaveLength(2);
+  }, 120_000);
+
+  /** The pair at every stage of a resume, with a torn line where the harness was still writing. */
+  const full = JSON.stringify({ ...header, messages: before });
+  const torn = (m: object) => line(m).slice(0, 40);
+  const stages: Array<[string, string | null, string | null, number]> = [
+    ['before the resume', full, null, 2],
+    ['a .jsonl just created', full, '', 2],
+    ['a torn header', full, line(header).slice(0, 30), 2],
+    ['a torn copy', full, line(header) + line(before[0]) + torn(before[1]!), 2],
+    ['a copy cut short that then grew', full, line(header) + line(before[0]) + line(after[0]), 3],
+    ['the .json gone', null, line(header) + line(before[0]) + line(after[0]), 3],
+    ['the whole session', full, line(header) + [...before, ...after].map(line).join(''), 4],
+    ['the .jsonl gone', full, null, 4],
+    ['only the whole .jsonl', null, line(header) + [...before, ...after].map(line).join(''), 4],
+  ];
+  const put = (path: string, text: string | null) => text === null ? rmSync(path, { force: true }) : writeFileSync(path, text);
+  const reader = () => fileArchiveReaders([{ format: 'gemini-cli', root: join(base, '.gemini', 'tmp'), extension: '.jsonl', extensions: ['.jsonl', '.json'] }]).filter(r => r.harness === 'gemini-cli');
+
+  test('the archive keeps every turn it has through each stage of a resume, and adds the rest once', async () => {
+    await setArchiveEnabled(engine, true);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    for (const [stage, legacy, resumed, turns] of stages) {
+      put(json, legacy);
+      put(jsonl, resumed);
+      const result = await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-12-08', now: new Date('2026-12-10T00:00:00Z'), readers: reader() });
+      expect([stage, result.errors]).toEqual([stage, []]);
+      const body = (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/gemini-cli/')).map(p => p.body).join('\n');
+      expect([stage, [...before, ...after].map(m => body.split(m.content[0]!.text).length - 1)]).toEqual([stage, [1, 1, 1, 1].fill(0, turns)]);
+    }
+  }, 120_000);
+
+  test('either order gives the same page, and the same archived session, at each stage with both files', async () => {
+    for (const [stage, legacy, resumed] of stages.filter(([, a, b]) => a !== null && b !== null)) {
+      const pages: string[] = [];
+      const sessions: string[] = [];
+      for (const paths of orders()) {
+        await reset();
+        put(json, legacy);
+        put(jsonl, resumed);
+        await ingest(paths);
+        pages.push(JSON.stringify(await engine.executeRaw("SELECT slug, title, compiled_truth, frontmatter FROM pages WHERE type = 'conversation' ORDER BY slug")));
+        sessions.push(JSON.stringify((await loadSession('gemini-cli', SID, paths))!.session.messages));
+      }
+      expect([stage, pages[0]]).toEqual([stage, pages[1]!]);
+      expect([stage, sessions[0]]).toEqual([stage, sessions[1]!]);
+    }
+  }, 120_000);
+
+  test('a rewound turn stays out in either order, copied whole or cut short', async () => {
+    for (const copy of [before, before.slice(0, 1)]) for (const paths of [...orders(), [json], [jsonl]]) {
+      await reset();
+      writeFileSync(jsonl, line(header) + copy.map(line).join('') + line({ $rewindTo: 'm2' }) + line(after[0]));
+      await ingest(paths);
+      const body = (await bodies()).join('\n');
+      expect(body).not.toContain('Milestone 1 ships next week.');
+      expect(body).toContain('Summarize the roadmap.');
+      expect(body).toContain('Move milestone 1');
+    }
   }, 120_000);
 
   test('messages rewound after the resume stay out of the page', async () => {
@@ -116,6 +190,7 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
   }, 120_000);
 
   const cutShort: Array<[string, () => void]> = [
+    ['cut short, then written to', () => writeFileSync(jsonl, line(header) + line(before[0]) + line(after[0]))],
     ['empty', () => writeFileSync(jsonl, '')],
     ['a header only', () => writeFileSync(jsonl, line(header))],
     ['a header and the first message', () => writeFileSync(jsonl, line(header) + line(before[0]))],
@@ -132,7 +207,7 @@ for (const backend of testBackends()) describe(`[${backend}] a Gemini CLI sessio
     writeFileSync(jsonl, line(header) + before.map(line).join('') + after.map(line).join(''));
     await ingest([jsonl]);
     const result = await ingest([jsonl, json], JSON.stringify({ ...header, messages: before }).length + 1);
-    expect(result).toMatchObject({ erroredFiles: 1, cleanScan: false });
+    expect(result).toMatchObject({ erroredFiles: 2, cleanScan: false });
     expect((await bodies())[0]).toContain('Moved.');
   }, 120_000);
 

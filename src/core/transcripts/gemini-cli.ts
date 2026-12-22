@@ -493,53 +493,39 @@ function readRegularFileBounded(path: string, maxBytes: number): { ok: true; tex
   }
 }
 
-/** The session id and the user and gemini messages a session file records, rewound ones included. */
-function recordedMessages(text: string): { sessionId?: string; ids: Set<string> } {
-  const meta: GeminiMetadata = {};
-  const ids = new Set<string>();
-  const add = (items: unknown) => {
-    for (const m of Array.isArray(items) ? items : [items]) {
-      if (isGeminiMessageRecord(m) && (m.type === 'user' || m.type === 'gemini')) ids.add(m.id || `${m.type} ${m.timestamp}`);
-    }
-  };
-  const visit = (rec: unknown) => {
-    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
-    const set = (isGeminiMetadataRecord(rec) ? rec : (rec as { $set?: unknown }).$set) as Record<string, unknown> | undefined;
-    if (!set || typeof set !== 'object') return add(rec);
-    mergeMetadata(meta, set);
-    add(set.messages);
-  };
-  try {
-    visit(JSON.parse(text));
-  } catch {
-    for (const line of text.split('\n')) {
-      try { visit(JSON.parse(line)); } catch { /* a torn line records nothing */ }
-    }
+/** The session id a session file records, from the whole of a `.json` or the first line of a `.jsonl` that has one. */
+function recordedSessionId(text: string): string | undefined {
+  for (const part of [text, ...text.split('\n')]) {
+    try {
+      const rec: unknown = JSON.parse(part);
+      const id = isGeminiMetadataRecord(rec) ? rec.sessionId : (rec as { $set?: { sessionId?: unknown } } | null)?.$set?.sessionId;
+      if (typeof id === 'string' && id) return id;
+    } catch { /* a torn line records nothing */ }
   }
-  return { sessionId: meta.sessionId, ids };
+  return undefined;
 }
 
 /**
- * #12640: Gemini CLI resumes a session saved as `<name>.json` in `<name>.jsonl` beside it. It copies every message
- * there, appends the new turns and leaves the `.json` as it was, so one file of the pair speaks for the session: the
- * `.jsonl`, unless a resume cut short left it with only some of the `.json`'s messages. Its path when that is not `path`.
+ * #12640: Gemini CLI resumes a session saved as `<name>.json` in `<name>.jsonl` beside it: it copies the messages there,
+ * appends the new turns and leaves the `.json` as it was. The session is the `.json` with the `.jsonl` applied on top,
+ * whichever of the two is read, so a copy cut short hides nothing and the order they are read in does not matter.
+ * Null when the files are not one session. `source` is the path both are imported under.
  */
-function supersedingResumeFile(path: string, text: string, maxBytes: number): { path: string; unreadable?: true } | null {
+function readResumePair(path: string, text: string, maxBytes: number): { json: string; jsonl: string; source: string } | { unreadable: string } | null {
   const legacy = path.endsWith('.json');
   const sibling = legacy ? `${path}l` : path.slice(0, -1);
   try {
-    const st = lstatSync(sibling);
-    if (!st.isFile() || st.size === 0) return null;
+    if (!lstatSync(sibling).isFile()) return null;
   } catch {
     return null;
   }
   const other = readRegularFileBounded(sibling, maxBytes);
-  // A `.jsonl` this run cannot read reports its own error, and the older copy must not replace its page (ingest).
-  if (!other.ok) return legacy ? { path: sibling, unreadable: true } : null;
-  const [json, jsonl] = (legacy ? [text, other.text] : [other.text, text]).map(recordedMessages) as [ReturnType<typeof recordedMessages>, ReturnType<typeof recordedMessages>];
-  if (!json.sessionId || json.sessionId !== jsonl.sessionId) return null;
-  const cutShort = jsonl.ids.size < json.ids.size && [...jsonl.ids].every((id) => json.ids.has(id));
-  return legacy !== cutShort ? { path: sibling } : null;
+  if (!other.ok) return legacy ? { unreadable: other.error } : null;
+  const [json, jsonl] = legacy ? [text, other.text] : [other.text, text];
+  const id = recordedSessionId(json);
+  const resumedId = recordedSessionId(jsonl);
+  if (!id || (resumedId && resumedId !== id)) return null;
+  return { json, jsonl, source: legacy === !resumedId ? path : sibling };
 }
 
 export const geminiCliAdapter: TranscriptAdapter = {
@@ -581,38 +567,48 @@ export const geminiCliAdapter: TranscriptAdapter = {
 
     const { text, bytesRead } = file;
     const trimmed = text.trim();
-    if (!trimmed) {
+    const paired = readResumePair(path, text, maxBytes);
+    // The older copy must not replace the page of the longer session; the archive takes it only for a missing day.
+    if (paired && 'unreadable' in paired && !opts.stalePairCopy) throw new Error(`gemini-cli session rejected: it continues in the .jsonl beside it, which could not be read: ${paired.unreadable}`);
+    const pair = paired && 'json' in paired ? paired : null;
+    const partial = paired !== null && !pair;
+    if (!trimmed && !pair) {
       return { bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'empty file' };
-    }
-
-    const superseding = supersedingResumeFile(path, text, maxBytes);
-    if (superseding && !(superseding.unreadable && opts.stalePairCopy)) {
-      return { readFrom: superseding.path, bytesRead, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: 'the session is read from the file of the same name beside this one (a resumed legacy session)' };
     }
 
     const meta: GeminiMetadata = {};
     const messagesMap = new Map<string, GeminiMessage>();
-    let syntheticIdx = 0;
+    const withoutId = new Map<string, number>();
+    let resumed = false;
     let skippedLines = 0;
     let malformedTurns = 0;
     let hasMutationOp = false;
 
     const putMessage = (msg: GeminiMessage) => {
-      const id = typeof msg.id === 'string' && msg.id ? msg.id : `__msg_${syntheticIdx++}`;
+      let id = msg.id;
+      if (typeof id !== 'string' || !id) {
+        // Told apart by what they say and how often it was said, so a copy in the resumed file is the same message.
+        const key = JSON.stringify([msg.type, msg.timestamp, msg.content]);
+        const nth = withoutId.get(key) ?? 0;
+        withoutId.set(key, nth + 1);
+        id = `__msg_${nth}_${key}`;
+      }
       messagesMap.set(id, msg);
+      resumed = true;
     };
 
     const setMessages = (arr: unknown[]) => {
       messagesMap.clear();
+      withoutId.clear();
       for (const item of arr) {
         if (isGeminiMessageRecord(item)) putMessage(item);
       }
     };
 
-    if (path.endsWith('.json')) {
+    if (pair || path.endsWith('.json')) {
       let parsed: unknown;
       try {
-        parsed = JSON.parse(trimmed);
+        parsed = JSON.parse(pair ? pair.json : trimmed);
       } catch {
         return {
           bytesRead,
@@ -633,9 +629,12 @@ export const geminiCliAdapter: TranscriptAdapter = {
       }
       mergeMetadata(meta, parsed);
       if (Array.isArray(parsed.messages)) setMessages(parsed.messages);
-    } else {
-      let recognized = false;
-      for (const rawLine of text.split('\n')) {
+      withoutId.clear();
+      resumed = false;
+    }
+    if (pair || !path.endsWith('.json')) {
+      let recognized = pair !== null;
+      for (const rawLine of (pair ? pair.jsonl : text).split('\n')) {
         const line = rawLine.trim();
         if (!line) continue;
         let rec: unknown;
@@ -652,7 +651,8 @@ export const geminiCliAdapter: TranscriptAdapter = {
         if (isGeminiMetadataRecord(rec)) {
           recognized = true;
           mergeMetadata(meta, rec);
-          if (Array.isArray(rec.messages)) setMessages(rec.messages);
+          // The first line of a resumed file may carry an empty list before the copied messages follow.
+          if (Array.isArray(rec.messages) && (rec.messages.length || resumed || !pair)) setMessages(rec.messages);
           continue;
         }
         const obj = rec as Record<string, unknown>;
@@ -722,14 +722,15 @@ export const geminiCliAdapter: TranscriptAdapter = {
           harness: 'gemini-cli',
           sessionId,
           cwd,
+          ...(pair ? { sourcePath: pair.source } : {}),
           startedAt: meta.startTime || turns[0]!.timestamp || undefined,
           raw: {
             session_id: sessionId,
             cwd: cwd ?? null,
             kind: meta.kind ?? null,
-            source_path: path,
-            mutable_clean_parse: !superseding && hasMutationOp && skippedLines === 0 && malformedTurns === 0,
-            ...(superseding ? { partial_copy: true } : {}),
+            source_path: pair?.source ?? path,
+            mutable_clean_parse: !partial && hasMutationOp && skippedLines === 0 && malformedTurns === 0,
+            ...(partial ? { partial_copy: true } : {}),
           },
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },

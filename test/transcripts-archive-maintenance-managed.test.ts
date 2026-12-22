@@ -18,7 +18,7 @@ import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { makeContext } from '../src/cli/main.ts';
-import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -168,6 +168,20 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     await waitFor(async () => (await requests()).every(r => r.state === 'committed'), { timeoutMs: 30_000, label: 'the accepted writes publish' });
     expect((await archive(true)).days.map(d => d.status)).toEqual(['kept']);
     expect((await archivedPages(engine)).some(p => p.body.includes('a later turn'))).toBe(true);
+  }, 240_000);
+
+  test('a partial copy accepted for later is settled by the next run once it publishes', async () => {
+    const archive = (deadline?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined },
+      () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-01', now: new Date('2026-10-10T00:00:00Z'),
+        readers: [staticReader('gemini-cli', [conversation('gemini-cli', 'partial-copy', [['user', '2026-10-01T10:00:00.000Z', 'first question']], undefined, { partial_copy: true })])],
+        makeContext: source => makeContext(engine, { source, dry_run: false }), ...(deadline ? { deadlineAtMs: deadline } : {}) }));
+    const restore = stallCoordinator();
+    try { expect((await archive(Date.now() + 1_500)).accepted).toBeGreaterThanOrEqual(1); } finally { restore(); }
+    await waitFor(async () => (await requests()).every(r => r.state === 'committed'), { timeoutMs: 30_000, label: 'the accepted writes publish' });
+    await archive();
+    const [row] = (await readArchiveLedger(engine, 'conversations')).filter(e => e.harness === 'gemini-cli');
+    expect(row!.pending).toBeUndefined();
+    expect(row!.hash).toBeTruthy();
   }, 240_000);
 
   test('a day still queued when the brain becomes shared gets an owner-only rule', async () => {

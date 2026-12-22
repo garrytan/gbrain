@@ -105,6 +105,8 @@ export interface TranscriptSessionMeta {
    * archive merges them by `sessionId`.
    */
   segmentId?: string;
+  /** The path the session is imported under, when it is held by two files and every one of them yields it (#12640). */
+  sourcePath?: string;
   title?: string;
   cwd?: string;
   model?: string;
@@ -151,8 +153,6 @@ export interface FileDiagnostics {
    * drift — ingest must not freeze the watermark.
    */
   expectedEmpty?: boolean;
-  /** #12640: the file beside this one that holds the session; ingest reads it too when the run did not select it. */
-  readFrom?: string;
   /**
    * E-N4: the file yielded assistant turns but not one user turn. The usual
    * cause is a host format change the parser no longer recognizes (#5163), so

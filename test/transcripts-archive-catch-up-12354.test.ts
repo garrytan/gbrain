@@ -120,6 +120,22 @@ for (const backend of testBackends()) describe(`[${backend}] archive maintenance
     expect((await state()).through).toBe('2026-11-16');
   }, 120_000);
 
+  test('an archive switched off between the two runs of a pass leaves the gap to a later pass', async () => {
+    await pass('2026-11-02T09:00:00Z', daily(['2026-11-02']));
+    const { runTranscriptArchive } = await import('../src/core/transcripts/archive.ts');
+    for (const off of ['run', 'backfill']) {
+      const record = (await runArchiveMaintenance(engine, { runner: 'test', now: off === 'run' ? new Date('2026-11-15T09:00:00Z') : MONDAY, readers: daily(['2026-11-02', '2026-11-05']), run: async (e, opts) => {
+        if (opts.mode !== off) return runTranscriptArchive(e, opts);
+        await setArchiveEnabled(e, false);
+        try { return await runTranscriptArchive(e, opts); } finally { await setArchiveEnabled(e, true); }
+      } })).record!;
+      expect(record.errors).toEqual([]);
+      expect((await state()).through).toBe('2026-11-02');
+    }
+    await pass(MONDAY_LATER, daily(['2026-11-02', '2026-11-05']));
+    expect(await archivedDays()).toEqual(['2026-11-02', '2026-11-05']);
+  }, 120_000);
+
   test('a first backfill finished by a clock that was ahead does not hide a gap', async () => {
     await pass('2026-11-02T09:00:00Z', daily(['2026-11-02']));
     await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2027-11-02T09:00:00.000Z', through: '2027-11-02' }));

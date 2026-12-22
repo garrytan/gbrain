@@ -1016,7 +1016,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const allowMutableRewrite = parsed?.mutable_clean_parse === true;
       const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
       const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
-      if ((before?.hash && lost) || (parsed?.partial_copy === true && (before?.pending || (before?.hash && before.hash !== contentHash)))) {
+      if ((before?.hash && lost) || (parsed?.partial_copy === true && ((before?.pending && before.pending.hash !== contentHash) || (before?.hash && before.hash !== contentHash)))) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;

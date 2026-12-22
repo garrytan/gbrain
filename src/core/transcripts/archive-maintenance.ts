@@ -184,7 +184,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = parseBackfillState(await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null));
-        const from = backfillFrom(state, forward.to);
+        const from = forward.from && backfillFrom(state, forward.to);
         const behind = !state || from < forward.from;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
         if (behind && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
@@ -195,7 +195,7 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           if (backfill.accepted) record.accepted = (record.accepted ?? 0) + backfill.accepted;
           record.held += backfill.held;
           record.errors.push(...errors);
-          record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
+          record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.enabled && backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
         }
         if (forward.from && (!behind || record.backfill?.done)) {
           // Nothing older than this window is missing, so even a forward run cut short reached the window's first day.
