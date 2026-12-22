@@ -214,6 +214,8 @@ export interface GetBrainHotMemoryOpts {
   now?: Date;
   /** Strictly enforce world-only facts and private-page exclusion even when remote privacy is relaxed (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** Called when a failed read left facts out of the payload, which otherwise looks the same as having none. */
+  onIncomplete?: () => void;
 }
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
@@ -626,6 +628,7 @@ export async function getBrainHotMemoryMeta(
     [trustGeneration, sessionOnly] = await strictReads;
     policy = await proactiveEligibility(ctx, 'hot_memory');
   } catch {
+    opts.onIncomplete?.();
     return undefined;
   }
   const useCache = opts.now === undefined && !(ranking !== 'recent' && opts.excludeFact !== undefined);
@@ -696,6 +699,7 @@ export async function getBrainHotMemoryMeta(
     const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = forceExcludePrivate
       ? await withStrictWorldAccess(runRanked)
       : await runRanked();
+    if (degradedBackfill) opts.onIncomplete?.();
     if (rankedRows.length === 0 && !suppressed) {
       if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;

@@ -56,7 +56,8 @@ import {
   requestTurnContext, requestContextPack, hookResolveSocketForConfig,
   type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
-import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
+import { PACK_UNANSWERED_LINE } from '../core/context/pack-headings.ts';
+import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, sessionStartPackUnanswered, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 import {
@@ -391,6 +392,7 @@ function write(io: HookIo, s: string): void {
 }
 
 const DEADLINE: unique symbol = Symbol('deadline');
+const PACK_UNANSWERED_BLOCK: SessionStartBlockInput = { key: 'health:pack', priority: 10, text: PACK_UNANSWERED_LINE, kind: 'atomic' };
 
 function withDeadline<T>(ms: number, work: Promise<T>): Promise<T | typeof DEADLINE> {
   return new Promise((resolve) => {
@@ -546,6 +548,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);
     const deadlineMs = awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : budgets.sessionStartMs;
     let serveNotReady = false;
+    let packAsked = false, packSettled = false;
 
     const work = (async () => {
       // 1. MEMORY.md digest — allowlisted sections only, ≤3KB whole units [A3].
@@ -595,6 +598,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         const sourceId = await contextSource(io, cfg, j?.session_id, ws);
         pack6.reached = true;
         pack6.sourceId = sourceId;
+        packAsked = true;
         const res = await requestSessionStartPack(cfg, {
           sourceId,
           sessionId: sanitizeSessionId(j?.session_id),
@@ -617,12 +621,15 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         if (pack && !pack.ok && pack.error === 'source_mismatch' && outcome === 'ok') { outcome = 'degraded'; reason = 'source_mismatch'; } // #5941
         if (pack?.ok && pack.degradedReason === 'server_budget' && outcome === 'ok') { outcome = 'degraded'; reason = 'server_budget'; }
         if (pack?.ok && pack.block?.text) blocks.push({ key: 'pack', priority: 45, text: pack.block.text, kind: 'pack' });
+        else if (sessionStartPackUnanswered(res)) blocks.push(PACK_UNANSWERED_BLOCK);
+        packSettled = true;
         if (pack?.ok && pack.block?.core && process.env.GBRAIN_CORE !== '0') coreBox.core = pack.block.core;
         else if (pack?.ok && !pack.block?.core) coreBox.reason = 'stale_serve_no_core';
       } catch { /* fail-open: no pack, digest stands alone */ }
     })();
 
     const res = await withDeadline(deadlineMs, work);
+    if (packAsked && !packSettled) blocks.push(PACK_UNANSWERED_BLOCK);
     if ((res === DEADLINE || serveNotReady) && outcome === 'ok') {
       outcome = 'degraded';
       reason = serveNotReady ? 'serve_not_ready' : 'deadline';

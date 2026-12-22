@@ -53,7 +53,7 @@ import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -210,6 +210,8 @@ export interface EntityCardResult {
   source_id?: string;
   /** A lookup read failed (`entity_lookup_failed`): a miss or a hit here is not proof the entity is absent or the best match. */
   degraded?: DegradedStageEntry[];
+  /** #13257: one of the card's own reads failed, so an empty part of it is not proof there is nothing. */
+  incomplete?: true;
   /**
    * #6724: the full fact rows the card read (newest first, visibility and
    * eligibility already applied), for context_pack's `entity_facts`. Never part
@@ -542,7 +544,7 @@ export async function buildEntityCard(
   }
 
   const { row, runnersUp, match } = selected;
-  const { card, facts: factRows } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote, scope.strictWorldOnly === true);
+  const { card, facts: factRows, incomplete } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote, scope.strictWorldOnly === true);
   if (match) card.match = match;
   if (opts.includeReferences) {
     Object.assign(card, await cardReferences(engine, hitSource, row, opts, scope.excludePrivate, scope.entityTypes),
@@ -569,6 +571,7 @@ export async function buildEntityCard(
     source_id: hitSource,
     factRows,
     ...(runnersUp.length ? { suggestions: runnersUp } : {}),
+    ...(incomplete ? { incomplete: true as const } : {}),
     ...degraded,
   };
 }
@@ -624,7 +627,7 @@ async function assembleCard(
   eligibility: ReadEligibility,
   readerRemote: boolean,
   strictWorldOnly = false,
-): Promise<{ card: EntityCard; facts: FactRow[] }> {
+): Promise<{ card: EntityCard; facts: FactRow[]; incomplete: boolean }> {
   const pageSlug = row.slug;
   const {
     privatePagesFilterForCaller,
@@ -669,9 +672,14 @@ async function assembleCard(
   // links.context sentence, or a count. An edge whose origin page is deleted
   // (or, for an untrusted caller, in another source) is left out the same way.
   let endedFacts = 0;
+  let incomplete = false;
+  const orElse = <T>(value: T) => (err: unknown): T => {
+    if (!isEngineCapabilityRefusal(err)) incomplete = true;
+    return value;
+  };
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
-    engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
+    engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(orElse([])),
     engine
       .executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
         `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
@@ -685,7 +693,7 @@ async function assembleCard(
         [pageSlug, sourceId],
       )
       .then(rs => rs.map(r => annotateTemporalRow(r)))
-      .catch(() => [] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>),
+      .catch(orElse([] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>)),
     engine
       .executeRaw<{ n: string | number }>(
         `SELECT COUNT(*) AS n
@@ -697,8 +705,8 @@ async function assembleCard(
         [pageSlug, sourceId],
       )
       .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(() => 0),
-    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(() => []),
+      .catch(orElse(0)),
+    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(orElse([])),
     Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
       activeOnly: true,
       limit: FACT_FETCH_CAP,
@@ -714,7 +722,7 @@ async function assembleCard(
         endedFacts = rows.length - current.length;
         return current;
       })
-      .catch(() => [] as FactRow[]),
+      .catch(orElse([] as FactRow[])),
     // Exact active-fact count: the payload fetch above is capped at
     // FACT_FETCH_CAP, so facts.length silently reports the cap for bigger
     // entities. Same predicate as the fetch (active + source + caller
@@ -730,7 +738,7 @@ async function assembleCard(
         [sourceId, factSlugs],
       )
       .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(() => null),
+      .catch(orElse(null)),
   ]);
 
   // Live relationships first so ended ones never push a current edge past the cap.
@@ -755,7 +763,7 @@ async function assembleCard(
   ].slice(0, EDGE_CAP);
   const summary = safeSynopsis(row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })
-    .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(() => undefined);
+    .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(orElse(undefined));
 
   // Open threads (best-effort v1): open-loop rows first (v0.47 — richest:
   // direction, due, loop_id), then active commitment facts NOT already
@@ -809,8 +817,9 @@ async function assembleCard(
       });
       if (openThreads.length >= OPEN_THREADS_CAP) break;
     }
-  } catch {
+  } catch (err) {
     /* pre-v144 brains have no open_loops table — facts path below covers it */
+    if (!isMissingSchemaObject(err, 'table', 'open_loops')) orElse(null)(err);
   }
   const pageTrust = typeof engine.readPageTrustRows === 'function'
     ? (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }])).byKey.get(`${sourceId}\u0000${pageSlug}`)
@@ -893,7 +902,7 @@ async function assembleCard(
       rethrowCapabilityRefusal(err);
     }
   }
-  return { facts, card };
+  return { facts, card, incomplete };
 }
 
 /** The card's `aka`: the page's normalized aliases (page_aliases reverse lookup); empty on a pre-migration brain. */
