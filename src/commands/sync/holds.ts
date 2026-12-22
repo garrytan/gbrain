@@ -35,6 +35,7 @@ import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, committedAt, isUnchangedSinceHead, sourceFileRemains, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { isSameFile } from '../../core/import-identity.ts';
+import { shellQuote } from '../../core/agent-output.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
@@ -576,7 +577,8 @@ export async function holdWaitingFile(engine: BrainEngine, holds: LegacyHolds, r
   const filePath = fileUnderRoot(root, path);
   await recordLegacyHold(engine, holds, { path, upstreamVersion: filePath ? currentVersion(filePath) ?? null : null, refusal: { code: 'rename_held', reason: 'page_name_taken',
     message: `${path} gives the page name ${slug}, which still belongs to the ${page.deleted_at ? `deleted page of ${other}` : `page of ${other}, a renamed file whose page waits to move`}. `
-      + `Sync did not import ${path}, because it would get everything saved on that page. It is imported at the first sync after ${page.deleted_at ? 'the deleted page is purged' : 'that page moves'}. To import it now, rename it and commit.` } });
+      + `Sync did not import ${path}, because it would get everything saved on that page. It is imported at the first sync after ${page.deleted_at ? 'the deleted page is purged' : 'that page moves'}. To import it now, rename it and commit.`
+      + (page.deleted_at ? ` To bring the deleted page back instead, put ${other} back and commit. If nothing saved on that page is needed any more, ${shellQuote(['gbrain', 'delete', slug, '--source-id', holds.sourceId, '--purge'])} removes it for good, and the next sync imports ${path}.` : '') } });
   return true;
 }
 
