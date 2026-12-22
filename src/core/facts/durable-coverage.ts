@@ -913,6 +913,7 @@ export async function reconcileDueFactsPages(
   const managed = await readManagedMode(engine);
   const { MinionQueue } = await import('../minions/queue.ts');
   const { resolveDefaultVisibility } = await import('./visibility.ts');
+  const { markTextStillOffered } = await import('./offered-text.ts');
   const queue = new MinionQueue(engine);
   const defaultVisibility = await resolveDefaultVisibility(engine);
 
@@ -934,6 +935,11 @@ export async function reconcileDueFactsPages(
       // silent-read-ok: due page vanished or became unreadable concurrently; reconcile retries on next pass
       const snap = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, requireLiveSource: true }).catch((err) => { rethrowCapabilityRefusal(err); return null; });
       if (!snap || snap.page.deleted_at || Number(snap.page.id) !== row.page_id || snap.revision !== row.knowledge_revision) {
+        continue;
+      }
+      if (!managed && !opts.includeRevisionDrift && !markTextStillOffered(snap, row)) {
+        await handleTerminalSkipInReconcile(engine, row, 'superseded');
+        res.skippedPolicy++;
         continue;
       }
       if (!isSegmentedPage(snap.page)) {

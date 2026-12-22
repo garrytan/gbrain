@@ -793,7 +793,12 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
   // ('conversation'/'transcript'/'therapy'/'call' aren't real
   // PageTypes), (b) a divergent eligibility shape from put_page,
   // and (c) raw extract→insert without dedup/supersede.
-  if (!opts.noExtract && pagesAffected.length > 0 && pagesAffected.length <= 50) {
+  if (opts.noExtract) {
+    const { withdrawFactsOffers } = await import('../../core/facts/offered-text.ts');
+    await withdrawFactsOffers(engine, opts.sourceId ?? 'default', pagesAffected);
+    return;
+  }
+  if (pagesAffected.length > 0 && pagesAffected.length <= 50) {
     const { runFactsBackstop } = await import('../../core/facts/backstop.ts');
     const factsSourceId = opts.sourceId ?? 'default';
     for (const slug of pagesAffected) {

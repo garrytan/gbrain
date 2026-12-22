@@ -179,7 +179,7 @@ export function enrichWritePolicy(
   bodyGeneration: number | null | undefined,
   pendingRevision?: string | null,
 ): DerivedCoverageWritePolicy | null {
-  if (!writePolicy) return null;
+  if (!writePolicy && !pendingRevision) return null;
   return {
     ...writePolicy,
     ...(pendingRevision ? { pending_revision: pendingRevision } : {}),
