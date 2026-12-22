@@ -541,6 +541,10 @@ export function isEmbedProviderDown(e: unknown): boolean {
   return e instanceof EmbedNotSentError || isEmbedBillingRefusal(e);
 }
 
+export function noteEmbedProviderDown(): void {
+  serr('\n  [embed] the embedding provider is not taking requests (see the error above); stopping here. The chunks not embedded stay queued for the next gbrain embed --stale.');
+}
+
 /** #3374 — plain bounded backoff knobs for transient network errors. */
 export const TRANSIENT_NET_BASE_MS = 1_000;
 export const TRANSIENT_NET_MAX_MS = 15_000;

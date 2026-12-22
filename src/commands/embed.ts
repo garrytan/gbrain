@@ -66,7 +66,7 @@ import {
   embedBatchKeepingUsable,
   isEmbedRetriableError,
   isTransientNetworkEmbedError,
-  isEmbedProviderDown,
+  isEmbedProviderDown, noteEmbedProviderDown,
   type EmbedBatchWithBackoffOpts,
 } from '../core/embed-retry.ts';
 
@@ -2182,8 +2182,7 @@ async function embedAllStale(
           if (isAIInvocationPolicyError(e)) throw e;
           recordFailure(result, stale.length, slug, e);
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
-          if (isEmbedProviderDown(e)) providerDown = true;
-          else noteEmbedQuarantineFailure(key, slug);
+          if (!(providerDown ||= isEmbedProviderDown(e))) noteEmbedQuarantineFailure(key, slug);
           await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
         } finally {
           const tally = staleProgress.pageDone(census, stale.length); onProgress?.(tally.done, tally.total, result.embedded);
@@ -2215,11 +2214,7 @@ async function embedAllStale(
         onError: (e) => { if (isAIInvocationPolicyError(e)) throw e; return 'continue'; },
       });
 
-      if (providerDown) {
-        serr('\n  [embed] the embedding provider is not taking requests (see the error above); stopping here. The chunks not embedded stay queued for the next gbrain embed --stale.');
-        break;
-      }
-
+      if (providerDown) { noteEmbedProviderDown(); break; }
       // E-4: extend the work budget by any paced-sleep time accrued this batch.
       rearmBudgetForPacing();
 
