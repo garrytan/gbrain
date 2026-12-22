@@ -13,10 +13,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import type { ServiceGrant } from '../src/service-connect/grants.ts';
-import { parsePrincipal } from '../src/service-connect/main.ts';
 import { startTracker, TRACKER_TOKEN, type Tracker } from './fixtures/service-connect/tracker.ts';
 
-const MAIN = join(import.meta.dir, '..', 'src', 'service-connect', 'main.ts');
+const SERVE = [join(import.meta.dir, '..', 'src', 'cli.ts'), 'services', 'serve'];
 const CREDENTIAL = 'tracker:work';
 
 const grant = (over: Partial<ServiceGrant> = {}): ServiceGrant =>
@@ -35,7 +34,7 @@ describe('service connect', () => {
 
   async function connect(client: string, over: { user?: string; brain?: string } = {}) {
     const transport = new StdioClientTransport({ command: process.execPath,
-      args: [MAIN, '--user', over.user ?? 'alice-example', '--brain', over.brain ?? 'brain-a', '--client', client],
+      args: [...SERVE, '--user', over.user ?? 'alice-example', '--brain', over.brain ?? 'brain-a', '--client', client],
       env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home }, stderr: 'pipe' });
     let stderr = '';
     transport.stderr?.on('data', d => { stderr += d; });
@@ -54,6 +53,8 @@ describe('service connect', () => {
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), 'service-connect-'));
     mkdirSync(join(home, '.gbrain'), { mode: 0o700 });
+    writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: ['brain-a', 'brain-b'].map(id => (
+      { id, path: join(home, id), engine: 'pglite', database_path: join(home, id, 'brain.pglite') })) }), { mode: 0o600 });
     tracker = startTracker();
     open = [];
     await saveToken();
@@ -221,7 +222,7 @@ describe('service connect', () => {
   });
 
   function start(env: Record<string, string> = {}) {
-    const child = Bun.spawn([process.execPath, MAIN, '--user', 'alice-example', '--brain', 'brain-a', '--client', 'claude-code'],
+    const child = Bun.spawn([process.execPath, ...SERVE, '--user', 'alice-example', '--brain', 'brain-a', '--client', 'claude-code'],
       { env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, ...env }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
     const send = (message: object) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
     send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'one-shot', version: '0.0.0' } } });
@@ -252,17 +253,21 @@ describe('service connect', () => {
     } finally { child.kill('SIGKILL'); }
   });
 
-  test('it refuses to start without a user, a brain and a client', () => {
-    expect(parsePrincipal(['--user', 'alice-example', '--brain', 'brain-a', '--client', 'codex'])).toEqual({ user: 'alice-example', brain: 'brain-a', client: 'codex' });
-    expect(() => parsePrincipal(['--user', 'alice-example', '--client', 'codex'])).toThrow('--brain');
-    expect(() => parsePrincipal(['--user', 'alice-example', '--brain', '', '--client', 'codex'])).toThrow('required');
+  test.each([
+    ['without a client', ['--brain', 'brain-a'], 'needs --client'],
+    ['without a brain when there are several', ['--client', 'codex'], 'more than one brain'],
+    ['for a brain that is not registered', ['--client', 'codex', '--brain', 'brain-c'], 'no brain named brain-c'],
+  ])('it refuses to start %s', async (_what, args, message) => {
+    const child = Bun.spawn([process.execPath, ...SERVE, ...args], { env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'brain-a' }, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+    expect(await new Response(child.stderr).text()).toContain(message);
+    expect(await child.exited).not.toBe(0);
   });
 
   test('it runs with no brain and creates none', async () => {
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
     expect((await call(client, 'tracker__list_issues')).isError).toBe(false);
-    expect(readdirSync(join(home, '.gbrain')).filter(f => !f.endsWith('.lock')).sort()).toEqual(['credentials.json', 'services.json']);
+    expect(readdirSync(join(home, '.gbrain')).filter(f => !f.endsWith('.lock')).sort()).toEqual(['credentials.json', 'mounts.json', 'services.json']);
     expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(false);
   });
 });

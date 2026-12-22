@@ -55,6 +55,15 @@ export interface CredentialSecret {
   token?: string;
 }
 
+/** A login GBrain Connect made: the one address its access token may go to, and where it renews and revokes. */
+export interface ServiceLogin {
+  service_url: string;
+  token_endpoint: string;
+  token_endpoint_auth_methods?: string[];
+  revocation_endpoint?: string;
+  resource?: string;
+}
+
 export interface CredentialMetaFields {
   /** Account identity, e.g. the Google account email. */
   account?: string;
@@ -90,6 +99,8 @@ export interface CredentialMetaFields {
   last_verified_at?: string;
   /** ISO 8601 timestamp of the last observed use. */
   last_used_at?: string;
+  /** Present only on logins made by `gbrain services login`. */
+  service_login?: ServiceLogin;
 }
 
 export interface CredentialEntry {

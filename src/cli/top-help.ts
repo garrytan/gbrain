@@ -159,6 +159,7 @@ OPEN LOOPS (Gmail/Calendar/Contacts connector — v0.47)
   household due|add|mark|list        Bills, supplies, birthdays and school dates: what is at risk at home
   core list|show|status|add|remove   Always-loaded core memory (also diff|ack|init|suggest)
   creds list|set|status|remove|export|import  Generic credential vault (redacted output; encrypted bundles)
+  services add|login|allow|list|serve  Connect a service once and choose which agents may read it (also deny|logout|remove|tools)
 
 BRAIN (capture / ideate / explore — v0.37/v0.38)
   capture [content] [--file PATH]    Single entrypoint for getting content into the brain (a page;

@@ -22,7 +22,7 @@ import { startTracker, TRACKER_TOKEN } from '../../test/fixtures/service-connect
 const { values } = parseArgs({ options: { 'docker-mcp': { type: 'string' }, runs: { type: 'string', default: '5' }, calls: { type: 'string', default: '20' } } });
 const RUNS = Number(values.runs);
 const CALLS = Number(values.calls);
-const MAIN = join(import.meta.dir, '..', '..', 'src', 'service-connect', 'main.ts');
+const CLI = join(import.meta.dir, '..', '..', 'src', 'cli.ts');
 const CLIENTS = { 'claude-code': ['list_issues', 'get_issue'], codex: ['list_issues'] } as const;
 type ClientId = keyof typeof CLIENTS;
 
@@ -45,7 +45,7 @@ mkdirSync(join(home, '.gbrain'), { mode: 0o700 });
 mkdirSync(join(home, '.docker', 'mcp', 'catalogs'), { recursive: true });
 await saveSecret();
 writeFileSync(join(home, '.gbrain', 'services.json'), JSON.stringify({ version: 1, services: [{ name: 'tracker', url: tracker.url }],
-  grants: Object.entries(CLIENTS).map(([client, tools]) => ({ user: 'alice-example', brain: 'brain-a', client, service: 'tracker', account: 'work', tools })) }), { mode: 0o600 });
+  grants: Object.entries(CLIENTS).map(([client, tools]) => ({ user: 'alice-example', brain: 'host', client, service: 'tracker', account: 'work', tools })) }), { mode: 0o600 });
 writeFileSync(join(home, '.docker', 'mcp', 'catalogs', 'tracker.yaml'), `registry:
   tracker:
     title: Made-up tracker
@@ -78,7 +78,7 @@ const ROUTES: Route[] = [
     transport: (c: ClientId) => stdio(values['docker-mcp']!, ['gateway', 'run', '--catalog', 'tracker.yaml', '--servers', 'tracker', '--secrets', dockerSecrets, ...CLIENTS[c].flatMap(t => ['--tools', t])]) }] : []),
   { name: 'gbrain-connect', prefix: 'tracker__',
     setup: { firstClient: ['save the key with gbrain creds set', 'write the service and grant', 'add the server to the client'], nextClient: ['write the grant', 'add the server to the client'], secretCopies: 'one, in GBrain’s vault' },
-    transport: c => stdio(process.execPath, [MAIN, '--user', 'alice-example', '--brain', 'brain-a', '--client', c]) },
+    transport: c => stdio(process.execPath, [CLI, 'services', 'serve', '--user', 'alice-example', '--brain', 'host', '--client', c]) },
 ];
 
 const quantile = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b); return Number(s[Math.min(s.length - 1, Math.floor(q * s.length))].toFixed(1)); };

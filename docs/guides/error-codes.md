@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1035 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1048 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -358,6 +358,19 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="seed_refused"></a>[`seed_refused`](../reference/error-codes-catalog.md#seed_refused) | caller | 1 | The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. |
 | <a id="serve_port_in_use"></a>[`serve_port_in_use`](../reference/error-codes-catalog.md#serve_port_in_use) | unavailable | 1 | gbrain serve --http could not listen: another process already holds that host and port. |
 | <a id="serve_status_only"></a>[`serve_status_only`](../reference/error-codes-catalog.md#serve_status_only) | unavailable | 1 | gbrain serve is in status-only mode: its brain is locked by another server, missing, damaged, or its config is unreadable. |
+| <a id="service_address_refused"></a>[`service_address_refused`](../reference/error-codes-catalog.md#service_address_refused) | caller | 1 | GBrain Connect did not contact a service because its address, or one its sign-in server gave, is private, on this computer or not HTTPS. Nothing was sent. |
+| <a id="service_brain_unclear"></a>[`service_brain_unclear`](../reference/error-codes-catalog.md#service_brain_unclear) | caller | 2 | gbrain services needs to know which brain a rule or an agent belongs to: this computer has several, or the named one isn't registered. |
+| <a id="service_grants_invalid"></a>[`service_grants_invalid`](../reference/error-codes-catalog.md#service_grants_invalid) | caller | 1 | The service rules file (~/.gbrain/services.json) is malformed or not private, so no agent may use any service until it is corrected. |
+| <a id="service_login_expired"></a>[`service_login_expired`](../reference/error-codes-catalog.md#service_login_expired) | caller | 1 | The service no longer accepts the saved login or key. The owner has to log in again or replace the key. |
+| <a id="service_login_failed"></a>[`service_login_failed`](../reference/error-codes-catalog.md#service_login_failed) | caller | 1 | A login to a service did not complete, and nothing was saved. |
+| <a id="service_login_other_address"></a>[`service_login_other_address`](../reference/error-codes-catalog.md#service_login_other_address) | caller | 1 | The saved login was made for a different address than the service has now, so it was not sent there. |
+| <a id="service_not_connected"></a>[`service_not_connected`](../reference/error-codes-catalog.md#service_not_connected) | caller | 1 | No login or key is saved for the service and account the owner's rule names. |
+| <a id="service_not_granted"></a>[`service_not_granted`](../reference/error-codes-catalog.md#service_not_granted) | caller | 1 | The owner has no rule that lets this agent use this tool of this service. |
+| <a id="service_refused"></a>[`service_refused`](../reference/error-codes-catalog.md#service_refused) | caller | 1 | The connected service refused the call, usually because of its arguments. |
+| <a id="service_result_unknown"></a>[`service_result_unknown`](../reference/error-codes-catalog.md#service_result_unknown) | server | 1 | A call reached the connected service, but its answer was lost. GBrain sent it once and did not repeat it. |
+| <a id="service_tool_not_read_only"></a>[`service_tool_not_read_only`](../reference/error-codes-catalog.md#service_tool_not_read_only) | caller | 1 | The tool can change data in the service, and GBrain Connect only reads. |
+| <a id="service_tool_unknown"></a>[`service_tool_unknown`](../reference/error-codes-catalog.md#service_tool_unknown) | caller | 1 | The connected service has no tool with this name. |
+| <a id="service_unavailable"></a>[`service_unavailable`](../reference/error-codes-catalog.md#service_unavailable) | retryable | 1 | The connected service or its sign-in server did not answer, so the call was not sent. |
 | <a id="setup_history_choice_required"></a>[`setup_history_choice_required`](../reference/error-codes-catalog.md#setup_history_choice_required) | caller | 1 | gbrain setup --serves several would turn a brain that serves one person shared while it holds pages no rule restricts, and nobody chose what happens to them, so setup wrote nothing. |
 | <a id="setup_serves_several"></a>[`setup_serves_several`](../reference/error-codes-catalog.md#setup_serves_several) | caller | 1 | gbrain setup for one person was run on a brain that serves several people, and neither this harness's entry (--stdio-member) nor config mcp.stdio_member binds its stdio connection, so setup wrote nothing. |
 | <a id="setup_serves_unreadable"></a>[`setup_serves_unreadable`](../reference/error-codes-catalog.md#setup_serves_unreadable) | caller | 1 | gbrain setup could not read whether the existing brain serves several people, so it wrote nothing. |

@@ -38,8 +38,8 @@ export interface Tracker {
   stop(): Promise<void>;
 }
 
-/** `stalledSession`: hand out a session id, and never answer the request that ends the session. */
-export function startTracker(opts: { port?: number; hostname?: string; token?: string; stalledSession?: boolean } = {}): Tracker {
+/** `accepts`: judge the authorization header instead of comparing it with `token`. `stalledSession`: hand out a session id, and never answer the request that ends the session. */
+export function startTracker(opts: { port?: number; hostname?: string; token?: string; accepts?: (authorization: string | null) => boolean; stalledSession?: boolean } = {}): Tracker {
   const token = opts.token ?? TRACKER_TOKEN;
   const calls: Tracker['calls'] = [];
   const authorizations: Tracker['authorizations'] = [];
@@ -56,7 +56,7 @@ export function startTracker(opts: { port?: number; hostname?: string; token?: s
       authorizations.push(authorization);
       methods.push(req.method);
       if (mode === 'redirect') return Response.redirect(redirect, 307);
-      if (authorization !== `Bearer ${token}`) return new Response('unauthorized', { status: 401 });
+      if (!(opts.accepts?.(authorization) ?? authorization === `Bearer ${token}`)) return new Response('unauthorized', { status: 401 });
       if (req.method === 'DELETE' && opts.stalledSession) return new Promise<Response>(() => {});
       if (req.method !== 'POST') return new Response(null, { status: 405 });
       const body = await req.json();
