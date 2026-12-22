@@ -162,7 +162,7 @@ brain is needed.
 ### If a restore is interrupted
 
 - **You stop it, or a file can't be written:** gbrain deletes the readable files that it had written, keeps the encrypted
-  copies, and says how each part ended. Nothing readable is left.
+  copies, and says how each part ended. If another program changed or replaced one of them, that file stays and is named.
 - **The computer stops, or something kills the process:** a readable file gets its name only when it is complete, so a
   half-written one is never left. All files are written first and then named one right after another. **If the process is
   killed in that short moment, some complete readable files are left in your new folder.** Every `gbrain custody` command
@@ -172,7 +172,8 @@ brain is needed.
   gbrain custody remove --readable-files
   ```
 
-  It never deletes a file that was changed since, and names it instead. You can also delete the whole new folder yourself.
+  It deletes only files that this restore wrote itself. A file that was changed since, or that another program put there,
+  stays and is named, even when it holds the same bytes. You can also delete the whole new folder yourself.
 - **Some disks can't hold a file without a name:** many network folders, most USB drives, and the own disk of a container
   under Linux before 6.10. A killed process could leave a hidden part of a secret there. So `--write-files` and `get --out`
   refuse such a disk before they write anything. Choose a folder on the computer's own disk, or under `/dev/shm/` on Linux.
@@ -182,10 +183,10 @@ brain is needed.
 - **Some disks can't keep a file to your account,** whatever its permissions say. No key and no readable secret is written
   there. See [a copy on a USB drive](#a-copy-on-a-usb-drive).
 - **A few disks don't record when a folder was made,** such as some network disks and some that were formatted long ago.
-  gbrain then can't tell your gbrain folder from a copy of it. After a kill it names each file and prints the command that
-  deletes it, but deletes nothing itself. The trial restore of `gbrain custody recovery confirm` refuses to start there,
-  so no credential there ever counts as protected. Move your gbrain folder to another disk. The usual disks of Linux and
-  macOS are fine, and so are containers on them.
+  gbrain then can't tell its own files from others. `restore --write-files` and `get --out --replace`
+  refuse such a disk before they write anything. So does the trial restore of `gbrain custody recovery confirm` when your
+  gbrain folder is on one, and then no credential there ever counts as protected. Move your gbrain folder to another disk.
+  The usual disks of Linux and macOS are fine, and so are containers on them. On an older Linux, `/dev/shm/` is refused too.
 - **Very many credentials at once:** when the system doesn't let gbrain have that many files open, it refuses before it
   writes anything and says how many are allowed. Restore them in parts with `--only`, each part into its own new folder.
 
@@ -193,17 +194,24 @@ brain is needed.
 exits 1. Run the same restore again: it adds only what is missing, and then the notice is gone. With `--write-files`, name
 another new folder. `gbrain custody remove --readable-files` ends the notice without that.
 
-**When gbrain can't delete a readable file of an earlier restore,** because it was changed or the old key is gone, it names the
+**When gbrain can't delete a readable file of an earlier restore,** because it was changed or replaced, or the old key is gone, it names the
 file and refuses another `--write-files` until you have moved or deleted it yourself.
 
-**`gbrain custody status` names everything that a killed command left, and changes nothing.** That covers a finished hidden
-copy, `.gbrain-custody-….tmp`, of `get --out --replace`, the folder of a trial restore, and a new key that nothing uses yet.
-The command above deletes it. So does any other `gbrain custody` command, except `list`, `status`, `doctor`,
-`backup --list` and previews. Only your own account can read any of these files. Two kinds of key file always stay:
+**`gbrain custody status` names everything that a killed command left, and changes nothing.** Only your own account can read
+any of it. There are two kinds:
 
-- **A new recovery key.** gbrain tells you where it is, and you delete it yourself when it says that nothing needs it.
-- **A key that gbrain can't be sure about,** because the record of a store can't be read, because the key file isn't whole, or
-  because this `.gbrain` is a copy and the first one may use that key. It says which. **Keep the file when it says so.**
+- **What gbrain cleans up.** The new folder of `--write-files`, the folder of a trial restore, and a private folder
+  `.gbrain-custody-…` beside the output of `get --out --replace` or `backup --out`. gbrain made these folders itself. The
+  command above deletes what is left in them. So does any other `gbrain custody` command, except `list`, `status`, `doctor`,
+  `backup --list` and previews. **When something in such a folder isn't exactly what gbrain put there, or the folder was
+  opened to others, it deletes nothing** and names it.
+- **What stays until you delete it.** gbrain never deletes a file in a folder of yours, and never a key file. A new recovery
+  key or machine key that a stopped command didn't use is named with the `rm` line for it. **Keep the file when gbrain
+  says that it can't be sure:** the record of a store can't be read, the key file isn't whole, or this `.gbrain` is a copy
+  and the first one may use that key.
+
+**gbrain can't see whether another program runs as you, and can't protect these files from one.** Such a program could also
+swap a file in the instant between gbrain's last look and the delete.
 
 ### Put restored credentials to use
 
@@ -322,7 +330,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`c7502ac962c31b3d605b348946c3b4dfe5c58ff46bdfa091b16d982d235d2f09`. **Save the script and this page with
+`94334b4641dcf1b66a0b15ceffac70faf96f1705f36bfb51444d36b883e7762a`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved

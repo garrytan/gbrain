@@ -3,9 +3,10 @@
  * is tried with an empty file before any key or readable secret is written there. The file has a name for a moment only.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, openSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { custodyError } from './errors.ts';
+import { dropMade, markFrom } from './made.ts';
 
 type Problem = 'other_owner' | 'modes_ignored' | 'owners_ignored' | 'shared_by_list' | 'decided_elsewhere' | 'windows' | 'unknown';
 let forced: Problem | null = null;
@@ -87,11 +88,11 @@ function macProblem(fd: number): Problem | null {
 }
 
 /** The owner is this user, the file is private from the start, and nothing else lets others in. With `change`, a change of the mode has to happen too. */
-function problemOf(fd: number, folder: string, change: boolean): Problem | null {
+function problemOf(fd: number, folder: string, change: boolean, wanted = 0o600): Problem | null {
   if (process.platform === 'win32') return 'windows';
   const { uid, mode: first } = fstatSync(fd);
   if (uid !== process.geteuid?.()) return 'other_owner';
-  if ((first & 0o777) !== 0o600) return 'modes_ignored';
+  if ((first & 0o777) !== wanted) return 'modes_ignored';
   for (const mode of change ? [0o640, 0o600] : []) {
     try { fchmodSync(fd, mode); } catch { return 'modes_ignored'; } // silent-read-ok: the answer says it
     if ((fstatSync(fd).mode & 0o777) !== mode) return 'modes_ignored';
@@ -125,8 +126,15 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   try { fd = openSync(at, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW, 0o600); }
   catch { return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
   let problem: Problem | null;
-  try { unlinkSync(at); problem = forced ?? problemOf(fd, folder, true); } finally { closeSync(fd); }
+  try { dropMade(at, markFrom(fstatSync(fd, { bigint: true })), Buffer.alloc(0)); problem = forced ?? problemOf(fd, folder, true); } finally { closeSync(fd); }
   if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
+}
+
+/** Whether a folder is this user's and lets nobody else in. What can't be checked counts as no. */
+export function isPrivateFolder(path: string): boolean {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); } catch { return false; } // silent-read-ok: not a folder of this user
+  try { return (forced ?? problemOf(fd, path, false, 0o700)) === null; } finally { closeSync(fd); }
 }
 
 /** The last look, at the real file while it is still empty, before its first byte. */

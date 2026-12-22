@@ -189,27 +189,36 @@ def interrupted(number=None, frame=None):
 def write(folder, files):
     """Signals are held back here and looked at between two files, so no file is ever made without being known."""
     signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-    work, made = folder + ".unfinished", []
+    work, made = folder + ".unfinished", {}
     try:
         os.mkdir(work, 0o700)
     except FileExistsError:
         stop(f"an earlier run was cut off. {shown(work)} can hold readable secrets. Delete it, then run this again.")
+    ours = os.lstat(work)
     try:
         for name, content in files.items():
             path = os.path.join(work, name)
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as out:
-                made.append(path)
-                out.write(content)
-                out.flush()
-                os.fsync(out.fileno())
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                with open(fd, "wb", closefd=False) as out:
+                    out.write(content)
+                os.fsync(fd)
+            finally:
+                made[path] = os.fstat(fd)
+                os.close(fd)
             if signal.sigpending() & set(SIGNALS):
                 interrupted()
         need(not os.path.lexists(folder), "something else made the new folder in the meantime.")
         os.rename(work, folder)
     except BaseException:
         try:
-            for path in made:
-                os.unlink(path)
+            place = os.lstat(work)
+            if (place.st_ino, place.st_uid, place.st_mode) != (ours.st_ino, ours.st_uid, ours.st_mode):
+                raise OSError
+            for path, mine in made.items():  # A file that something else put there or changed since stays.
+                now = os.lstat(path) if os.path.lexists(path) else None
+                if now and (now.st_ino, now.st_mtime_ns) == (mine.st_ino, mine.st_mtime_ns):
+                    os.unlink(path)
             os.rmdir(work)
         except OSError:
             sys.exit(f"Stopped: {shown(work)} holds something that this script did not write or could not delete. Look at it, then delete it.")

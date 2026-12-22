@@ -44,7 +44,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
         const { bytes } = await readStoredBundle(target, newest.object);
         bundleId = /cb_[0-9a-f]{16}/.exec(newest.object)![0];
         const temporary = join(resolveReal(tmpdir()), `gbrain-custody-proof-${randomBytes(8).toString('hex')}`);
-        const done = await withTemporary(dirs, temporary, async () => { mkdirSync(temporary, { mode: 0o700 }); return proveRestore(bytes, given, temporary, rules); });
+        const done = await withTemporary(dirs, temporary, () => proveRestore(bytes, given, temporary, rules));
         if (done.complete && done.entries === 0) object = null;
         else proven = done.complete && (!latest || sealedDigest(bytes) === latest.bundle_sha256);
       } catch { proven = false; } // silent-read-ok: a failed trial restore is reported as failed below

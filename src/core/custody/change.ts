@@ -11,13 +11,14 @@
  * look at it, and the new bytes stay staged and readable until then.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { isCovered, type Cover } from './cover.ts';
 import { sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
+import { isNoting, noteMade } from './made.ts';
 import type { ChangeFile, CustodyState, PendingChange } from './types.ts';
 
 export interface CustodyDirs { home: string; custody: string; creds: string }
@@ -60,9 +61,11 @@ export const WRITE_BYTES = 256 * 1024;
 export function writeNewPrivateFile(path: string, bytes: Uint8Array): void {
   const fd = openSync(path, 'wx', 0o600);
   try {
+    noteMade(fstatSync(fd, { bigint: true }));
     for (let offset = 0; offset < bytes.length;) { onStep(`write ${path}`); offset += writeSync(fd, bytes, offset, Math.min(WRITE_BYTES, bytes.length - offset)); }
     onStep(`sync ${path}`);
     fsyncSync(fd);
+    noteMade(fstatSync(fd, { bigint: true }), true);
   } finally { closeSync(fd); }
   if (!readFileSync(path).equals(bytes)) throw new Error('A staged file did not read back as written.');
 }
@@ -76,7 +79,10 @@ export const STORED_PATH = /^(?:creds\/(?:[a-z0-9][a-z0-9._-]{0,63}\.yaml\.age|\
 
 export function writeState(dirs: CustodyDirs, state: CustodyState): void {
   const stored = eachPath(state, path => path.startsWith(`${dirs.creds}${sep}`) ? `creds/${relative(dirs.creds, path)}` : `custody/${relative(dirs.custody, path)}`);
-  atomicWriteFileSync(statePath(dirs), `${JSON.stringify(stored, null, 1)}\n`, { mode: 0o600, durable: true });
+  const text = `${JSON.stringify(stored, null, 1)}\n`, path = statePath(dirs);
+  if (!isNoting()) return atomicWriteFileSync(path, text, { mode: 0o600, durable: true });
+  writeNewPrivateFile(`${path}.new`, Buffer.from(text));
+  renameSync(`${path}.new`, path);
 }
 
 const stagingFolder = (dirs: CustodyDirs, target: string, op: string): string =>

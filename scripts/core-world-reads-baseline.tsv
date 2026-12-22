@@ -321,6 +321,7 @@ src/core/custody/folder.ts	fs_import	1	W7: filesystem boundary moves to the loca
 src/core/custody/inspect.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/keys.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/keys.ts	process_env	1	W6: settings plane out of the core (the machine key folder and the home folder come from the environment)
+src/core/custody/made.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/output.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/owner-only.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)
 src/core/custody/places.ts	fs_import	1	W7: filesystem boundary moves to the local app (the encrypted credentials and their keys are files on this machine)

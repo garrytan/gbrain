@@ -14,6 +14,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { ChangeConflictError, digestAt, finishChange, fromRecord, locateSealed, STORED_PATH, reachedStep, statePath, sweepStaging, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
 import { custodyError } from './errors.ts';
+import { isNoting, noteFolder } from './made.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
 import { holdStops } from './stop.ts';
@@ -209,7 +210,7 @@ export function isState(value: unknown): value is CustodyState {
   if (typeof state !== 'object' || state === null || state.version !== 1) return false;
   const lists = [state.credentials, state.unverified, state.drafts, state.accepting, state.pending_bundles, state.live_pending, state.keys_still_needed, state.receipts, state.never_readable, state.managed_ok, state.match_keys, state.settled_sets, state.recovery?.restore_proofs, state.recovery?.known_key_files];
   if (state.creds_dir !== null && typeof state.creds_dir !== 'string') return false;
-  if (state.readable_pending !== null && !(typeof state.readable_pending === 'object' && typeof state.readable_pending.folder === 'string' && Array.isArray(state.readable_pending.files) && state.readable_pending.files.every(file => isText(CREDENTIAL_ID, file.id) && isText(VERSION_ID, file.version_id)))) return false;
+  if (state.readable_pending !== null && !(typeof state.readable_pending === 'object' && typeof state.readable_pending.folder === 'string' && Array.isArray(state.readable_pending.files) && state.readable_pending.files.every(file => isText(CREDENTIAL_ID, file.id) && isText(VERSION_ID, file.version_id) && (file.made === null || typeof file.made === 'string')))) return false;
   const { applying } = state;
   if (applying !== null && !(typeof applying === 'object' && isText(/^[0-9a-f]{16}$/, applying.op) && Array.isArray(applying.files) && applying.files.every(file => isText(STORED_PATH, file.target) && (file.staged === null || isText(STORED_PATH, file.staged))))) return false;
   if (!lists.every(Array.isArray) || typeof state.machine_key?.path !== 'string' || typeof state.auto_backup !== 'boolean') return false;
@@ -259,6 +260,7 @@ function keepPrivate(folder: string): void {
 
 export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
+  if (isNoting()) { noteFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
   try { return await holdStops('change', async () => { finishSwitch(dirs); await sweepUnpublished(dirs); keepPrivate(dirs.creds); return work(); }); } finally { await lock.release(); }
@@ -284,15 +286,14 @@ export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: st
   return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) && !paths.has(key.path) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
 }
 
+function noteKey(dirs: CustodyDirs, machine_key: { id: string; path: string }, stamp: string): void {
+  mkdirPrivate(unfinishedFolder(dirs));
+  writeNewPrivateFile(join(unfinishedFolder(dirs), `${randomBytes(8).toString('hex')}${stamp}.json`), Buffer.from(JSON.stringify({ machine_key }), 'utf8'));
+}
 export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');
-/** Deletes a store that was being made when its command died, with the machine key it had made. In the home that made it, that key opens nothing else. */
+/** Deletes a store that was being made when its command died. The machine key that it had made stays, and gets a record of its own, so every command names it until the owner deletes it. */
 export async function sweepUnpublished(dirs: CustodyDirs): Promise<void> {
-  for (const { id, path, store, away, beside } of unpublishedKeys(dirs)) {
-    const left = await keyLeftAt({ id, path });
-    if (!away && beside && (left === 'whole' || left === 'empty')) rmSync(path, { force: true });
-    // Not whole, not made here or not on this disk, so another home may need it. It gets a record of its own, so every command keeps naming it.
-    else if (left) { mkdirPrivate(unfinishedFolder(dirs)); writeNewPrivateFile(join(unfinishedFolder(dirs), `${away ? `${randomBytes(8).toString('hex')}${store.slice(-16)}` : stampedName(dirs)}.json`), Buffer.from(JSON.stringify({ machine_key: { id, path } }), 'utf8')); }
-  }
+  for (const { id, path, store } of unpublishedKeys(dirs)) if (await keyLeftAt({ id, path })) noteKey(dirs, { id, path }, store.slice(-16));
   for (const name of unpublishedStores(dirs)) rmSync(join(dirs.home, name), { recursive: true, force: true });
   if (storeStatus(dirs) === 'absent') for (const name of stagedFoldersIn(dirs)) rmSync(join(dirs.creds, name), { recursive: true, force: true });
 }
@@ -329,15 +330,14 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
 /**
  * Publishes a new store in one rename. Files for `creds/` go out staged and listed in `applying`, so a crash after the
  * rename is finished by the next command and a crash before it leaves a home with no store. The record is written before
- * the machine key it names, so that key can always be found again and deleted if this store is never published.
+ * the machine key it names, so that key can always be found again and named if this store is never published.
  */
 export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineIdentity: string, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; bytes: Buffer; digest: string }> }): CustodyState {
   const building = join(dirs.home, `custody.new-${stampedName(dirs)}`);
   const op = randomBytes(8).toString('hex');
   const staging = join(dirs.creds, `.staged-${op}`);
-  let keyMade = false;
   try {
-    mkdirSync(join(building, 'versions'), { recursive: true, mode: 0o700 });
+    for (const folder of [building, join(building, 'versions')]) { mkdirSync(folder, { recursive: true, mode: 0o700 }); noteFolder(folder); }
     for (const file of files.versions) writeNewPrivateFile(join(building, 'versions', `${file.versionId}.age`), file.bytes);
     flushDirectory(join(building, 'versions'));
     reachedStep('new_versions');
@@ -358,7 +358,6 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     writeState({ ...dirs, custody: building }, next);
     reachedStep('new_recorded');
     writeKeyFile(state.machine_key.path, machineIdentity);
-    keyMade = true;
     reachedStep('new_ready');
     renameSync(building, dirs.custody);
     flushDirectory(dirs.home);
@@ -366,8 +365,8 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     return finishChange(dirs, next);
   } catch (error) {
     if (existsSync(building)) {
+      if (existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
       for (const path of [building, staging]) rmSync(path, { recursive: true, force: true });
-      if (keyMade) rmSync(state.machine_key.path, { force: true });
     }
     throw error;
   }

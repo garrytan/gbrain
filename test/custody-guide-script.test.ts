@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { openBundle } from '../src/core/custody/bundle.ts';
 import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
@@ -254,6 +254,19 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       rmSync(work, { recursive: true });
       expect(script(m, file, key, { folder: `${folder}/` }).ok).toBe(true);
       expect(readdirSync(folder)).toHaveLength(60);
+    }
+    // Another program replaces one file by one with the same bytes, and changes another one, before the script is stopped. Then the same, but it opens the folder to others.
+    for (const opened of [false, true]) {
+      const folder = join(m.root, `shared-${opened}`), work = `${folder}.unfinished`, child = spawn('python3', ['-I', SCRIPT, file, saved, folder], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const ended = new Promise<string>(done => { let out = ''; child.stderr.on('data', part => { out += part; }); child.on('close', () => done(out)); });
+      while (!(existsSync(work) && readdirSync(work).length > 3)) await Bun.sleep(1);
+      child.kill('SIGSTOP');
+      const [first, second] = ['file-0', 'file-1'].map(name => join(work, name)) as [string, string];
+      writeFileSync(join(m.root, 'same'), readFileSync(first)); renameSync(join(m.root, 'same'), first); writeFileSync(second, 'not from the script');
+      if (opened) chmodSync(work, 0o755);
+      const before = readdirSync(work).sort();
+      child.kill('SIGINT'); child.kill('SIGCONT');
+      expect([await ended, readdirSync(work).sort(), readFileSync(first).equals(values[0]!.value), readFileSync(second, 'utf8'), existsSync(folder)]).toEqual([expect.stringContaining('holds something that this script did not write'), opened ? expect.arrayContaining(before) : ['file-0', 'file-1'], true, 'not from the script', false]);
     }
     const small = join(m.root, 'limited');
     const full = spawnSync('bash', ['-c', `ulimit -f 200; trap '' XFSZ; exec python3 -I "$@"`, 'x', SCRIPT, file, saved, small], { env, encoding: 'utf8' });

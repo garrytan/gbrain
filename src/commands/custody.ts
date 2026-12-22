@@ -27,7 +27,7 @@ import { examineStore, listCredentials, statusOf, storeSummary } from '../core/c
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
 import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
-import { leftovers, sweepOutputs, writeOutput, type Leftover } from '../core/custody/output.ts';
+import { leftovers, requireCreationTimes, sweepOutputs, writeOutput, type Leftover } from '../core/custody/output.ts';
 import { requireOwnerOnly } from '../core/custody/owner-only.ts';
 import { forgetElsewhere, leftoverNotice, readableLeft, readableNotice, sweptNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
@@ -362,6 +362,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
     requireUnnamed(dirname(target.path), 1);
     requireOwnerOnly(target.path, 'out');
+    if (parsed.has('replace')) requireCreationTimes(target.path);
     const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
     if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
     const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;

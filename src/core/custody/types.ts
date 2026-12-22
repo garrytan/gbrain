@@ -81,7 +81,7 @@ export interface CustodyState {
   /** Null for the usual folder beside this record, so a moved home still works. */
   creds_dir: string | null;
   /** The folder of `--write-files` while it is being filled. What a crash leaves in it is deleted by the next command. */
-  readable_pending: { /** Which home wrote them. In a copy of that home they are not this one's to delete. */ home: string; folder: string; /** Which folder that was, so that another one in its place is left alone. */ made: string; files: Array<{ id: string; version_id: string }>; /** Someone changed what is left, so gbrain keeps it. */ changed: boolean } | null;
+  readable_pending: { /** Which home wrote them. In a copy of that home they are not this one's to delete. */ home: string; folder: string; /** Which folder that was, so that another one in its place is left alone. */ made: string; files: Array<{ id: string; version_id: string; /** Shows that a file at that name is the one that the restore made. Null until all of them are complete, and none has a name before that. */ made: string | null }>; /** Someone changed what is left, so gbrain keeps it. */ changed: boolean } | null;
   /** Stores moved aside whose whole content was stored here again. They never count as waiting again, whatever is dropped later. */
   settled_sets: string[];
   managed_inventory: 'known' | 'unknown';

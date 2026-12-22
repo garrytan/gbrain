@@ -2,13 +2,14 @@
  * The two private keys. Each is one line in one private file, and never gets another name than its own: the machine key
  * outside every gbrain folder, the recovery key wherever the owner says. Nothing here prints or logs a key.
  */
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { flushDirectory } from '../fs-durable.ts';
 import { reachedStep } from './change.ts';
 import { isIdentity, machineKeyIdOf, newIdentity, recipientOf, recoveryIdOf } from './envelope.ts';
 import { custodyError, invalid } from './errors.ts';
+import { noteFolder, noteMade } from './made.ts';
 import { assertOwnerOnly } from './owner-only.ts';
 import { writeUnnamed } from './unnamed.ts';
 
@@ -99,40 +100,40 @@ export async function openMachineKey(expected: { id: string; path: string }): Pr
  * What a killed command left where its new key goes: this very key, an empty file, or one that starts like a key and is not
  * whole. Null for anything else, which gbrain did not write. Never follows a link.
  */
-export async function keyLeftAt(key: { id: string; path: string }): Promise<'whole' | 'empty' | 'cut_off' | null> {
+export async function keyLeftAt(key: { id: string; path: string }): Promise<'whole' | 'cut_off' | null> {
   const read = readPrivateKeyFile(key.path);
   if (!Buffer.isBuffer(read)) return null;
-  if (read.length === 0) return 'empty';
   const parsed = await parseKey(read);
   if (parsed) return [machineKeyIdOf(parsed.recipient), recoveryIdOf(parsed.recipient)].includes(key.id) ? 'whole' : null;
   const text = read.toString('latin1'), start = 'AGE-SECRET-KEY-';
   return text.startsWith(start) || start.startsWith(text) ? 'cut_off' : null;
 }
 
-/** Creates `path` 0600, never over an existing file, and syncs it and its folder. It gets its name when it is complete, where the disk allows that. */
+/** Creates `path` 0600, never over an existing file, and syncs it and its folder. It gets its name when it is complete, where the disk allows that. It is never deleted again: when the command fails, its record names the file. */
 export function writeKeyFile(path: string, identity: string): void {
   const folder = dirname(path);
   const created = existsSync(folder) ? undefined : mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (created) noteFolder(folder);
   const line = Buffer.from(`${identity}\n`), ready = writeUnnamed(path, line, 0o600);
-  let made = false, fd: number | null = null;
+  let fd: number | null = null;
   reachedStep(`name ${path}`);
-  try { made = ready?.name(path) ?? false; if (!made) { fd = openSync(path, 'wx', 0o600); made = true; } }
+  try { if (!ready?.name(path)) fd = openSync(path, 'wx', 0o600); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw custodyError('custody_destination_exists', 'A file already exists where the key would go.');
     throw error;
   } finally { ready?.close(); }
-  try {
-    if (fd !== null) try {
-      assertOwnerOnly(fd, folder);
-      for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); }
-      reachedStep(`sync ${path}`);
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
-    reachedStep(`check ${path}`);
-    if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
-    flushDirectory(folder);
-    if (created) flushDirectory(dirname(created));
-  } catch (error) { if (made) rmSync(path, { force: true }); throw error; } // It was made here a moment ago, and nothing uses it yet.
+  if (fd !== null) try {
+    noteMade(fstatSync(fd, { bigint: true }));
+    assertOwnerOnly(fd, folder);
+    for (let at = 0; at < line.length;) { reachedStep(`write ${path}`); at += writeSync(fd, line, at, line.length - at); }
+    reachedStep(`sync ${path}`);
+    fsyncSync(fd);
+    noteMade(fstatSync(fd, { bigint: true }), true);
+  } finally { closeSync(fd); }
+  reachedStep(`check ${path}`);
+  if (readFileSync(path, 'latin1') !== `${identity}\n`) throw custodyError('custody_storage_error', 'The key file did not read back as written.');
+  flushDirectory(folder);
+  if (created) flushDirectory(dirname(created));
 }
 
 export async function newMachineKey(): Promise<OpenKey & { defaultPath: string }> {

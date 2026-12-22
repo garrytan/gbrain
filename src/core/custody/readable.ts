@@ -2,12 +2,13 @@
  * Readable files that a restore with `--write-files` had written when it did not finish. The store's record names each one
  * before it is written. Only a file that still holds exactly the stored value is ever deleted.
  */
-import { existsSync, lstatSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { reachedStep, writeState, type CustodyDirs } from './change.ts';
 import { openVersion, type Notice } from './entries.ts';
 import { custodyError, isCustodyError } from './errors.ts';
+import { dropMade, isMade, isOwnFolder } from './made.ts';
 import { ENDS, type Leftover } from './output.ts';
 import { shellPath } from './shown.ts';
 import { awayFrom, folderStamp, hasBirth, isFolder, recordAt, storedFiles, type Away, type Session } from './state.ts';
@@ -23,32 +24,33 @@ const present = (pending: Pending): Pending['files'] => isSameFolder(pending) ? 
 /** Whose files they are. A disk that keeps no creation time, of the home or of the folder, can't say it. */
 const awayOf = (dirs: CustodyDirs, pending: Pending): Away => awayFrom(dirs, pending.home) ?? (isFolder(pending.folder) && !hasBirth(pending.folder) ? 'unknown_home' : null);
 
-const holds = (path: string, value: Buffer): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true && readFileSync(path).equals(value);
 type ValueOf = (versionId: string) => Promise<Buffer | null>;
 /** The ones that don't hold exactly the stored value, or that nothing here can be compared with. */
 async function changedFiles(pending: Pending, valueOf: ValueOf): Promise<Pending['files']> {
   const changed: Pending['files'] = [];
+  if (!isOwnFolder(pending.folder)) return present(pending);
   for (const file of present(pending)) {
     const path = pathOf(pending, file.id), value = await valueOf(file.version_id);
-    if (!value || !holds(path, value)) changed.push(file);
+    if (!value || !isMade(path, file.made) || !lstatSync(path).isFile() || !readFileSync(path).equals(value)) changed.push(file);
   }
   return changed;
 }
 
-/** Deletes them, then the folder when nothing else is in it. A file that was changed since stays, and stays on the record. `own` is for the command that wrote them: it needs no proof of it, and anything else at one of those names is not its file. */
-export async function dropReadable(dirs: CustodyDirs, state: CustodyState, valueOf: ValueOf, own = false): Promise<CustodyState> {
+/** Deletes them, then the folder when nothing else is in it. A file that was changed since stays, and stays on the record. `own` is for the command that wrote them, and says which ones got their name: anything at another name is not its file. */
+export async function dropReadable(dirs: CustodyDirs, state: CustodyState, valueOf: ValueOf, own?: ReadonlySet<string>): Promise<CustodyState> {
   const pending = state.readable_pending;
   if (!pending) return state;
   const elsewhere = !own && awayOf(dirs, pending) !== null;
   const changed: Pending['files'] = [];
   for (const file of present(pending)) {
-    const path = pathOf(pending, file.id), value = elsewhere ? null : await valueOf(file.version_id);
+    const path = pathOf(pending, file.id);
+    if (own && !own.has(path)) continue;
+    const value = elsewhere ? null : await valueOf(file.version_id);
     if (value) reachedStep(`delete ${path}`);
-    // Compared right before it goes, each one by itself: a file can change while another one is looked at.
-    if (value && holds(path, value)) unlinkSync(path); else changed.push(file);
+    if (!value || !isOwnFolder(pending.folder) || dropMade(path, file.made, value) === 'other') changed.push(file);
   }
   if (!elsewhere && isSameFolder(pending)) for (const path of [join(pending.folder, 'files'), pending.folder]) try { rmdirSync(path); } catch { /* holds something that this did not write */ }
-  const next = { ...state, readable_pending: changed.length > 0 && !own ? { ...pending, files: changed, changed: true } : null };
+  const next = { ...state, readable_pending: changed.length > 0 ? { ...pending, files: changed, changed: true } : null };
   writeState(dirs, next);
   return next;
 }
@@ -89,21 +91,22 @@ export function readableLeft(dirs: CustodyDirs): ReadableLeft | null {
 const CLEAR = 'gbrain custody remove --readable-files';
 const WHAT: Record<Leftover['kind'], string> = {
   restore: 'A restore was stopped before it finished',
-  temporary_file: 'A command was stopped before it put a file in place. This copy can be read by any program that runs as you',
+  temporary_file: 'A command was stopped before it put a file in place. This private folder holds what it was writing, and any program that runs as you can read that',
   trial_restore: 'A trial restore was stopped. Its folder holds encrypted copies and the key that opens them',
-  machine_key: 'A command was stopped before it used the new machine key that it had made. Nothing here needs that key',
-  recovery_key: 'A command was stopped before it used the new recovery key that it was writing. No credential or backup needs that key, and the file may not be whole',
+  machine_key: 'A command ended before it used the new machine key that it had made. Nothing here needs that key',
+  recovery_key: 'A command ended before it used the new recovery key that it was writing. No credential or backup needs that key, and the file may not be whole',
 };
 const KEPT = {
   unfinished: ['A restore was stopped before it finished, so credentials can be missing here', `Run the same restore again, from its preview on. It adds only what is missing. To stop naming it without that, run ${CLEAR}.`],
   unknown_use: ['A command that made this new key was stopped, and gbrain cannot tell whether a store here uses it, because the record of a store cannot be read', 'Keep that file. Run gbrain custody doctor to see which record it is.'],
   other_home: ['This gbrain folder is a copy. The folder that it was copied from was making this, and may use it now', `Keep it while the other folder exists. To stop naming it, run ${CLEAR}. That does not delete it.`],
+  replaced: ['A command did not finish. Nothing shows that what is at its temporary path now is what that command made, and only that, so gbrain leaves it alone', ''],
   unknown_home: ['A command was stopped before it finished. This disk keeps no creation times, so gbrain cannot tell whether this gbrain folder made this or another copy of it, and does not delete it', ''],
   other_disk: ['A command was stopped before it used the new machine key that it had made. That key is on another disk than this gbrain folder, so gbrain cannot tell whether a copy of this folder uses it', `If there is no other copy, delete the file yourself. To stop naming it, run ${CLEAR}. That does not delete it.`],
   cut_off: ['A command was stopped while it wrote this new key. The file is not whole, so it opens nothing, and gbrain cannot tell whose it is', 'gbrain never deletes it. Look at it, and delete it yourself.'],
 } as const;
-export const leftoverFix = ({ kind, path, keep }: Leftover): string => keep === 'unknown_home' ? `${kind === 'machine_key' || kind === 'recovery_key' ? 'Keep it while another copy of this folder exists' : `If no gbrain command is running, delete it with: rm ${kind === 'temporary_file' ? '' : '-rf '}-- ${shellPath(path)}`}. To stop naming it, run ${CLEAR}. That does not delete it.` : keep ? KEPT[keep][1] : kind === 'recovery_key' ? `gbrain never deletes a recovery key. Delete ${shellPath(path)} yourself, then run that command again.` : `To delete it, run ${CLEAR}.`;
-export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${left.keep ? KEPT[left.keep][0] : WHAT[left.kind]}: ${left.source?.startsWith('cb_') ? `backup ${left.source} into ` : ''}${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: ENDS.has(left.keep ?? '') || left.kind !== 'recovery_key' && !left.keep ? CLEAR : null } });
+export const leftoverFix = ({ kind, path, keep }: Leftover): string => keep === 'unknown_home' || keep === 'replaced' ? `${kind === 'machine_key' || kind === 'recovery_key' ? 'Keep it while another copy of this folder exists' : `Look at it first. If you do not need it and no gbrain command is running, delete it with: rm -rf -- ${shellPath(path)}`}. To stop naming it, run ${CLEAR}. That does not delete it.` : keep ? KEPT[keep][1] : kind === 'recovery_key' || kind === 'machine_key' ? `gbrain never deletes a key file. Delete it yourself with: rm -- ${shellPath(path)}` : `To delete it, run ${CLEAR}.`;
+export const leftoverNotice = (left: Leftover): Notice => ({ code: 'custody_leftover', message: `${left.keep ? KEPT[left.keep][0] : WHAT[left.kind]}: ${left.source?.startsWith('cb_') ? `backup ${left.source} into ` : ''}${shellPath(left.path)}. ${leftoverFix(left)}`, detail: { ...left, fix: ENDS.has(left.keep ?? '') || !left.kind.endsWith('_key') && !left.keep ? CLEAR : null } });
 export const sweptNotice = (gone: Leftover[]): Notice => ({ code: 'custody_leftover_deleted', message: `A stopped command had left this, and it is deleted now: ${gone.map(item => shellPath(item.path)).join(' ')}.`, detail: { files: gone } });
 
 export function readableNotice(left: ReadableLeft): Notice {
@@ -111,7 +114,7 @@ export function readableNotice(left: ReadableLeft): Notice {
   const message = left.files.length === 0 ? `A restore with --write-files stopped before it finished. No readable file of it is left in ${shellPath(left.folder)}. To clear the record, run ${CLEAR}.`
     : left.away === 'unknown_home' ? `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. The disk keeps no creation times, so gbrain cannot tell whether this gbrain folder wrote them or another copy of it, and does not delete them. To delete them: rm -- ${names}. Then run ${CLEAR}.`
     : left.away ? `This gbrain folder is a copy. The folder that it was copied from was writing these readable files, so gbrain never deletes them here: ${names}. If that folder is gone, delete them yourself. To stop naming them, run ${CLEAR}.`
-    : left.changed ? `A restore with --write-files stopped before it finished. These files that it wrote no longer hold what it wrote, so gbrain never deletes them: ${names}. Move or delete them yourself.`
+    : left.changed ? `A restore with --write-files stopped before it finished. These files are not the ones that it wrote, were changed since, or are in a folder that is no longer private to you, so gbrain never deletes them: ${names}. Look at them. To delete them: rm -- ${names}.`
     : `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. To delete them, run ${CLEAR}. The encrypted copies stay.`;
   return { code: 'custody_restore_partial', message, detail: { folder: left.folder, files: left.files, fix: left.changed && !left.away ? null : CLEAR } };
 }

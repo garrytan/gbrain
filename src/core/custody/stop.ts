@@ -37,7 +37,8 @@ export async function holdStops<T>(part: keyof typeof held, work: () => Promise<
 
 export const stopAsked = (): boolean => asked !== null;
 /** Lets a stop that arrived during synchronous work be seen. */
+export const noticeStops = (): Promise<void> => new Promise(resume => { setImmediate(resume); });
 export async function throwIfStopped(): Promise<void> {
-  await new Promise(resume => setImmediate(resume));
+  await noticeStops();
   if (asked) throw new StoppedError();
 }

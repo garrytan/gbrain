@@ -1,6 +1,6 @@
 /** Storing, reading, listing and removing credentials, and the two key changes. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rmSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { applyChange, type PlannedFile } from './change.ts';
 import { checkContent, maxBytesOf } from './content.ts';
@@ -422,8 +422,7 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
     }, input.given);
     await withNewKey(dirs, { machine_key: next.machine_key }, async () => {
       writeKeyFile(out.path, machine.identity);
-      try { applyChange(dirs, 'machine-key', next, resealed.files, resealed.cover); }
-      catch (error) { if (readState(dirs).machine_key.id !== machine.id) rmSync(out.path, { force: true }); throw error; }
+      applyChange(dirs, 'machine-key', next, resealed.files, resealed.cover);
     });
     return { machine_key: { id: machine.id, path: out.path }, previous_id: state.machine_key.id, resealed: resealed.files.length, damaged: resealed.damaged };
   });

@@ -6,8 +6,9 @@
  * Where the disk or the system can do neither, a new key is written under its own name, and a readable secret is refused.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fsyncSync, openSync, readSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, openSync, readSync, unlinkSync, writeSync, type BigIntStats } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { dropMade, markFrom, noteMade } from './made.ts';
 import { reachedStep, WRITE_BYTES } from './change.ts';
 import { custodyError, invalid } from './errors.ts';
 import { assertOwnerOnly } from './owner-only.ts';
@@ -19,6 +20,9 @@ const EEXIST = 17;
 
 type Name = (fd: number, path: string) => 'named' | 'exists' | 'refused';
 export interface UnnamedFile {
+  /** Shows later that a file with a name is this one. */
+  mark: string;
+  stat: BigIntStats;
   /** False when the disk refuses after all. Then nothing was named. */
   name(path: string): boolean;
   close(): void;
@@ -55,12 +59,13 @@ function openEmpty(folder: string, name: Name): number | null {
   }
   const at = join(folder, `.gbrain-custody-${randomBytes(8).toString('hex')}.tmp`);
   const fd = openSync(at, 'wx+', 0o600);
+  const mark = markFrom(fstatSync(fd, { bigint: true }));
   try {
     unlinkSync(at);
     // An empty file shows whether this disk can clone, before anything secret is written.
     const cloned = name(fd, at) === 'named';
-    if (cloned) { unlinkSync(at); return fd; }
-  } catch (error) { rmSync(at, { force: true }); closeSync(fd); throw error; }
+    if (cloned) { dropMade(at, mark); return fd; }
+  } catch (error) { dropMade(at, mark); closeSync(fd); throw error; }
   closeSync(fd);
   return null;
 }
@@ -111,7 +116,10 @@ export function writeUnnamed(target: string, bytes: Uint8Array, mode: number): U
     for (let got = 1; got > 0 && size < back.length; size += got) got = readSync(open, back, size, back.length - size, size);
     if (!back.subarray(0, size).equals(bytes)) throw new Error('A new file did not read back as written.');
   } catch (error) { closeSync(open); throw error; }
+  const stat = fstatSync(open, { bigint: true });
+  noteMade(stat, true);
   return {
+    mark: markFrom(stat), stat,
     name(path) {
       const done = naming!(open, path);
       if (done === 'exists') throw Object.assign(new Error('A file is already there.'), { code: 'EEXIST' });

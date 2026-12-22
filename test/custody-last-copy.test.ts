@@ -64,15 +64,13 @@ describe('the gate in front of every deletion', () => {
 
   test('no other code deletes or renames a file: a new place has to be listed here with its reason', () => {
     const allowed: Record<string, number> = {
-      'core/custody/change.ts': 5, // staging of a change that is over, and the moves of one that passed the gate
+      'core/custody/change.ts': 6, // staging of a change that is over, and the moves of one that passed the gate
       'core/custody/cover.ts': 2, // `discard`, behind the gate
-      'core/custody/entries.ts': 1, // a new machine key that nothing uses, when its change failed
-      'core/custody/keys.ts': 1, // a key file that this command made and could not finish
-      'core/custody/output.ts': 8, // gbrain's own temporary files and their records, and an output that this run made
-      'core/custody/owner-only.ts': 1, // the empty file that shows whether a disk keeps files to their owner
-      'core/custody/readable.ts': 2, // readable copies that equal a stored version, and their empty folders
-      'core/custody/state.ts': 10, // a store that was never published, folder moves of `--start-over`, and its record
-      'core/custody/unnamed.ts': 3, // an empty file that tries out whether this disk can give a name later
+      'core/custody/made.ts': 3, // a file or folder that is proven to be the command's own
+      'core/custody/output.ts': 5, // records of finished commands, and a finished output that gets its name
+      'core/custody/readable.ts': 1, // the empty folders of readable copies
+      'core/custody/state.ts': 8, // a store that was never published, folder moves of `--start-over`, and its record
+      'core/custody/unnamed.ts': 1, // an empty file that tries out whether this disk can give a name later
       'core/custody/bundle.ts': 1, // an empty output folder that this run made
     };
     const found: Record<string, number> = {};

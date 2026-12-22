@@ -6,9 +6,9 @@
  * credentials stay apart and inactive until the owner accepts them at a terminal: anyone who copied a machine's record and key could
  * have forged the bundle around them.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, rmdirSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { StorageBackend } from '../storage.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { applyChange, digestAt, reachedStep, writeState, type CustodyDirs, type PlannedFile } from './change.ts';
@@ -23,7 +23,8 @@ import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEn
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { machineKeyFolder, type OpenKey } from './keys.ts';
-import { withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
+import { isMade, markAt } from './made.ts';
+import { requireCreationTimes, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { dropReadable, requireNoReadable } from './readable.ts';
 import { holdStops, throwIfStopped } from './stop.ts';
@@ -454,7 +455,7 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   return planOf(input, groups, proof, session?.state ?? null);
 }
 /** Refused in the preview already, and again before anything is written. */
-const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); } };
+const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); requireCreationTimes(folder.path); } };
 function exportFolder(dirs: CustodyDirs, input: RestoreInput): ReturnType<typeof checkDestination> | null {
   const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
   if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
@@ -484,6 +485,8 @@ export interface RestoreResult {
  */
 export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expect: string): Promise<RestoreResult> {
   const folder = exportFolder(dirs, input);
+  let made: string | null = null;
+  const named = new Set<string>();
   const kind = requireRestorableHome(dirs);
   // A refusal must not leave a new gbrain folder behind, so a new home is checked before its lock is made.
   if (kind === 'fresh') requireRoomToWrite(dirs, input, (await planGroups(input, null)).groups);
@@ -542,15 +545,20 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     const drop = async (): Promise<void> => {
       written.length = 0;
       const values = new Map(readable.map(item => [item.version_id, item.value]));
-      try { await dropReadable(dirs, next, async id => values.get(id) ?? null, true); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
+      try { await dropReadable(dirs, next, async id => values.get(id) ?? null, named); } catch { /* silent-read-ok: what is left stays on the record, and every command names it */ }
     };
+    let committed = false;
     const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {
       if (folder) {
         reachedStep(`folder ${folder.path}`);
+        mkdirSync(dirname(folder.path), { recursive: true });
+        try { mkdirSync(folder.path, { mode: 0o700 }); }
+        catch (error) { throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? custodyError('custody_destination_exists', 'The folder for --write-files already exists.') : error; }
+        made = markAt(folder.path);
         mkdirPrivate(join(folder.path, 'files'), folder.path);
         // Again, now that the folder is there: on a disk that ignores case its name alone can hide it.
         requireOnlyReadable(folder.path, base.machine_key.path, dirs);
-        next = { ...next, readable_pending: { home: homeStamp(dirs), folder: folder.path, made: folderStamp(folder.path), files: readable.map(item => ({ id: item.id, version_id: item.version_id })), changed: false } };
+        next = { ...next, readable_pending: { home: homeStamp(dirs), folder: folder.path, made: folderStamp(folder.path), files: readable.map(item => ({ id: item.id, version_id: item.version_id, made: null })), changed: false } };
       }
       if (session) next = applyChange(dirs, 'restore', next, files);
       else {
@@ -558,10 +566,14 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
           versions: files.map(file => ({ versionId: basename(file.target, '.age'), bytes: file.bytes! })), current: [],
         });
       }
+      committed = true;
       if (folder) {
         const path = (id: string): string => join(folder.path, 'files', id);
         try {
-          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })));
+          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })), { named, ready: marks => {
+            next = { ...next, readable_pending: { ...next.readable_pending!, files: next.readable_pending!.files.map((file, index) => ({ ...file, made: marks[index]! })) } };
+            writeState(dirs, next);
+          } });
           for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
         } catch { await drop(); }
       }
@@ -576,7 +588,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
         // Last of all, so a kill at any moment before this leaves the files on the record.
         writeState(dirs, { ...next, readable_pending: null });
         await throwIfStopped();
-      } catch (error) { if (written.length === 0 && readable.length > 0) throw error; await drop(); }
+      } catch (error) { if (!committed) throw error; await drop(); }
     });
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
@@ -588,7 +600,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
   let result: RestoreResult;
   try { result = kind === 'existing' ? await withStore(dirs, work) : await withStoreLock(dirs, () => { if (requireRestorableHome(dirs) !== 'fresh') throw custodyError('custody_preview_changed', 'Another command created a store here after the preview.'); return work(null); }); }
   catch (error) {
-    if (folder) for (const path of [join(folder.path, 'files'), folder.path]) try { rmdirSync(path); } catch { /* never created, or not empty */ }
+    if (folder && made && isMade(folder.path, made)) for (const path of [join(folder.path, 'files'), folder.path]) try { rmdirSync(path); } catch { /* never created, or not empty */ }
     throw error;
   }
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
