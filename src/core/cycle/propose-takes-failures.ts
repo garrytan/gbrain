@@ -141,16 +141,20 @@ export class ProposeTakesFailures {
 
   /**
    * Records an extractor failure; a run-scoped error (abort, lost connection, failed transaction) is rethrown.
-   * Only a recorded page repeating an unbilled provider refusal (prompt_too_long, content_blocked) stays out
-   * of the breaker and the #3763 halt; billed post-response codes (output_truncated, malformed) and transient
-   * failures always count so a dead extractor lane still halts after 5 pages and never mass-holds pages.
+   * A recorded page repeating an unbilled provider refusal (prompt_too_long, content_blocked), or a billed
+   * post-response content failure (output_truncated, malformed) that already earned at least one counted
+   * attempt (prior.attempts > 0) during a healthy run, stays out of the breaker and the #3763 halt so >=5
+   * genuinely bad pages still reach PROPOSE_TAKES_HOLD_RUNS after healthy pages are cached. Uncounted dead-lane
+   * records (prior.attempts === 0) and transient failures always count so a dead extractor lane still halts
+   * after 5 pages and never mass-holds pages.
    */
   fail(sourceId: string, slug: string, contentHash: string, err: unknown): void {
     const classified = classifyItemFailure(err);
     if (classified.scope === 'run') throw err;
     const prior = this.known(sourceId, slug, contentHash);
     const repeat = prior?.class === 'content' && classified.class === 'content'
-      && prior.code === classified.code && !BILLED_CONTENT_CODES.has(classified.code);
+      && prior.code === classified.code
+      && (!BILLED_CONTENT_CODES.has(classified.code) || prior.attempts > 0);
     const failure = repeat ? classified : this.itemRun.record(slug, err).failure;
     this.failures.push({ sourceId, slug, contentHash, failure });
     if (!repeat) this.freshFailures += 1;

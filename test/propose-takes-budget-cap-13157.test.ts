@@ -438,5 +438,42 @@ for (const { backend, databaseUrl } of arms) {
         );
         expect(heldRows).toEqual([]);
       }), 120_000);
+
+    test('5+ genuinely truncating pages alongside healthy pages still reach hold after healthy pages are cached', () =>
+      withBrain(async (engine, home) => {
+        const stub = attachMeteredStub((slug) =>
+          slug.startsWith('notes/dense-')
+            ? { text: '[{"claim_text":"cut', stopReason: 'length' }
+            : { text: VALID_TAKE_JSON },
+        );
+        // 15 healthy pages + 5 dense truncating pages: Run 1 is healthy (25% failure rate -> counted,
+        // attempts=1 for all 5 dense pages). Runs 2-3 have 0 fresh healthy pages (all 15 are cache hits):
+        // because prior.attempts > 0, the 5 dense pages advance 1 -> 2 -> 3 and are held without tripping
+        // aborted_failure_streak or item_failures_systemic. Run 4+ makes zero LLM calls.
+        for (let i = 0; i < 15; i++) {
+          await seedPage(engine, `notes/ok-${i}`, fillerText(800), i);
+        }
+        for (let i = 0; i < 5; i++) {
+          await seedPage(engine, `notes/dense-${i}`, fillerText(2_000), 20 + i);
+        }
+
+        const run1 = await runProposeTakesDream(engine, home);
+        expect(run1.details.llm_calls_succeeded).toBe(15);
+        expect(run1.details.systemic).toBeUndefined();
+
+        const run2 = await runProposeTakesDream(engine, home);
+        expect(run2.details.aborted_failure_streak).toBeFalsy();
+        expect(run2.details.systemic).toBeUndefined();
+
+        const run3 = await runProposeTakesDream(engine, home);
+        expect(run3.details.aborted_failure_streak).toBeFalsy();
+        expect(run3.details.systemic).toBeUndefined();
+        expect(run3.details.failure_tombstones_written).toBe(5);
+
+        const callsBeforeRun4 = stub.calls.length;
+        const run4 = await runProposeTakesDream(engine, home);
+        expect(run4.status).toBe('ok');
+        expect(stub.calls.length - callsBeforeRun4).toBe(0);
+      }), 120_000);
   });
 }
