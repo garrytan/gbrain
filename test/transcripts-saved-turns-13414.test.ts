@@ -573,36 +573,35 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   const SECRET = 'q7Zp2LmX9vT4sKd8RwB1';
   const KEY = 'AbCdEfGh1234567890IjKlMn';
 
-  test('a message redacted once stays redacted in an import, whatever gave the secret away and however the chat is cut', async () => {
-    const chats: Array<[hidden: string[], full: string[], rest: string[]]> = [
-      // Two redacted turns in a row before one both sides have, a short password, and a word said later in its place.
-      [['hunter!pass'], ['the password: hunter!pass?', 'Use hunter!pass?', 'Also hunter!pass?', 'That is all I need for the new deploy script.'],
-        ['Use hunter!pass?', 'Also hunter!pass?', 'That is all I need for the new deploy script.', 'approved?', '903bc97a4d83f88d7e4d7a9a40291c28dccc1c07?']],
-      [[KEY], [`https://share.1password.com/s#${KEY} ?`, `Decryption key is ${KEY} ?`, 'Noted.'], [`Decryption key is ${KEY} ?`, 'Noted.', 'Done.']],
-      [[SECRET], [`Cookie: session=${SECRET} ?`, `Use ${SECRET} ?`, 'Noted.'], [`Use ${SECRET} ?`, 'Done.']],
-      // The last message has grown since.
-      [[SECRET], [`Authorization: Bearer ${SECRET} ?`, 'Noted.', `Use ${SECRET}`], [`Use ${SECRET} for staging and tell Alice.`, 'Next?']],
-      [['my secret pass 123'], ['Here is my password:', '"my secret pass 123"', 'Noted.'], ['"my secret pass 123"', 'Noted.', 'Done.']],
-    ];
-    for (const [hidden, full, rest] of managed ? chats.slice(0, 1) : chats) {
-      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
-      if (!managed) await engine.executeRaw("DELETE FROM pages WHERE type = 'conversation'");
-      writeGrok(full, 10);
+  const ready = 'That is all I need for the new deploy script.';
+  const sha = '903bc97a4d83f88d7e4d7a9a40291c28dccc1c07';
+  for (const [name, hidden, full, rest] of [
+    ['two redacted turns in a row stay redacted', ['hunter!pass'], ['the password: hunter!pass?', 'Use hunter!pass?', 'Also hunter!pass?', ready], ['Use hunter!pass?', 'Also hunter!pass?', ready, 'Done?']],
+    ['a word said where a redacted password stood stays as it is', ['hunter2'], ['Here is my password:', 'hunter2', ready, 'ok?'], ['approved', ready, sha, 'Next?']],
+    ['the key of a share link stays redacted', [KEY], [`https://share.1password.com/s#${KEY} ?`, `Decryption key is ${KEY} ?`, 'Noted.'], [`Decryption key is ${KEY} ?`, 'Noted.', 'Done.']],
+    ['the value of a cookie stays redacted', [SECRET], [`Cookie: session=${SECRET} ?`, `Use ${SECRET} ?`, 'Noted.'], [`Use ${SECRET} ?`, 'Done.']],
+    ['a redacted last message that has grown stays redacted', [SECRET], [`Authorization: Bearer ${SECRET} ?`, 'Noted.', `Use ${SECRET}`], [`Use ${SECRET} for staging and tell Alice.`, 'Next?']],
+    ['a quoted password of several words stays redacted', ['my secret pass 123'], ['Here is my password:', '"my secret pass 123"', 'Noted.'], ['"my secret pass 123"', 'Noted.', 'Done.']],
+  ] as Array<[string, string[], string[], string[]]>) test(`shortened Grok chat: ${name}`, async () => {
+    const pages = async () => [said((await imported())[0]!.body)!, said(await archived())!];
+    writeGrok(full, 10);
+    await ingest(grokFile);
+    await archive(13, files('grok'));
+    const first = await pages();
+    for (const page of first) for (const value of hidden) expect(page.join('\n')).not.toContain(value);
+    writeGrok(rest, 300);
+    for (const hour of [18, 19]) {
       await ingest(grokFile);
-      const first = said((await imported())[0]!.body)!;
-      for (const value of hidden) expect(first.join('\n')).not.toContain(value);
-      writeGrok(rest, 300);
-      for (let run = 0; run < 2; run++) {
-        await ingest(grokFile);
-        const page = said((await imported())[0]!.body)!;
+      await archive(hour, files('grok'));
+      for (const [i, page] of (await pages()).entries()) {
         for (const value of hidden) expect(page.join('\n')).not.toContain(value);
         for (const turn of rest) if (!hidden.some(value => turn.includes(value))) expect(page).toContain(turn);
-        for (const turn of first.slice(0, -1)) expect(page).toContain(turn);
+        for (const turn of first[i]!.slice(0, -1)) expect(page).toContain(turn);
       }
     }
     const rows = (await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'")).map(row => row.value).join('');
     expect(rows).not.toBe('');
-    for (const value of ['hunter', 'secret pass', SECRET, KEY]) expect(rows).not.toContain(value);
+    for (const value of hidden) expect(rows).not.toContain(value);
   }, 180_000);
 
   test('a word that was redacted once after a label is an ordinary word the next time', async () => {
@@ -636,30 +635,36 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await run([[1, 'Starting.'], [1, `${dump} and more`], [2, 'Next?']])).toEqual(grown);
   }, 180_000);
 
-  test('a write that failed, a repeated message and an undated copy cost an archived day no turn', async () => {
-    const deploy = 'Deploy the billing service to production and notify Alice.';
-    const reader = (name: string, list: Turn[], raw?: Record<string, unknown>) => { const c = conversation('openclaw', `agent:main:${name}`, list); if (raw) c.session.meta.raw = raw; return [staticReader('openclaw', [c])]; };
-    const of = async (name: string) => said((await archivedPages(engine)).filter(p => p.slug.includes('/openclaw/')).map(p => p.body).find(body => body.includes(name))!)!;
+  const deploy = 'Deploy the billing service to production and notify Alice.';
+  const chatOf = (name: string, list: Turn[], raw?: Record<string, unknown>) => { const c = conversation('openclaw', `agent:main:${name}`, list); if (raw) c.session.meta.raw = raw; return [staticReader('openclaw', [c])]; };
+  const dayOf = async (name: string) => said((await archivedPages(engine)).filter(p => p.slug.includes('/openclaw/')).map(p => p.body).find(body => body.includes(name))!)!;
+  test('a message that a failed write named is not taken for a saved one', async () => {
     const pass: Turn[] = [['user', at(0), 'Alpha, here is my password:'], ['user', at(1), 'hunter2']];
-    await archive(13, reader('failed', pass));
+    await archive(13, chatOf('failed', pass));
     // As a refused write leaves the row: it names a message that was never saved.
     const [key] = await engine.executeRaw<{ key: string }>("SELECT key FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
     const [row] = await readArchiveLedger(engine, 'conversations');
     const { hash: _hash, complete: _complete, ...rest } = row!;
     await engine.setConfig(key!.key, JSON.stringify({ ...rest, ids: [...row!.ids!, archiveMessageId({ role: 'user', timestamp: at(1), text: deploy })], pending: { requests: ['00000000-0000-4000-8000-000000000001'], hash: 'gone', complete: false } }));
-    await archive(14, reader('failed', [['user', at(1), deploy]]));
-    expect(await of('Alpha')).toEqual(['Alpha, here is my password:', '<REDACTED:labeled_credential>', deploy]);
+    await archive(14, chatOf('failed', [['user', at(1), deploy]]));
+    expect(await dayOf('Alpha')).toEqual(['Alpha, here is my password:', '<REDACTED:labeled_credential>', deploy]);
+  }, 180_000);
+
+  test('a message said twice stays twice next to a redacted one', async () => {
     const twice: Turn[] = [['user', at(0), 'Beta, here is my password:'], ['user', at(0), 'hunter2'], ['user', at(0), deploy]];
-    await archive(13, reader('twice', twice, GROK));
-    await archive(14, reader('twice', [twice[2]!, ['assistant', at(0), 'Done.'], twice[2]!, ['assistant', at(9), 'Done again.']], GROK));
-    expect((await of('Beta')).filter(text => text.startsWith('<REDACTED:'))).toHaveLength(1);
-    expect((await of('Beta')).filter(text => text === deploy)).toHaveLength(2);
+    await archive(13, chatOf('twice', twice, GROK));
+    await archive(14, chatOf('twice', [twice[2]!, ['assistant', at(0), 'Done.'], twice[2]!, ['assistant', at(9), 'Done again.']], GROK));
+    expect((await dayOf('Beta')).filter(text => text.startsWith('<REDACTED:'))).toHaveLength(1);
+    expect((await dayOf('Beta')).filter(text => text === deploy)).toHaveLength(2);
+  }, 180_000);
+
+  test('a copy without a time does not remove the last turn of an archived day', async () => {
     const parent: Turn[] = [['user', at(0), 'Gamma, deploy it?'], ['user', at(1), 'yes']];
-    await archive(13, reader('copy', parent));
+    await archive(13, chatOf('copy', parent));
     const child = conversation('openclaw', 'agent:main:copy', [parent[0]!, ['assistant', at(5), 'Deployed.']]);
     setFilteredMessages(child.session, [{ role: 'user', timestamp: '', text: 'yes' }]);
     await archive(14, [staticReader('openclaw', [child])]);
-    expect(await of('Gamma')).toEqual(['Gamma, deploy it?', 'yes', 'Deployed.']);
+    expect(await dayOf('Gamma')).toEqual(['Gamma, deploy it?', 'yes', 'Deployed.']);
   }, 180_000);
 
   test('a day whose words stay is still written again for fewer readers or a new redaction pattern', async () => {
