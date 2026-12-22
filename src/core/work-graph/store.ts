@@ -57,6 +57,7 @@ import {
   buildIdempotencyKey,
   classifyWorkEvidence,
   isProjectCoordinator,
+  optionalText,
   parseJsonArray,
   parseJsonObject,
   screenForbiddenToolAndArgs,
@@ -457,7 +458,6 @@ async function handleClaim(
   nowMs: number,
 ): Promise<Record<string, unknown>> {
   const projectId = asNonEmptyString(args.project_id, 'project_id');
-  const objectiveId = asNonEmptyString(args.objective_id, 'objective_id');
   const expectedRevision = asPositiveInt(args.expected_revision, 'expected_revision');
   const eventId = asNonEmptyString(args.event_id, 'event_id');
   const isolationDomain = asNonEmptyString(args.isolation_domain, 'isolation_domain');
@@ -474,7 +474,10 @@ async function handleClaim(
   const targetState = rawState as WorkObjectiveState;
   const claimMode = parseClaimMode(args);
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
-  const permit = await permitClaim(tx, principal, objectiveId, { project_id: projectId, isolation_domain: isolationDomain }, threadId);
+  const permit = await permitClaim(tx, principal, {
+    objective_id: optionalText(args, 'objective_id'), repeat: ['work_claim', eventId],
+  }, { project_id: projectId, isolation_domain: isolationDomain }, threadId);
+  const objectiveId = permit.objective_id;
   if (principal.role === 'observer') {
     throw new WorkGraphError('ERR_SCOPE_DENIED', 'An observer records what other workers did and cannot claim work.');
   }
@@ -493,10 +496,21 @@ async function handleClaim(
   }
 
   const idemKey = buildIdempotencyKey(projectId, isolationDomain, objectiveId, expectedRevision, eventId);
+  if (permit.request_key !== null && expectedRevision !== 1) {
+    throw new WorkGraphError('ERR_STALE_REVISION', 'Without an objective_id this claims new work, so expected_revision must be 1.');
+  }
   if (expectedRevision === 1) {
-    await createWork(tx, permit, {
+    const created = await createWork(tx, permit, {
       pinnedSkillRefs: JSON.stringify(pinnedRefs), nextActionOwner: null, pickupGraceSeconds: DEFAULT_PICKUP_GRACE_SECONDS,
     });
+    if (created && permit.request_key !== null) {
+      await insertWorkEvent(tx, created, [
+        eventId, permit.request_key, 1,
+        'objective_created', principal.principal_id, null,
+        null, created.row.state, null, Number(created.row.state_rank), false,
+        '{}', null, nowIso,
+      ]);
+    }
   }
   const work = await lockPermitted(tx, permit);
   const obj = work.row;

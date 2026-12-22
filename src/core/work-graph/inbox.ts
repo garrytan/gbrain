@@ -21,6 +21,7 @@ import { DEFAULT_PICKUP_GRACE_SECONDS } from './routing.ts';
 import {
   isProjectCoordinator,
   joinKey,
+  optionalText,
   parseJsonObject,
   requireText,
   WorkGraphError,
@@ -182,8 +183,7 @@ export async function handleMessageEvent(
   if (ctx.revision < Number(obj.revision)) {
     throw new WorkGraphError('ERR_STALE_REVISION', `Stale revision ${ctx.revision} < current ${obj.revision}.`);
   }
-  const followUpId = requireText(args, 'follow_up_objective_id');
-  const permit = await permitCreate(tx, principal, followUpId, { project_id: obj.project_id, isolation_domain: obj.isolation_domain }, obj.task_id);
+  const permit = await permitCreate(tx, principal, { objective_id: optionalText(args, 'follow_up_objective_id') }, { project_id: obj.project_id, isolation_domain: obj.isolation_domain }, obj.task_id);
   const created = await createWork(tx, permit, {
     decisionContext: JSON.stringify({ title: `Follow up on message ${messageId}`, source_objective_id: obj.objective_id, message_id: messageId }),
     nextActionOwner: permit.owner_principal,
@@ -193,7 +193,7 @@ export async function handleMessageEvent(
   const handled = await record(handledKey, {
     message_id: messageId,
     position: Number(parseJsonObject(arrived.payload_json).position),
-    follow_up_objective_id: followUpId,
+    follow_up_objective_id: created.objective_id,
   });
   await advanceInboxCursor(tx, work);
   return handled;

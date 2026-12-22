@@ -286,6 +286,21 @@ export async function isWithinWorkLimits(
   return rows.length > 0;
 }
 
+/** Two sends of one request at the same moment take turns, so the second finds the work the first made. Held until the transaction ends. */
+export function lockWorkRequest(exec: WorkGraphSqlExec, limits: WorkLimits, requestKey: string): Promise<unknown[]> {
+  return exec.executeRaw(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`work-request:${limits.project_id}:${requestKey}`]);
+}
+
+/** The id the server gave the work this request made. */
+export async function selectRequestedWorkId(exec: WorkGraphSqlExec, limits: WorkLimits, requestKey: string): Promise<string | null> {
+  const { text, params } = renderFragment(sqlFragment`
+    SELECT o.objective_id FROM work_events e JOIN work_objectives o ON o.project_id = e.project_id AND o.objective_id = e.objective_id
+     WHERE e.project_id = ${limits.project_id} AND e.idempotency_key = ${requestKey} AND e.event_kind = 'objective_created'
+       AND ${withinWorkLimits(limits)}`);
+  const rows = await exec.executeRaw<{ objective_id: string }>(text, params);
+  return rows[0]?.objective_id ?? null;
+}
+
 export function updateWorkObjectiveClaim(
   exec: WorkGraphSqlExec,
   work: WorkHandle,

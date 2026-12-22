@@ -95,7 +95,7 @@ export async function handleRecoverUnclaimed(
     : null;
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
 
-  const permit = await permitClaim(tx, principal, objectiveId, { project_id: projectId, isolation_domain: isolationDomain }, threadId);
+  const permit = await permitClaim(tx, principal, { objective_id: objectiveId }, { project_id: projectId, isolation_domain: isolationDomain }, threadId);
   if (principal.role === 'observer') {
     throw new WorkGraphError('ERR_SCOPE_DENIED', 'An observer records what other workers did and cannot claim work.');
   }

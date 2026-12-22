@@ -335,14 +335,15 @@ for (const kind of testBackends()) {
       const only = newId();
       const pinned = (id: string, pins: Body) => ({ raw_token: token(id), principal_id: id, role: 'captain', project_id: HOME, scopes: ENGINEER, ...pins });
       await seedWorkPrincipals(engine, [pinned('task-captain', { task_id: 'task-a' }), pinned('objective-captain', { objective_id: only })]);
-      const [other, inherited] = [newId(), newId()];
+      const other = newId();
       expect((await create(other, { task_id: 'task-b' }, 'task-captain')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
       expect((await create(other, {}, 'objective-captain')).code).toBe('ERR_NOT_FOUND_OR_DENIED');
       expect(await sql('SELECT 1 FROM work_objectives WHERE objective_id = $1', [other])).toHaveLength(0);
       expect(await sql('SELECT 1 FROM work_outbox WHERE objective_id = $1', [other])).toHaveLength(0);
-      expect((await create(inherited, {}, 'task-captain')).ok).toBe(true);
-      expect((await stored(inherited)).task_id).toBe('task-a');
-      expect((await create(newId(), { task_id: 'task-a' }, 'task-captain')).ok).toBe(true);
+      const inherited = await create(other, { objective_id: undefined }, 'task-captain');
+      expect(inherited.ok).toBe(true);
+      expect((await stored(inherited.objective_id)).task_id).toBe('task-a');
+      expect((await create(other, { objective_id: undefined, task_id: 'task-a' }, 'task-captain')).ok).toBe(true);
       expect((await create(only, {}, 'objective-captain')).ok).toBe(true);
     }, TIMEOUT);
 
@@ -391,11 +392,13 @@ for (const kind of testBackends()) {
       await seedWorkPrincipals(engine, [pinned('objective-lead', { objective_id: only }), pinned('follow-lead', { task_id: 'task-f' })]);
       expect((await create(only)).ok).toBe(true);
       expect((await create(inTask, { task_id: 'task-f' })).ok).toBe(true);
-      const [escaped, followUp] = [newId(), newId()];
-      for (const [who, obj, target] of [['objective-lead', only, escaped], ['follow-lead', inTask, followUp]] as const) {
+      const escaped = newId();
+      let followUp = '';
+      for (const [who, obj, target] of [['objective-lead', only, escaped], ['follow-lead', inTask, undefined]] as const) {
         expect((await wake(who, obj, 1, 'inbound_message', { message_id: '7' })).ok).toBe(true);
         const handled = await wake(who, obj, 1, 'message_handled', { message_id: '7', follow_up_objective_id: target });
         expect(handled.code ?? 'ok').toBe(who === 'objective-lead' ? 'ERR_NOT_FOUND_OR_DENIED' : 'ok');
+        followUp = handled.follow_up_objective_id;
       }
       expect(await sql('SELECT 1 FROM work_objectives WHERE objective_id = $1', [escaped])).toHaveLength(0);
       expect((await stored(followUp)).task_id).toBe('task-f');
@@ -424,6 +427,21 @@ for (const kind of testBackends()) {
       const elsewhere = await make('twin-1', OTHER);
       expect([elsewhere.ok, elsewhere.project_id, elsewhere.duplicate_suppressed]).toEqual([true, OTHER, false]);
       expect(JSON.stringify(elsewhere)).not.toContain(HOME);
+    }, TIMEOUT);
+
+    test('a colon in a name never hides another item\'s finding', async () => {
+      const tail = randomUUID();
+      const pairs = [[`obj-${tail}:x`, 'y'], [`obj-${tail}`, 'x:y'], [`obj-${tail}%3Ax`, 'y']] as const;
+      for (const [obj, name] of pairs) {
+        const { revision } = await finish(obj);
+        expect((await wake('worker', obj, revision, 'external_subscription_open', { watch_id: name, expires_at: null })).ok).toBe(true);
+        expect((await hold(obj, revision, name, { waiting_on: 'owner_decision' })).ok).toBe(true);
+      }
+      await sweepWorkGraph(engine);
+      for (const kind of ['orphan_wait_detected', 'unbounded_wait_flagged']) {
+        const rows = await sql('SELECT objective_id FROM work_events WHERE event_kind = $1 AND objective_id = ANY ($2::text[])', [kind, pairs.map(([obj]) => obj)]);
+        expect([kind, rows.map((row) => row.objective_id).sort()]).toEqual([kind, pairs.map(([obj]) => obj).sort()]);
+      }
     }, TIMEOUT);
 
     test('a colon in a name never makes two projects share a stored event', async () => {

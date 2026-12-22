@@ -58,6 +58,15 @@ async function expectDenied(fn: () => Promise<unknown>, expectedCode: WorkGraphE
   expect(typeof env.message).toBe('string');
 }
 
+/** The workers are limited to TASK-1, so they claim work the captain has put there. */
+async function openTaskWork(engine: PGLiteEngine | PostgresEngine, captainToken: string, isolation_domain: string, ids: readonly string[]): Promise<void> {
+  for (const objective_id of ids) {
+    await invokeWorkGraphTool(engine, captainToken, 'work_create_objective', {
+      project_id: TEST_PROJECT, objective_id, event_id: `evt-open-${objective_id}`, isolation_domain, task_id: 'TASK-1',
+    });
+  }
+}
+
 describe('work graph core rules and hard denials (PGLite)', () => {
   let engine: PGLiteEngine;
   let dir: string;
@@ -68,6 +77,7 @@ describe('work graph core rules and hard denials (PGLite)', () => {
     await engine.connect({ engine: 'pglite', database_path: join(dir, 'db') });
     await engine.initSchema();
     await seedWorkPrincipals(engine, testPrincipalSeeds());
+    await openTaskWork(engine, 'tok_captain', `domain:${TEST_PROJECT}`, ['OBJ-UNIT-001', 'OBJ-OWNED', 'OBJ-LEASE', 'OBJ-MISSED']);
   }, 120_000);
   afterAll(async () => {
     await engine.disconnect();
@@ -579,6 +589,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('official @modelcontextprotocol/s
     const objMiss = `OBJ-RECOVERY-MISS-${Date.now()}`;
     const objNeg = `OBJ-RECOVERY-NEG-${Date.now()}`;
     const domain = 'domain:recovery';
+    await openTaskWork(pg, tok('tok_captain'), domain, [objMiss, objNeg]);
     const recoveredOp = 'op_recovered_owner_001';
     const evidenceSha = '9'.repeat(64);
 

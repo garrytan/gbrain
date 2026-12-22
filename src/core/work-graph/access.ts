@@ -15,11 +15,14 @@
  *
  * Work outside the limits is refused exactly like work that does not exist.
  */
+import { randomUUID } from 'node:crypto';
 import {
   insertWorkObjective,
   isWithinWorkLimits,
   lockOverdueWorkPickups,
   lockStalledWork,
+  lockWorkRequest,
+  selectRequestedWorkId,
   selectWorkEventByIdempotencyKey,
   selectWorkObjective,
   selectWorkObjectiveForUpdate,
@@ -29,7 +32,7 @@ import {
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
 import { selectWorkFindings, type RawWorkFindingRow } from '../engine-sql/work-graph-findings.ts';
-import { parseJsonObject, WorkGraphError, zeroDisclosureError, type WorkPrincipal } from './types.ts';
+import { joinKey, parseJsonObject, WorkGraphError, zeroDisclosureError, type WorkPrincipal } from './types.ts';
 
 /** The private fields make each class nominal: an object with the same shape is not one. The classes are exported as types only. */
 class WorkLimits {
@@ -83,6 +86,10 @@ class WorkPermit {
     readonly isolation_domain: string,
     readonly task_id: string | null,
     readonly owner_principal: string,
+    /** False for an id this login may not choose. It can still open work that has it. */
+    readonly may_create: boolean,
+    /** Names the request that asked the server for an id, so its repeat finds the work it made. */
+    readonly request_key: string | null,
   ) {}
 
   get project_id(): string {
@@ -135,15 +142,25 @@ function noRouteError(principal: WorkPrincipal): WorkGraphError {
     : 'No route from this source_repo to your project is configured. The operator adds one to the routes file (GBWORK_ROUTES_FILE).');
 }
 
+/** The work a caller asks for: an id it chose, or null for one from the server. */
+export interface WorkRequest {
+  objective_id: string | null;
+  /** The tool and event_id. Left out when the caller stores its own reply. */
+  repeat?: readonly [tool: string, eventId: string];
+}
+
 /**
- * Decides whether this login may create this work item. Only a liaison may leave
- * its own project, and only along a route; its other limits still apply there.
- * Without a task_id the work takes the login's task.
+ * Decides which work item a request is about and whether this login may create it.
+ * Only a liaison may leave its own project, and only along a route; its other
+ * limits still apply there. Without a task_id the work takes the login's task.
+ *
+ * Choosing an id that is taken would tell the caller so. Only a login that can
+ * see every item of the project may choose one, or a login held to that item.
  */
-export async function permitCreate(
+async function judgeRequest(
   exec: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  objectiveId: string,
+  request: WorkRequest,
   target: WorkTarget,
   taskId: string | null = principal.task_id,
 ): Promise<WorkPermit> {
@@ -161,12 +178,40 @@ export async function permitCreate(
     domain = route.isolation_domain;
     owner = route.captain_principal;
   }
+  const atHome = limits.project_id === principal.project_id;
+  const named = request.objective_id ?? (atHome ? principal.objective_id : null);
+  let objectiveId = named ?? `obj_${randomUUID()}`;
   if (!(await isWithinWorkLimits(exec, limits, [limits.project_id, taskId, objectiveId, domain]))) throw zeroDisclosureError();
-  return new WorkPermit(limits, objectiveId, domain, taskId, owner);
+  const mayCreate = named === null || (atHome && (principal.objective_id !== null || !limits.narrowed));
+
+  let requestKey: string | null = null;
+  if (named === null && request.repeat) {
+    const heldTo = JSON.stringify([principal.task_id, principal.isolation_domains.toSorted()]);
+    requestKey = joinKey('created', ...request.repeat, principal.project_id, principal.principal_id, heldTo);
+    await lockWorkRequest(exec, limits, requestKey);
+    objectiveId = (await selectRequestedWorkId(exec, limits, requestKey)) ?? objectiveId;
+  }
+  return new WorkPermit(limits, objectiveId, domain, taskId, owner, mayCreate, requestKey);
 }
 
-/** Null when the id is already taken, by anyone. */
+/** Refuses an id this login may not choose, in the same words whether or not it is taken. */
+export async function permitCreate(
+  exec: WorkGraphSqlExec,
+  principal: WorkPrincipal,
+  request: WorkRequest,
+  target: WorkTarget,
+  taskId?: string | null,
+): Promise<WorkPermit> {
+  const permit = await judgeRequest(exec, principal, request, target, taskId);
+  if (!permit.may_create) {
+    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'This login cannot choose the id of new work there. Leave the id out: the server makes one and returns it.');
+  }
+  return permit;
+}
+
+/** Null when the id is already taken in the project, or is one this login may not choose. */
 export async function createWork(exec: WorkGraphSqlExec, permit: WorkPermit, details: NewWorkDetails): Promise<WorkHandle | null> {
+  if (!permit.may_create) return null;
   const row = (await insertWorkObjective(exec, permit, details))[0];
   return row ? new WorkHandle(row) : null;
 }
@@ -176,16 +221,19 @@ export async function readPermitted(exec: WorkGraphSqlExec, permit: WorkPermit):
   return opened((await selectWorkObjective(exec, permit.limits, permit.objective_id))[0]);
 }
 
-/** A claim may create the work it names, so it needs a permit for it, and its login may be held to one thread. */
+/**
+ * A claim may create its work, so it needs a permit, and its login may be held to one thread.
+ * An id this login may not choose is not refused here: it may name work that is waiting.
+ */
 export async function permitClaim(
   exec: WorkGraphSqlExec,
   principal: WorkPrincipal,
-  objectiveId: string,
+  request: WorkRequest,
   target: { project_id: string; isolation_domain: string },
   threadId: string,
 ): Promise<WorkPermit> {
   if (principal.thread_id !== null && principal.thread_id !== threadId) throw zeroDisclosureError();
-  return permitCreate(exec, principal, objectiveId, target);
+  return judgeRequest(exec, principal, request, target);
 }
 
 /** The work a permitted claim is about. A claim names the domain the work is stored in. */

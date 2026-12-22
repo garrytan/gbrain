@@ -4,7 +4,8 @@
  * Routes come from the operator's routes file; the code ships none. A liaison
  * creates work through work_routes, so a task can only land in the
  * project of the captain that route names. A captain creates in its own project.
- * Neither gains read access to the project it routes into.
+ * Neither gains read access to the project it routes into, so a liaison does not
+ * choose the id there: the server makes it, and repeating event_id returns it.
  */
 import {
   insertWorkEvent,
@@ -17,6 +18,7 @@ import {
 import { createWork, permitCreate, readPermitted, readWork, type WorkHandle } from './access.ts';
 import {
   buildIdempotencyKey,
+  optionalText,
   parseJsonObject,
   requireText,
   validatePinnedSkillRefs,
@@ -101,14 +103,14 @@ export async function handleCreateObjective(
   if (principal.role !== 'captain' && principal.role !== 'liaison') {
     throw new WorkGraphError('ERR_SCOPE_DENIED', 'Only a captain or liaison may create objectives.');
   }
-  const objectiveId = requireText(args, 'objective_id');
+  const objectiveId = optionalText(args, 'objective_id');
   const eventId = requireText(args, 'event_id');
   const title = args.title === undefined ? null : requireText(args, 'title');
   const graceSeconds = args.pickup_grace_seconds === undefined ? DEFAULT_PICKUP_GRACE_SECONDS : parseGraceSeconds(args, 'pickup_grace_seconds');
   const progressGrace = args.progress_grace_seconds === undefined ? null : parseGraceSeconds(args, 'progress_grace_seconds');
   const pinnedRefs = validatePinnedSkillRefs(args.pinned_skill_refs);
   const taskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : undefined;
-  const permit = await permitCreate(tx, principal, objectiveId, args.source_repo === undefined
+  const permit = await permitCreate(tx, principal, { objective_id: objectiveId, repeat: ['work_create_objective', eventId] }, args.source_repo === undefined
     ? { project_id: requireText(args, 'project_id'), isolation_domain: requireText(args, 'isolation_domain') }
     : { source_repo: requireText(args, 'source_repo'), project_id: args.project_id }, taskId);
   const prerequisites = await resolvePrerequisites(tx, principal, permit.project_id, args.depends_on);
@@ -121,7 +123,7 @@ export async function handleCreateObjective(
     progressGraceSeconds: progressGrace,
     dependsOn: prerequisites,
   });
-  const idemKey = buildIdempotencyKey(permit.project_id, permit.isolation_domain, objectiveId, 1, eventId);
+  const idemKey = permit.request_key ?? buildIdempotencyKey(permit.project_id, permit.isolation_domain, permit.objective_id, 1, eventId);
   if (!work) {
     const prior = (await selectWorkEventByIdempotencyKey(tx, await readPermitted(tx, permit), idemKey))[0];
     if (prior?.event_kind === 'objective_created' && prior.actor_principal === principal.principal_id) {

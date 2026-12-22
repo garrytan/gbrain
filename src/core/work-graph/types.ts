@@ -341,6 +341,11 @@ export function requireText(args: Record<string, unknown>, key: string): string 
   return val.trim();
 }
 
+/** Null when the caller leaves it out. An empty value is still refused. */
+export function optionalText(args: Record<string, unknown>, key: string): string | null {
+  return args[key] === undefined ? null : requireText(args, key);
+}
+
 /** A time the caller may leave unknown: absent and null both stay null. */
 export function optionalTime(args: Record<string, unknown>, key: string): string | null {
   const val = args[key];

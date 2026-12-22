@@ -74,7 +74,6 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
       type: 'object',
       required: [
         'project_id',
-        'objective_id',
         'expected_revision',
         'event_id',
         'isolation_domain',
@@ -85,7 +84,7 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
       additionalProperties: false,
       properties: {
         project_id: { type: 'string', minLength: 1 },
-        objective_id: { type: 'string', minLength: 1 },
+        objective_id: { type: 'string', minLength: 1, description: 'Work that exists, or an id for new work. Leave it out for new work with expected_revision 1 and the server returns an id. A login limited to a domain or task cannot choose one. Repeating the event_id returns the same work.' },
         expected_revision: { type: 'integer', minimum: 1 },
         event_id: { type: 'string', minLength: 1 },
         isolation_domain: { type: 'string', minLength: 1 },
@@ -335,7 +334,7 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
         expires_at: { type: ['string', 'null'], description: 'external_subscription_open: when it ends; null when it has no end.' },
         message_id: { type: 'string', pattern: '^[1-9][0-9]{0,19}$', description: 'inbound_message and message_handled: unsigned 64-bit id as a decimal string, never a number.' },
         preview_message_id: { type: 'string', pattern: '^[1-9][0-9]{0,19}$', description: 'message_alert: the message the alert previews. A hint only; read unhandled_messages for the rest.' },
-        follow_up_objective_id: { type: 'string', minLength: 1, description: 'message_handled: id for the one new unclaimed objective this message starts.' },
+        follow_up_objective_id: { type: 'string', minLength: 1, description: 'message_handled: id for the one new unclaimed objective this message starts. Leave it out and the server returns one; a login limited to a domain or task has to.' },
       },
     },
   },
@@ -358,14 +357,14 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
     description: 'Create an objective in the caller project, optionally assigned, or route one to the captain that owns source_repo; captain or liaison role only (requires work_claim).',
     inputSchema: {
       type: 'object',
-      required: ['objective_id', 'event_id'],
+      required: ['event_id'],
       additionalProperties: false,
       properties: {
         source_repo: { type: 'string', minLength: 1, description: 'Routes to the project that owns this repository, such as owner/repo.' },
         project_id: { type: 'string', minLength: 1 },
         isolation_domain: { type: 'string', minLength: 1 },
-        objective_id: { type: 'string', minLength: 1 },
-        event_id: { type: 'string', minLength: 1 },
+        objective_id: { type: 'string', minLength: 1, description: 'Leave it out and the server returns an id. A login limited to a domain or task, and a liaison routing into another project, cannot choose one.' },
+        event_id: { type: 'string', minLength: 1, description: 'Repeat it after a lost reply to get the same objective back. New work needs a new one.' },
         title: { type: 'string', minLength: 1 },
         assign_to_principal: { type: 'string', minLength: 1, description: 'Own project only; also needs next_deadline_utc.' },
         thread_id: { type: 'string', minLength: 1 },

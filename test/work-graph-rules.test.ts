@@ -453,11 +453,11 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       };
       const unknownId = oid('P4-DOES-NOT-EXIST');
       for (const [route, target] of [['repo-one', 'captain_one'], ['repo-two', 'captain_two']] as const) {
-        const obj = oid(`P4-${route}`);
-        const create = { source_repo: `${RUN}/${route}`, objective_id: obj, event_id: `evt-create-${obj}`, title: 'routed task' };
+        const create = { source_repo: `${RUN}/${route}`, event_id: `evt-create-${route}`, title: 'routed task' };
         const made = await ok(liaison, 'work_create_objective', create);
+        const obj = made.objective_id;
         expect([made.project_id, made.next_action_owner, made.state]).toEqual([captains[target]![1], target, 'unclaimed']);
-        expect((await ok(liaison, 'work_create_objective', create)).duplicate_suppressed).toBe(true);
+        expect(await ok(liaison, 'work_create_objective', create)).toMatchObject({ objective_id: obj, duplicate_suppressed: true });
         for (const [who, [s, project]] of Object.entries(captains)) {
           const listed = await ok(s, 'work_list_actionable', { project_id: project });
           const ids = listed.items.map((i: Body) => i.objective_id);
@@ -494,7 +494,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       const file = join(dir, 'routes.json');
       const repo = `${RUN}/from-file`;
       const route = (project: string) => [{ source_repo: repo, project_id: project, isolation_domain: 'domain:file', captain_principal: 'captain_three' }];
-      const create = (s: Session, id: string) => s.call('work_create_objective', { source_repo: repo, objective_id: oid(id), event_id: `evt-${id}`, title: 't' });
+      const create = (s: Session, id: string) => s.call('work_create_objective', { source_repo: repo, event_id: `evt-${id}`, title: 't' });
       try {
         expect((await create(await open('liaison'), 'route-none')).isError).toBe(true);
         writeFileSync(file, JSON.stringify(route(`${PROJ}-three`)));

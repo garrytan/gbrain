@@ -6,6 +6,8 @@
  * The tools, event kinds and buckets come from the code: a new one fails here until it has an entry.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +25,7 @@ import {
   toWorkErrorEnvelope,
   type WorkPrincipalSeed,
 } from '../src/core/work-graph/index.ts';
+import { createWorkMcpServer } from '../src/mcp/work-server.ts';
 import { WORK_MCP_TOOL_DEFS, WORK_SHADOW_TOOL_DEFS } from '../src/mcp/work-tool-defs.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -79,6 +82,10 @@ interface Request {
   project_id: string;
   login: Login;
   tagged: boolean;
+  /** Asks for work the way this login's own work looks, not the way the hidden work is stored. */
+  own?: boolean;
+  /** The login may not choose an id for new work, so the request has none. */
+  unnamed?: boolean;
 }
 
 type Stage = 'created' | 'claimed' | 'proven' | 'submitted';
@@ -99,6 +106,8 @@ interface Case {
   creates?: true;
   /** The allowed login is held to the task and domain but not to the objective: the request names a second one. */
   second?: true;
+  /** The allowed login leaves the id to the server. */
+  serverNames?: true;
   storesAlert?: true;
   project?: string;
   skip?: readonly string[];
@@ -109,13 +118,17 @@ const thread = 'thr-worker';
 const named = (r: Request) => ({ project_id: r.project_id, objective_id: r.id });
 const base = (r: Request) => ({ ...named(r), event_id: `evt-${r.nonce}` });
 const bound = (r: Request) => ({ ...base(r), revision: 2, worker_operation_id: op(r.id), observed_at_utc: iso() });
+const domainOf = (r: Request) => (r.own ? r.login.isolation_domains?.[0] : undefined) ?? DOMAIN;
 const taking = (r: Request, revision: number) => ({
-  ...base(r), expected_revision: revision, isolation_domain: DOMAIN, thread_id: thread, worker_operation_id: op(r.id),
+  ...base(r), expected_revision: revision, isolation_domain: domainOf(r), thread_id: thread, worker_operation_id: op(r.id),
   next_action_owner: 'worker', next_deadline_utc: iso(HOUR),
 });
 const proof = (r: Request) => ({ ...bound(r), artifact_ref: 'drive://proof.json', sha256: digestOf(r.id), provenance: 'check', verification_result: 'passed' });
 const closing = (r: Request) => ({ ...base(r), revision: 2, verified_evidence_sha256: digestOf(r.id), verification_summary: 'checked' });
-const task = (r: Request) => (r.tagged ? { task_id: TASK } : {});
+const task = (r: Request) => (r.tagged && !(r.own && r.login.task_id) ? { task_id: TASK } : {});
+const target = (r: Request) => (r.unnamed ? {} : { objective_id: r.id });
+/** Held to a part of the project, so it cannot tell which ids are taken. */
+const isLimited = (login: Login) => !login.objective_id && Boolean(login.task_id || login.isolation_domains?.length);
 
 const CASES: readonly Case[] = [
   { tool: 'work_get_status', label: '', role: 'captain', stage: 'proven', args: named },
@@ -125,20 +138,20 @@ const CASES: readonly Case[] = [
     tool: 'work_shadow_diff', label: 'for a list', role: 'captain', stage: 'claimed',
     args: (r) => ({ project_id: r.project_id, snapshots: [{ objective_id: r.id, observed_ground_truth: { state: 'claimed' } }] }),
   },
-  { tool: 'work_create_objective', label: 'by project', role: 'captain', creates: true, args: (r) => ({ ...base(r), ...task(r), isolation_domain: DOMAIN }) },
+  { tool: 'work_create_objective', label: 'by project', role: 'captain', creates: true, args: (r) => ({ ...base(r), ...task(r), isolation_domain: domainOf(r) }) },
   {
     tool: 'work_create_objective', label: 'by route', role: 'captain', creates: true,
     args: (r) => ({ ...task(r), source_repo: REPO, objective_id: r.id, event_id: `evt-${r.nonce}` }),
   },
   {
-    tool: 'work_create_objective', label: 'by a liaison\'s route', role: 'liaison', project: INTAKE, creates: true,
-    args: (r) => ({ ...task(r), source_repo: REPO, objective_id: r.id, event_id: `evt-${r.nonce}` }),
+    tool: 'work_create_objective', label: 'by a liaison\'s route', role: 'liaison', project: INTAKE, stage: 'created', creates: true, serverNames: true,
+    args: (r) => ({ ...task(r), source_repo: REPO, ...target(r), event_id: `evt-${r.nonce}` }),
     skip: ['in another project', 'in another project, which the request names'],
   },
   {
     tool: 'work_create_objective', label: 'naming a prerequisite', role: 'captain', stage: 'created', second: true,
     args: (r) => ({
-      project_id: r.project_id, objective_id: r.login.objective_id ?? `obj-after-${r.nonce}`, event_id: `evt-${r.nonce}`,
+      project_id: r.project_id, ...target({ ...r, id: r.login.objective_id ?? `obj-after-${r.nonce}` }), event_id: `evt-${r.nonce}`,
       isolation_domain: r.login.isolation_domains?.[0] ?? DOMAIN, depends_on: [r.id],
     }),
   },
@@ -204,7 +217,7 @@ const WAKE_CASES: Readonly<Record<string, readonly WakeCase[]>> = {
   message_handled: [{
     role: 'captain', stage: 'claimed', second: true,
     prepare: (g, id) => g.wake('observer', id, 'inbound_message', { message_id: MESSAGE }),
-    args: (r) => ({ message_id: MESSAGE, follow_up_objective_id: `obj-follow-${r.nonce}` }),
+    args: (r) => ({ message_id: MESSAGE, ...(r.unnamed ? {} : { follow_up_objective_id: `obj-follow-${r.nonce}` }) }),
   }],
 };
 
@@ -291,9 +304,6 @@ class Graph {
 
 /** An id is taken only within one project, so this login gets work of its own under the same id. */
 const sharesTheId = (c: Case, limit: Limit) => c.creates === true && limit.asks !== undefined;
-/** For an unknown id this login would create work inside its own limits, which is allowed. */
-const createsItsOwn = (c: Case, limit: Limit) => c.creates === true
-  && (limit.untagged === true || (c.tool === 'work_claim' && limit.login.task_id !== undefined));
 
 /** A reply without what differs between any two requests: the id it names and the times. */
 const comparable = (reply: Body, id: string): unknown => JSON.parse(JSON.stringify(reply)
@@ -410,7 +420,7 @@ for (const kind of testBackends()) {
         const token = (who: string) => `${index}-${who}`;
         const limits = LIMITS.filter((l) => !c.skip?.includes(l.name) && (!l.only || l.only.includes(c.tool)));
         const fits: ReadonlyArray<['tagged' | 'untagged', Login]> = [
-          ['tagged', { task_id: TASK, isolation_domains: [DOMAIN], thread_id: thread, ...(c.second ? {} : { objective_id: id.tagged }) }],
+          ['tagged', { task_id: TASK, isolation_domains: [DOMAIN], thread_id: thread, ...(c.second || c.serverNames ? {} : { objective_id: id.tagged }) }],
           ['untagged', {}],
         ];
 
@@ -432,7 +442,8 @@ for (const kind of testBackends()) {
         const send = (who: string, r: Request) => g.call(token(who), c.tool, c.args(r));
         const refuses = (limit: Limit, repeated: boolean) => async () => {
           const tag = limit.untagged ? 'untagged' : 'tagged';
-          const r: Request = { id: id[tag], nonce: nonce[tag], project_id: limit.asks ?? HOME, login: limit.login, tagged: !limit.untagged };
+          const unnamed = c.second === true && isLimited(limit.login);
+          const r: Request = { id: id[tag], nonce: nonce[tag], project_id: limit.asks ?? HOME, login: limit.login, tagged: !limit.untagged, unnamed };
           const hidden = await g.changed(() => send(limit.name, r));
           expect(hidden.result.code).toBe(c.early && limit.code === NOT_FOUND ? c.answer! : limit.code);
           expect(JSON.stringify(hidden.result)).not.toContain(r.id);
@@ -441,22 +452,30 @@ for (const kind of testBackends()) {
           const unresolved = { objective_id: null, isolation_domain: 'unresolved', event_kind: 'impossible_event', project_id: r.project_id };
           expect(hidden.added).toEqual(files && !repeated ? [expect.objectContaining(unresolved)] : []);
           expect(JSON.stringify(hidden.added)).not.toContain(r.id);
-          if (createsItsOwn(c, limit)) return;
-          expect(await send(limit.name, { ...r, id: `obj-missing-${randomUUID()}`, nonce: randomUUID() })).toEqual(hidden.result);
+          const absent = () => ({ id: `obj-missing-${randomUUID()}`, nonce: randomUUID() });
+          expect(await send(limit.name, { ...r, ...absent() })).toEqual(hidden.result);
+          if (!isLimited(limit.login)) return;
+          const { result, added, removed } = await g.changed(async () => [await send(limit.name, { ...r, own: true }), await send(limit.name, { ...r, ...absent(), own: true })]);
+          expect([result[0]!.code, result[1]]).toEqual([hidden.result.code, result[0]!]);
+          expect([added.filter((row) => row.objective_id !== null), removed]).toEqual([[], []]);
         };
 
         for (const limit of limits) {
-          if (sharesTheId(c, limit) || (!c.stage && createsItsOwn(c, limit))) continue;
+          if (sharesTheId(c, limit)) continue;
           test(`refuses a login ${limit.name}`, refuses(limit, false), TIMEOUT);
         }
 
         test('serves a login that may make the same request, and repeats its answer', async () => {
           for (const [tag, login] of fits) {
-            const r: Request = { id: id[tag], nonce: nonce[tag], project_id: HOME, login, tagged: tag === 'tagged' };
+            const unnamed = c.serverNames || (c.second && isLimited(login));
+            const r: Request = { id: id[tag], nonce: nonce[tag], project_id: HOME, login, tagged: tag === 'tagged', unnamed };
+            const made: unknown[] = [];
             for (const attempt of ['first', 'again']) {
               const reply = await send(tag, r);
               expect([tag, attempt, reply.code ?? reply.ok, c.answer ? '' : reply.message]).toEqual([tag, attempt, c.answer ?? true, c.answer ? '' : undefined]);
+              made.push([reply.objective_id, reply.follow_up_objective_id]);
             }
+            expect(made[1]).toEqual(made[0]);
           }
         }, TIMEOUT);
 
@@ -495,6 +514,270 @@ for (const kind of testBackends()) {
       }
       const { result, added, removed } = await handle('whole-captain', taken);
       expect([result.follow_up_objective_id, added.map((row) => row.project_id), removed]).toEqual([taken, added.map(() => HOME), []]);
+    }, TIMEOUT);
+
+    describe('the id of new work', () => {
+      const LEFT_OUT = undefined;
+      const makes = ['work_create_objective', 'work_claim', 'message_handled'] as const;
+      type Makes = (typeof makes)[number];
+      /** One request for new work, made the way this login's own work looks. The source of a message is prepared inside its limits. */
+      const attempt = async (who: string, how: Makes, id: string | undefined, login: Login, event_id = `evt-${randomUUID()}`, source?: string) => {
+        const project_id = login.project_id ?? HOME;
+        const isolation_domain = login.isolation_domains?.[0] ?? DOMAIN;
+        if (how === 'work_create_objective') return g.call(who, how, { project_id, objective_id: id, event_id, isolation_domain });
+        if (how === 'work_claim') {
+          return g.call(who, how, {
+            project_id, objective_id: id, event_id, isolation_domain, expected_revision: 1, thread_id: thread, worker_operation_id: 'op-new',
+            next_action_owner: 'worker', next_deadline_utc: '2099-01-01T00:00:00.000Z',
+          });
+        }
+        return g.call(who, 'work_record_wake_event', {
+          project_id, objective_id: source ?? await messageIn(login), revision: 1, event_id, event_kind: 'message_handled', observed_at_utc: iso(),
+          message_id: MESSAGE, follow_up_objective_id: id,
+        });
+      };
+      const messageIn = async (login: Login): Promise<string> => {
+        const [who, objective_id, project_id] = [`source-${randomUUID()}`, `obj-source-${randomUUID()}`, login.project_id ?? HOME];
+        await g.seed(who, 'captain', { project_id });
+        const made = await g.call(who, 'work_create_objective', {
+          project_id, objective_id, event_id: 'evt-source', isolation_domain: login.isolation_domains?.[0] ?? DOMAIN, ...(login.task_id ? { task_id: login.task_id } : {}),
+        });
+        const heard = await g.call(who, 'work_record_wake_event', { project_id, objective_id, revision: 1, event_id: 'evt-heard', event_kind: 'inbound_message', observed_at_utc: iso(), message_id: MESSAGE });
+        expect([made.ok, heard.ok]).toEqual([true, true]);
+        return objective_id;
+      };
+      /** A reply without the ids it names and the times. */
+      const shape = (reply: Body, ...ids: string[]) => ids.reduce<unknown>((r, id) => comparable(r as Body, id), reply);
+      const workRows = async (id: string) => (await g.sql<{ row: string }>('SELECT to_jsonb(o)::text AS row FROM work_objectives o WHERE objective_id = $1 ORDER BY project_id', [id])).map((r) => r.row);
+      const madeBy = (reply: Body): string => reply.follow_up_objective_id ?? reply.objective_id;
+
+      for (const how of makes) {
+        test(`${how}: one used in another project answers like a free one`, async () => {
+          const taken = `obj-${how}-abroad-${RUN}`;
+          await g.prepare(taken, false, 'claimed');
+          const login = { project_id: OTHER };
+          await g.seed(`abroad-${how}`, 'captain', login);
+          const [before] = await workRows(taken);
+          const free = `obj-${how}-unused-${RUN}`;
+          const [sourceA, sourceB] = how === 'message_handled' ? [await messageIn(login), await messageIn(login)] : ['none', 'none'];
+          const a = await attempt(`abroad-${how}`, how, taken, login, 'evt-a', sourceA);
+          const b = await attempt(`abroad-${how}`, how, free, login, 'evt-b', sourceB);
+          expect([a.ok, shape(a, taken, sourceA)]).toEqual([true, shape(b, free, sourceB)]);
+          expect(await workRows(taken)).toEqual(expect.arrayContaining([before]));
+          expect(await workRows(taken)).toHaveLength(2);
+        }, TIMEOUT);
+
+        const narrow: Array<[string, Login]> = [
+          ['a domain', { isolation_domains: ['domain:narrow'] }], ['a task', { task_id: 'task-narrow' }],
+          ['a domain and a task', { isolation_domains: ['domain:narrow'], task_id: 'task-narrow' }],
+        ];
+        for (const [name, login] of narrow) {
+          test(`${how}: a login limited to ${name} cannot choose one, and is not told whether it is taken`, async () => {
+            const who = `narrow-${how}-${name}`;
+            await g.seed(who, 'captain', login);
+            const taken = `obj-${how}-${name.replaceAll(' ', '-')}-${RUN}`;
+            await g.prepare(taken, true, 'created');
+            const source = how === 'message_handled' ? await messageIn(login) : undefined;
+            const { result, added, removed } = await g.changed(async () => [
+              await attempt(who, how, taken, login, 'evt-same', source), await attempt(who, how, `obj-unused-${randomUUID()}`, login, 'evt-same', source),
+            ]);
+            expect([result[0]!.code, added, removed]).toEqual([NOT_FOUND, [], []]);
+            expect(result[1]).toEqual(result[0]!);
+            if (how !== 'work_claim') expect(result[0]!.message).toContain('Leave the id out');
+          }, TIMEOUT);
+
+          test(`${how}: a login limited to ${name} gets one from the server, and a repeat returns the same work`, async () => {
+            const who = `narrow-${how}-${name}-unnamed`;
+            await g.seed(who, 'captain', login);
+            const source = how === 'message_handled' ? await messageIn(login) : undefined;
+            const event_id = `evt-${randomUUID()}`;
+            const first = await attempt(who, how, LEFT_OUT, login, event_id, source);
+            const { result: again, added, removed } = await g.changed(() => attempt(who, how, LEFT_OUT, login, event_id, source));
+            expect([first.ok, first.duplicate_suppressed, madeBy(first)]).toEqual([true, false, expect.stringMatching(/^obj_[0-9a-f-]{36}$/)]);
+            expect([again, added, removed]).toEqual([{ ...first, duplicate_suppressed: true }, [], []]);
+            const [work] = (await workRows(madeBy(first))).map((row) => JSON.parse(row) as Body);
+            expect([work!.isolation_domain, work!.task_id]).toEqual([login.isolation_domains?.[0] ?? DOMAIN, login.task_id ?? null]);
+            const next = await attempt(who, how, LEFT_OUT, login);
+            expect([next.ok, madeBy(next) === madeBy(first)]).toEqual([true, false]);
+          }, TIMEOUT);
+        }
+      }
+
+      for (const [name, login] of [['with no other limit', {}], ['limited to the domain and a task', { isolation_domains: [DOMAIN], task_id: TASK }]] as const) {
+        test(`a liaison ${name} cannot choose one in another project, and is not told whether it is taken`, async () => {
+          const who = `sender-${name}`;
+          await g.seed(who, 'liaison', { project_id: INTAKE, ...login });
+          const taken = `obj-routed-${name.replaceAll(' ', '-')}-${RUN}`;
+          await g.prepare(taken, true, 'created');
+          const send = (id: string | undefined, event_id: string, by = who) => g.call(by, 'work_create_objective', { source_repo: REPO, objective_id: id, event_id });
+          const { result, added, removed } = await g.changed(async () => [await send(taken, 'evt-routed'), await send(`obj-unused-${randomUUID()}`, 'evt-routed')]);
+          expect([result[0]!.code, result[1], added, removed]).toEqual([NOT_FOUND, result[0]!, [], []]);
+          expect(result[0]!.message).toContain('Leave the id out');
+
+          const first = await send(LEFT_OUT, `evt-${name}`);
+          const repeat = await g.changed(() => send(LEFT_OUT, `evt-${name}`));
+          expect([first.ok, first.project_id, first.duplicate_suppressed]).toEqual([true, HOME, false]);
+          expect([repeat.result, repeat.added, repeat.removed]).toEqual([{ ...first, duplicate_suppressed: true }, [], []]);
+          const other = `twin-${name}`;
+          await g.seed(other, 'liaison', { project_id: OTHER, ...login });
+          const twin = await send(LEFT_OUT, `evt-${name}`, other);
+          expect([twin.ok, twin.duplicate_suppressed, twin.objective_id === first.objective_id]).toEqual([true, false, false]);
+        }, TIMEOUT);
+      }
+
+      test('a login held to one work item may name it, or leave it out', async () => {
+        const [named, unnamed] = [`obj-held-a-${RUN}`, `obj-held-b-${RUN}`];
+        for (const [who, only] of [['held-a', named], ['held-b', unnamed]] as const) await g.seed(who, 'captain', { objective_id: only, task_id: TASK, isolation_domains: [DOMAIN] });
+        const make = (who: string, objective_id: string | undefined) => g.call(who, 'work_create_objective', { project_id: HOME, objective_id, event_id: 'evt-held', isolation_domain: DOMAIN });
+        for (const attempted of ['first', 'again']) {
+          expect([attempted, (await make('held-a', named)).objective_id, (await make('held-b', LEFT_OUT)).objective_id]).toEqual([attempted, named, unnamed]);
+        }
+        expect((await make('held-a', unnamed)).code).toBe(NOT_FOUND);
+        await g.seed('held-sender', 'liaison', { project_id: INTAKE, objective_id: named });
+        for (const objective_id of [named, LEFT_OUT]) {
+          expect((await g.call('held-sender', 'work_create_objective', { source_repo: REPO, objective_id, event_id: 'evt-held' })).code).toBe(NOT_FOUND);
+        }
+      }, TIMEOUT);
+
+      test('two sends of one request at the same moment make one work item', async () => {
+        await g.seed('racer', 'worker', { task_id: 'task-race' });
+        await g.seed('race-sender', 'liaison', { project_id: INTAKE });
+        const claims = await Promise.all([1, 2, 3, 4].map(() => attempt('racer', 'work_claim', LEFT_OUT, {}, 'evt-race')));
+        const routed = await Promise.all([1, 2, 3, 4].map(() => g.call('race-sender', 'work_create_objective', { source_repo: REPO, event_id: 'evt-race' })));
+        for (const replies of [claims, routed]) {
+          expect(replies.map((r) => r.ok)).toEqual([true, true, true, true]);
+          expect(new Set(replies.map((r) => r.objective_id)).size).toBe(1);
+          expect(replies.filter((r) => r.duplicate_suppressed === false)).toHaveLength(1);
+        }
+        expect(await g.sql(`SELECT 1 FROM work_objectives WHERE task_id = 'task-race'`)).toHaveLength(1);
+      }, TIMEOUT);
+
+      test('work claimed without an id is new work, at its first revision', async () => {
+        const { result, added } = await g.changed(() => g.call('whole-worker', 'work_claim', { ...taking(g.request('unused'), 2), objective_id: LEFT_OUT }));
+        expect([result.code, added]).toEqual(['ERR_STALE_REVISION', []]);
+      }, TIMEOUT);
+    });
+
+    test('a prerequisite the login may not open is not named in the status of work it may', async () => {
+      const names = ['shown', 'other-task', 'other-domain', 'waiting'].map((name) => `obj-pre-${name}-${RUN}`);
+      const [shown, otherTask, otherDomain, waiting] = names as [string, string, string, string];
+      const make = (objective_id: string, extra: Body) => g.ok('captain', 'work_create_objective', { ...base(g.request(objective_id)), isolation_domain: DOMAIN, ...extra });
+      await make(shown, { task_id: TASK });
+      await make(otherTask, { task_id: 'task-b' });
+      await make(otherDomain, { task_id: TASK, isolation_domain: 'domain:b' });
+      const depends_on = [otherTask, shown, otherDomain];
+      await make(waiting, { task_id: TASK, depends_on });
+      const seen: ReadonlyArray<[string, Login, string[]]> = [
+        ['pre-whole', {}, depends_on], ['pre-task', { task_id: TASK }, [shown, otherDomain]],
+        ['pre-domain', { isolation_domains: [DOMAIN] }, [otherTask, shown]], ['pre-item', { objective_id: waiting }, []],
+      ];
+      for (const [who, login, visible] of seen) {
+        await g.seed(who, 'worker', login);
+        const reply = await g.call(who, 'work_get_status', named(g.request(waiting)));
+        expect([who, reply.depends_on]).toEqual([who, visible]);
+        for (const hidden of depends_on.filter((id) => !visible.includes(id))) expect(JSON.stringify(reply)).not.toContain(hidden);
+      }
+    }, TIMEOUT);
+
+    test('follow-up work does not name the work its message arrived on', async () => {
+      const source = `obj-heard-${RUN}`;
+      await g.prepare(source, true, 'claimed');
+      await g.wake('observer', source, 'inbound_message', { message_id: MESSAGE });
+      const handled = await g.wake('captain', source, 'message_handled', { message_id: MESSAGE });
+      const next = handled.follow_up_objective_id as string;
+      await g.seed('follower', 'worker', { objective_id: next });
+      for (const tool of ['work_get_decision_context', 'work_get_status']) {
+        const reply = await g.call('follower', tool, named(g.request(next)));
+        expect([tool, reply.ok]).toEqual([tool, true]);
+        expect(JSON.stringify(reply)).not.toContain(source);
+      }
+      const [event] = await g.sql(`SELECT objective_id FROM work_events WHERE event_kind = 'message_handled' AND payload_json->>'follow_up_objective_id' = $1`, [next]);
+      expect(event!.objective_id).toBe(source);
+    }, TIMEOUT);
+
+    test('work is assigned only to a worker whose login may open it', async () => {
+      const id = `obj-assign-${RUN}`;
+      await g.prepare(id, true, 'created');
+      const workers: ReadonlyArray<[string, Login, boolean]> = [
+        ['other-project', { project_id: OTHER }, false], ['other-task', { task_id: 'task-b' }, false], ['other-item', { objective_id: ELSEWHERE }, false],
+        ['other-domain', { isolation_domains: ['domain:b'] }, false], ['gone', { revoked: true }, false], ['late', { expires_at: iso(-HOUR) }, false],
+        ['reader', { scopes: ['work_read'] }, false], ['fits', { task_id: TASK, objective_id: id, isolation_domains: ['domain:b', DOMAIN] }, true],
+      ];
+      const assign = (name: string, event_id: string) => g.call('whole-captain', 'work_claim', {
+        ...taking(g.request(id), 1), event_id, state_update: 'assigned', assign_to_principal: `assignee-${name}`,
+      });
+      for (const [name, login, may] of workers) {
+        await g.seed(`assignee-${name}`, 'worker', { ...login, principal_id: `assignee-${name}` });
+        const { result, added, removed } = await g.changed(() => assign(name, `evt-${name}`));
+        expect([name, result.code ?? result.worker_principal, added.length > 0, removed.length > 0]).toEqual([name, may ? `assignee-${name}` : NOT_FOUND, may, may]);
+      }
+      expect((await assign('fits', 'evt-fits')).duplicate_suppressed).toBe(true);
+      await g.seed('assignee-fits', 'worker', { principal_id: 'assignee-fits', task_id: 'task-b' });
+      expect((await assign('fits', 'evt-fits')).code).toBe(NOT_FOUND);
+      const made = await g.changed(() => g.call('whole-captain', 'work_create_objective', {
+        project_id: HOME, isolation_domain: DOMAIN, event_id: 'evt-made', task_id: TASK, assign_to_principal: 'assignee-other-domain', next_deadline_utc: iso(HOUR),
+      }));
+      expect([made.result.code, made.added]).toEqual([NOT_FOUND, []]);
+    }, TIMEOUT);
+
+    test('a login revoked while its call is running gets nothing and leaves nothing behind', async () => {
+      const id = `obj-revoked-${RUN}`;
+      await g.prepare(id, true, 'claimed');
+      const requests: ReadonlyArray<[Role, string, (r: Request) => Body, code?: string]> = [
+        ['captain', 'work_get_status', named], ['worker', 'work_report', (r) => ({ ...bound(r), report_kind: 'progress', summary: 'x' })],
+        ['captain', 'work_create_objective', (r) => ({ ...base(r), objective_id: undefined, isolation_domain: DOMAIN })],
+        ['observer', 'work_record_wake_event', (r) => ({
+          ...base(r), revision: 2, event_kind: 'external_alert', observed_at_utc: iso(), alert_id: 'al-revoked', claimed_transition: 'merged', claimed_revision: 2,
+        })],
+      ];
+      for (const [role, tool, args] of requests) {
+        const who = `leaving-${tool}`;
+        await g.seed(who, role, {});
+        const revoke = () => g.sql(`UPDATE work_principals SET revoked = true WHERE principal_id = $1 AND token_sha256 = $2`, [role, digestOf(who)]);
+        // The login is read before the transaction starts, so this is the earliest moment after the check.
+        const engine = new Proxy(g.engine, {
+          get: (target, key) => {
+            if (key === 'transaction') return async (fn: Parameters<BrainEngine['transaction']>[0]) => { await revoke(); return target.transaction(fn); };
+            const value = Reflect.get(target, key) as unknown;
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const { result, added } = await g.changed(() => invokeWorkGraphTool(engine, who, tool, args(g.request(id))).catch(toWorkErrorEnvelope));
+        expect([tool, result.code]).toEqual([tool, 'ERR_PRINCIPAL_REVOKED']);
+        expect(added.map((row) => row.token_sha256)).toEqual([digestOf(who)]);
+      }
+    }, TIMEOUT);
+
+    test('a shadow tool the server does not list keeps every limit when called by name', async () => {
+      const id = `obj-shadow-${RUN}`;
+      await g.prepare(id, true, 'claimed');
+      await g.sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [id]);
+      const connect = async (principalToken: string) => {
+        const [near, far] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'work-access', version: '1.0.0' }, { capabilities: {} });
+        await Promise.all([createWorkMcpServer({ engine: g.engine, principalToken }).connect(far), client.connect(near)]);
+        return client;
+      };
+      const call = async (client: Client, name: string, args: Body): Promise<Body> =>
+        JSON.parse(((await client.callTool({ name, arguments: args })).content as Array<{ text: string }>)[0]!.text) as Body;
+      const requests: ReadonlyArray<[string, (r: Request) => Body]> = [
+        ['work_shadow_diff', (r) => ({ ...named(r), observed_ground_truth: { state: 'claimed' } })], ['work_recover_unclaimed', (r) => taking(r, 2)],
+      ];
+      expect(requests.map(([name]) => name).sort()).toEqual(WORK_SHADOW_TOOL_DEFS.map((t) => t.name).sort());
+      for (const limit of LIMITS.filter((l) => l.code === NOT_FOUND && !l.only && !l.untagged)) {
+        await g.seed(`shadow-${limit.name}`, 'worker', limit.login);
+        const client = await connect(`shadow-${limit.name}`);
+        const listed = (await client.listTools()).tools.map((t) => t.name);
+        for (const [name, args] of requests) {
+          expect(listed).not.toContain(name);
+          const ask = (objective: string) => call(client, name, args({ ...g.request(objective), project_id: limit.asks ?? HOME }));
+          const { result, added, removed } = await g.changed(() => ask(id));
+          expect([limit.name, name, result.code, added, removed]).toEqual([limit.name, name, NOT_FOUND, [], []]);
+          expect(await ask(`obj-missing-${randomUUID()}`)).toEqual(result);
+        }
+      }
+      const whole = await connect('whole-worker');
+      for (const [name, args] of requests) expect([name, (await call(whole, name, args(g.request(id)))).ok]).toEqual([name, true]);
     }, TIMEOUT);
   });
 }
