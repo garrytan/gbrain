@@ -121,6 +121,7 @@ test/conversation-owner-guard-gst3216.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
+test/cycle/concept-edited-text-kept-13355.test.ts
 test/cycle/derived-write-through-commit.test.ts
 test/cycle/dream-reverse-write-commit.test.ts
 test/cycle/synthesize-concepts-merge.test.ts
