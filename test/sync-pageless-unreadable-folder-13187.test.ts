@@ -549,32 +549,78 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    testChmod("control: sources add stops at a volume folder that only its name gives away, since another brain's checkout can be inside", async () => {
-      const b = await brain();
-      for (const [platform, folder] of [['darwin', '.TemporaryItems'], ['darwin', '.Trashes'], ['win32', 'System Volume Information']] as const) {
-        _setVolumeRootProbeForTests(dir => dir === b.repo, () => platform === 'win32', platform);
-        b.lock(folder);
-        expect([folder, pagelessReason(b.repo, folder)]).toEqual([folder, 'volume system folder']);
+    testChmod("control: sync and sources add stop at any other system's volume folder, and at a lost+found that lets other accounts in", async () => {
+      const b = await brain('', { volume: true });
+      await b.sync();
+      b.addBob();
+      for (const [folder, mode] of [['System Volume Information', 0o000], ['$RECYCLE.BIN', 0o000], ['lost+found', 0o001], ['lost+found', 0o010], ['lost+found', 0o033]] as const) {
+        b.lock(folder, mode);
+        expect([folder, mode, isVolumeSystemFolder(b.repo, folder), pagelessReason(b.repo, folder)]).toEqual([folder, mode, false, null]);
+        const run = await b.sync();
+        expect(run.outcome).toEqual(['partial', 'unreadable_paths', b.first]);
+        expect(run.stderr).toContain(`${folder}/**`);
         expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
-        if (platform === 'darwin') {
-          _setVolumeRootProbeForTests(dir => dir === b.repo, () => true, platform);
-          expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
-        }
+        for (const path of locked.splice(0)) { chmodSync(path, 0o755); rmSync(path, { recursive: true }); }
+      }
+      for (const folder of ['.Trashes', '.TemporaryItems']) {
+        b.lock(folder);
+        expect(pagelessReason(b.repo, folder)).toBeNull();
+        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow(`This account cannot open ${folder} (EACCES)`);
         for (const path of locked.splice(0)) { chmodSync(path, 0o755); rmSync(path, { recursive: true }); }
       }
     }, 120_000);
 
-    test('each platform has its own system folders', () => {
-      const volume = join(work, 'volume'), kept = (platform: string, owned: boolean, ...folders: string[]) => {
-        _setVolumeRootProbeForTests(dir => dir === volume, () => owned, platform);
-        return folders.filter(folder => isVolumeSystemFolder(volume, folder));
-      };
-      const names = ['lost+found', '.Trashes', '$RECYCLE.BIN', '$Recycle.Bin/S-1-5-18', 'System Volume Information', 'LOST+FOUND', '$RECYCLE.BIN/notes', 'notes/lost+found', 'notes'];
-      expect(kept('win32', true, ...names)).toEqual(['$RECYCLE.BIN', '$Recycle.Bin/S-1-5-18', 'System Volume Information']);
-      expect(kept('darwin', false, ...names)).toEqual(['.Trashes']);
-      expect(kept('linux', true, ...names)).toEqual(['lost+found', '.Trashes', '$RECYCLE.BIN', 'System Volume Information']);
-      expect(kept('linux', false, ...names)).toEqual([]);
-    });
+    testChmod('a stopped sync names the folder and both ways out, and leaving the folder out works', async () => {
+      const b = await brain();
+      b.lock('meetings');
+      for (const full of [false, true]) {
+        const run = await b.sync({ full });
+        expect(run.outcome).toEqual(['partial', 'unreadable_paths', null]);
+        expect(run.stderr).toContain('EACCES: meetings');
+        expect(run.stderr).toContain('restore directory/file permissions');
+        expect(run.stderr).toContain('If a folder holds no notes, add it to the sync.exclude config instead, for example meetings/**.');
+      }
+      const before = await engine.getConfig('sync.exclude');
+      await engine.setConfig('sync.exclude', 'meetings/**');
+      try {
+        expect((await b.sync()).outcome).toEqual(['first_sync', null, b.first]);
+        const second = b.addBob();
+        expect((await b.sync()).outcome).toEqual(['synced', null, second]);
+      } finally { await engine.setConfig('sync.exclude', before ?? ''); }
+    }, 120_000);
+
+    if (process.platform === 'linux') for (const [name, folder, lookalike, ignore] of [
+      ['a backslash', 'odd\\child', 'odd/child', 'odd/child/\n'],
+      ['a control character', 'odd\u0001child', 'odd?child', 'odd\\?child/\n'],
+      ['a line break', 'odd\nchild', 'odd', 'odd/\nchild/\n'],
+    ] as const) testChmod(`control: a folder with ${name} in its name is not taken for an ignored folder that reads the same`, async () => {
+      const b = await brain(ignore);
+      await b.sync();
+      const [source] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM sources WHERE id = $1', [b.sourceId]);
+      const discover = () => discoverManagedSync(engine, { workingTree: true }, { binding: { owner_epoch: '1', topology_generation: '1' }, root: b.repo, gitRoot: b.repo,
+        sourceId: b.sourceId, source, incarnation: String(source!.incarnation) } as never);
+      b.addBob();
+      mkdirSync(dirname(join(b.repo, lookalike)), { recursive: true });
+      b.lock(folder);
+      for (const both of [false, true]) {
+        if (both) b.lock(lookalike);
+        await expectStops(b, b.first);
+        await expectStops(b, b.first, { full: true });
+        await expectStops(b, b.first, { workingTree: true });
+        await expect(discover()).rejects.toThrow('could not be checked on disk');
+      }
+    }, 120_000);
+
+    testChmod('control: an ignored folder whose name could be read as another path still stops sync', async () => {
+      for (const folder of ['db\\data', 'db\tdata']) {
+        const b = await brain('db*data/\n');
+        await b.sync();
+        b.lock(folder);
+        b.addBob();
+        expect(pagelessReason(b.repo, folder)).toBeNull();
+        await expectStops(b, b.first);
+      }
+    }, 120_000);
 
     testChmod('control: a page saved into an ignored folder without a recorded file still stops sync', async () => {
       const b = await brain('Media Notes/\n');

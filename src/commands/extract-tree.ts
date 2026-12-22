@@ -18,7 +18,7 @@ import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { entriesThatMayHoldPages } from '../core/pageless-folder.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
+import { errnoCodeOf, errorMessageOf, excludeFolderHint, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
 
 /**
  * Thrown when `markdownWalk` encounters an unreadable directory or entry
@@ -39,7 +39,7 @@ export class UnreadableMarkdownTreeError extends Error {
     super(
       `Cannot read ${sample}${more} under ${sanitizePathForDisplay(rootDir)}: ` +
       `aborted before link extraction so saved links into unreadable folders are preserved. ` +
-      `Restore directory/file permissions and re-run.`,
+      `Restore directory/file permissions and re-run.${excludeFolderHint(unreadable)}`,
     );
     this.name = 'UnreadableMarkdownTreeError';
     this.rootDir = rootDir;

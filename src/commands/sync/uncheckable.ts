@@ -22,6 +22,8 @@ export interface UncheckablePath {
   message: string;
   /** True when the unreadable entry is a directory (e.g. readdirSync EACCES on chmod 111/000). */
   isDir?: boolean;
+  /** True when `path` may spell another folder: Git's name for it has a backslash, which is a slash here, or a `?`, which Git prints for a control character. */
+  nameUnsure?: boolean;
 }
 
 export type UncheckableLstatProbe = (fullPath: string) => Stats;
@@ -178,7 +180,8 @@ export function probeUncheckablePath(
   }
 }
 
-const GIT_UNREADABLE_DIR_RE = /^warning:\s+could not open directory '(.+)':\s*(.*)$/i;
+const GIT_UNREADABLE_DIR_RE = /^warning:\s+could not open directory '(.+)':\s*(.*)$/is;
+const GIT_UNREADABLE_DIR_START_RE = /^warning:\s+could not open directory '/i;
 
 /**
  * Parse `git ls-files --others` stderr warnings (run with `LC_ALL=C`) for
@@ -192,9 +195,13 @@ const GIT_UNREADABLE_DIR_RE = /^warning:\s+could not open directory '(.+)':\s*(.
 export function parseGitUnreadableDirs(repoRoot: string, stderr: string, scopePrefix = ''): UncheckablePath[] {
   if (!stderr) return [];
   const normScope = normalizeSlash(scopePrefix);
-  const seen = new Set<string>();
+  const seen = new Map<string, UncheckablePath | null>();
   const out: UncheckablePath[] = [];
-  for (const rawLine of stderr.split(/\r?\n/)) {
+  const lines = stderr.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    let rawLine = lines[i]!;
+    // A line break in the folder's name spreads its warning over more lines.
+    if (GIT_UNREADABLE_DIR_START_RE.test(rawLine)) while (!GIT_UNREADABLE_DIR_RE.test(rawLine) && i + 1 < lines.length) rawLine += `\n${lines[++i]!}`;
     const match = GIT_UNREADABLE_DIR_RE.exec(rawLine.trim());
     if (!match) continue;
     const rawDir = match[1]!.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -211,8 +218,15 @@ export function parseGitUnreadableDirs(repoRoot: string, stderr: string, scopePr
         continue;
       }
     }
-    if (seen.has(emitted)) continue;
-    seen.add(emitted);
+    const nameUnsure = sep === '/' && /[\\?\uFFFD]/.test(match[1]!);
+    if (nameUnsure ? seen.get(emitted)?.nameUnsure : seen.has(emitted)) continue;
+    if (nameUnsure) {
+      const unsure = { path: emitted, code: 'EACCES', message: match[2] || rawLine.trim(), isDir: true, nameUnsure };
+      seen.set(emitted, unsure);
+      out.push(unsure);
+      continue;
+    }
+    seen.set(emitted, null);
     const fullDir = isRootDir ? resolve(repoRoot) : lexicalPathUnderRoot(repoRoot, norm);
     let code = 'EACCES';
     let message = match[2] || rawLine.trim();
@@ -275,6 +289,12 @@ export function filterUncheckableWorkingTreeManifest(
   };
 }
 
+/** The other way out for a folder without notes, such as a disk's own or a database's: leave it out of the sync. */
+export function excludeFolderHint(unreadable: ReadonlyArray<UncheckablePath>): string {
+  const folder = unreadable.find(entry => entry.isDir && entry.path && entry.path !== '.');
+  return folder ? ` If a folder holds no notes, add it to the sync.exclude config instead, for example ${sanitizePathForDisplay(folder.path)}/**.` : '';
+}
+
 /** Format a clear operator warning naming errno code(s) and unreadable path(s). */
 export function formatUncheckableWarning(
   uncheckable: ReadonlyArray<UncheckablePath>,
@@ -289,6 +309,6 @@ export function formatUncheckableWarning(
   const macHint = removableVolumeUncheckableHint(rootPath, uncheckable, hostMacOsVolumeProbe());
   return (
     `\n  WARNING: kept ${uncheckable.length} live page(s) during ${mode} because their files could not be checked on disk (${sample}${more}). ` +
-    `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.${macHint}`
+    `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.${excludeFolderHint(uncheckable)}${macHint}`
   );
 }

@@ -1,7 +1,7 @@
 /**
  * #13187: folders gbrain may not open and does not need. An unreadable folder stops a sync so that no page behind it is
  * deleted or unlinked (#12104, #12922). Two kinds can be shown to hold no page, and are skipped with a notice instead:
- * one the system keeps at the root of a volume (ext4's `lost+found` belongs to root), and one Git ignores (a database
+ * the system's own `lost+found` at the root of a volume, and one Git ignores (a database
  * container's data). Either way Git must have nothing committed or staged inside, and no live page may come from it.
  * Every failed or doubtful check answers "may hold pages".
  */
@@ -18,8 +18,6 @@ import { pathToSlug, sanitizePathForDisplay } from './sync.ts';
 
 const GIT_LIMITS = { timeoutMs: 30_000, maxBytes: 1024 * 1024 };
 const LISTING_LIMITS = { timeoutMs: 60_000, maxBytes: 256 * 1024 * 1024 };
-const MACOS_VOLUME_FOLDERS = ['.Trashes', '.Spotlight-V100', '.fseventsd', '.DocumentRevisions-V100', '.TemporaryItems'];
-const WINDOWS_VOLUME_FOLDERS = ['System Volume Information', '$RECYCLE.BIN'];
 
 export type PagelessReason = 'volume system folder' | 'ignored by Git';
 
@@ -29,42 +27,30 @@ function onVolumeRoot(directory: string): boolean {
     return parent === real || statSync(real).dev !== statSync(parent).dev;
   } catch { return false; }
 }
-/** Root made the folder; a container that cannot map root shows it as 65534. */
-function ownedBySystem(directory: string): boolean {
-  try { return [0, 65534].includes(statSync(directory).uid); } catch { return false; }
+/** Root made the folder (a container that cannot map root shows it as 65534) and no other account can go in, as `mkfs` leaves it, so nobody can keep notes there. */
+function closedBySystem(directory: string): boolean {
+  try { const { uid, mode } = statSync(directory); return volumeProbe.systemOwner(uid) && (mode & 0o077) === 0; } catch { return false; }
 }
-const realVolumeProbe = { root: onVolumeRoot, owned: ownedBySystem, platform: process.platform as string };
+const realVolumeProbe = { root: onVolumeRoot, systemOwner: (uid: number) => process.platform !== 'win32' && [0, 65534].includes(uid) };
 let volumeProbe = realVolumeProbe;
-/** Test seam: which directories are the root of a mounted volume, which the system owns (all by default), and the platform. Pass null to restore. */
-export function _setVolumeRootProbeForTests(root: ((directory: string) => boolean) | null, owned: (directory: string) => boolean = () => true, platform: string = process.platform): void {
-  volumeProbe = root ? { root, owned, platform } : realVolumeProbe;
+/** Test seam: which directories are the root of a mounted volume, and which owners are the system (all by default). Pass null to restore. */
+export function _setVolumeRootProbeForTests(root: ((directory: string) => boolean) | null, systemOwner: (uid: number) => boolean = () => true): void {
+  volumeProbe = root ? { root, systemOwner } : realVolumeProbe;
 }
 
+/** A name some reader spells differently: gbrain takes a backslash for a slash, and Git and Node replace control characters and broken UTF-8. It could be read as another folder, so it always may hold pages. */
+const UNCLEAR_NAME = /[\\\p{Cc}\uFFFD]/u;
 const slashed = (path: string) => path.split(sep).join('/').replace(/\/+$/, '');
 
 /**
- * Whether the folder that refused is itself one the system keeps at the root of a volume: its exact name and, except on
- * macOS and Windows, where the owner says nothing, its owner. A folder further down may be a user's own, except another
- * account's part of the Windows recycle bin.
+ * Whether the folder that refused is the system's own `lost+found` at the root of a volume. No other name qualifies: other
+ * systems' folders there can belong to a user or let one in, and then hold notes or another brain's checkout.
  */
 export function isVolumeSystemFolder(root: string, relPath: string): boolean {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath was listed by the caller's own walk below root; the joined path is only stat'ed
-  const directory = resolve(root, relPath), parent = dirname(directory), name = basename(directory), { platform } = volumeProbe;
-  if (platform === 'win32') {
-    if (/^S-1-[\d-]+$/i.test(name) && basename(parent).toUpperCase() === '$RECYCLE.BIN') return volumeProbe.root(dirname(parent));
-    return WINDOWS_VOLUME_FOLDERS.some(folder => folder.toLowerCase() === name.toLowerCase()) && volumeProbe.root(parent);
-  }
-  const byName = platform === 'darwin' && MACOS_VOLUME_FOLDERS.includes(name);
-  return (byName || ['lost+found', ...MACOS_VOLUME_FOLDERS, ...WINDOWS_VOLUME_FOLDERS].includes(name) && volumeProbe.owned(directory)) && volumeProbe.root(parent);
+  const directory = resolve(root, relPath);
+  return basename(directory) === 'lost+found' && closedBySystem(directory) && volumeProbe.root(dirname(directory));
 }
-
-/**
- * `isVolumeSystemFolder` for a caller that needs proof rather than a likely name: the owner must say so on every platform,
- * and on Windows, where Node reports no owner, nothing does.
- */
-export const isProvenSystemFolder = (root: string, relPath: string): boolean =>
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath was listed by the caller's own walk below root; the joined path is only stat'ed
-  volumeProbe.platform !== 'win32' && isVolumeSystemFolder(root, relPath) && volumeProbe.owned(resolve(root, relPath));
 
 /** One spelling for a name in any letter case and accent form, wider than Git's own case folding, which knows only ASCII. Three steps, because `ẞ` and `ß` meet only in `ss`. */
 const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
@@ -95,13 +81,13 @@ function importReadsIgnoreRules(root: string, scope: string): boolean {
 
 /**
  * Why the unreadable `relPath` (slash-separated, below `root`) holds no file gbrain would read as a page, or null when it
- * may. `includeGitignored` is a run that imports ignored files, which leaves only the volume folders; so does a source
+ * may. `includeGitignored` is a run that imports ignored files, which leaves only `lost+found`; so does a source
  * (`scope`, or `root` itself) that Git ignores, because import then walks all of it. Says nothing about
  * pages already imported from it: a caller with a database asks `entriesThatMayHoldPages`.
  */
 export function pagelessReason(root: string, relPath: string, opts: { includeGitignored?: boolean; scope?: string } = {}, committed: () => string[] | null = () => committedPaths(root)): PagelessReason | null {
   const path = slashed(relPath);
-  if (!path || path === '.') return null;
+  if (!path || path === '.' || UNCLEAR_NAME.test(path)) return null;
   const reason = isVolumeSystemFolder(root, path) ? 'volume system folder'
     : !opts.includeGitignored && ignoredByEveryReader(root, path) && importReadsIgnoreRules(root, opts.scope || '.') ? 'ignored by Git' : null;
   if (!reason) return null;
@@ -236,7 +222,8 @@ export async function entriesThatMayHoldPages<T extends UncheckablePath>(engine:
   const reasons = new Map<string, PagelessReason | null>();
   for (const entry of entries) {
     const folder = folderOf(entry);
-    if (!reasons.has(folder)) reasons.set(folder, isAccessRefusal(entry.code) && !isAbsolute(folder) ? pagelessReason(root, folder, opts, committed) : null);
+    if (entry.nameUnsure) reasons.set(folder, null);
+    else if (!reasons.has(folder)) reasons.set(folder, isAccessRefusal(entry.code) && !isAbsolute(folder) ? pagelessReason(root, folder, opts, committed) : null);
   }
   const pageless = new Map([...reasons].filter((entry): entry is [string, PagelessReason] => entry[1] !== null));
   if (pageless.size === 0) return [...entries];
