@@ -19,7 +19,7 @@ import { runRenamesPhase } from './renames.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
-import { moveBackDiscardedRenames, noteWorkingTreePaths, recordImportedPaths } from './working-tree-paths.ts';
+import { saveReceipts, trackWorkingTreePaths } from './working-tree-paths.ts';
 
 export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult & UpstreamResultField> {
   // #5988: content refusals are held, not failed; every exit reports the holds.
@@ -75,9 +75,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
 
   if (plan.workingTreePaths) {
     const { filtered, holds, workingTreePaths } = plan;
-    const drains = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to]), ...(holds?.rescreen ?? [])]);
-    await noteWorkingTreePaths(engine, workingTreePaths, workingTreePaths.uncommitted.filter(path => drains.has(plan.modePath(path))));
-    await moveBackDiscardedRenames(engine, workingTreePaths);
+    const renamed = new Set(filtered.renamed.flatMap(r => [r.from, r.to]));
+    const drains = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...renamed, ...(holds?.rescreen ?? [])]);
+    await trackWorkingTreePaths(workingTreePaths, workingTreePaths.uncommitted.filter(path => drains.has(plan.modePath(path)) && !workingTreePaths.renamed.has(path)),
+      [...workingTreePaths.renamed].filter(path => renamed.has(plan.modePath(path))));
   }
 
   registerCheckpointCleanup(run);
@@ -97,7 +98,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
       ?? (await runRenamesPhase(run, plan, progress, noEmbed))
       ?? (await runImportsPhase(run, plan, progress, noEmbed));
   } finally {
-    if (plan.workingTreePaths) await recordImportedPaths(engine, plan.workingTreePaths);
+    if (plan.workingTreePaths) await saveReceipts(engine, plan.workingTreePaths);
   }
   return ended
     ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));

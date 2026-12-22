@@ -94,13 +94,6 @@ for (const backend of testBackends()) {
       expect(await pages()).toEqual(COMMITTED);
     }, 120_000);
 
-    test('a discarded rename', async () => {
-      await sync(); git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
-      expect(Object.keys(await pages())).toEqual(['notes/contacts', 'notes/plan-b']);
-      git('reset', '-q', '--hard'); await sync();
-      expect(await pages()).toEqual(COMMITTED);
-    }, 120_000);
-
     test('a run that imported a draft and then failed still takes it back', async () => {
       await sync(); makeDirty();
       const softDelete = engine.softDeletePages;
@@ -230,21 +223,6 @@ for (const backend of testBackends()) {
       expect(await pages()).toEqual(COMMITTED);
     }, 120_000);
 
-    for (const full of [false, true]) test(`a discarded rename keeps the page and its history (${full ? '--full' : 'plain'})`, async () => {
-      await sync(); write('plan', 'Second committed plan.'); git('commit', '-qam', 'second'); await sync();
-      const page = async () => (await engine.executeRaw<{ id: number; slug: string; versions: number }>(
-        "SELECT p.id, p.slug, (SELECT count(*)::int FROM page_versions v WHERE v.page_id=p.id) AS versions FROM pages p WHERE source_id='notes' AND deleted_at IS NULL AND slug LIKE 'notes/plan%'"));
-      const before = await page();
-      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
-      expect((await page()).map(p => [p.id, p.slug])).toEqual([[before[0]!.id, 'notes/plan-b']]);
-      git('reset', '-q', '--hard'); await sync({ full });
-      const after = await page();
-      expect(after.map(p => [p.id, p.slug])).toEqual([[before[0]!.id, 'notes/plan']]);
-      expect(after[0]!.versions).toBeGreaterThanOrEqual(before[0]!.versions);
-      expect((await pages())['notes/plan']).toBe('Second committed plan.');
-      expect(await record()).toEqual({});
-    }, 120_000);
-
     test('a page whose file is behind a symlink that no longer resolves stays', async () => {
       await sync(); mkdirSync(join(repo, 'notes/later'));
       writeFileSync(join(repo, 'notes/later/idea.md'), '# idea\n\nUntracked.\n'); await sync({ workingTree: true });
@@ -285,58 +263,114 @@ for (const backend of testBackends()) {
       } finally { rmSync(other, { recursive: true, force: true }); }
     }, 120_000);
 
-    test('a clean checkout leaves a rename the first one imported, and the first one can still discard it', async () => {
-      await sync(); const { 'notes/plan': id } = await ids();
-      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
-      const other = mkdtempSync(join(tmpdir(), 'gbrain-discard-clone-'));
-      try {
-        execFileSync('git', ['clone', '-q', repo, other], { stdio: 'pipe' });
-        await syncFrom(other);
-        expect(Object.keys(await pages())).toEqual(['notes/contacts', 'notes/plan-b']);
-      } finally { rmSync(other, { recursive: true, force: true }); }
-      git('reset', '-q', '--hard'); await sync();
-      expect(await pages()).toEqual(COMMITTED);
-      expect((await ids())['notes/plan']).toBe(id);
-    }, 120_000);
+    /** Every live page's id with the number of versions kept for it. */
+    const history = async () => new Map((await engine.executeRaw<{ id: number; versions: number }>(
+      "SELECT id, (SELECT count(*)::int FROM page_versions v WHERE v.page_id=p.id) AS versions FROM pages p WHERE source_id='notes' AND deleted_at IS NULL")).map(r => [Number(r.id), Number(r.versions)]));
+    const twoVersions = async () => {
+      await sync(); write('plan', 'Second committed plan.'); git('commit', '-qam', 'second'); await sync();
+      return { id: (await ids())['notes/plan']!, versions: (await history()).get((await ids())['notes/plan']!)! };
+    };
+    const rename = (from: string, to: string) => git('mv', `notes/${from}.md`, `notes/${to}.md`);
 
-    for (const workingTree of [false, true]) test(`a discarded rename whose old file was edited again (${workingTree ? '--working-tree' : 'plain'})`, async () => {
-      await sync(); const { 'notes/plan': id } = await ids();
-      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
-      git('reset', '-q', '--hard'); write('plan', 'A new draft.'); await sync({ workingTree });
-      expect(Object.values(await ids())).toContain(id);
-      if (workingTree) expect(await pages()).toEqual({ ...COMMITTED, 'notes/plan': 'A new draft.' });
-      git('checkout', '--', '.'); await sync();
-      expect(await pages()).toEqual(COMMITTED);
-      expect((await ids())['notes/plan']).toBe(id);
-    }, 120_000);
-
-    test('a discarded rename whose old slug another page took deletes and overwrites neither page', async () => {
-      await sync(); const { 'notes/plan': id } = await ids();
-      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
-      await engine.putPage('notes/plan', { type: 'note', title: 'plan', compiled_truth: 'Saved at the old name.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
-      git('reset', '-q', '--hard'); await sync(); await sync();
-      expect(await pages()).toMatchObject({ 'notes/plan': 'Saved at the old name.', 'notes/plan-b': 'Committed plan.' });
+    for (const [name, then] of Object.entries({
+      'discarded': async () => { git('reset', '-q', '--hard'); await sync(); await sync(); },
+      'discarded before a sync --full': async () => { git('reset', '-q', '--hard'); await sync({ full: true }); await sync(); },
+      'discarded with a new draft at the old name': async () => { git('reset', '-q', '--hard'); write('plan', 'A new draft.'); await sync({ workingTree: true }); git('checkout', '--', '.'); await sync(); },
+      'followed by another one and discarded': async () => { rename('plan-b', 'plan-c'); await sync({ workingTree: true }); git('reset', '-q', '--hard'); await sync(); },
+      'followed by another one and committed': async () => { rename('plan-b', 'plan-c'); git('commit', '-qm', 'move'); await sync(); await sync(); },
+      'undone at the old name only': async () => { git('checkout', 'HEAD', '--', 'notes/plan.md'); await sync({ workingTree: true }); await sync(); },
+    })) test(`a staged rename loses neither the page nor its history when it is ${name}`, async () => {
+      const { id, versions } = await twoVersions();
+      rename('plan', 'plan-b'); await sync({ workingTree: true });
       expect((await ids())['notes/plan-b']).toBe(id);
+      await then();
+      expect((await history()).get(id) ?? -1).toBeGreaterThanOrEqual(versions);
+      expect(Object.values(await pages())).toContain('Second committed plan.');
     }, 120_000);
 
-    test('discarded chained renames give every page its own slug back', async () => {
-      await sync(); const before = await ids();
-      git('mv', 'notes/contacts.md', 'notes/people.md'); git('mv', 'notes/plan.md', 'notes/contacts.md'); await sync({ workingTree: true });
-      git('reset', '-q', '--hard'); await sync();
-      expect(await pages()).toEqual(COMMITTED);
-      expect(Object.values(await ids()).sort()).toEqual(Object.values(before).sort());
-      await sync();
-      expect(await pages()).toEqual(COMMITTED);
+    test('a sync --working-tree after the old name of a staged rename came back makes no second page', async () => {
+      const { id } = await twoVersions();
+      rename('plan', 'plan-b'); await sync({ workingTree: true });
+      git('checkout', 'HEAD', '--', 'notes/plan.md'); await sync({ workingTree: true });
+      expect(await ids()).toEqual({ 'notes/contacts': (await ids())['notes/contacts']!, 'notes/plan-b': id });
     }, 120_000);
 
-    test('a file renamed twice before its commit keeps the first page', async () => {
-      await sync(); const { 'notes/plan': id } = await ids();
-      git('mv', 'notes/plan.md', 'notes/plan-b.md'); await sync({ workingTree: true });
-      git('mv', 'notes/plan-b.md', 'notes/plan-c.md'); await sync({ workingTree: true });
-      expect(Object.values(await ids())).toContain(id);
-      git('reset', '-q', '--hard'); await sync();
-      expect(await pages()).toEqual(COMMITTED);
+    for (const full of [false, true]) test(`a staged rename imported by sync --full and discarded gives the page its history back (then ${full ? '--full' : 'plain'})`, async () => {
+      const { id, versions } = await twoVersions();
+      rename('plan', 'plan-b'); await sync({ full: true });
+      expect(Object.keys(await pages())).toEqual(['notes/contacts', 'notes/plan-b']);
+      git('reset', '-q', '--hard'); await sync({ full });
+      expect(await pages()).toEqual({ ...COMMITTED, 'notes/plan': 'Second committed plan.' });
       expect((await ids())['notes/plan']).toBe(id);
+      expect((await history()).get(id)).toBeGreaterThanOrEqual(versions);
+      expect(await record()).toEqual({});
+    }, 120_000);
+
+    test('chained staged renames, discarded, lose no page', async () => {
+      await sync(); const before = Object.values(await ids());
+      rename('contacts', 'people'); rename('plan', 'contacts'); await sync({ workingTree: true });
+      git('reset', '-q', '--hard'); await sync(); await sync();
+      expect([...(await history()).keys()]).toEqual(expect.arrayContaining(before));
+    }, 120_000);
+
+    const deletePage = (name: string) => engine.softDeletePages([`notes/${name}`], { sourceId: 'notes' });
+
+    test('a page deleted on purpose after its uncommitted import stays deleted', async () => {
+      await sync(); write('plan', 'A draft.'); await sync({ workingTree: true });
+      await deletePage('plan'); discardAll(); await sync();
+      expect(await pages()).toEqual({ 'notes/contacts': 'Committed contacts.' });
+    }, 120_000);
+
+    test('a page saved and deleted again after an uncommitted removal stays deleted with its text', async () => {
+      await sync(); unlinkSync(join(repo, 'notes/contacts.md')); await sync({ workingTree: true });
+      await engine.putPage('notes/contacts', { type: 'note', title: 'contacts', compiled_truth: 'Saved later.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+      await deletePage('contacts'); discardAll(); await sync();
+      expect(await pages()).toEqual({ 'notes/plan': 'Committed plan.' });
+      expect((await engine.getPage('notes/contacts', { sourceId: 'notes', includeDeleted: true }))?.compiled_truth).toBe('Saved later.');
+    }, 120_000);
+
+    test('a page removed by a sync and purged since comes back from its restored file', async () => {
+      await sync(); unlinkSync(join(repo, 'notes/contacts.md')); await sync({ workingTree: true });
+      await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='notes/contacts'");
+      discardAll(); await sync();
+      expect(await pages()).toEqual(COMMITTED);
+    }, 120_000);
+
+    /** Runs `edit` once, right before the engine's next `method` call that `when` accepts. */
+    const before = async (method: 'resolveSlugsByPaths' | 'getPage' | 'setConfig', when: (first: unknown) => boolean, edit: () => Promise<unknown>, run: () => Promise<unknown>) => {
+      const original = engine[method] as (...args: unknown[]) => Promise<unknown>;
+      let edited = false;
+      (engine as unknown as Record<string, unknown>)[method] = async function (this: BrainEngine, ...args: unknown[]) {
+        if (!edited && when(args[0])) { edited = true; await edit(); }
+        return original.apply(this, args);
+      };
+      try { await run(); } finally { (engine as unknown as Record<string, unknown>)[method] = original; }
+      expect(edited).toBe(true);
+    };
+
+    test('an edit saved while the undo is running is neither deleted nor overwritten', async () => {
+      await sync(); write('plan', 'A draft.'); write('scratch', 'Untracked.'); await sync({ workingTree: true }); discard();
+      await before('resolveSlugsByPaths', () => true, () => editPage('scratch', 'Edited during the sync.'), () =>
+        before('getPage', slug => slug === 'notes/plan', () => editPage('plan', 'Edited during the sync too.'), async () => expect(await sync()).toBe('synced')));
+      expect(await pages()).toEqual({ ...COMMITTED, 'notes/plan': 'Edited during the sync too.', 'notes/scratch': 'Edited during the sync.' });
+      expect(await sync()).toBe('up_to_date');
+    }, 120_000);
+
+    test('an edit saved right after the uncommitted import is not taken for it', async () => {
+      await sync(); write('plan', 'A draft.'); write('scratch', 'Untracked.');
+      await before('setConfig', key => key === 'sync.working_tree_paths.notes', async () => { await editPage('plan', 'Edited at once.'); await editPage('scratch', 'Edited at once too.'); },
+        () => sync({ workingTree: true }));
+      discard(); await sync(); await sync();
+      expect(await pages()).toEqual({ ...COMMITTED, 'notes/plan': 'Edited at once.', 'notes/scratch': 'Edited at once too.' });
+    }, 120_000);
+
+    test('an uncommitted file that says what its page already says is not an import to undo', async () => {
+      await sync();
+      await engine.putPage('notes/plan', { type: 'note', title: 'plan', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+      writeFileSync(join(repo, 'notes/plan.md'), '---\ntype: note\ntitle: plan\n---\n\nSaved by an agent.\n');
+      await sync({ workingTree: true }); await sync({ workingTree: true });
+      git('checkout', '--', 'notes/plan.md'); await sync();
+      expect((await pages())['notes/plan']).toBe('Saved by an agent.');
     }, 120_000);
 
     test('a page saved where a file never imported stays', async () => {

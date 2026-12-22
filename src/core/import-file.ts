@@ -100,6 +100,9 @@ export interface ImportEmbeddingResult {
   error?: string;
 }
 
+/** #12483: runs in an import's transaction after its writes, with the row it replaced (a tombstone included, null for a new page); a throw rolls the write back. */
+export type OnStored = (tx: BrainEngine, slug: string, base: Page | null) => Promise<void>;
+
 export interface ImportResult {
   slug: string;
   status: 'imported' | 'skipped' | 'error';
@@ -330,6 +333,7 @@ export async function importFromContent(
     /** #7880: external content (ingest_capture, connector and company-brain files) asking for `visibility: private` in a spelling page privacy does not read refuses `visibility_noncanonical` (`screenImportContent`); nothing is stored. */
     holdNoncanonicalPrivate?: boolean;
     beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>;
+    /** #12483: see OnStored. */ onStored?: OnStored;
     /** GST-2112: the revision (null: no page) a caller's check read; a different base refuses `revision_conflict`, and the write transaction re-proves the base. */
     expectedBaseRevision?: string | null;
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
@@ -537,6 +541,7 @@ export async function importFromContent(
         await refreshSourcePath(tx, slug, sourceId, opts.sourcePath, existing, originUri);
         if (opts.beforeCommit) await verifyPageReadable(tx, slug, refreshBody ? hash : existing?.content_hash ?? hash, sourceId, 'importFromContent');
         await opts.beforeCommit?.(tx, slug);
+        await opts.onStored?.(tx, slug, existing);
         return true;
       });
     };
@@ -858,6 +863,7 @@ export async function importFromContent(
       }
       if (!opts.coordinated) await verifyPageReadable(tx, slug, hash, sourceId, 'importFromContent');
       await opts.beforeCommit?.(tx, slug);
+      await opts.onStored?.(tx, slug, existing);
       await disposition.persistReceipt(tx, { existed: !!existing });
       if (postCommitEmbedding && !noEmbed && chunks.length > 0) {
         // Capture the complete installed projection before releasing the page
@@ -1016,6 +1022,7 @@ export async function importFromFile(
     activePack?: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string> }> };
     /** Git first-commit date of the file (opt-in, see git-first-commit.ts); an undated page's fallback anchor. */
     firstCommitAt?: Date;
+    /** #12483: see OnStored. A streamed (oversized) file does not call it. */ onStored?: OnStored;
     /** GBRA-217: a sync import's reason from Git and history-gap marker for the snapshot this import archives. */ history?: import('./page-state/versions.ts').VersionHistory;
     /** Wave B: the segmented-storage policy, read once per command; with the switch on, a Markdown file over the single-string ceiling imports streamed. Absent: it refuses as before. */
     bodyPolicy?: PageBodyPolicy;
@@ -1225,6 +1232,7 @@ export async function importCodeFile(
   relativePath: string,
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
+    onStored?: OnStored;
     prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
@@ -1288,7 +1296,7 @@ export async function importCodeFile(
       return opts.prepare({ slug, parsedPage, observedRevision: existing.knowledge_revision ?? null, noop: true, result, validate: async () => {},
         apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
     }
-    await engine.transaction(tx => assertImportBase(tx, slug, sourceId ?? 'default', existing));
+    await engine.transaction(async tx => { await assertImportBase(tx, slug, sourceId ?? 'default', existing); await opts.onStored?.(tx, slug, existing); });
     const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
     return { slug, status: 'skipped', chunks: 0, ...(resealed ? { resealed } : {}) };
   }
@@ -1300,7 +1308,7 @@ export async function importCodeFile(
     const apply = (tx: BrainEngine) => installPageProjection(tx, snapshot, projection.chunks,
       { seal: true, preserveEmbeddings: true, code: projection.code });
     if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: snapshot.snapshot.revision, noop: false, result, validate: async () => {}, apply });
-    await engine.transaction(apply);
+    await engine.transaction(async tx => { await apply(tx); await opts.onStored?.(tx, slug, existing); });
     return result;
   }
 
@@ -1413,6 +1421,7 @@ export async function importCodeFile(
     // Read-back inside the transaction, as the markdown path does (#6011): a page is not written until it reads back,
     // and a concurrent writer that commits after this transaction can no longer fail an import that committed.
     else await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile');
+    await opts.onStored?.(tx, slug, existing);
   };
   if (opts.prepare) {
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
@@ -1803,6 +1812,7 @@ async function maybeOcrGated(
 export interface ImportImageOptions {
   prepare?: (prepared: Omit<import('./persistence/prepared-import.ts').PreparedContentImport, 'parsedPage'>) => Promise<ImportResult>;
   bytes?: Buffer;
+  /** #12483: see OnStored. */ onStored?: OnStored;
   /** Override default OCR concurrency for tests. */
   ocrConcurrency?: number;
   /** Skip the embed call (for tests that want fast metadata-only inserts). */
@@ -1890,7 +1900,7 @@ export async function importImageFile(
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
       if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing.knowledge_revision ?? null, noop: true,
         result: { slug: imageSlug, status: 'skipped', chunks: 0 }, validate: async () => {}, apply: async () => {} });
-      await engine.transaction(tx => assertImportBase(tx, imageSlug, sourceOpts.sourceId, existing));
+      await engine.transaction(async tx => { await assertImportBase(tx, imageSlug, sourceOpts.sourceId, existing); await opts.onStored?.(tx, imageSlug, existing); });
       // #6529: an unchanged, complete image still records its origin (#4588's skip-path heal for images).
       await refreshSourcePath(engine, imageSlug, sourceOpts.sourceId, relativePath, existing, null);
       return { slug: imageSlug, status: 'skipped', chunks: 0 };
@@ -2015,6 +2025,7 @@ export async function importImageFile(
           break; // one canonical link per image
         }
       }
+      await opts.onStored?.(tx, imageSlug, existing);
     },
   };
 

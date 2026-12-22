@@ -91,7 +91,7 @@ export interface EnrichmentResult {
    * Why nothing was written: the page is retired and its superseded_by / merged_into chain has no live target (B-9),
    * or both this entity's slug and its hash-tagged slug hold pages that name another entity.
    */
-  skipped_reason?: 'retired_page_unfollowable' | 'entity_slug_taken' | 'page_not_found';
+  skipped_reason?: 'retired_page_unfollowable' | 'entity_slug_taken' | 'page_not_found' | 'entity_page_deleted';
   tier: 1 | 2 | 3;
   backlinkCreated: boolean;
   timelineAdded: boolean;
@@ -342,6 +342,13 @@ async function planEntity(
         suggestedTier,
         tierEscalated,
       };
+    }
+    // #12532: the import revives a deleted page under the stub's text, so a deleted entity stays deleted.
+    const deleted = await engine.getPage(slug, { sourceId, includeDeleted: true });
+    if (deleted) {
+      if (await hidden(slug, deleted)) return notFound();
+      return { slug, action: 'skipped', skipped_reason: 'entity_page_deleted', tier, backlinkCreated: false, timelineAdded: false,
+        mentionCount, mentionSources, suggestedTier, tierEscalated };
     }
     // CREATE path — new entity page
     const title = request.entityName;

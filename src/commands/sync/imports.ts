@@ -4,7 +4,7 @@
  * the progress-aware stall watchdog.
  */
 import { existsSync } from 'fs';
-import { noteImportedPath } from './working-tree-paths.ts';
+import { importWithReceipt } from './working-tree-paths.ts';
 import { join } from 'path';
 import { AbortError } from '../../core/abort-check.ts';
 import { importCompanyBrainFile } from '../../core/company-brain/profile.ts';
@@ -356,9 +356,9 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     // Pre-fix, a committed .png went through importFile's UTF-8 text read
     // and failed — images only ever landed via `sync --full`.
     const result = await observed(pacer, () =>
-      isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
-        ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId })
-        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }));
+      importWithReceipt(ctx.workingTreePaths, path, onStored => isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
+        ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, onStored })
+        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), onStored })));
     noteTypeWarning(run, result.type_warning);
     noteScreenedImport(holds, path, result);
     if (await holdRefusedImport(eng, holds, path, filePath, result)) {
@@ -372,7 +372,6 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
       // issue #1939: record the file path (not slug) so the gate clears any
       // prior failure-ledger row — success resets the auto-skip attempt streak.
       succeededPaths.push(path);
-      await noteImportedPath(eng, ctx.workingTreePaths, path);
       // v0.41.13.0 (T2): bump filesImported on every successful
       // persist. partial() reports this so cron operators see how
       // much actually landed before --timeout fired.
@@ -402,10 +401,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
       // so mark it completed (matches import-checkpoint's posture).
       // #12922: retain slug so recovery after an unreadable-tree partial
       // still extracts any page left stale from the prior aborted run.
-      if (result.slug && !result.skip_reason) {
-        run.unchangedSlugs.push(result.slug);
-        await noteImportedPath(eng, ctx.workingTreePaths, path);
-      }
+      if (result.slug && !result.skip_reason) run.unchangedSlugs.push(result.slug);
       await clearLegacyHold(eng, holds, path);
       await markCompleted(run, path);
     }

@@ -18,6 +18,7 @@ import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
+import { softDeleteWorkingTreePage } from './working-tree-paths.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
@@ -102,11 +103,29 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'workingTreePaths'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
-  const { opts, filtered } = plan;
+  const { opts, filtered, workingTreePaths } = plan;
+  // #12483: an uncommitted removal, or the undo of an uncommitted import, checks its page and leaves its receipt in the
+  // delete's own transaction, so it goes one page at a time.
+  const guarded = (path: string) => !!workingTreePaths && (workingTreePaths.undo.has(path) || workingTreePaths.tracked.has(path));
+  const softDelete = (path: string, slug: string): Promise<string[]> => guarded(path)
+    ? softDeleteWorkingTreePage(engine, workingTreePaths!, path, slug)
+    : softDeleteSyncPages(engine, [slug], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID });
+  const deleteOne = async (path: string, slug: string, batchError?: unknown): Promise<void> => {
+    const text = (error: unknown) => error instanceof Error ? error.message : String(error);
+    try {
+      const deleted = await softDelete(path, slug);
+      if (deleted.length) noteCommittedProgress();
+      pagesAffected.push(...deleted);
+      for (const s of deleted) deletedSlugs.add(s);
+      await markCompleted(run, path);
+    } catch (error) {
+      failedFiles.push({ path, error: `delete failed: ${text(error)}${batchError === undefined ? '' : ` (batch error: ${text(batchError)})`}` });
+    }
+  };
   // v0.41.19.0 (T2/D6/D7/D16/D18 via /plan-eng-review + codex outside-voice):
   // batched delete loop. Replaces the per-file N+1 that PR #1538 originally
   // batched on Postgres only. See plan file:
@@ -178,7 +197,8 @@ export async function runDeletesPhase(
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
-        const deletable = batch.filter(p => resolution.slugs.has(p));
+        for (const p of batch) if (resolution.slugs.has(p) && guarded(p)) await deleteOne(p, resolution.slugs.get(p)!);
+        const deletable = batch.filter(p => resolution.slugs.has(p) && !guarded(p));
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the
@@ -186,7 +206,7 @@ export async function runDeletesPhase(
         // set, the purge phase hard-deletes later, and a re-import within
         // the window revives via putPage's upsert.
         try {
-          const deleted = await softDeleteSyncPages(engine, slugs, deleteScopedOpts);
+          const deleted = slugs.length ? await softDeleteSyncPages(engine, slugs, deleteScopedOpts) : [];
           // D6: only push slugs that actually transitioned. Filters phantom
           // slugs (paths in filtered.deleted but with no DB row — or rows
           // already soft-deleted) so downstream extract/embed don't waste
@@ -205,20 +225,7 @@ export async function runDeletesPhase(
           // unrecoverable per-slug failures land in failedFiles and the run
           // CONTINUES (--skip-failed semantics), matching the existing
           // import-loop pattern.
-          for (let j = 0; j < slugs.length; j++) {
-            try {
-              await softDeleteSyncPages(engine, [slugs[j]], deleteScopedOpts);
-              noteCommittedProgress();
-              pagesAffected.push(slugs[j]);
-              deletedSlugs.add(slugs[j]);
-              await markCompleted(run, deletable[j]);
-            } catch (perSlugErr) {
-              failedFiles.push({
-                path: deletable[j],
-                error: `delete failed: ${perSlugErr instanceof Error ? perSlugErr.message : String(perSlugErr)} (batch error: ${err instanceof Error ? err.message : String(err)})`,
-              });
-            }
-          }
+          for (const [j, slug] of slugs.entries()) await deleteOne(deletable[j]!, slug, err);
         }
         progress.tick(batch.length, `deletes ${Math.min(i + DELETE_BATCH_SIZE, deletesToDo.length)}/${deletesToDo.length}`);
         await maybeYield(run);
@@ -241,21 +248,7 @@ export async function runDeletesPhase(
           progress.tick(1, path);
           continue;
         }
-        try {
-          // #4587: soft-delete with the same 'default' fallback the old
-          // optional-opts deletePage call applied on this legacy lane
-          // (opts.sourceId is undefined here by construction).
-          await softDeleteSyncPages(engine, [slug], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID });
-          noteCommittedProgress();
-          pagesAffected.push(slug);
-          deletedSlugs.add(slug);
-          await markCompleted(run, path);
-        } catch (err) {
-          failedFiles.push({
-            path,
-            error: `delete failed: ${err instanceof Error ? err.message : String(err)}`,
-          });
-        }
+        await deleteOne(path, slug);
         progress.tick(1, slug);
       }
     }

@@ -57,6 +57,15 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
+    test('a deleted page at the name\'s own slug is neither revived nor overwritten', async () => {
+      await withEngine(backend, async engine => {
+        await person(engine, 'people/dana-example', 'Dana Example', 'The original text.');
+        await engine.softDeletePage('people/dana-example');
+        expect(await mention(engine, 'Dana Example')).toEqual({ action: 'skipped', slug: 'people/dana-example' });
+        expect(await people(engine)).toEqual([{ slug: 'people/dana-example', live: false, body: 'The original text.', mentions: 0, links: 0 }]);
+      });
+    }, 120_000);
+
     test('with nothing at the old slug, a mention still follows the rename', async () => {
       await withEngine(backend, async engine => {
         await person(engine, 'people/bob-example', 'Bob Example', 'A contact.');

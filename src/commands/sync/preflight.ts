@@ -60,7 +60,7 @@ import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from 
 import { applyHoldsToManifest, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
-import { deletableGonePaths, manifestPaths, openWorkingTreePaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { deletableGonePaths, manifestPaths, openWorkingTreePaths, undoPaths, type WorkingTreePaths } from './working-tree-paths.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
@@ -187,8 +187,8 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const sourceRootMode = scoped && slugRootMode === 'source-root';
   const workingTreePaths = company ? null : await openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot,
     manifest: workingTreeRead ? workingTreeManifest : null, pagePath: path => sourceRootMode ? scopeRel(path) : path,
-    selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts), importsUncommitted: importWorkingTree });
-  const discarded = !!workingTreePaths && workingTreePaths.present.length + workingTreePaths.gone.length + workingTreePaths.movedBack.length > 0;
+    selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) });
+  const discarded = !!workingTreePaths && workingTreePaths.present.length + workingTreePaths.gone.length > 0;
   if (holds) {
     const holdUnreadableDirs = sourceRootMode
       ? workingTreeUncheckable.map(u => {
@@ -343,7 +343,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
   // A path an interrupted run already drained at its uncommitted state is drained again now that it changed back.
-  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone, ...workingTreePaths.movedBack].map(workingTreePaths.pagePath) : []);
+  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone].map(workingTreePaths.pagePath) : []);
   const undrained = changedBack.size ? completedPaths.filter(path => !changedBack.has(path)) : completedPaths;
 
   return {
@@ -1195,10 +1195,10 @@ async function computeFilteredDelta(
   const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
   const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
   if (input.workingTreePaths) {
-    const named = new Set(manifestPaths(manifest));
-    const unnamed = (paths: readonly string[]) => paths.filter(path => !named.has(path));
-    manifest.modified.push(...unnamed(input.workingTreePaths.present));
-    manifest.deleted.push(...unnamed(importWorkingTree ? input.workingTreePaths.gone : await deletableGonePaths(engine, input.workingTreePaths)));
+    const named = new Set(manifestPaths(manifest)), { workingTreePaths } = input;
+    const undo = (paths: readonly string[]) => undoPaths(workingTreePaths, paths.filter(path => !named.has(path)));
+    manifest.modified.push(...undo(workingTreePaths.present));
+    manifest.deleted.push(...undo(importWorkingTree ? workingTreePaths.gone : await deletableGonePaths(engine, workingTreePaths)));
   }
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));
