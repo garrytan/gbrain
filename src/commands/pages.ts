@@ -106,7 +106,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   }
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
-    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
+    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...(result.kept_files ? { kept_files: result.kept_files } : {}), ...unapproved,
       ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
@@ -119,6 +119,8 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   } else {
     console.log(`Purged ${result.count} page(s) (older than ${olderThanHours}h):`);
     for (const slug of result.slugs) console.log(`  ${slug}`);
+    if (result.kept_files) console.log('Only the database records were purged. These files are still in the checkout; delete any whose text should be gone:');
+    for (const f of result.kept_files ?? []) console.log(`  ${f.source_id}/${f.slug}: ${f.path}`);
   }
 }
 
@@ -138,6 +140,7 @@ Subcommands:
                                     Hard-delete soft-deleted pages older than the cutoff
                                     (default 72h) in every source of the brain (per-source
                                     purge is not supported). Cascades to chunks/links/edges.
+                                    A page's file still in the checkout is left there and named.
                                     Asks first: a TTY prompt, --yes, or exit 3 with the
                                     consent payload. Preview with --dry-run --json.
                                     Mirror of the autopilot purge phase. On a managed brain a

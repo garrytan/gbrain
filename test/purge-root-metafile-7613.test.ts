@@ -17,8 +17,8 @@ const note = (title: string, body: string) => serializeMarkdown({}, body, '', { 
 /**
  * Pages imported before the brain was managed (and before their path became a sync metafile), soft-deleted past the
  * 72-hour retention. Each file holds `disk` when given, else the page's own markdown, so the purge's comparison matches.
- * The checkout is a Git repository with no commit, so every file is uncommitted: GST-2201 keeps a committed file on purge,
- * and these tests need the purge to be allowed to remove a file so that only the #7613 metafile rule keeps one.
+ * The checkout is a Git repository with no commit, so every file is uncommitted. The purge keeps every file (#13019); these
+ * tests check which pages it may purge beside one.
  */
 function seedExpiredTombstones(files: LegacyFile[]) {
   return async ({ engine, root }: { engine: BrainEngine; root: string }) => {
@@ -64,7 +64,7 @@ for (const backend of testBackends()) {
     }, { databaseUrl, setup: seedExpiredTombstones(files) });
   }, 120_000);
 
-  test(`[${backend}] #7613: a nested metafile keeps its drift check and an ordinary root file is still removed`, async () => {
+  test(`[${backend}] #7613: a nested metafile keeps its drift check, and an ordinary root file's page is purged beside its file`, async () => {
     const topicPage = note('Topic readme', 'What notes/topic held when it was imported.');
     const topicDisk = '# Topic\n\nEdited after the page was deleted.\n';
     const plain = note('Scratch', 'A root page that is not scaffolding.');
@@ -78,7 +78,9 @@ for (const backend of testBackends()) {
       expect(result.blocked).toEqual([expect.objectContaining({ slug: 'notes/topic/readme', code: 'source_changed' })]);
       expect(await remainingSlugs(engine)).toEqual(['notes/topic/readme']);
       expect(readFileSync(join(root, 'notes/topic/README.md'), 'utf8')).toBe(topicDisk);
-      expect(existsSync(join(root, 'scratch.md'))).toBe(false);
+      // #13019: the retention purge never deletes a file; it removes the record and names the file it left.
+      expect(readFileSync(join(root, 'scratch.md'), 'utf8')).toBe(plain);
+      expect(result.kept_files).toEqual([{ source_id: 'default', slug: 'scratch', path: 'scratch.md' }]);
     }, { databaseUrl, setup: seedExpiredTombstones(files) });
   }, 120_000);
 

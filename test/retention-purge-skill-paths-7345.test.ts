@@ -6,8 +6,8 @@
  * (`skill_bundle_required`, `class: caller`), so such a tombstone parked forever even when no pack skill owned its path.
  * #6910 exempted only the ghost retirement. Protects: an expired tombstone under `skills/` that is not a pack member and
  * has no file is removed database-only like any other tombstone, with no pack file change; a tombstone on a pack member's
- * path stays refused; a non-member tombstone whose file is still on disk (the purge would remove a file under the pack
- * root) stays refused; and the retention exemption needs a soft-deleted page and the retention purge itself. Every case
+ * path stays refused; a non-member tombstone whose file is still on disk is purged beside that file, which is
+ * never touched (#13019); and the retention exemption needs a soft-deleted page and the retention purge itself. Every case
  * drives a real PGLite brain with a claimed canonical worktree and a really adopted pack.
  */
 import { describe, expect, test } from 'bun:test';
@@ -94,14 +94,16 @@ const present = async (engine: BrainEngine, slug: string) => (await engine.execu
   'SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2', [SOURCE, slug]))[0]!.n === 1;
 
 describe('#7345 retention purge of tombstones under the shared skillpack', () => {
-  test('an expired non-member tombstone under skills/ is purged database-only; a pack member or a tombstone with a file on disk stays refused', () => fixture(async f => {
+  test('an expired non-member tombstone under skills/ is purged database-only; a pack member stays refused, and a file on disk is never touched', () => fixture(async f => {
     const result = await purgeDeletedPagesCoordinated(f.engine, 0);
-    expect([...result.slugs].sort()).toEqual([ORDINARY, LEGACY].sort());
-    expect(result.blocked.map(b => [b.slug, b.code]).sort()).toEqual([[MEMBER, 'skill_bundle_required'], [ON_DISK, 'skill_bundle_required']]);
+    // #13019: the retention purge never deletes a file, so a non-member page is purged beside its file instead of refused.
+    expect([...result.slugs].sort()).toEqual([ORDINARY, LEGACY, ON_DISK].sort());
+    expect(result.kept_files).toEqual([{ source_id: SOURCE, slug: ON_DISK, path: `${ON_DISK}.md` }]);
+    expect(result.blocked.map(b => [b.slug, b.code]).sort()).toEqual([[MEMBER, 'skill_bundle_required']]);
     expect(await present(f.engine, LEGACY)).toBe(false);
     expect(await present(f.engine, ORDINARY)).toBe(false);
     expect(await present(f.engine, MEMBER)).toBe(true);
-    expect(await present(f.engine, ON_DISK)).toBe(true);
+    expect(await present(f.engine, ON_DISK)).toBe(false);
     expect(readFileSync(join(f.root, SKILL_FILE), 'utf8')).toBe(SKILL_TEXT);
     expect(existsSync(join(f.root, `${ON_DISK}.md`))).toBe(true);
     expect(existsSync(join(f.root, `${LEGACY}.md`))).toBe(false);

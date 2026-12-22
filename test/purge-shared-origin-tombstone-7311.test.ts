@@ -152,7 +152,7 @@ for (const backend of testBackends()) {
       expect(readFileSync(join(root, FILE), 'utf8')).toBe(BYTES);
     }, { setup, databaseUrl }), 300_000);
 
-    test('[#6517 R8] a survivor that stops recording the file during preparation defers the purge; the next run removes the file the tombstone owns alone', () => managedBrain(async ({ engine, ctx, root }) => {
+    test('[#6517 R8] a survivor that stops recording the file during preparation defers the purge; the next run removes the record and names the file the tombstone owns alone', () => managedBrain(async ({ engine, ctx, root }) => {
       await sharedTombstone(engine, ctx);
       await ageTombstones(engine);
       let disturbed = false;
@@ -169,11 +169,12 @@ for (const backend of testBackends()) {
       expect(first.blocked[0]!.reason).toContain('shared canonical file changed');
       expect((await pageRow(engine, TWIN))!.source_path).toBe(FILE);
       expect(readFileSync(join(root, FILE), 'utf8')).toBe(BYTES);
-      // The tombstone is the file's only claimant now: the normal purge path compares and removes the file, never leaving it behind.
+      // The tombstone is the file's only claimant now: #13019: the retention purge never deletes a file, so the normal purge path removes the record and names the file.
       const second = await purgeDeletedPagesCoordinated(engine, 72);
       expect({ count: second.count, blocked: second.blocked, error: second.error }).toEqual({ count: 1, blocked: [], error: undefined });
       expect(await pageRow(engine, TWIN)).toBeUndefined();
-      expect(existsSync(join(root, FILE))).toBe(false);
+      expect(readFileSync(join(root, FILE), 'utf8')).toBe(BYTES);
+      expect(second.kept_files).toEqual([{ source_id: 'default', slug: TWIN, path: FILE }]);
     }, { setup, databaseUrl }), 300_000);
   });
 
