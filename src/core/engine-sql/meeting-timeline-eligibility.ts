@@ -30,6 +30,13 @@ export async function loadLiveMeetingTimelineEligibility(
   }
   const sourceIds = uniqueTargets.map(t => t.sourceId);
   const slugs = uniqueTargets.map(t => t.slug);
+  // #11441: an archive waits for this transaction, or it committed first and its source is left out here. Sources lock before pages, as in every coordinated write.
+  const sq = renderFragment(sqlFragment`
+    SELECT id FROM sources
+     WHERE (id = ANY(${sourceIds}::text[]) OR id IN (SELECT source_id FROM pages WHERE id = ANY(${uniqueIds}::int[])))
+       AND archived IS NOT TRUE
+     ORDER BY id FOR SHARE`);
+  const activeSources = (await tx.executeRaw<{ id: string }>(sq.text, sq.params)).map(r => r.id);
   const q = renderFragment(sqlFragment`
     SELECT p.id::int AS id,
            p.source_id,
@@ -51,7 +58,7 @@ export async function loadLiveMeetingTimelineEligibility(
       JOIN pages p2 ON p2.source_id = v.source_id AND p2.slug = v.slug
     )
       AND p.deleted_at IS NULL
-      AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived IS NOT TRUE)
+      AND p.source_id = ANY(${activeSources}::text[])
       AND NOT ${trustedSql(retiredPageSql('p'))}
     ORDER BY p.id ASC
     FOR SHARE

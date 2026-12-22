@@ -115,6 +115,35 @@ for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.en
       expect(live.liveMeetings.size).toBe(0);
     }, 120_000);
 
+    test.skipIf(!databaseUrl)('an archive that starts during the timeline write waits for it, so no row lands in a source already archived', async () => {
+      await seedTwins(engine);
+      await seedMeetings(engine);
+      await engine.setConfig('link_resolution.cross_source', 'true');
+      await setArchived(engine, 'old');
+      const transaction = engine.transaction;
+      let archive: Promise<unknown> | undefined;
+      let archivedBeforeInsert: boolean | undefined;
+      engine.transaction = function (this: BrainEngine, fn: (tx: BrainEngine) => Promise<unknown>) {
+        return transaction.call(this, async (tx: BrainEngine) => {
+          const add = tx.addTimelineEntriesBatch;
+          tx.addTimelineEntriesBatch = async function (this: BrainEngine, ...args: Parameters<BrainEngine['addTimelineEntriesBatch']>) {
+            archive ??= softDeleteSource(engine, 'team');
+            archivedBeforeInsert = await Promise.race([archive.then(() => true), Bun.sleep(500).then(() => false)]);
+            return add.apply(this, args);
+          };
+          return fn(tx);
+        });
+      } as BrainEngine['transaction'];
+      try {
+        expect(await extractTimelineFromMeetings(engine)).toMatchObject({ entries_created: 1, batch_errors: 0 });
+      } finally {
+        engine.transaction = transaction;
+        await archive;
+      }
+      expect(archivedBeforeInsert).toBe(false);
+      expect(await engine.executeRaw("SELECT archived FROM sources WHERE id = 'team'")).toEqual([{ archived: true }]);
+    }, 60_000);
+
     test('titles and aliases of an archived source are not names', async () => {
       await seedTwins(engine);
       await engine.setPageAliases('people/alice-example', 'old', ['alice archived alias']);
