@@ -271,6 +271,8 @@ for (const backend of testBackends()) {
         await put(ALICE, 'person');
         const note = `[[${ACME}]] `.padEnd(239, 'x');
         await put('names/long', 'named', { body: `${note}🚀 and more` });
+        const whole = `[[${ACME}]] `.padEnd(238, 'x') + '🚀';
+        await put('names/whole', 'named', { body: `${whole} and more` });
         await put('edges/long', 'edge', { frontmatter: ends, body: `${note}🚀 and more` });
         await put('fields/list', 'field', { frontmatter: { page: ACME, note: ['kept', 'here'] } });
         await put('fields/none', 'field', { frontmatter: { page: ACME } });
@@ -282,11 +284,11 @@ for (const backend of testBackends()) {
           alias('named', 'body_first_link', 'body_excerpt'), alias('field', { frontmatter_field: 'page' }, { frontmatter_field: 'note' }), alias('whole', { frontmatter_field: 'page' }, 'frontmatter')]);
         const preview = await run({ target_pack, apply: false });
         const kept = ['default:fields/list note_not_stored', 'default:whole/any note_not_stored'];
-        expect(phases(await run({ target_pack }))).toEqual({ link: [1, 1], alias: [3, 3], kept });
-        expect(phases(preview)).toEqual({ link: [1, 0], alias: [3, 0], kept });
+        expect(phases(await run({ target_pack }))).toEqual({ link: [1, 1], alias: [4, 4], kept });
+        expect(phases(preview)).toEqual({ link: [1, 0], alias: [4, 0], kept });
         expect(await live()).toEqual([`default:${ACME}`, 'default:fields/list', `default:${ALICE}`, 'default:whole/any']);
         expect(await engine.executeRaw('SELECT alias_slug, notes FROM slug_aliases ORDER BY 1')).toEqual([
-          { alias_slug: 'fields/none', notes: null }, { alias_slug: 'fields/text', notes: 'An old spelling.' }, { alias_slug: 'names/long', notes: note }]);
+          { alias_slug: 'fields/none', notes: null }, { alias_slug: 'fields/text', notes: 'An old spelling.' }, { alias_slug: 'names/long', notes: note }, { alias_slug: 'names/whole', notes: whole }]);
         expect(await engine.executeRaw('SELECT context FROM links')).toEqual([{ context: note }]);
       });
     }, 60_000);
@@ -307,7 +309,7 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
-    test('the first link in the text is the one used, whichever way it is written', async () => {
+    test('the first link in the text is the one used, whichever way it is written; when it is not clear the page stays', async () => {
       await withBrain(backend, [], async ({ engine, put, run, links }) => {
         for (const slug of ['concepts/one', 'concepts/two', 'concepts/three']) await put(slug, 'concept');
         await put('concepts/old', 'concept-redirect', { body: 'Redirect: [one](concepts/one). Related: [[concepts/two]].' });
@@ -316,9 +318,14 @@ for (const backend of testBackends()) {
         await put('concepts/logo', 'concept-redirect', { body: '![[concepts/two]] Redirect: [![logo](concepts/two)](concepts/one).' });
         await put('concepts/comment', 'concept-redirect', { body: '<!-- was [two](concepts/two)\nand [[concepts/two]] --> Redirect: [[concepts/one]].' });
         await put('concepts/escaped', 'concept-redirect', { body: 'Not \\[two](concepts/two) or \\[\\[concepts/two]] but \\\\[one](concepts/one).' });
-        await put('concepts/unclosed', 'concept-redirect', { body: 'Not [[concepts/two\\]] or [[concepts/two\nor [[concepts/two] but [[concepts/one|the first]].' });
-        await run();
-        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped', 'concepts/unclosed']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
+        await put('concepts/wrapped', 'concept-redirect', { body: 'Redirect: [[concepts/one|the page\nit was renamed to]]. Related: [[concepts/two]].' });
+        await put('concepts/bracketed', 'concept-redirect', { body: 'Redirect: [the [new] page](concepts/one). Related: [[concepts/two]].' });
+        await put('concepts/bracketed-wiki', 'concept-redirect', { body: 'Redirect: [[concepts/one|the page [new]]]. Related: [[concepts/two]].' });
+        const unclear = { 'concepts/unclosed': '[[concepts/two', 'concepts/escaped-end': '[[concepts/two\\]]', 'concepts/half-closed': '[[concepts/two]', 'concepts/split-name': '[[concepts/\ntwo]]', 'concepts/empty': '[the page]()', 'concepts/reference': '[the page][1]' };
+        for (const [slug, link] of Object.entries(unclear)) await put(slug, 'concept-redirect', { body: `Redirect: ${link} or [[concepts/one]].` });
+        const result = await run();
+        expect(phases(result).kept).toEqual(Object.keys(unclear).map(slug => `default:${slug} canonical_unreachable`).sort());
+        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped', 'concepts/wrapped', 'concepts/bracketed', 'concepts/bracketed-wiki']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
         expect(await links()).toEqual(['default:concepts/two relates_to default:concepts/three']);
       });
     }, 60_000);

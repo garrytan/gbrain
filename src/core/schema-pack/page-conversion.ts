@@ -4,11 +4,11 @@
  * a page that cannot be replaced is kept and named (#13393). The preview and the run read pages and judge them alike.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { stripCodeBlocks } from '../markdown-code.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { truncateUtf8 } from '../text-safe.ts';
 
 export interface ConversionPage {
   source_id: string;
@@ -29,8 +29,8 @@ export type ReadablePage = ConversionPage & { compiled_truth: string; frontmatte
 export const unreadable = (page: ConversionPage): 'text_too_large' | 'parse_failed' | null =>
   page.compiled_truth === null ? 'text_too_large' : page.frontmatter === null ? 'parse_failed' : null;
 
-/** The first ~240 characters of a page's text, as the note of its link or alias; never half a character, which the database would store as another one. */
-export const noteExcerpt = (text: string) => truncateUtf8(text, 240);
+/** The first 240 characters of a page's text, as the note of its link or alias, without a last half character, which the database would store as another one. */
+export const noteExcerpt = (text: string) => text.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
 
 export const pageRef = (page: { source_id: string; slug: string }) => `${page.source_id}:${page.slug}`;
 
@@ -64,12 +64,21 @@ function readFrontmatter(stored: Record<string, unknown> | string | null, body: 
   }
 }
 
-/** The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, comments, escaped brackets, images and web addresses are not links to a page, nor is a `[[` without its `]]`. */
+const LABEL = String.raw`(?:[^[\]]|\[[^[\]]*\])*`;
+const IMAGE = new RegExp(String.raw`!\[\[[^\]]*\]\]|!\[${LABEL}\]\([^)]*\)`, 'g');
+/** A `[[slug]]` or `[text](slug)` link, or else an opener or ending of one that is not complete. */
+const LINK = new RegExp(String.raw`\[\[([^[\]|\n]+)(?:\|${LABEL})?\]\]|\[${LABEL}\]\(([^)]*)\)|\[\[|\]\]\(|\]\[`, 'g');
+
+/**
+ * The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, comments, escaped brackets, images
+ * and web addresses are not links to a page. Undefined when that first link is not complete: a later one may lead to
+ * another page, and the page that is replaced is deleted.
+ */
 export function firstBodyLink(body: string): string | undefined {
-  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(/\\[\\[\]]/g, '\uFFFD').replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, 'image');
-  for (const [, wiki, target] of text.matchAll(/\[\[([^[\]|\n]+)(?:\|(?:(?!\[\[)[^\n])*?)?\]\]|\[[^\]]+\]\(([^)]+)\)/g)) {
-    if (wiki) return wiki.trim();
-    if (target && !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(target.trim())) return target.trim();
+  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(/\\[\\[\]]/g, '\uFFFD').replace(IMAGE, 'image');
+  for (const [, wiki, target] of text.matchAll(LINK)) {
+    const slug = (wiki ?? target)?.trim();
+    if (!slug || wiki || !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(slug)) return slug || undefined;
   }
   return undefined;
 }
@@ -123,6 +132,7 @@ export async function replacePage<Reason extends string>(engine: BrainEngine, { 
     if (!await tx.softDeletePage(slug, { sourceId: source_id })) throw new Error(`[unify-types] ${source_id}:${slug} was not deleted; its replacement was rolled back`);
     return null;
   }).catch((error: unknown) => {
+    rethrowCapabilityRefusal(error);
     if (error instanceof PageKept) return error.reason as Reason;
     throw error;
   });
