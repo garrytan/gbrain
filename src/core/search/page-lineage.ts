@@ -15,19 +15,17 @@ import { currentCallerAccess, derivedPageSql, honorAliases, PRIVACY_ALIASES, pri
 export const LINEAGE_NAME_LIMIT = 10_000;
 
 /**
- * SQL rows (slug): the pages of its own source a page names in `derived_from` (one slug or a list, `.md` optional). Through an array, which
- * the planner takes for ten rows and not a hundred: lineageWalkSql allocates its hash table for the estimate on every call.
+ * SQL rows (slug): the names of its own source a page lists in `derived_from` (one or a list), as written; lineageWalkSql
+ * takes `.md` as optional. Through an array, which the planner takes for ten rows and not a hundred: lineageWalkSql
+ * allocates its hash table for the estimate on every call.
  */
-export function declaredOriginSlugsSql(p: string): string {
-  return `SELECT ${originNameSql('declared.slug')} AS slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
+export function declaredOriginNamesSql(p: string): string {
+  return `SELECT declared.slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
     CASE jsonb_typeof(${p}.frontmatter->'derived_from') WHEN 'array' THEN ${p}.frontmatter->'derived_from'
-      WHEN 'string' THEN jsonb_build_array(${p}.frontmatter->'derived_from') ELSE '[]'::jsonb END))) AS declared(slug)`;
+      WHEN 'string' THEN jsonb_build_array(${p}.frontmatter->'derived_from') ELSE '[]'::jsonb END))) AS declared(slug) WHERE declared.slug IS NOT NULL`;
 }
 
 const chroniclePageSql = (p: string): string => `(${p}.type = 'event' AND ${p}.frontmatter->>'captured_via' LIKE 'life-chronicle:%')`;
-
-/** SQL: the slug an origin name stands for: `.md` is optional in every field that names a page. */
-export const originNameSql = (name: string): string => `regexp_replace(${name}, '\\.md$', '')`;
 
 /** SQL rows (source_id, slug): the pages, of any source, a synthesized concept or question was made from. */
 function conceptInputNamesSql(p: string): string {
@@ -37,9 +35,9 @@ function conceptInputNamesSql(p: string): string {
 
 /** SQL rows (source_id, slug): the pages `p` was made from: `derived_from`, an atom's `source_slug`, a Life Chronicle event's meeting page, a synthesized page's inputs. */
 export function pageOriginNamesSql(p: string): string {
-  return `SELECT ${p}.source_id, declared_name.slug FROM (${declaredOriginSlugsSql(p)}) declared_name
-            UNION ALL SELECT ${p}.source_id, ${originNameSql(`(${p}.frontmatter->>'source_slug')`)} WHERE ${p}.type = 'atom'
-            UNION ALL SELECT ${p}.source_id, ${originNameSql(`(${p}.frontmatter->'event'->>'depth')`)} WHERE ${chroniclePageSql(p)}
+  return `SELECT ${p}.source_id, declared_name.slug FROM (${declaredOriginNamesSql(p)}) declared_name
+            UNION ALL SELECT ${p}.source_id, ${p}.frontmatter->>'source_slug' WHERE ${p}.type = 'atom'
+            UNION ALL SELECT ${p}.source_id, ${p}.frontmatter->'event'->>'depth' WHERE ${chroniclePageSql(p)}
             UNION ALL SELECT inputs.source_id, inputs.slug FROM (${conceptInputNamesSql(p)}) inputs WHERE ${derivedPageSql(p)}`;
 }
 
@@ -52,7 +50,7 @@ export function pageOriginNamesSql(p: string): string {
  * `visibility`), by a private input (a synthesized page, conceptInputsPrivateSql), or by a missing meeting page (a Life
  * Chronicle event). The walk starts at the names in `start` (rows of source_id, slug) and follows each to the page that
  * holds it and to every page a rename moved it to (slug_aliases and slug_rename_history), then to that page's own origins
- * (pageOriginNamesSql): pages of its own source, but for a synthesized page's inputs, which may be in any. UNION keeps
+ * (pageOriginNamesSql); a name that ends in `.md` also stands for the slug without it. Origins are pages of the page's own source, but for a synthesized page's inputs, which may be in any. UNION keeps
  * each name once, so a loop ends; a page whose lineage runs past LINEAGE_NAME_LIMIT names is private. A name no page
  * holds does not hide the page.
  */
@@ -63,6 +61,7 @@ function lineageWalkSql(start: string, shadowedPages: boolean): string {
         SELECT lineage.source_id, renamed.canonical_slug AS slug FROM slug_aliases renamed
           WHERE renamed.source_id = lineage.source_id AND renamed.alias_slug = lineage.slug AND renamed.notes = 'rename'
         UNION ALL SELECT lineage.source_id, moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = lineage.source_id AND moved.old_slug = lineage.slug
+        UNION ALL SELECT lineage.source_id, left(lineage.slug, -3) WHERE lineage.slug LIKE '%.md'
         UNION ALL SELECT origin.source_id, origin.slug FROM pages lineage_page CROSS JOIN LATERAL (${pageOriginNamesSql('lineage_page')}) origin
           WHERE lineage_page.source_id = lineage.source_id AND lineage_page.slug = lineage.slug) step
         WHERE step.slug IS NOT NULL)
@@ -84,17 +83,17 @@ function lineageFunctions(shadowedPages: boolean): boolean {
 export function declaredLineagePrivateSql(p: string, shadowedPages = false): string {
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN ${lineageFunctions(shadowedPages)
     ? `gbrain_declared_lineage_private(${p}.source_id, ${p}.frontmatter->'derived_from', ${honorAliases()})`
-    : lineageWalkSql(`SELECT ${p}.source_id, declared_name.slug FROM (${declaredOriginSlugsSql(p)}) declared_name`, shadowedPages)} ELSE false END)`;
+    : lineageWalkSql(`SELECT ${p}.source_id, declared_name.slug FROM (${declaredOriginNamesSql(p)}) declared_name`, shadowedPages)} ELSE false END)`;
 }
 
 /**
  * The one page `p` names as its origin in `name` (an atom's `source_slug`, an event's `event.depth`) has a private lineage
- * (lineageWalkSql). It is walked only when that page carries a field or type that can make a lineage private, or when a
- * rename was recorded for the name: most atoms and events come from a plain page, and three index probes settle those.
+ * (lineageWalkSql). It is walked only when that page carries a field or type that can make a lineage private, when a
+ * rename was recorded for the name, or when the name ends in `.md`: most atoms and events come from a plain page, and three index probes settle those.
  */
 function namedOriginPrivateSql(p: string, name: string, shadowedPages: boolean): string {
-  const slug = originNameSql(`(${name})`);
-  return `(CASE WHEN EXISTS (SELECT 1 FROM pages derived_origin WHERE derived_origin.source_id = ${p}.source_id AND derived_origin.slug = ${slug}
+  const slug = `(${name})`;
+  return `(CASE WHEN ${slug} LIKE '%.md' OR EXISTS (SELECT 1 FROM pages derived_origin WHERE derived_origin.source_id = ${p}.source_id AND derived_origin.slug = ${slug}
         AND (derived_origin.type IN ('atom', 'question', 'concept', 'event') OR derived_origin.frontmatter ?| ARRAY['visibility', 'pinned_question', 'derived_from', ${Object.keys(PRIVACY_ALIASES).map(key => `'${key}'`).join(', ')}]))
       OR EXISTS (SELECT 1 FROM slug_aliases renamed WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = ${slug} AND renamed.notes = 'rename')
       OR EXISTS (SELECT 1 FROM slug_rename_history moved WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ${slug})
@@ -121,7 +120,7 @@ export function hiddenByLineageSql(p: string): string {
 export function hiddenBeforeLineageWalkSql(p: string): string {
   const declared = (d: string) => `(CASE WHEN jsonb_typeof(${d}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
     SELECT 1 FROM pages named_origin WHERE named_origin.source_id = ${d}.source_id AND named_origin.frontmatter->>'visibility' = 'private'
-      AND named_origin.slug = ANY(ARRAY(${declaredOriginSlugsSql(d)}))) ELSE false END)`;
+      AND named_origin.slug = ANY(ARRAY(SELECT regexp_replace(declared_name.slug, '\\.md$', '') FROM (${declaredOriginNamesSql(d)}) declared_name))) ELSE false END)`;
   return `(${declared(p)} OR (CASE WHEN ${p}.type = 'atom' THEN ${atomOriginPrivateSql(p, 'derived_origin')}
     WHEN ${derivedPageSql(p)} THEN ${conceptInputsPrivateSql(p, false)}
     WHEN ${chroniclePageSql(p)} THEN NOT EXISTS (SELECT 1 FROM pages meeting WHERE meeting.source_id = ${p}.source_id

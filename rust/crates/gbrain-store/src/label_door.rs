@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 
 use crate::Store;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
-use crate::facts::{chronicle_depth, declared_slugs, moved_names, origin_name, privacy_allows};
+use crate::facts::{chronicle_depth, declared_names, moved_names, privacy_allows};
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{in_links, no_nul};
@@ -123,7 +123,7 @@ struct PageRef {
 }
 
 /// The references the pages of one source make (`refs`): `source_slug`, the chronicle depth parent and each declared
-/// lineage slug, with every slug the rename records lead to from them. The scan keeps only the reference fields of each
+/// lineage slug, with every slug the rename records lead to from them and the slug without `.md`. The scan keeps only the reference fields of each
 /// page; the rename lookups run after it.
 fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
     let mut out = Vec::new();
@@ -149,12 +149,12 @@ fn source_refs(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRef>> {
                         .get("source_slug")
                         .and_then(jsonb_field_text)
                     {
-                        push(Kind::SourceSlug, origin_name(slug));
+                        push(Kind::SourceSlug, slug);
                     }
                     if let Some(depth) = chronicle_depth(&page) {
-                        push(Kind::Depth, origin_name(depth));
+                        push(Kind::Depth, depth);
                     }
-                    for slug in declared_slugs(&page.frontmatter).unwrap_or_default() {
+                    for slug in declared_names(&page.frontmatter).unwrap_or_default() {
                         push(Kind::Declared, slug);
                     }
                 }

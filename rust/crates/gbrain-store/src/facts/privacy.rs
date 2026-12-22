@@ -1502,26 +1502,25 @@ pub(crate) fn concept_inputs(read: &dyn KvRead, page: &PageRecord) -> Result<Vec
     Ok(inputs)
 }
 
-/// The slugs a page names in `derived_from` (a list, or one string), each without a trailing
-/// `.md`; `None` when the field is neither.
-pub(crate) fn declared_slugs(frontmatter: &Map<String, Value>) -> Option<Vec<String>> {
+/// The names a page lists in `derived_from` (a list, or one string), as written (`declaredOriginNamesSql`); `None` when the
+/// field is neither.
+pub(crate) fn declared_names(frontmatter: &Map<String, Value>) -> Option<Vec<String>> {
     let items: Vec<&Value> = match frontmatter.get("derived_from")? {
         Value::Array(items) => items.iter().collect(),
         one @ Value::String(_) => vec![one],
         _ => return None,
     };
-    Some(
-        items
-            .into_iter()
-            .filter_map(jsonb_field_text)
-            .map(origin_name)
-            .collect(),
-    )
+    Some(items.into_iter().filter_map(jsonb_field_text).collect())
 }
 
-/// `originNameSql`: the slug an origin name stands for: `.md` is optional in every field that names a page.
-pub(crate) fn origin_name(name: String) -> String {
-    name.strip_suffix(".md").map(str::to_string).unwrap_or(name)
+/// [`declared_names`], each without a trailing `.md`.
+pub(crate) fn declared_slugs(frontmatter: &Map<String, Value>) -> Option<Vec<String>> {
+    Some(
+        declared_names(frontmatter)?
+            .into_iter()
+            .map(|s| s.strip_suffix(".md").map(str::to_string).unwrap_or(s))
+            .collect(),
+    )
 }
 
 /// The page at `slug` in `source_id`, when it passes `test`.
@@ -1567,8 +1566,8 @@ fn origin_slugs(read: &dyn KvRead, source_id: &str, slug: &str) -> Result<Vec<St
     Ok(slugs)
 }
 
-/// `slug` and every slug the rename records of `source_id` lead to from it (`slug_aliases` rows noted `rename` and
-/// `slug_rename_history`), each once.
+/// `slug` and every slug it leads to in `source_id`, each once: across the rename records (`slug_aliases` rows noted
+/// `rename` and `slug_rename_history`), and without a trailing `.md`.
 pub(crate) fn moved_names(read: &dyn KvRead, source_id: &str, slug: String) -> Result<Vec<String>> {
     let mut names = vec![slug];
     let mut at = 0;
@@ -1579,6 +1578,7 @@ pub(crate) fn moved_names(read: &dyn KvRead, source_id: &str, slug: String) -> R
         {
             to.push(alias.canonical_slug);
         }
+        to.extend(names[at].strip_suffix(".md").map(str::to_string));
         for name in to {
             if !names.contains(&name) {
                 names.push(name);
@@ -2128,7 +2128,7 @@ fn derived_origin_private(
         let start = page
             .frontmatter
             .field_text("source_slug")
-            .map(|name| (source.to_string(), origin_name(name)));
+            .map(|name| (source.to_string(), name));
         return lineage_private(read, start.into_iter().collect(), honor_aliases);
     }
     if derived_page(page) {
@@ -2140,11 +2140,7 @@ fn derived_origin_private(
             return Ok(true);
         };
         return Ok(read_page(read, source, &depth)?.is_none()
-            || lineage_private(
-                read,
-                vec![(source.to_string(), origin_name(depth))],
-                honor_aliases,
-            )?);
+            || lineage_private(read, vec![(source.to_string(), depth)], honor_aliases)?);
     }
     Ok(false)
 }
@@ -2195,12 +2191,12 @@ fn declared_lineage_private(
     page: &PageRecord,
     honor_aliases: bool,
 ) -> Result<bool> {
-    lineage_private(read, declared_names(page), honor_aliases)
+    lineage_private(read, declared_pairs(page), honor_aliases)
 }
 
-/// The names of `declaredOriginSlugsSql`, each in the page's own source.
-fn declared_names(page: &PageRecord) -> Vec<(String, String)> {
-    declared_slugs(&page.frontmatter)
+/// The names of `declaredOriginNamesSql`, each in the page's own source.
+fn declared_pairs(page: &PageRecord) -> Vec<(String, String)> {
+    declared_names(&page.frontmatter)
         .unwrap_or_default()
         .into_iter()
         .map(|slug| (page.source_id.clone(), slug))
@@ -2237,7 +2233,7 @@ fn input_lineage_private(
 /// `lineageWalkSql`: a page the names in `next` lead to is private: by its own fields, by an input (a synthesized
 /// concept or question), or by a missing meeting page (a Life Chronicle event). The walk follows each name to the pages
 /// a rename moved it to, then to that page's own origins, all in the page's own source but for a synthesized page's
-/// inputs. A name (source, slug) is read once, so a loop ends; a lineage past [`LINEAGE_NAME_LIMIT`] names is private.
+/// inputs. A name that ends in `.md` also stands for the slug without it. A name (source, slug) is read once, so a loop ends; a lineage past [`LINEAGE_NAME_LIMIT`] names is private.
 fn lineage_private(
     read: &dyn KvRead,
     mut next: Vec<(String, String)>,
@@ -2262,7 +2258,7 @@ fn lineage_private(
             if origin.page_type == "event" && life_chronicle(&origin) {
                 match chronicle_depth(&origin) {
                     Some(depth) if read_page(read, &source, &depth)?.is_some() => {
-                        next.push((source.clone(), origin_name(depth)))
+                        next.push((source.clone(), depth))
                     }
                     _ => return Ok(true),
                 }
@@ -2272,18 +2268,21 @@ fn lineage_private(
                     origin
                         .frontmatter
                         .field_text("source_slug")
-                        .map(|name| (source.clone(), origin_name(name))),
+                        .map(|name| (source.clone(), name)),
                 );
             }
             if derived_page(&origin) {
                 next.extend(input_names(read, &origin)?);
             }
-            next.extend(declared_names(&origin));
+            next.extend(declared_pairs(&origin));
         }
         if let Some(alias) = read_slug_alias(read, &source, &slug)?
             && alias.notes.as_deref() == Some("rename")
         {
             next.push((source.clone(), alias.canonical_slug));
+        }
+        if let Some(stem) = slug.strip_suffix(".md") {
+            next.push((source.clone(), stem.to_string()));
         }
         next.extend(
             renamed_to(read, &source, &slug)?

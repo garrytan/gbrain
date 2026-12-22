@@ -598,18 +598,19 @@ CREATE OR REPLACE FUNCTION public.gbrain_declared_lineage_private(p_source_id te
 AS \$function\$
 BEGIN
   RETURN EXISTS (
-    WITH RECURSIVE lineage(source_id, slug) AS (SELECT p_source_id, regexp_replace(declared.slug, '\\.md\$', '') AS slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
+    WITH RECURSIVE lineage(source_id, slug) AS (SELECT p_source_id, declared.slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
     CASE jsonb_typeof(p_derived_from) WHEN 'array' THEN p_derived_from
-      WHEN 'string' THEN jsonb_build_array(p_derived_from) ELSE '[]'::jsonb END))) AS declared(slug)
+      WHEN 'string' THEN jsonb_build_array(p_derived_from) ELSE '[]'::jsonb END))) AS declared(slug) WHERE declared.slug IS NOT NULL
       UNION SELECT step.source_id, step.slug FROM lineage CROSS JOIN LATERAL (
         SELECT lineage.source_id, renamed.canonical_slug AS slug FROM slug_aliases renamed
           WHERE renamed.source_id = lineage.source_id AND renamed.alias_slug = lineage.slug AND renamed.notes = 'rename'
         UNION ALL SELECT lineage.source_id, moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = lineage.source_id AND moved.old_slug = lineage.slug
-        UNION ALL SELECT origin.source_id, origin.slug FROM pages lineage_page CROSS JOIN LATERAL (SELECT lineage_page.source_id, regexp_replace(declared.slug, '\\.md\$', '') AS slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
+        UNION ALL SELECT lineage.source_id, left(lineage.slug, -3) WHERE lineage.slug LIKE '%.md'
+        UNION ALL SELECT origin.source_id, origin.slug FROM pages lineage_page CROSS JOIN LATERAL (SELECT lineage_page.source_id, declared.slug FROM unnest(ARRAY(SELECT jsonb_array_elements_text(
     CASE jsonb_typeof(lineage_page.frontmatter->'derived_from') WHEN 'array' THEN lineage_page.frontmatter->'derived_from'
-      WHEN 'string' THEN jsonb_build_array(lineage_page.frontmatter->'derived_from') ELSE '[]'::jsonb END))) AS declared(slug)
-            UNION ALL SELECT lineage_page.source_id, regexp_replace((lineage_page.frontmatter->>'source_slug'), '\\.md\$', '') WHERE lineage_page.type = 'atom'
-            UNION ALL SELECT lineage_page.source_id, regexp_replace((lineage_page.frontmatter->'event'->>'depth'), '\\.md\$', '') WHERE (lineage_page.type = 'event' AND lineage_page.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
+      WHEN 'string' THEN jsonb_build_array(lineage_page.frontmatter->'derived_from') ELSE '[]'::jsonb END))) AS declared(slug) WHERE declared.slug IS NOT NULL
+            UNION ALL SELECT lineage_page.source_id, lineage_page.frontmatter->>'source_slug' WHERE lineage_page.type = 'atom'
+            UNION ALL SELECT lineage_page.source_id, lineage_page.frontmatter->'event'->>'depth' WHERE (lineage_page.type = 'event' AND lineage_page.frontmatter->>'captured_via' LIKE 'life-chronicle:%')
             UNION ALL SELECT inputs.source_id, inputs.slug FROM (SELECT input_page.source_id, input_page.slug FROM links input_link JOIN pages input_page ON input_page.id = input_link.to_page_id
     WHERE input_link.from_page_id = lineage_page.id AND input_link.link_source = 'concept-provenance' AND input_link.link_type = 'synthesized_from') inputs WHERE (lineage_page.type IN ('atom', 'question') OR (lineage_page.type = 'concept' AND lineage_page.frontmatter->>'synthesized_by' IS NOT NULL))) origin
           WHERE lineage_page.source_id = lineage.source_id AND lineage_page.slug = lineage.slug) step

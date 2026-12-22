@@ -112,7 +112,7 @@ const conceptBranchEnd = (p: string): string => `\n    WHEN ${p}.type = 'event'`
 export const DECLARED_LINEAGE = /\(CASE WHEN jsonb_typeof\((\w+)\.frontmatter->'derived_from'\) IN \('array', 'string'\)\s+THEN .*? ELSE false END\)/gs;
 
 /** The walk namedOriginPrivateSql runs once its gate passes (an atom, an event), inline or a function call; group 1 is the gate's last line, group 2 the page alias. */
-const NAMED_LINEAGE = /(moved\.source_id = (\w+)\.source_id AND moved\.old_slug = regexp_replace\([^\n]*\n\s+THEN ).*? ELSE false END\)/gs;
+const NAMED_LINEAGE = /(moved\.source_id = (\w+)\.source_id AND moved\.old_slug = \(\2\.frontmatter[^\n]*\n\s+THEN ).*? ELSE false END\)/gs;
 
 /** The policy text with each concept-input, named-origin and declared-lineage test, inline or a function call, read as one placeholder. */
 export function normalizeConceptInputs(sql: string): string {

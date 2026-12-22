@@ -63,7 +63,7 @@ import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { declaredOriginSlugsSql, originNameSql } from '../search/page-lineage.ts';
+import { declaredOriginNamesSql } from '../search/page-lineage.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
@@ -254,7 +254,7 @@ function namingSql(from: string, depthOnly = false): string {
  * The windowDependents statement: (id, cleared_id, category) for each exposed page and the cleared page it is tied to, from
  * the cleared pages ($1 ids, $2 source ids, $3 slugs, $4 comma-joined label keys). It never pairs every page with every
  * cleared page: one scan of the window's sources, and of each source a concept-provenance link leads to from them, lists
- * each page's references (source_slug, event.depth and each derived_from slug, without `.md`, and every slug the rename
+ * each page's references (source_slug, event.depth and each derived_from name, with and without `.md`, and every slug the rename
  * records lead to from it: slug_aliases and slug_rename_history), and the ties follow those references and the concept-provenance links from the cleared pages to
  * every page further down the chain, each pair once, so a loop ends. The postimage is the pages table shadowed with the window's keys
  * removed; its privacy rules read only candidate pages and the pages they name.
@@ -285,13 +285,14 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
     span(source_id) AS (SELECT c.source_id FROM cleared c UNION SELECT x.source_id FROM span JOIN crossing x ON x.made_from = span.source_id),`}
     refs(id, source_id, slug, kind, ref) AS (SELECT p.id, p.source_id, p.slug, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'span JOIN pages p ON p.source_id = span.source_id'}
-      CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, ${originNameSql(`(p.frontmatter->>'source_slug')`)} AS ref
-        UNION ALL SELECT 'depth', ${originNameSql(`(p.frontmatter->'event'->>'depth')`)}
-        UNION ALL SELECT 'declared', d.slug FROM (${declaredOriginSlugsSql('p')}) d) r
+      CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, p.frontmatter->>'source_slug' AS ref
+        UNION ALL SELECT 'depth', p.frontmatter->'event'->>'depth'
+        UNION ALL SELECT 'declared', d.slug FROM (${declaredOriginNamesSql('p')}) d) r
       WHERE r.ref IS NOT NULL
       UNION SELECT refs.id, refs.source_id, refs.slug, refs.kind, newer.slug FROM refs CROSS JOIN LATERAL (
         SELECT renamed.canonical_slug AS slug FROM slug_aliases renamed WHERE renamed.source_id = refs.source_id AND renamed.alias_slug = refs.ref AND renamed.notes = 'rename'
-        UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = refs.source_id AND moved.old_slug = refs.ref) newer),
+        UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = refs.source_id AND moved.old_slug = refs.ref
+        UNION ALL SELECT left(refs.ref, -3) WHERE refs.ref LIKE '%.md') newer),
 ${remove ? `    hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.kind, c.id AS cleared_id
       FROM refs r JOIN cleared c ON c.source_id = r.source_id AND c.slug = r.ref),
     provenance AS MATERIALIZED (SELECT l.from_page_id, x.cleared_id

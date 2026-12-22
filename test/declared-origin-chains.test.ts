@@ -232,6 +232,26 @@ for (const backend of testBackends()) {
       expect((await pageOf(s, 'concepts/label')).frontmatter.visibility).toBe('private');
     }, 120_000);
 
+    test('a name that ends in .md stands for the page at that slug and for the one without it, in every field that names a page', async () => {
+      const world = ['visibility: world'], synthesized = [...world, 'synthesized_by: test'], event = (depth: string) => [...world, 'captured_via: life-chronicle:test', `event: { depth: ${depth} }`];
+      const s = await seed(['notes/board.md', PRIVATE], ['notes/label.md', ['access: private']], ['notes/label', []], ['notes/open.md', []], ['notes/stem', PRIVATE],
+        ['notes/from', from('notes/board.md')], ['atoms/from', [...world, 'source_slug: notes/board.md'], 'atom'], ['events/from', event('notes/board.md'), 'event'], ['notes/from-event', from('events/from')],
+        ['concepts/from', synthesized, 'concept'], ['atoms/stem', [...world, 'source_slug: notes/stem.md'], 'atom'],
+        ['notes/open-from', from('notes/open.md')], ['atoms/open', [...world, 'source_slug: notes/open.md'], 'atom'], ['events/open', event('notes/open.md'), 'event']);
+      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'synthesized_from', 'concept-provenance')`,
+        [(await pageOf(s, 'concepts/from')).id, (await pageOf(s, 'notes/label.md')).id]);
+      const kept = ['notes/from', 'atoms/from', 'events/from', 'notes/from-event', 'concepts/from', 'atoms/stem'];
+      for (const slug of kept) await hidden(s, slug);
+      for (const slug of ['notes/open-from', 'atoms/open', 'events/open']) await open(s, slug);
+      await move(s, 'notes/board.md', 'archive/board');
+      await put(s, 'notes/board.md', []);
+      for (const slug of kept) await hidden(s, slug);
+      await call(false, 'delete_page', { slug: 'archive/board', purge: true, expected_revision: (await pageOf(s, 'archive/board')).revision }, s);
+      expect(await pageOf(s, 'archive/board')).toBeUndefined();
+      for (const slug of kept) await hidden(s, slug);
+      for (const slug of ['notes/from', 'atoms/from', 'events/from']) expect((await pageOf(s, slug)).frontmatter.visibility).toBe('private');
+    }, 120_000);
+
     test('gbrain access derived lists each page only the owner reads for this reason, with the way to the private page', async () => {
       const s = await seed(['notes/plan', PRIVATE], ['notes/direct', from('notes/plan', 'notes/open')], ['notes/open', []], ['notes/open-digest', from('notes/open')],
         ['notes/label', ['access: private']], ['notes/from-label', from('notes/label')], ['notes/moved', PRIVATE], ['notes/from-moved', from('notes/moved')], ['notes/week', from('notes/from-moved')],

@@ -10,9 +10,7 @@
 //!
 //! Texts compare by bytes; rows come back by id (and cleared id), as the statements order them.
 
-use super::privacy::{
-    alias_private, chronicle_depth, declared_slugs, moved_names, origin_name, privacy_allows,
-};
+use super::privacy::{alias_private, chronicle_depth, declared_names, moved_names, privacy_allows};
 use crate::Store;
 use crate::error::Result;
 use crate::keys;
@@ -95,13 +93,13 @@ impl KvRead for Shadowed<'_> {
     }
 }
 
-/// The slugs a page names as an origin (`refs`): its `source_slug`, its `event.depth` and each `derived_from` slug, all
-/// without `.md`, and every slug the rename records lead to from them.
+/// The slugs a page names as an origin (`refs`): its `source_slug`, its `event.depth` and each `derived_from` name, with
+/// and without `.md`, and every slug the rename records lead to from them.
 fn refs_of(read: &dyn KvRead, page: &PageRecord) -> Result<BTreeSet<String>> {
     let fm = &page.frontmatter;
-    let mut named = declared_slugs(fm).unwrap_or_default();
-    named.extend(field(fm, "source_slug").map(origin_name));
-    named.extend(chronicle_depth(page).map(origin_name));
+    let mut named = declared_names(fm).unwrap_or_default();
+    named.extend(field(fm, "source_slug"));
+    named.extend(chronicle_depth(page));
     let mut out = BTreeSet::new();
     for slug in named {
         out.extend(moved_names(read, &page.source_id, slug)?);

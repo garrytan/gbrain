@@ -38,7 +38,10 @@ async function nearestPrivateOrigin(engine: BrainEngine, sourceId: string, named
     const from = via.get(keyOf(name))!.from;
     return [...(from ? pathTo(from) : []), name.source_id === sourceId ? name.slug : `${name.source_id}:${name.slug}`];
   };
-  for (let level = reach(null, asNames(named)); level.length && via.size <= LINEAGE_NAME_LIMIT;) {
+  /** A name that ends in `.md` also stands for the slug without it, reached from the same page. */
+  const withoutMd = (names: Name[]): Name[] => names.flatMap(name => name.slug.endsWith('.md')
+    ? [name, ...withoutMd(reach(via.get(keyOf(name))!.from, [{ source_id: name.source_id, slug: name.slug.slice(0, -3) }]))] : [name]);
+  for (let level = withoutMd(reach(null, asNames(named))); level.length && via.size <= LINEAGE_NAME_LIMIT;) {
     const at = [level.map(name => name.source_id), level.map(name => name.slug)];
     const pages = await engine.executeRaw<Name & { reason: Reason | null; origins: Array<[string, string]> }>(
       `SELECT o.source_id, o.slug, ${originPrivateReasonSql('o')} AS reason, ${originsSql('o')} AS origins FROM unnest($1::text[], $2::text[]) AS n(source_id, slug)
@@ -50,7 +53,7 @@ async function nearestPrivateOrigin(engine: BrainEngine, sourceId: string, named
          JOIN slug_aliases a ON a.source_id = n.source_id AND a.alias_slug = n.slug AND a.notes = 'rename'
        UNION SELECT m.source_id, m.old_slug, m.new_slug FROM unnest($1::text[], $2::text[]) AS n(source_id, slug)
          JOIN slug_rename_history m ON m.source_id = n.source_id AND m.old_slug = n.slug`, at);
-    level = [...moves.flatMap(m => reach(m, [{ source_id: m.source_id, slug: m.to_slug }])), ...pages.flatMap(p => reach(p, asNames(p.origins)))];
+    level = withoutMd([...moves.flatMap(m => reach(m, [{ source_id: m.source_id, slug: m.to_slug }])), ...pages.flatMap(p => reach(p, asNames(p.origins)))]);
   }
   return { reason: 'too_many_origins', path: [] };
 }
