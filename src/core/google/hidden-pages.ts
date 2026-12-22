@@ -1,0 +1,89 @@
+/**
+ * The saved pages of one Gmail thread, and the record of the ones a sync hid while their mail was still in Gmail.
+ *
+ * Gmail sync never erases a page it takes away: it soft-deletes it, so `gbrain restore` works and the page comes back
+ * with its additions when the thread gets a page again. A soft-deleted page is normally purged after the retention
+ * window. A page hidden while its mail is still in Gmail has nothing to erase, so its record (`op_checkpoints`, one row
+ * per page, open while the page keeps the recorded `deleted_at`) keeps the automatic purge off it. When the mail later
+ * leaves Gmail the record gets `removed_at`, and the page is purged a retention window after that.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
+import { pageLabelIds } from './loops-exclusion.ts';
+
+export const GMAIL_HIDDEN_OP = 'gmail-hidden-page';
+
+/** SQL: `alias` (a `pages` row) is still the soft delete its open record was made for. */
+export const gmailHiddenRecordSql = (alias: string, record = 'ghp'): string => `${record}.op = '${GMAIL_HIDDEN_OP}' AND ${record}.fingerprint = ${alias}.id::text
+  AND ${alias}.deleted_at = (${record}.completed_keys->0->>'deleted_at')::timestamptz`;
+
+/** Records the pages this transaction soft-deleted (`deleted_at = now()`) as hidden while their mail is still in Gmail. */
+export async function recordHiddenGmailPages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
+  await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+    SELECT '${GMAIL_HIDDEN_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'slug', p.slug, 'deleted_at', p.deleted_at)), now()
+      FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now()
+    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`, [sourceId, slugs]);
+}
+
+/** The mail of these hidden pages has left Gmail: they are purged a retention window from now. */
+export async function releaseHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
+  if (slugs.length === 0) return;
+  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = jsonb_set(ghp.completed_keys, '{0,removed_at}', to_jsonb(now())), updated_at = now()
+     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${gmailHiddenRecordSql('p')} AND ghp.completed_keys->0->>'removed_at' IS NULL`, [sourceId, slugs]);
+}
+
+/** Page ids the automatic purge leaves alone. */
+export async function keptGmailPageIds(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number): Promise<number[]> {
+  const rows = await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM op_checkpoints ghp JOIN pages p ON ${gmailHiddenRecordSql('p')}
+    WHERE ghp.completed_keys->0->>'removed_at' IS NULL OR (ghp.completed_keys->0->>'removed_at')::timestamptz >= now() - ($1 || ' hours')::interval`,
+  [String(Math.max(0, Math.floor(olderThanHours)))]);
+  return rows.map((row) => Number(row.id));
+}
+
+export interface ThreadPage {
+  slug: string;
+  source_path: string | null;
+  type: string;
+  frontmatter: unknown;
+  /** `kept`: hidden by a sync while its mail was still in Gmail. `deleted`: any other soft delete. */
+  state: 'live' | 'kept' | 'deleted';
+  /** Holds something the mail does not: a fact, a take, a dated entry, a tag or a link, or text another writer saved. */
+  added: boolean;
+}
+
+/** Every stored page of one thread: live ones first, then hidden ones, newest first. */
+export async function threadPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, threadId: string): Promise<ThreadPage[]> {
+  return engine.executeRaw<ThreadPage & Record<string, unknown>>(
+    `SELECT q.slug, q.source_path, q.type, q.frontmatter, q.state, q.added FROM (
+      SELECT p.id, p.slug, p.source_path, p.type, p.frontmatter,
+        CASE WHEN p.deleted_at IS NULL THEN 'live' WHEN EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${gmailHiddenRecordSql('p')}) THEN 'kept' ELSE 'deleted' END AS state,
+        (p.compiled_truth IS NULL OR p.content_author IS DISTINCT FROM 'connector:google' OR strpos(p.compiled_truth, $3) > 0 OR strpos(p.compiled_truth, $4) > 0 OR btrim(COALESCE(p.timeline, '')) <> ''
+          OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
+          OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
+          OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
+          OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual')) AS added
+        FROM pages p WHERE p.source_id = $1 AND p.type = 'email' AND p.frontmatter @> jsonb_build_object('thread_id', $2::text)) q
+      ORDER BY CASE q.state WHEN 'live' THEN 0 WHEN 'kept' THEN 1 ELSE 2 END, q.id DESC`,
+    [sourceId, threadId, FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN]);
+}
+
+/**
+ * The path a thread's page is written to: the one it already has, so losing its first message does not move it away from
+ * its additions and the links to it. A page that shows a removed message and holds no additions is left behind for the
+ * purge. `rendered` is the path a new page would get.
+ */
+export function threadPagePath(pages: readonly ThreadPage[], rendered: string, thread: GmailThreadData): string {
+  const own = pages.find((p) => p.state === 'live' && `${p.slug}.md` === rendered) ?? pages[0];
+  return own && (own.added || !showsRemovedMail(own, thread)) ? own.source_path ?? `${own.slug}.md` : rendered;
+}
+
+/** Whether the page still shows a message that has left the thread, or that sync no longer shows. */
+export function showsRemovedMail(page: Pick<ThreadPage, 'frontmatter'>, thread: GmailThreadData): boolean {
+  const fm = (typeof page.frontmatter === 'string' ? JSON.parse(page.frontmatter) : page.frontmatter ?? {}) as Record<string, unknown>;
+  const present = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
+  if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return true;
+  if (Array.isArray(fm.message_ids)) return fm.message_ids.some((id) => !present.has(String(id)));
+  return !present.has(String(fm.message_id)) || present.size < Number(fm.message_count ?? 0);
+}

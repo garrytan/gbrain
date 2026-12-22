@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Gmail sync now hides a saved email page instead of deleting it. While mail of the thread is still in Gmail, the hidden page is kept past the 72-hour purge and comes back with the facts, tags, dated entries, takes and links added to it when the thread gets a page again; gbrain restore brings it back earlier. A page whose whole thread left Gmail, or that shows a removed message and has nothing added, is still purged after purge.retention_hours. When a message is removed from a page that has additions, the page keeps its address and the message leaves the page, but the page's version history still holds it for the owner only. The sync result lists such pages as removed_mail_in_history; ask the user before clearing them with gbrain pages prune-history <slug> --source <id> --keep 0. With google.gmail.redact_credentials on, a sync that redacts a page also deletes its older versions that hold the redacted value.

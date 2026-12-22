@@ -24,7 +24,12 @@ import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
-import type { ParseOpts } from '../markdown.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordHiddenGmailPages } from './hidden-pages.ts';
+import { settleGmailHistory } from './gmail-history.ts';
+import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
+import { materializeTimeline } from '../persistence/canonical-projections.ts';
+import type { Page } from '../types.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -141,6 +146,8 @@ export interface GoogleSyncSummary {
   partialItemCauses?: number;
   /** Threads per ingest tier, when the source sorts threads into tiers (ingest-tiers.ts). */
   ingestTiers?: Record<string, number>;
+  /** Pages whose version history still holds a message this sweep saw had left Gmail (gmail-history.ts). */
+  removedMailInHistory?: string[];
 }
 
 /** GST-3452: a provider usage or rate limit (gbrain.io's allowance, Google's quota); the next sync resumes. */
@@ -237,13 +244,28 @@ function writePrivateTemp(tmpPath: string, markdown: string): void {
 }
 
 
-/** GBRA-133 (#7292, #8645): the checkout file with one stored state's `## Facts` fence put back, for `replaceableFile`; null when it has a fence of its own. */
-function withStoredFactsFence(fileBytes: string, state: StoredBody): string | null {
+/**
+ * GBRA-133 (#7292, #8645): the checkout file with one stored state's `## Facts` fence and tags put back, for
+ * `replaceableFile`: gbrain writes both to the database only, so a file that lacks them holds no edit. Null when it has its own.
+ */
+function withStoredAdditions(fileBytes: string, state: StoredBody & { tags?: unknown }): string | null {
+  const tags = Array.isArray(state.tags) && state.tags.length > 0 && fileBytes.startsWith('---\n') && parseMarkdown(fileBytes, 'page.md').tags.length === 0 ? state.tags : null;
+  const tagged = tags ? `---\ntags: ${JSON.stringify(tags)}\n${fileBytes.slice(4)}` : fileBytes;
   const body = state.compiled_truth ?? '';
   const start = body.indexOf(FACTS_FENCE_BEGIN);
   const stop = start === -1 ? -1 : body.indexOf(FACTS_FENCE_END, start + FACTS_FENCE_BEGIN.length);
   const block = stop === -1 ? null : body.slice(start, stop + FACTS_FENCE_END.length);
-  return block === null || hasFence(fileBytes) ? null : replaceOrInsertFactsFence(fileBytes, block);
+  if (block === null || hasFence(fileBytes)) return tags ? tagged : null;
+  return replaceOrInsertFactsFence(tagged, block);
+}
+
+/** The dated entries stored on the page, in the text or only as rows, put into a render that has none of them (the managed connector does the same). */
+async function carryTimeline(deps: GoogleSyncDeps, slug: string, relPath: string, existing: Page, markdown: string): Promise<string> {
+  const parsed = parseMarkdown(markdown, relPath);
+  const snapshot = await deps.engine.readPageSnapshot(slug, { sourceId: deps.sourceId, includeDeleted: true });
+  const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
+  return carried.materialized
+    ? serializePageToMarkdown({ ...existing, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : markdown;
 }
 
 export async function importRendered(
@@ -290,16 +312,18 @@ export async function importRendered(
   }
   const filePath = join(deps.cfg.dir, relPath);
   assertContained(deps.cfg.dir, filePath);
-  const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
+  // A hidden page still holds what a person added; writing it again brings that back.
+  const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId, includeDeleted: true });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  if (existing) markdown = await carryTimeline(deps, slug, relPath, existing, markdown);
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
   if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
     return null;
   }
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredFactsFence : undefined);
+  const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredAdditions : undefined);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
@@ -331,6 +355,7 @@ export async function importRendered(
       if (current !== guard.expectedFileBytes) throw drift();
       renameSync(tmpPath, filePath);
     }
+    await settleGmailHistory(deps.engine, deps.sourceId, result.slug);
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
       summary.chunksCreated += result.chunks;
@@ -346,6 +371,43 @@ export async function importRendered(
   }
 }
 
+/** A page a sweep takes away. `mailInGmail`: its mail is still in Gmail, so the automatic purge keeps it (hidden-pages.ts). */
+export interface HiddenPage { slug: string; source_path: string | null; mailInGmail?: boolean }
+
+const HIDE_BATCH = 200;
+
+/** Soft-deletes the pages and removes their files; `gbrain restore` brings both back. Returns how many were live. */
+export async function hidePages(deps: Pick<GoogleSyncDeps, 'engine' | 'sourceId' | 'managed' | 'cfg'>, pages: readonly HiddenPage[]): Promise<number> {
+  let hidden = 0;
+  if (deps.managed) {
+    for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, page.mailInGmail)) hidden++;
+    return hidden;
+  }
+  for (let i = 0; i < pages.length; i += HIDE_BATCH) {
+    const batch = pages.slice(i, i + HIDE_BATCH);
+    hidden += await maintenanceTransaction(deps.engine, async (tx) => {
+      const slugs = await tx.softDeletePages(batch.map((p) => p.slug), { sourceId: deps.sourceId });
+      await recordHiddenGmailPages(tx, deps.sourceId, batch.filter((p) => p.mailInGmail).map((p) => p.slug));
+      return slugs.length;
+    });
+    for (const p of batch) {
+      if (!p.source_path) continue;
+      const file = join(deps.cfg.dir, p.source_path);
+      if (!isWriteTargetContained(file, deps.cfg.dir)) continue;
+      if ((await replaceableFile(deps.engine, deps.sourceId, p.slug, file, withStoredAdditions)).ok) removePageFile(deps, p.source_path);
+      else console.error(`[google] ${p.slug} is hidden, but ${p.source_path} is kept: it holds an edit the database does not have.`);
+    }
+  }
+  return hidden;
+}
+
+function removePageFile(deps: Pick<GoogleSyncDeps, 'cfg'>, relPath: string): void {
+  // Same containment guard as the write path: a hostile/corrupt DB path
+  // carrying `../` must never unlink outside the managed dir.
+  const target = join(deps.cfg.dir, relPath);
+  if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
+}
+
 export async function deletePageByRelPath(
   deps: GoogleSyncDeps,
   relPath: string,
@@ -355,16 +417,6 @@ export async function deletePageByRelPath(
     `SELECT slug FROM pages WHERE source_id = $1 AND source_path = $2 AND deleted_at IS NULL`,
     [deps.sourceId, relPath],
   );
-  if (deps.managed) {
-    for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
-    return;
-  }
-  if (rows.length > 0) {
-    await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
-    summary.deleted += rows.length;
-  }
-  // Same containment guard as the write path: a hostile/corrupt DB path
-  // carrying `../` must never unlink outside the managed dir.
-  const target = join(deps.cfg.dir, relPath);
-  if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
+  summary.deleted += await hidePages(deps, rows.map((row) => ({ slug: row.slug, source_path: relPath })));
+  if (!deps.managed && rows.length === 0) removePageFile(deps, relPath);
 }

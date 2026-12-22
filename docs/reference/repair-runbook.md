@@ -4225,7 +4225,7 @@ gbrain older than v0.60.47.0 blocks the source on the first file it refuses.
 
    ```console
    $ gbrain sync --source notes --no-pull
-   +1 added, ~0 modified, -0 soft-deleted (recoverable 72h), R0 renamed
+   +1 added, ~0 modified, -0 soft-deleted (recoverable 72h by default), R0 renamed
    Held notes/digest.md: invalid_frontmatter (needs_interpretation) at line 4, key "title"; its page is missing until the file imports. Next: gbrain repair frontmatter --source notes --include-ambiguous (docs/guides/write-refusals.md#invalid_frontmatter-needs_interpretation)
    Held notes/standup.md: invalid_frontmatter (needs_interpretation) at line 2, key "title"; its page keeps its last good revision and is read-only for put_page until the file is repaired. Next: gbrain repair frontmatter --source notes --include-ambiguous (docs/guides/write-refusals.md#invalid_frontmatter-needs_interpretation)
    2 file(s) held this run, 2 held in source notes; they do not block sync. Inspect them with 'gbrain sources status notes'; the repair preview proposes each fix and writes nothing. Preview the repair: gbrain repair frontmatter --source notes
@@ -4319,7 +4319,7 @@ gbrain older than v0.60.47.0 blocks the source on the first file it refuses.
    repaired: notes:notes/digest path=notes/digest.md, written=true, imported=created, hold_cleared=true, committed=queued
    $ git -C ~/brain/notes commit -q -m "Keep the later digest title" -- notes/digest.md
    $ gbrain sync --source notes --no-pull
-   +0 added, ~0 modified, -0 soft-deleted (recoverable 72h), R0 renamed
+   +0 added, ~0 modified, -0 soft-deleted (recoverable 72h by default), R0 renamed
    $ gbrain doctor --only git_held_files,frontmatter_repairable
    [OK] git_held_files: No Git source files are held.
    [OK] frontmatter_repairable: No file has frontmatter gbrain repair frontmatter would fix.
@@ -4602,7 +4602,7 @@ exists). An older gbrain blocked the source on the first fence it refused.
 
    ```console
    $ gbrain sync --source notes --no-pull
-   +1 added, ~0 modified, -0 soft-deleted (recoverable 72h), R0 renamed
+   +1 added, ~0 modified, -0 soft-deleted (recoverable 72h by default), R0 renamed
    Held companies/acme-example.md: invalid_fence (no_header) in the facts fence (body), at line 6; its page is missing until the file imports. Next: gbrain repair fences --source notes --only companies/acme-example.md, then gbrain repair fences --source notes --only companies/acme-example.md --apply (docs/guides/write-refusals.md#fence-no_header)
    Held projects/widget-launch.md: invalid_fence (holder_unresolved) in the takes fence (body), row 1, column who, at line 9; its page is missing until the file imports. Next: gbrain repair fences --source notes --only projects/widget-launch.md, then gbrain repair fences --source notes --only projects/widget-launch.md --apply (docs/guides/write-refusals.md#fence-holder_unresolved)
    2 file(s) held this run, 2 held in source notes; they do not block sync. Inspect them with 'gbrain sources status notes'; then nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints. Preview the repair: gbrain repair content --source notes

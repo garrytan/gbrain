@@ -281,11 +281,11 @@ function threadSender(m: GmailMessageMeta): string {
  * GST-3216: the account's own messages are the ones Gmail filed as SENT. A From line is set by the sender, so a
  * message that only shows one of the account's addresses is not one.
  */
-export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerStamp): RenderedPage | null {
+export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerStamp, opts: { noise?: boolean } = {}): RenderedPage | null {
   const visible = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
   if (visible.length === 0) return null;
   const nonNoise = visible.filter((m) => !isNoiseSender(m.fromAddress));
-  if (nonNoise.length === 0) return null;
+  if (nonNoise.length === 0 && !opts.noise) return null;
   let pathAnchor = thread.pathAnchor;
   if (!pathAnchor && visible.length < thread.messages.length) {
     let earliest: GmailMessageMeta | undefined;

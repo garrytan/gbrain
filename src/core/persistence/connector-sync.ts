@@ -58,7 +58,7 @@ import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
-import type { GoogleSourceConfig } from '../google/types.ts';
+import type { GoogleSourceConfig } from '../google/types.ts'; import { recordHiddenGmailPages } from '../google/hidden-pages.ts'; import { settleGmailHistory } from '../google/gmail-history.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
@@ -192,7 +192,7 @@ interface ConnectorIntent extends Record<string, unknown> {
   sourcePath: string | null;
   content?: string;
   googleReceipts?: GoogleReceipts;
-  googlePageId?: number;
+  googlePageId?: number; mailInGmail?: true;
   noEmbed: boolean;
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
@@ -776,9 +776,9 @@ export class ManagedConnectorSync {
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
-  async delete(slug: string, sourcePath: string | null): Promise<boolean> {
+  async delete(slug: string, sourcePath: string | null, mailInGmail = false): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
-    const done = await this.submit('connector_v2_delete', slug, sourcePath, {});
+    const done = await this.submit('connector_v2_delete', slug, sourcePath, mailInGmail ? { mailInGmail } : {});
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
   }
@@ -1382,7 +1382,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await tx.softDeletePage(row.slug, { sourceId: row.source_id });
+        await tx.softDeletePage(row.slug, { sourceId: row.source_id }); if (p.mailInGmail) await recordHiddenGmailPages(tx, row.source_id, [row.slug]);
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };
@@ -1460,7 +1460,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     ...(ready.afterCommit ? { afterCommit: (target: BrainEngine) => ready.afterCommit!(target) } : {}), apply: async tx => {
     const installed = await ready.apply(tx);
     // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
-    if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
+    if (!ready.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); if (p.connector === 'google') await settleGmailHistory(tx, row.source_id, row.slug); }
     return { status: ready.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
       chunks: result.chunks, noop: ready.noop, imported_file: true, connector_database: !row.worktree_id, ...(facts ? { facts_backstop: facts } : {}) };
   } };

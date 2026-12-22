@@ -106,6 +106,10 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       `(${u.added} untracked/added, ${u.modified} modified, ${u.deleted} deleted) — ` +
       `commit them or run 'gbrain sync --working-tree'.`,
     );
+  if (result.removed_mail_in_history?.length) {
+    write(`  NOTE: ${result.removed_mail_in_history.length} email page(s) keep a message that was removed from Gmail in their version history, for the owner only: ${result.removed_mail_in_history.join(', ')}. `
+      + "'gbrain pages prune-history <slug> --keep 0' previews clearing it (gbrain restore a hidden page first).");
+  }
   switch (result.status) {
     case 'up_to_date':
       write('Already up to date.');
@@ -114,7 +118,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
     case 'synced':
       // Connector sources have no commit range.
       write(result.toCommit ? `Synced ${result.fromCommit?.slice(0, 8) ?? '<initial>'}..${result.toCommit.slice(0, 8)}:` : 'Synced:');
-      write(`  +${result.added} added, ~${result.modified} modified, -${result.deleted} soft-deleted (recoverable 72h), R${result.renamed} renamed`);
+      write(`  +${result.added} added, ~${result.modified} modified, -${result.deleted} ${result.deletes_permanent ? 'deleted for good' : 'soft-deleted (recoverable 72h by default)'}, R${result.renamed} renamed`);
       write(`  ${result.chunksCreated} chunks created${result.embedded > 0 ? `, ${result.embedded} pages embedded` : ''}`);
       if (result.uncommitted) writeUncommittedNote(result.uncommitted);
       break;

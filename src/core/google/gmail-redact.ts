@@ -84,11 +84,8 @@ function isLoginLink(url: string): boolean {
   return u.pathname.split('/').some(tokenish);
 }
 
-/**
- * `text` with every labelled one-time code, sign-in link, credential and labelled password replaced by its placeholder.
- * `context` (the subject) only helps decide what the message is about; it is never rewritten.
- */
-export function redactMailSecrets(text: string, context = ''): string {
+/** The spans `redactMailSecrets` replaces, in text order. */
+function secretSpans(text: string, context: string): Array<{ start: number; end: number; kind: Kind }> {
   const about = `${context}\n${text}`;
   const spans: Array<{ start: number; end: number; kind: Kind }> = [];
   /** Overlapping spans merge into one covering both (the wider span's kind, the first on a tie), so a shorter match never leaves the rest of a secret behind. */
@@ -127,8 +124,19 @@ export function redactMailSecrets(text: string, context = ''): string {
     const [start, end] = m.indices!.groups!.v!;
     take(start, end, 'password');
   }
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+/** The values `redactMailSecrets` would replace in `text`. Never log them. */
+export const mailSecretValues = (text: string): string[] => secretSpans(text, '').map((s) => text.slice(s.start, s.end));
+
+/**
+ * `text` with every labelled one-time code, sign-in link, credential and labelled password replaced by its placeholder.
+ * `context` (the subject) only helps decide what the message is about; it is never rewritten.
+ */
+export function redactMailSecrets(text: string, context = ''): string {
+  const spans = secretSpans(text, context);
   if (spans.length === 0) return text;
-  spans.sort((a, b) => a.start - b.start);
   let out = '';
   let at = 0;
   for (const s of spans) {

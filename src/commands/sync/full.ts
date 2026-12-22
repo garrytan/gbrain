@@ -765,7 +765,7 @@ async function reconcileFullSyncDeletes(
         }
       }
       if (reconciledDeletes > 0) {
-        slog(`  Reconciled ${reconciledDeletes} stale page(s) whose source file was removed (soft-deleted, recoverable 72h).`);
+        slog(`  Reconciled ${reconciledDeletes} stale page(s) whose source file was removed (soft-deleted, recoverable 72h by default).`);
         if (malformedDeleted > 0) {
           slog(
             `  (${malformedDeleted} of them had malformed bracket/control-char filenames — ` +

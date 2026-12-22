@@ -499,6 +499,28 @@ calendar pages."*
   `gbrainio` readers. Unsent drafts never appear as replies, shift thread dates
   or labels, or count as sent turns in open-loop detection, and draft-only
   threads are skipped without creating pages.
+- **When a saved page goes away.** A thread can stop getting a page: you
+  removed its star, or its only message was trashed. Gmail sync then hides the
+  page and never erases it at once. A hidden page is out of search, `gbrain
+  recall` and every paid step.
+  - While mail of the thread is still in Gmail, the page and what you added to
+    it (facts, tags, dated entries, takes, links) are kept until the thread
+    gets a page again, and then come back at the same address.
+  - When the whole thread left Gmail, or a message you removed was on a page
+    with nothing added to it, the page is purged after 72 hours
+    (`purge.retention_hours`).
+  - `gbrain restore <slug> --source-id <id>` brings a hidden page back
+    earlier. Without the managed writer add `--detach`: the page then lives in
+    the database only.
+- **A message you removed can stay in the page's history.** When a page has
+  additions, sync writes the remaining mail onto it, so the removed message
+  leaves the page, its file and search. The page's earlier version still has
+  it, for the owner only; other readers no longer get that version, and the
+  date and subject of a removed first message stay in the page's address. The
+  sync result lists these pages (`removed_mail_in_history`). To clear them,
+  preview `gbrain pages prune-history <slug> --source <id> --keep 0`, then
+  apply its `plan_hash` ([Removing saved versions](page-history.md#removing-saved-versions)).
+  Restore a hidden page first.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute
@@ -799,8 +821,9 @@ upstream failure rather than triggering a re-list.
   passwords with `[redacted:otp]`, `[redacted:login-link]`,
   `[redacted:credential]` or `[redacted:password]` before the text is stored,
   chunked or indexed, on every later sync of the thread too. A page stored
-  before you turned it on keeps its text until its thread syncs again, and
-  older page versions keep theirs. Unlabelled numbers and ordinary links are
+  before you turned it on keeps its text until its thread syncs again; that
+  sync also deletes the page's older versions that hold such a value.
+  Unlabelled numbers and ordinary links are
   left alone, so a code with no label next to it is not caught.
 - Disconnect: `gbrain google disconnect <email>` removes local tokens; revoke
   Google-side at <https://myaccount.google.com/permissions>.

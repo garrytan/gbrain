@@ -9,6 +9,9 @@ import { isConnectorSourceKind, type ConnectorKind } from '../../core/persistenc
 import { assertNever } from '../../core/types.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 
+/** Without the managed writer these connectors erase the page of an item deleted upstream; every other delete is a soft delete. */
+const ERASING_KINDS: ReadonlySet<ConnectorKind> = new Set(['github', 'slack', 'imessage', 'meetings']);
+
 export async function runConnectorSync(engine: BrainEngine, opts: SyncOpts, managed: boolean): Promise<SyncResult | null> {
   if (opts.resetCheckpoint) await assertResetCheckpointSource(engine, opts.sourceId);
   if (!opts.sourceId && !opts.githubItem) return null;
@@ -31,7 +34,8 @@ export async function runConnectorSync(engine: BrainEngine, opts: SyncOpts, mana
   const options = signal ? { ...opts, signal } : opts;
   const fallbackDir = source.local_path ?? (managed ? '' : (await import('../../core/sources-ops.ts')).defaultCloneDir(`${sourceId}-${config.kind}`));
   serr(`[gbrain phase] sync.${config.kind}_materialize`);
-  return withConnectorPartialReason(await runConnectorKind(engine, sourceId, config, fallbackDir, options), signal);
+  const result = withConnectorPartialReason(await runConnectorKind(engine, sourceId, config, fallbackDir, options), signal);
+  return !managed && result.deleted > 0 && ERASING_KINDS.has(config.kind) ? { ...result, deletes_permanent: true } : result;
 }
 
 async function runConnectorKind(engine: BrainEngine, sourceId: string, config: Record<string, unknown> & { kind: ConnectorKind }, fallbackDir: string, options: SyncOpts): Promise<SyncResult> {

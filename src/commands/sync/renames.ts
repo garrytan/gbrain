@@ -572,7 +572,7 @@ async function reconcileRenameFallback(
             // caller threads no sourceId).
             await softDeleteSyncPages(engine, [s], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID });
             deletedSlugs.add(s); // never hand a deleted slug to auto-embed
-            serr(`  [sync] rename reconciled: soft-deleted stale row ${s} (recoverable 72h; ${from} -> ${to} fell back to add).`);
+            serr(`  [sync] rename reconciled: soft-deleted stale row ${s} (recoverable 72h by default; ${from} -> ${to} fell back to add).`);
           }
         } else if (candidates.length > 0) {
           serr(`  [sync] rename fallback: every active row with source_path ${from} was spared (live or unprovable); nothing stale to reconcile.`);
