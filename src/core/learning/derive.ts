@@ -63,6 +63,7 @@ interface FactLearningCandidate {
   fact: string;
   kind: FactRow['kind'] | null;
   visibility: string;
+  source_markdown_slug: string | null;
   attributed_to: FactAttribution | null;
   dimension: string | null;
   valid_from: Date | string | null;
@@ -74,7 +75,8 @@ interface FactLearningCandidate {
 
 /**
  * Records one item per new fact: facts a newer slot value ended are skipped (applySlotEnds), copies of one claim count
- * once (collapseFactReads), and a claim a pending or kept item already stands for is not recorded again.
+ * once (collapseFactReads), and a claim a pending or kept item already stands for is not recorded again. Copies with
+ * another visibility or page keep an item each, because a reader may see only one of them; `readLearned` shows one.
  */
 async function deriveFactLearningItems(
   engine: BrainEngine,
@@ -95,7 +97,7 @@ async function deriveFactLearningItems(
     const raw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
       SELECT f.source_id,
              CASE WHEN ${FENCE_FACT_SQL} THEN 'you_wrote' ELSE 'fact_added' END AS learning_kind,
-             f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.attributed_to,
+             f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.source_markdown_slug, f.attributed_to,
              f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
              gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
         FROM facts f
@@ -112,7 +114,7 @@ async function deriveFactLearningItems(
     const sourceIds = [...new Set(candidates.map(r => r.source_id))];
     const fingerprints = [...new Set(candidates.map(r => r.fact_fingerprint))];
     const existingRaw = await engine.executeRaw<FactLearningCandidate & { id: number | string }>(`
-      SELECT f.source_id, li.kind AS learning_kind, f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.attributed_to,
+      SELECT f.source_id, li.kind AS learning_kind, f.id, f.entity_slug, f.fact, f.kind, f.visibility, f.source_markdown_slug, f.attributed_to,
              f.dimension, f.valid_from, f.valid_until, f.created_at, f.expired_at,
              gbrain_fact_fingerprint(f.fact) AS fact_fingerprint
         FROM learning_items li
@@ -156,18 +158,22 @@ async function deriveFactLearningItems(
       const priorIds = new Set<number>([...existingIds, ...priorAccepted.map(r => r.id)]);
       const combined = [...(existingByKind.get(learningKind) ?? []), ...priorAccepted, ...afterSlots];
       const collapsed = await collapseFactReads(engine, combined);
+      const audience = (r: FactLearningCandidate) => JSON.stringify([r.visibility, r.source_markdown_slug]);
       for (const shown of collapsed) {
         const groupIds = shown.collapsed_ids ?? [shown.id];
-        if (groupIds.some(id => priorIds.has(id))) continue;
-        // The oldest copy: the one `gbrain repair duplicate-facts` keeps, so retiring the others leaves the item in place.
-        const rep = afterSlots.find(r => groupIds.includes(r.id));
-        if (!rep) continue;
-        if (priorAccepted.length >= cap) {
-          truncated = true;
-          break;
+        const recorded = new Set(combined.filter(r => priorIds.has(r.id) && groupIds.includes(r.id)).map(audience));
+        // The oldest copy first: the one `gbrain repair duplicate-facts` keeps, so retiring the others leaves its item in place.
+        for (const rep of afterSlots.filter(r => groupIds.includes(r.id))) {
+          if (recorded.has(audience(rep))) continue;
+          if (priorAccepted.length >= cap) {
+            truncated = true;
+            break;
+          }
+          recorded.add(audience(rep));
+          surviving.push(rep);
+          priorAccepted.push(rep);
         }
-        surviving.push(rep);
-        priorAccepted.push(rep);
+        if (truncated) break;
       }
       if (truncated) break;
     }

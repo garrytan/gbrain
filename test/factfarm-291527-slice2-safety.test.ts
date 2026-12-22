@@ -697,6 +697,20 @@ for (const backend of testBackends()) {
       }
     });
 
+    test('LEARNED-1: a copy nobody can read does not hide the readable copy of the same claim from learned', async () => {
+      const claim = 'Alice Example keeps bees';
+      for (const slug of ['conversations/bees-one', 'conversations/bees-two']) await seedConversationPage(slug, claim);
+      const row = { entity_slug: ALICE, fact: claim, kind: 'fact' as const, source: CONV_SOURCE, row_num: 1 };
+      const listed = async () => (await readLearned(engine, localCtx(), { sourceIds: [SRC], since: new Date('2000-01-01T00:00:00Z'), limit: 20 })).items.filter(i => i.text.includes(claim)).length;
+      await engine.insertFacts([{ ...row, visibility: 'world', source_markdown_slug: 'conversations/bees-one' }], { source_id: SRC });
+      await engine.insertFacts([{ ...row, visibility: 'world', source_markdown_slug: 'conversations/bees-two' }], { source_id: SRC });
+      await runPhaseLearningDerive(engine, { runId: randomUUID(), dryRun: false });
+      expect(await listed()).toBe(1);
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'conversations/bees-one'");
+      expect((await recallActive(ALICE)).facts).toHaveLength(1);
+      expect(await listed()).toBe(1);
+    });
+
     /** The stored write request `learned_undo` makes for one fact. */
     async function undoRequest(id: number, slug: string) {
       const page = (await engine.readPageSnapshot(slug, { sourceId: SRC }))!;
