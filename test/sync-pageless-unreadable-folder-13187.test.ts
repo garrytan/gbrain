@@ -18,7 +18,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { _setVolumeRootProbeForTests, pagelessReason } from '../src/core/pageless-folder.ts';
+import { _setOtherAccountsFolderProbeForTests, _setVolumeRootProbeForTests, entriesThatMayHoldPages, pagelessReason } from '../src/core/pageless-folder.ts';
 import { assertNoPhysicalRootOverlap } from '../src/core/persistence/physical-root-record.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -48,6 +48,7 @@ for (const backend of testBackends()) {
     }, 180_000);
     afterEach(() => {
       _setVolumeRootProbeForTests(null);
+      _setOtherAccountsFolderProbeForTests(null);
       for (const path of locked.splice(0)) chmodSync(path, 0o755);
     });
     afterAll(async () => {
@@ -143,6 +144,7 @@ for (const backend of testBackends()) {
       expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'ok', details: { gaps: 1 } });
       expect(findBacklinkGaps(b.repo).map(gap => gap.targetPage)).toEqual(['people/alice-example.md']);
       await extractTakesFromFs(engine, { repoPath: b.repo, sourceId: b.sourceId } as never);
+      _setOtherAccountsFolderProbeForTests(dir => dir === join(b.repo, 'db-data'));
       expect(() => assertNoPhysicalRootOverlap(b.repo)).not.toThrow();
     }, 120_000);
 
@@ -210,6 +212,34 @@ for (const backend of testBackends()) {
       expect(await runPhaseBacklinks(b.repo, false, engine)).toMatchObject({ status: 'fail' });
       expect(await b.links('people/alice-example')).toEqual(['private/carol-example']);
       expect(await engine.getPage('private/carol-example', { sourceId: b.sourceId })).not.toBeNull();
+    }, 120_000);
+
+    testChmod('control: a page imported from an ignored folder of a source below the repository root keeps stopping sync', async () => {
+      const b = await brain('private/\n'), notes = join(b.repo, 'notes');
+      mkdirSync(join(notes, 'private'), { recursive: true });
+      writeFileSync(join(notes, 'dana-example.md'), page('Dana Example', 'A synthetic note.'));
+      writeFileSync(join(notes, 'private', 'carol-example.md'), page('Carol Example', 'A synthetic note.'));
+      const imported = b.commit('notes/dana-example.md');
+      await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [b.sourceId, notes]);
+      await b.sync({ repoPath: notes, includeGitignored: true });
+      expect(await engine.getPage('private/carol-example', { sourceId: b.sourceId })).not.toBeNull();
+      b.lock('notes/private');
+      appendFileSync(join(notes, 'dana-example.md'), 'Another line.\n');
+      await expectStops(b, imported, { repoPath: notes, workingTree: true });
+      b.commit('notes/dana-example.md');
+      await expectStops(b, imported, { repoPath: notes });
+      const entry = { path: 'notes/private', code: 'EACCES', message: 'EACCES', isDir: true };
+      const may = (scope?: string) => entriesThatMayHoldPages(engine, [entry], { root: b.repo, scope, sourceId: b.sourceId });
+      expect(await may()).toEqual([entry]);
+      await engine.executeRaw('UPDATE sources SET local_path = NULL WHERE id = $1', [b.sourceId]);
+      expect(await may('notes')).toEqual([entry]);
+      expect(await may('people')).toEqual([]);
+    }, 120_000);
+
+    testChmod("control: sources add still refuses an ignored folder of this account, which could hold another brain's root", async () => {
+      const b = await brain('db-data/\n');
+      b.lock('db-data');
+      expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow('EACCES');
     }, 120_000);
 
     testChmod('control: a page saved into an ignored folder without a recorded file still stops sync', async () => {

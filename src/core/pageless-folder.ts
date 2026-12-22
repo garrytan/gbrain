@@ -5,13 +5,14 @@
  * container's data). Either way Git must have nothing committed or staged inside, and no live page may come from it.
  * Every failed or doubtful check answers "may hold pages".
  */
-import { statSync } from 'node:fs';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
 import type { BrainEngine } from './engine.ts';
 import { hardenedGitSync, unbornHead } from './hardened-git.ts';
 import { sourceGitScope } from './markdown.ts';
+import { relativeEscapesRoot } from './path-confine.ts';
 import { pathToSlug, sanitizePathForDisplay } from './sync.ts';
 
 const GIT_LIMITS = { timeoutMs: 30_000, maxBytes: 1024 * 1024 };
@@ -29,6 +30,17 @@ function onVolumeRoot(directory: string): boolean {
 let volumeRootProbe = onVolumeRoot;
 /** Test seam: which directories count as the root of a mounted volume. Pass null to restore. */
 export function _setVolumeRootProbeForTests(probe: ((directory: string) => boolean) | null): void { volumeRootProbe = probe ?? onVolumeRoot; }
+
+function otherAccountsFolder(directory: string): boolean {
+  try {
+    if (process.getuid === undefined || statSync(directory).uid === process.getuid()) return false;
+    accessSync(directory, constants.X_OK);
+    return false;
+  } catch (error) { return isAccessRefusal((error as NodeJS.ErrnoException).code); }
+}
+let otherAccountsFolderProbe = otherAccountsFolder;
+/** Test seam: which directories belong to another account and cannot be entered. Pass null to restore. */
+export function _setOtherAccountsFolderProbeForTests(probe: ((directory: string) => boolean) | null): void { otherAccountsFolderProbe = probe ?? otherAccountsFolder; }
 
 const slashed = (path: string) => path.split(sep).join('/').replace(/\/+$/, '');
 
@@ -78,34 +90,74 @@ export function skipUnreadablePageless(error: unknown, root: string, directory: 
   return reason !== null;
 }
 
+/**
+ * `skipUnreadablePageless` for the scan that looks for another brain's root below `root`. Git says nothing about those
+ * records, so an ignored folder is skipped only when it belongs to another account and this one cannot enter it: no brain
+ * of this account can have, or gain, a root in there while that holds.
+ */
+export function skipUnreadableOwnershipFolder(error: unknown, root: string, directory: string): boolean {
+  if (directory === root || !isAccessRefusal((error as NodeJS.ErrnoException | null)?.code)) return false;
+  if (!insideVolumeSystemFolder(root, slashed(relative(root, directory))) && !otherAccountsFolderProbe(directory)) return false;
+  return skipUnreadablePageless(error, root, directory);
+}
+
 const folded = (path: string) => path.replace(/\\/g, '/').normalize('NFC').toLowerCase();
 
+/** Where `sourceRoot` lies below `root` ('' at it), or null when it lies elsewhere. */
+function scopeOf(root: string, sourceRoot: string | null): string | null {
+  if (!sourceRoot) return null;
+  try {
+    const path = relative(realpathSync(root), realpathSync(sourceRoot));
+    return relativeEscapesRoot(path) ? null : slashed(path);
+  } catch { return null; }
+}
+
+/** `folder` seen from a source at `scope`: '' when it holds the whole source, null when it lies outside. */
+function belowScope(folder: string, scope: string): string | null {
+  if (scope === '') return folder;
+  if (`${scope}/`.startsWith(`${folder}/`)) return '';
+  return folder.startsWith(`${scope}/`) ? folder.slice(scope.length + 1) : null;
+}
+
 /** Which of `folders` (relative to `root`) a live page came from, by its recorded path or its slug. */
-async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: string, folders: string[], sourceId: string | undefined): Promise<Set<string>> {
-  const rows = await engine.executeRaw<{ slug: string; source_path: string | null }>(
-    'SELECT slug, source_path FROM pages WHERE deleted_at IS NULL AND ($1::text IS NULL OR source_id = $1)', [sourceId ?? null]);
-  const scope = sourceGitScope(root) ?? [];
-  const names = folders.map(folder => {
-    // A page records its path from the source root, or from the Git root when the source is a folder of the repository.
-    const fromGitRoot = [...scope, folder].join('/');
-    const paths = scope.map((_, i) => [...scope.slice(i), folder].join('/')).concat(folder, fromGitRoot, join(root, folder)).map(folded);
-    return { folder, paths, slugs: [folder, fromGitRoot].map(path => pathToSlug(`${path}/x.md`).replace(/\/x$/, '')) };
-  });
+async function foldersWithPages(engine: Pick<BrainEngine, 'executeRaw'>, root: string, folders: string[], opts: { sourceId?: string; scope?: string }): Promise<Set<string>> {
+  const rows = await engine.executeRaw<{ slug: string; source_path: string | null; local_path: string | null }>(
+    `SELECT p.slug, p.source_path, s.local_path FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+     WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1)`, [opts.sourceId ?? null]);
+  const gitScope = sourceGitScope(root) ?? [];
+  // A page records its path, and takes its slug, from the source root, or from the Git root when the source is a folder of the repository.
+  const namesFor = (localPath: string | null) => {
+    const scopes = [opts.scope, scopeOf(root, localPath)].filter((scope): scope is string => scope != null);
+    return folders.map(folder => {
+      const fromSource = scopes.map(scope => belowScope(folder, scope)).filter((path): path is string => path !== null);
+      const bases = [folder, [...gitScope, folder].join('/'), ...fromSource];
+      return {
+        folder, wholeSource: fromSource.includes(''),
+        paths: [...gitScope.map((_, i) => [...gitScope.slice(i), folder].join('/')), ...bases, join(root, folder)].map(folded),
+        slugs: bases.filter(Boolean).map(path => pathToSlug(`${path}/x.md`).replace(/\/x$/, '')),
+      };
+    });
+  };
+  const names = new Map<string | null, ReturnType<typeof namesFor>>();
   const found = new Set<string>();
   const within = (value: string, parents: string[]) => parents.some(parent => value === parent || value.startsWith(`${parent}/`));
   for (const row of rows) {
+    if (!names.has(row.local_path)) names.set(row.local_path, namesFor(row.local_path));
     const path = row.source_path ? folded(row.source_path.trim()) : null;
-    for (const { folder, paths, slugs } of names) if (within(row.slug, slugs) || path !== null && within(path, paths)) found.add(folder);
+    for (const { folder, wholeSource, paths, slugs } of names.get(row.local_path)!) {
+      if (wholeSource || within(row.slug, slugs) || path !== null && within(path, paths)) found.add(folder);
+    }
   }
   return found;
 }
 
 /**
  * The unreadable `entries` (paths relative to `root`) that may hold a page, so the run must stop for them. The others are
- * named once on stderr and dropped. Without `sourceId`, a page of any source counts.
+ * named once on stderr and dropped. Without `sourceId`, a page of any source counts. `scope` is the source's folder below
+ * `root`, for a caller whose `root` is the repository.
  */
 export async function entriesThatMayHoldPages<T extends UncheckablePath>(engine: Partial<Pick<BrainEngine, 'executeRaw'>> | null | undefined, entries: readonly T[],
-  opts: { root: string; sourceId?: string; includeGitignored?: boolean }): Promise<T[]> {
+  opts: { root: string; scope?: string; sourceId?: string; includeGitignored?: boolean }): Promise<T[]> {
   if (typeof engine?.executeRaw !== 'function') return [...entries];
   const root = resolve(opts.root);
   // A folder that lists but refuses its files reports each file; judge their folder once.
@@ -117,7 +169,7 @@ export async function entriesThatMayHoldPages<T extends UncheckablePath>(engine:
   }
   const pageless = new Map([...reasons].filter((entry): entry is [string, PagelessReason] => entry[1] !== null));
   if (pageless.size === 0) return [...entries];
-  for (const folder of await foldersWithPages(engine as Pick<BrainEngine, 'executeRaw'>, root, [...pageless.keys()], opts.sourceId)) pageless.delete(folder);
+  for (const folder of await foldersWithPages(engine as Pick<BrainEngine, 'executeRaw'>, root, [...pageless.keys()], opts)) pageless.delete(folder);
   noticeSkippedFolders(pageless);
   return entries.filter(entry => !isAccessRefusal(entry.code) || !pageless.has(folderOf(entry)));
 }

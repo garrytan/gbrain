@@ -1097,7 +1097,7 @@ async function resolveWorkingTreeScope(
     return inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path');
   });
   const workingTreeUncheckable = importWorkingTree && syncableUncheckable.length > 0
-    ? await entriesThatMayHoldPages(engine, syncableUncheckable, { root: gitContextRoot, sourceId: opts.sourceId })
+    ? await entriesThatMayHoldPages(engine, syncableUncheckable, { root: gitContextRoot, scope: syncScopeRelPath, sourceId: opts.sourceId })
     : syncableUncheckable;
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
     serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync', gitContextRoot));

@@ -507,7 +507,7 @@ async function loadManagedWorkingTreeManifest(
       return !isSubtreeExcludedDir(u.path, excluded) && !isPrunedUnreadableDir(rel, includeHidden);
     }
     return eligible(u.path);
-  }), { root: gitRoot, sourceId });
+  }), { root: gitRoot, scope: scope || '', sourceId });
   if (inScope.length === 0) return manifest;
   const warning = formatUncheckableWarning(inScope, 'working-tree sync', gitRoot);
   serr(warning);

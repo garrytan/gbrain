@@ -5,5 +5,5 @@ important: regression
 
 ### Fixed
 - `gbrain sync` on a brain without managed persistence finishes, records its commit and saves links and timelines when the checkout holds an unreadable folder that holds no pages. Since v0.60.857.0 (first and full syncs) and v0.60.872.0 (later syncs) every run ended `partial`. Two kinds of folder qualify, a volume's own folder at the root of that volume (`lost+found`, `System Volume Information`, `.Trashes`), and one `.gitignore` names. Git must have nothing committed or staged inside it, and no live page may come from it. Each run names the skipped folder on stderr. (#13187)
-- `gbrain dream`, `gbrain check-backlinks`, `gbrain extract --source fs` and `gbrain sources add` go on beside such a folder instead of failing with `EACCES`. (#13187)
+- `gbrain dream`, `gbrain check-backlinks`, `gbrain extract --source fs` and `gbrain sources add` go on beside such a folder instead of failing with `EACCES`. `gbrain sources add` skips an ignored folder only when it belongs to another account, because a folder of your own could hold another brain's checkout. (#13187)
 - Any other unreadable folder still stops the sync, so no page or link behind it is lost. That includes an ignored folder with a committed file and one a page was imported from.

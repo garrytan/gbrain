@@ -6,7 +6,7 @@ import { OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { flushDirectory } from '../fs-durable.ts';
-import { skipUnreadablePageless } from '../pageless-folder.ts';
+import { skipUnreadableOwnershipFolder } from '../pageless-folder.ts';
 import { digest, sha256 } from './digest.ts';
 import { canonicalFilesystemPath, relocateManagedRootRecords } from './root-registry.ts';
 import { OWNERSHIP_MARKER_GLOBS, PHYSICAL_ROOT_MARKER } from './root-metadata.ts';
@@ -183,7 +183,7 @@ export function reservePhysicalRootRecord(root: string, identity: Omit<PhysicalR
 /**
  * Every contender reserves before this scan, so racing ancestor/child claims cannot both succeed.
  * A subdirectory removed while the scan runs (git gc pruning loose objects) holds no reservation.
- * An unreadable one stops the scan unless it is no part of the brain (`pagelessReason`, #13187).
+ * An unreadable one stops the scan unless it can hold no root of this account (`skipUnreadableOwnershipFolder`, #13187).
  */
 export function assertNoPhysicalRootOverlap(root: string): void {
   for (let parent = dirname(root); parent !== root; parent = dirname(parent)) {
@@ -195,7 +195,7 @@ export function assertNoPhysicalRootOverlap(root: string): void {
     let entries;
     try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (directory !== root && (code === 'ENOENT' || code === 'ENOTDIR') || skipUnreadablePageless(error, root, directory)) return;
+      if (directory !== root && (code === 'ENOENT' || code === 'ENOTDIR') || skipUnreadableOwnershipFolder(error, root, directory)) return;
       throw error;
     }
     for (const entry of entries) {

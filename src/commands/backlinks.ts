@@ -103,6 +103,7 @@ function* walkMarkdownFiles(brainDir: string, onUnreadable: (dir: string, error:
   let entries: Array<{ name: string; full: string; isDirectory: boolean }>;
   try {
     entries = readdirSync(dir).filter(name => !name.startsWith('.')).map(name => {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- name was listed by this walk's own readdir of dir
       const full = join(dir, name);
       return { name, full, isDirectory: lstatSync(full).isDirectory() };
     });
@@ -239,6 +240,7 @@ class BacklinkGapScan {
 
 /** Without a brain to ask, only what the folder is and what Git tracks can show that it holds no page. */
 function refuseUnreadable(brainDir: string, scan: BacklinkGapScan): void {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path was recorded by the scan's own walk below brainDir
   for (const { path, error } of scan.unreadable) if (!skipUnreadablePageless(error, brainDir, join(brainDir, path))) throw error;
 }
 
