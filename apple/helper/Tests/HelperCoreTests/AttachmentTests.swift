@@ -353,6 +353,20 @@ let group = "chat900001"
         #expect(try FileManager.default.contentsOfDirectory(atPath: Worker.home).allSatisfy { !$0.hasPrefix("check-") })
     }
 
+    @Test func everySaveChangesTheConfigsStampAlsoWithTheSameContent() throws {
+        let fixture = Fixture()
+        let path = fixture.directory.appendingPathComponent("config.json").path
+        #expect(Config.stamp(path: path) == nil)
+        let config = Config(port: 8792, tokens: [])
+        try config.write(path: path)
+        let first = Config.stamp(path: path), content = FileManager.default.contents(atPath: path)
+        #expect(first != nil)
+        #expect(Config.stamp(path: path) == first)
+        try config.write(path: path)
+        #expect(FileManager.default.contents(atPath: path) == content)
+        #expect(Config.stamp(path: path) != first)
+    }
+
     @Test func theInstalledAppReadsAttachmentsFromItsOwnCopyOfTheProgram() {
         #expect(Worker.program(of: "/Users/someone/Applications/GBrain Helper.app/Contents/MacOS/gbrain-apple-helper")
             == "/Users/someone/Applications/GBrain Helper.app/Contents/Helpers/gbrain-attachment-reader")

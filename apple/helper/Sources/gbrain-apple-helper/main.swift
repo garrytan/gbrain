@@ -138,9 +138,9 @@ case "attachments-setup":
         exit(0)
     }
     guard let tokenName else { fail("attachments-setup needs --token <the name of a token that reads messages>, or --off", code: 64) }
-    let before = loadConfig().0
+    let before = Config.stamp(path: configPath)
     do {
-        var preview = before
+        var preview = loadConfig().0
         try preview.allowAttachments(token: tokenName)
     } catch {
         fail("\(error). Nothing was changed.", code: 1)
@@ -148,7 +148,7 @@ case "attachments-setup":
     print("Testing the attachment reader on a made-up picture and a made-up PDF. The first run can take a minute while macOS prepares its text model.")
     if let problem = SelfTest.run(executable: workerPath) { fail("\(problem). Attachment reading was not turned on.", code: 1) }
     var config = lockedConfig()
-    guard config.attachments == before.attachments else { fail("The attachment setting changed while the test ran, so nothing was changed. Run the command again if you still want it.", code: 1) }
+    guard before != nil, Config.stamp(path: configPath) == before else { fail("The helper's config changed while the test ran, so nothing was changed. Run the command again if you still want it.", code: 1) }
     do {
         try config.allowAttachments(token: tokenName)
     } catch {

@@ -157,7 +157,7 @@ public enum Worker {
             return proc_name(getppid(), &name, UInt32(name.count)) > 0
         }
         let keychain = "com.apple.SecurityServer"
-        guard readsAttributes(), opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), removesItsFolder(), seesPrograms() else { return ["the check could not run"] }
+        guard plainFolder(home) != nil, readsAttributes(), opens(readable, O_RDONLY), connects(), starts(), reaches(keychain), clones(), links(), removesItsFolder(), seesPrograms() else { return ["the check could not run"] }
         guard enterSandbox(executable: executable) else { return ["the sandbox did not start"] }
         let attempts = [("reads files", opens(readable, O_RDONLY)), ("writes files", opens(readable + ".written", O_WRONLY | O_CREAT)), ("clones files", clones()),
                         ("links files", links()), ("removes its own folder", removesItsFolder()), ("reads file attributes", readsAttributes()), ("sees other programs", seesPrograms()), ("connects", connects()),

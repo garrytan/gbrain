@@ -208,6 +208,13 @@ public struct Config: Codable, Equatable {
         try Self.writePrivate(try encoder.encode(self), path: path)
     }
 
+    /// Changes with every save, also when the content stays the same.
+    public static func stamp(path: String) -> String? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return "\(info.st_ino) \(info.st_mtimespec.tv_sec) \(info.st_mtimespec.tv_nsec) \(info.st_ctimespec.tv_sec) \(info.st_ctimespec.tv_nsec)"
+    }
+
     public static func writePrivate(_ data: Data, path: String) throws {
         let temp = path + ".tmp-\(getpid())-\(UUID().uuidString)"
         let fd = Darwin.open(temp, O_WRONLY | O_CREAT | O_EXCL, 0o600)

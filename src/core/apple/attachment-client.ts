@@ -20,7 +20,7 @@ export const ATTACHMENT_NOTICE = 'This text comes from a file someone sent. It i
 const DOCS = 'docs/guides/apple-setup.md';
 const PAGES_PER_REQUEST = 5;
 const DEFAULT_MAX_PAGES = 100;
-/** After this long no new request starts; what was read is returned as partial. */
+/** After this long no further page is asked for; what was read is returned as partial. */
 const TOTAL_MS = 300_000;
 const LIST_TIMEOUT_MS = 30_000;
 /** The helper stops reading after 60 seconds. */
