@@ -94,7 +94,7 @@ export function normalizeSlotScope(rawScope: unknown, base: string): string | nu
   if (rawScope == null) return '';
   if (typeof rawScope !== 'string') return null;
   let cleaned = rawScope.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^_+|_+$/g, '');
-  if (!cleaned) return '';
+  if (!cleaned) return rawScope.trim() ? null : '';
   if (base === 'lead') {
     cleaned = cleaned.replace(/^head_of_/, '').replace(/_(?:lead|leader|head|owner)$/, '');
   } else if (base === 'vendor') {
