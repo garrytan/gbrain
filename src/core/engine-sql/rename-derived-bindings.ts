@@ -33,6 +33,22 @@ export function eventHeldElsewhereSql(sourceId: string, ownerKey: string, slug: 
 }
 
 /**
+ * The live events among `slugs`, each with whether it is another page's than `page`'s: that page's live generation lists
+ * it, or (an event from before generations) only that page's ledger does.
+ */
+export async function liveEventsHeldElsewhere(tx: Savepoint, page: { sourceId: string; pageId: number; ownerKey: string }, slugs: string[]): Promise<Map<string, boolean>> {
+  const rows = await tx.executeRaw<{ slug: string; elsewhere: boolean }>(
+    `SELECT p.slug, NOT EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
+           WHERE i.item_key = p.slug AND i.action <> 'retired' AND g.source_id = $1 AND g.kind = 'chronicle_event' AND g.state = 'live' AND g.owner_key = $3)
+         AND (${eventHeldElsewhereSql('$1', '$3', 'p.slug')}
+           OR (EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.source_id = $1 AND c.page_id <> $4 AND p.slug = ANY(c.event_slugs))
+             AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.source_id = $1 AND c.page_id = $4 AND p.slug = ANY(c.event_slugs)))) AS elsewhere
+       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.type = 'event' AND p.deleted_at IS NULL`,
+    [page.sourceId, slugs, page.ownerKey, page.pageId]);
+  return new Map(rows.map(row => [row.slug, row.elsewhere]));
+}
+
+/**
  * Moves the event generations of `oldSlug` to `newSlug`, after the page (or, for a fallback rename, its new row) holds
  * `newSlug`. While a page row still holds `oldSlug`, both pages exist, and a destination with live events of its own
  * keeps them (the old row's retire with it); `preferMoved` keeps the moved page's live events instead.

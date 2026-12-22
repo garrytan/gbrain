@@ -28,7 +28,7 @@
  * assigned slug is written only when the extractor owns it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { eventHeldElsewhereSql } from '../engine-sql/rename-derived-bindings.ts';
+import { liveEventsHeldElsewhere } from '../engine-sql/rename-derived-bindings.ts';
 import { computeContentHash } from '../ingestion/types.ts';
 import type { BuiltChronicleEvent } from './publish.ts';
 
@@ -102,8 +102,7 @@ export async function resolveChronicleEventSlugs(engine: BrainEngine, sourceId: 
 
 /**
  * Moves each group of proposals whose slug another page's live event holds onto a base slug of this page's own, and
- * keeps a group there while an event of it is live. An event is another page's when that page's live generation lists
- * it, or (an event from before generations) only that page's ledger does.
+ * keeps a group there while an event of it is live.
  */
 export async function separateHeldEventSlugs(engine: BrainEngine, page: { sourceId: string; pageId: number; ownerKey: string },
   events: BuiltChronicleEvent[]): Promise<BuiltChronicleEvent[]> {
@@ -111,15 +110,7 @@ export async function separateHeldEventSlugs(engine: BrainEngine, page: { source
   const own = (base: string) => suffixedEventSlug(base, `page:${page.pageId}`);
   const slugsOf = (base: string, key: string) => [base, suffixedEventSlug(base, key)];
   const candidates = new Set(events.flatMap((ev) => [...slugsOf(ev.slug, discriminatorOf(ev)), ...slugsOf(own(ev.slug), discriminatorOf(ev))]));
-  const rows = await engine.executeRaw<{ slug: string; elsewhere: boolean }>(
-    `SELECT p.slug, NOT EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
-           WHERE i.item_key = p.slug AND i.action <> 'retired' AND g.source_id = $1 AND g.kind = 'chronicle_event' AND g.state = 'live' AND g.owner_key = $3)
-         AND (${eventHeldElsewhereSql('$1', '$3', 'p.slug')}
-           OR (EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.source_id = $1 AND c.page_id <> $4 AND p.slug = ANY(c.event_slugs))
-             AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.source_id = $1 AND c.page_id = $4 AND p.slug = ANY(c.event_slugs)))) AS elsewhere
-       FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.type = 'event' AND p.deleted_at IS NULL`,
-    [page.sourceId, [...candidates], page.ownerKey, page.pageId]);
-  const elsewhere = new Map(rows.map((r) => [r.slug, r.elsewhere]));
+  const elsewhere = await liveEventsHeldElsewhere(engine, page, [...candidates]);
   const separate = new Set(events.filter((ev) => slugsOf(ev.slug, discriminatorOf(ev)).some((slug) => elsewhere.get(slug) === true)
     || slugsOf(own(ev.slug), discriminatorOf(ev)).some((slug) => elsewhere.get(slug) === false)).map((ev) => ev.slug));
   return separate.size === 0 ? events : events.map((ev) => (separate.has(ev.slug) ? { ...ev, slug: own(ev.slug) } : ev));
