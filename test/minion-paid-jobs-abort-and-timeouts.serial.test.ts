@@ -538,7 +538,7 @@ for (const backend of testBackends()) {
       __setChatTransportForTests(async (opts): Promise<ChatResult> => {
         chatCalls++;
         if (opts.abortSignal) sawAbortSignal = true;
-        abort.abort(new Error('lock-lost'));
+        abort.abort(new Error('worker-shutdown'));
         const err = new Error('aborted');
         err.name = 'AbortError';
         throw err;
