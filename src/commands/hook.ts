@@ -2026,7 +2026,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
   try {
     const dir = await liveBufferDir();
     if (isOwnFolder(dir, await resolveHome(), LIVE_BUFFERS)) rmSync(join(dir, `${sessionId}.txt`), { force: true });
-  } catch {
+  } catch { // silent-read-ok: only this session's buffer stays behind
     /* best effort */
   }
 
