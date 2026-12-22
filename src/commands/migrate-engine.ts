@@ -1,4 +1,4 @@
-import { assertLegacyEngineMigration, assertUnmanagedCanonicalWriter } from '../core/persistence/maintenance.ts';
+import { assertLegacyEngineMigration, assertMigrationSeesEveryRow, assertUnmanagedCanonicalWriter } from '../core/persistence/maintenance.ts';
 /**
  * Engine migration: transfer brain data between PGLite and Postgres.
  *
@@ -995,6 +995,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   const sourceKind = sqlEngineKind(sourceEngine.kind, 'gbrain migrate'); // SQL on both sides: a Rust source refuses before any read.
   await assertWindowsGraduationPlatform(sourceEngine, opts);
   const migration = { from: sourceKind, to: opts.targetEngine };
+  await assertMigrationSeesEveryRow(sourceEngine, { side: 'source', ...migration });
   await assertUnmanagedCanonicalWriter(sourceEngine, 'engine migration', { migration: { side: 'source', ...migration } });
   await assertLegacyEngineMigration(sourceEngine, { side: 'source', ...migration });
   const config = loadConfig();
@@ -1046,6 +1047,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let nonEmptyMessage: string | null = null;
   try {
     if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
+    await assertMigrationSeesEveryRow(targetEngine, { side: 'target', ...migration });
     if (opts.targetEngine === 'pglite' && targetConfig.database_path) clearLegacyMigrationReceipt(targetConfig.database_path);
     await targetEngine.initSchema();
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });

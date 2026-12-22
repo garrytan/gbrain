@@ -6,6 +6,7 @@
  * `verifyTarget()`.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1343,6 +1344,164 @@ describePg('runMigrateEngine files table migration PGLite <-> Postgres 16 (#1309
     } finally {
       await tgt.disconnect();
       await pgP8.close();
+    }
+  }, 150_000);
+
+  /**
+   * A login role on `pg`'s database that row-level security filters: every table with row security gets a policy
+   * showing all rows, except the `hidden` ones, which show the role none. `prepare` runs as the owner before connecting.
+   */
+  async function filteredRole(pg: BrainEngine, hidden: string[], prepare?: (role: string) => Promise<void>): Promise<{ engine: PostgresEngine; url: string; drop: () => Promise<void> }> {
+    const role = `gbrain_test_rls_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    await pg.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'test' NOSUPERUSER NOBYPASSRLS`);
+    const drop = async () => {
+      await pg.executeRaw(`REASSIGN OWNED BY ${role} TO CURRENT_USER`);
+      await pg.executeRaw(`DROP OWNED BY ${role}`);
+      await pg.executeRaw(`DROP ROLE ${role}`);
+    };
+    try {
+      await pg.executeRaw(`GRANT USAGE, CREATE ON SCHEMA public TO ${role}`);
+      await pg.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`);
+      await pg.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
+      const secured = await pg.executeRaw<{ t: string }>(
+        `SELECT relname::text AS t FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relrowsecurity`);
+      for (const { t } of secured) {
+        if (!hidden.includes(t)) await pg.executeRaw(`CREATE POLICY test_show_all ON "${t}" USING (true) WITH CHECK (true)`);
+      }
+      for (const t of hidden) await pg.executeRaw(`ALTER TABLE "${t}" ENABLE ROW LEVEL SECURITY`);
+      await prepare?.(role);
+      const [{ db }] = await pg.executeRaw<{ db: string }>('SELECT current_database() AS db');
+      const url = new URL(DB_URL); url.pathname = `/${db}`; url.username = role; url.password = 'test';
+      const engine = new PostgresEngine();
+      await engine.connect({ database_url: url.toString(), poolSize: 4 });
+      return { engine, url: url.toString(), drop: async () => { await engine.disconnect(); await drop(); } };
+    } catch (error) { await drop(); throw error; }
+  }
+
+  async function quietMigrate(source: BrainEngine, args: string[]): Promise<unknown> {
+    const { log, warn, error } = console;
+    console.log = console.warn = console.error = () => {};
+    try { return await runMigrateEngine(source, args).then(() => null, (e: unknown) => e); }
+    finally { Object.assign(console, { log, warn, error }); }
+  }
+
+  const insertFile = (engine: BrainEngine, sourceId: string, slug: string | null, path: string) => engine.executeRaw(
+    `INSERT INTO files (source_id, page_slug, filename, storage_path, content_hash, metadata) VALUES ($1, $2, 'f.pdf', $3, $3, '{}'::jsonb)`, [sourceId, slug, path]);
+  const insertPage = (engine: BrainEngine, sourceId: string, slug: string, frontmatter: Record<string, unknown> = {}) =>
+    engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'body', frontmatter }, { sourceId });
+
+  const filteredSources: Array<{ name: string; hidden: string[]; names: string; seed: (e: BrainEngine) => Promise<void>; prepare?: (e: BrainEngine, role: string) => Promise<void> }> = [
+    {
+      name: 'enabled members are hidden', hidden: ['access_members'], names: 'access_members',
+      seed: async e => {
+        await insertPage(e, 'default', 'notes/plain');
+        await insertFile(e, 'default', 'notes/plain', 'default/plain.pdf');
+        await insertFile(e, 'default', null, 'unsorted/plain.pdf');
+        await e.executeRaw(`INSERT INTO access_members (id, display_name, labelled_only) VALUES ('bot-guest', 'Guest Bot', true)`);
+      },
+    },
+    {
+      name: 'the role sees one source only', hidden: ['pages', 'sources'], names: 'pages',
+      seed: async e => {
+        await e.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('alpha', 'A', '{}'::jsonb), ('beta', 'B', '{}'::jsonb)`);
+        await insertPage(e, 'beta', 'notes/shared', { visibility: 'private' });
+        await insertPage(e, 'alpha', 'notes/own');
+        await insertFile(e, 'alpha', 'notes/shared', 'alpha/shared.pdf');
+        await insertFile(e, 'alpha', 'notes/own', 'alpha/own.pdf');
+      },
+      prepare: async (e, role) => {
+        await e.executeRaw(`CREATE POLICY test_one_source ON pages USING (source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`);
+        await e.executeRaw(`CREATE POLICY test_one_source ON sources USING (id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`);
+        await e.executeRaw(`ALTER ROLE ${role} SET app.scopes = 'alpha'`);
+      },
+    },
+    {
+      name: 'a several-people setting is hidden', hidden: ['config'], names: 'config',
+      seed: async e => {
+        await insertPage(e, 'default', 'notes/plain');
+        await insertFile(e, 'default', null, 'unsorted/plain.pdf');
+        await e.setConfig('access.serves', 'several');
+      },
+    },
+  ];
+
+  for (const c of filteredSources) {
+    test(`a source role that row-level security filters is refused before the target is opened: ${c.name}`, async () => {
+      const pg = await pgTemplate.clone();
+      const { home, cleanup } = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+      const targetPath = join(home, 'target.pglite');
+      let role: Awaited<ReturnType<typeof filteredRole>> | null = null;
+      try {
+        await c.seed(pg.engine);
+        role = await filteredRole(pg.engine, c.hidden, name => c.prepare?.(pg.engine, name) ?? Promise.resolve());
+        const error = await quietMigrate(role.engine, ['--to', 'pglite', '--path', targetPath]);
+        expect(error).toMatchObject({ code: 'writer_coordinator_required', reason: 'row_security' });
+        expect((error as Error).message).toContain(c.names);
+        expect((error as { suggestion?: string }).suggestion).toContain('BYPASSRLS');
+        expect(loadConfigFileOnly()?.engine).toBe('postgres');
+        expect(existsSync(targetPath)).toBe(false);
+      } finally {
+        await role?.drop();
+        await pg.close();
+        cleanup();
+      }
+    }, 150_000);
+  }
+
+  test('a Postgres target role that row-level security filters is refused with the target unchanged', async () => {
+    const pg = await pgTemplate.clone();
+    const { home, cleanup } = setupHome({ engine: 'pglite', database_path: join(tmpdir(), 'placeholder.pglite') });
+    const source = new PGLiteEngine();
+    let role: Awaited<ReturnType<typeof filteredRole>> | null = null;
+    try {
+      await source.connect({ database_path: join(home, 'source.pglite') });
+      await source.initSchema();
+      await insertPage(source, 'default', 'notes/plain');
+      await insertFile(source, 'default', null, 'unsorted/plain.pdf');
+      await pg.engine.executeRaw(`INSERT INTO access_members (id, display_name) VALUES ('stale-member', 'Stale')`);
+      role = await filteredRole(pg.engine, ['access_members']);
+      const error = await quietMigrate(source, ['--to', 'postgres', '--url', role.url]);
+      expect(error).toMatchObject({ code: 'writer_coordinator_required', reason: 'row_security' });
+      expect((error as Error).message).toContain('target');
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      expect(await pg.engine.executeRaw('SELECT slug FROM pages')).toEqual([]);
+      expect(await pg.engine.executeRaw('SELECT storage_path FROM files')).toEqual([]);
+    } finally {
+      await role?.drop();
+      await source.disconnect();
+      await pg.close();
+      cleanup();
+    }
+  }, 150_000);
+
+  test('a non-superuser owner of every table without BYPASSRLS still migrates; FORCE ROW LEVEL SECURITY on one table refuses it', async () => {
+    const pg = await pgTemplate.clone();
+    const { home, cleanup } = setupHome({ engine: 'postgres', database_url: 'postgresql://unused/source' });
+    let role: Awaited<ReturnType<typeof filteredRole>> | null = null;
+    let target: PGLiteEngine | null = null;
+    try {
+      await insertPage(pg.engine, 'default', 'notes/plain');
+      await insertFile(pg.engine, 'default', 'notes/plain', 'default/plain.pdf');
+      role = await filteredRole(pg.engine, [], async name => {
+        const tables = await pg.engine.executeRaw<{ t: string }>(`SELECT relname::text AS t FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')`);
+        for (const { t } of tables) await pg.engine.executeRaw(`ALTER TABLE "${t}" OWNER TO ${name}`);
+      });
+      await pg.engine.executeRaw('ALTER TABLE access_members ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY');
+      expect(await quietMigrate(role.engine, ['--to', 'pglite', '--path', join(home, 'forced.pglite')])).toMatchObject({ reason: 'row_security' });
+      await pg.engine.executeRaw('ALTER TABLE access_members NO FORCE ROW LEVEL SECURITY');
+
+      const targetPath = join(home, 'target.pglite');
+      expect(await quietMigrate(role.engine, ['--to', 'pglite', '--path', targetPath])).toBeNull();
+      expect(currentExitCode()).toBe(0);
+      expect(loadConfigFileOnly()?.engine).toBe('pglite');
+      target = new PGLiteEngine();
+      await target.connect({ database_path: targetPath });
+      expect(await target.executeRaw<{ storage_path: string }>('SELECT storage_path FROM files')).toEqual([{ storage_path: 'default/plain.pdf' }]);
+    } finally {
+      await target?.disconnect();
+      await role?.drop();
+      await pg.close();
+      cleanup();
     }
   }, 150_000);
 });
