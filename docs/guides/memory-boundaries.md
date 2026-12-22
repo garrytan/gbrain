@@ -472,9 +472,10 @@ written into a cell is encoded, never live, so documenting the marker no longer
 creates a phantom fence (#5395). The remote privacy boundary deliberately does
 not follow: `sanitizeRemoteBody` still treats the first begin marker it sees,
 quoted or not, as the start of a protected region and hides everything after
-it from remote readers, and a remote whole-page replace of a page with an
-unpaired quoted marker is refused with "The takes fence must be repaired before
-replacing this page." The boundary only ever changes toward hiding more; a
+it from remote readers. A remote write that would drop hidden text (that tail,
+or a facts example quoted in code) is refused with `invalid_params`; remote
+`append_page` keeps it, and `edit_page` still changes the text above a quoted
+facts marker (not on a page stored in segments). The boundary only ever changes toward hiding more; a
 remote reader that cannot see the tail of a page that quotes the marker is
 seeing that rule, not a bug. To publish such a page remotely, write the marker
 in a form the scanner does not match (split it, or describe it) or move the

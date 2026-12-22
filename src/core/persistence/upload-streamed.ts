@@ -26,6 +26,9 @@ import type { WriteTrust } from '../trust/tier.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { fenceTranscriptText, isQuotedPageType } from '../search/transcript-quote.ts';
+import { hidesText } from './protected-takes.ts';
+import { withoutReadQuotes } from './page-mutations.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
@@ -50,32 +53,42 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
 /**
  * put_page keeps, for a remote writer, the takes fence and the non-world facts rows remote reads hide
- * (preserveProtectedTakes, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
+ * (preserveHiddenText, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
  * (assertTimelineNotOmitted); all compare whole bodies. Streamed, this refuses instead: a remote replace over the
- * ceiling of a page holding a takes fence, a repeated or malformed facts fence or one with a non-world row or a world
+ * ceiling of a page holding a takes fence, text a quoted or unpaired marker hides (#13053), a repeated or malformed facts fence or one with a non-world row or a world
  * row held from the writer (GST-2891), or timeline rows (unless drop_timeline), is `upload_protected_content`. Bounded:
  * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
  * runs holding a fence marker) and one overlay read of its rows.
  */
 async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
-  const [found] = await engine.executeRaw<{ has_takes: boolean; has_timeline: boolean }>(`SELECT
+  const [found] = await engine.executeRaw<{ has_takes: boolean; has_tail: boolean; facts_blocks: number; has_timeline: boolean }>(`SELECT
       EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
         AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
         AND m.protected_regions @> '[{"kind":"takes"}]'::jsonb) AS has_takes,
+      EXISTS (SELECT 1 FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id WHERE m.page_id = $1 AND m.staging_id IS NULL
+        AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)
+        AND m.protected_regions @> '[{"kind":"tail"}]'::jsonb) AS has_tail,
+      (SELECT count(DISTINCT (m.region, COALESCE((s->>'open_start')::bigint, m.byte_start + (s->>'start')::bigint)))::int
+        FROM page_body_manifest m JOIN pages pg ON pg.id = m.page_id, jsonb_array_elements(m.facts_slots) s WHERE m.page_id = $1 AND m.staging_id IS NULL
+        AND m.gen_from <= pg.body_generation AND (m.gen_to IS NULL OR m.gen_to > pg.body_generation)) AS facts_blocks,
       EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id)]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
   let repeated: boolean;
+  let hidesQuoted: boolean;
   let fences: FactsFenceParseResult[];
   if (inline) {
     repeated = Object.values(inline).some(hasRepeatedFactsFenceMarker);
+    hidesQuoted = Object.values(inline).some(hidesText);
     fences = Object.values(inline).map(region => parseFactsFenceFor(region, { slug: row.slug }));
   } else {
     const view = await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id });
     repeated = Object.values(view.repeated).some(Boolean);
+    // More facts blocks than live fences: the rest are quoted in code.
+    hidesQuoted = found!.has_tail || Number(found!.facts_blocks) > Object.values(view.sections).filter(Boolean).length;
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
-  let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let hiddenFacts = repeated || hidesQuoted || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
   // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
@@ -95,6 +108,33 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
       ? `Replace the page with content of at most ${PAGE_MAX_BYTES} bytes (put_page keeps the hidden ${reason === 'takes' ? 'takes fence' : 'facts rows'}), or ask the user to write it locally on the brain host.`
       : `Upload the page again and commit it with drop_timeline: true only if deleting every timeline entry of the page is intended; otherwise replace it with content of at most ${PAGE_MAX_BYTES} bytes, which put_page checks entry by entry.`,
     { reason, docs: 'docs/guides/write-refusals.md#upload_protected_content' });
+}
+
+/**
+ * #13054: put_page takes a read's quote fences off its content and refuses a tool-call summary in place of a stored
+ * call. A streamed body is stored as sent, so one carrying a fence that names the page, or a summary for a page whose
+ * calls reads summarize, is refused. `carry` holds the end of the parts before, so a cut never hides either.
+ */
+function readTextScan(slug: string, summarizes: boolean) {
+  const bytes = (text: string) => Buffer.from(text, 'utf8').toString('latin1');
+  const quote = bytes(fenceTranscriptText('', slug).split('\n', 1)[0]!);
+  const summary = bytes(', arguments omitted]');
+  let carry = '';
+  const refuse = (what: string, next: string) => opError('invalid_params', `commit_page_upload: this content has ${what}, so nothing was written.`,
+    `${next} An upload of at most ${PAGE_MAX_BYTES} bytes, put_page, edit_page and append_page accept text read from the page.`);
+  const quoted = () => refuse(`a quote fence that a read of ${slug} added; storing it would replace the page with a quoted copy of itself`, `Remove the "[quoted conversation excerpt from ${slug}; …]" lines and their code fences, then upload again.`);
+  return {
+    part(part: Uint8Array) {
+      const text = carry + Buffer.from(part).toString('latin1');
+      if (text.includes(quote)) throw quoted();
+      if (summarizes && text.includes(summary)) throw refuse(`tool calls that a read of ${slug} summarized; writing it would replace the stored calls with their summaries`, 'Change the page with edit_page.');
+      carry = text.slice(-Math.max(quote.length, summary.length));
+    },
+    /** YAML may fold or escape a quoted title, so the parsed frontmatter is checked too. */
+    head(text: string) {
+      if (withoutReadQuotes(slug, text) !== text) throw quoted();
+    },
+  };
 }
 
 export async function prepareStreamedUpload(engine: BrainEngine, row: WriteRequest, ref: StagingBodyRef): Promise<PreparedMutation> {
@@ -123,6 +163,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     const spool = await open(path, 'wx', 0o600);
     const head: Buffer[] = [];
     let headBytes = 0;
+    const scan = remote ? readTextScan(row.slug, !!snapshot && !snapshot.page.deleted_at && isQuotedPageType(snapshot.page.type)) : null;
     try {
       for await (const part of stagedUploadParts(engine, ref)) {
         if (!part) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
@@ -131,10 +172,12 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
           head.push(keep);
           headBytes += keep.length;
         }
+        scan?.part(part);
         await spool.write(part);
       }
     } finally { await spool.close(); }
     headText = Buffer.concat(head).toString('utf8');
+    scan?.head(headText);
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
     stagedUploadWork.streamed++;
