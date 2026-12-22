@@ -293,11 +293,13 @@ function shellCommands(text: string): string[][] {
 /**
  * Programs and shell words that run the command after their own options:
  * `values` are the options that take the next word, `operands` the words before
- * the command, and `script` marks a `-c` whose value is shell text.
+ * the command, `script` marks a `-c` whose value is shell text, and `lookup`
+ * matches the options that only look the command up or check its syntax.
  */
-const COMMAND_LAUNCHERS = new Map<string, { values?: string[]; operands?: number; script?: boolean }>([
-  ...['command', 'nohup', 'setsid', 'chronic', 'cronic', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
-  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { values: ['-o', '+o'], script: true }] as const),
+const COMMAND_LAUNCHERS = new Map<string, { values?: string[]; operands?: number; script?: boolean; lookup?: RegExp }>([
+  ['command', { lookup: /^-p?[vV]/ }],
+  ...['nohup', 'setsid', 'chronic', 'cronic', '.', 'source', '{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until'].map(name => [name, {}] as const),
+  ...['sh', 'bash', 'zsh', 'dash', 'ksh'].map(name => [name, { values: ['-o', '+o'], script: true, lookup: /^-[a-z]*n/ }] as const),
   ['env', { values: ['-u', '--unset', '-C', '--chdir'] }],
   ['exec', { values: ['-a'] }],
   ['nice', { values: ['-n', '--adjustment'] }],
@@ -321,7 +323,8 @@ function commandRunsDaemon(command: string[]): boolean {
   let operands = launcher.operands ?? 0;
   for (let i = 1; i < words.length; i++) {
     const word = words[i]!;
-    if (launcher.script && /^-[a-z]*c[a-z]*$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
+    if (launcher.lookup?.test(word)) return false;
+    if (launcher.script && /^(?:-[a-z]*c[a-z]*|--command)$/.test(word)) return runsAutopilotDaemon(words[i + 1] ?? '');
     if (launcher.values?.includes(word)) i++;
     else if (!word.startsWith('-') && operands-- <= 0) return commandRunsDaemon(words.slice(i));
   }

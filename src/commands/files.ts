@@ -1209,13 +1209,14 @@ async function restoreFiles(args: string[]) {
   const { storage } = await requireStorageBackend('restore');
 
   const restoredPaths = new Set<string>();
-  let failed = 0;
+  const failed = new Set<string>();
   // #12648: older versions mirrored pointers as files, so a pointer can stand for another pointer. Restoring one
   // queues the pointer it brought back, and only the original at the end of the chain counts as restored.
   const queued = new Set(redirectFiles);
   const markRestored = (path: string) => {
     if (!isRedirectBreadcrumb(path)) { restoredPaths.add(path); return; }
-    if (!queued.has(path)) redirectFiles.push(path);
+    if (queued.has(path) || failed.has(path)) return;
+    redirectFiles.push(path);
     queued.add(path);
   };
   for (const redirectPath of redirectFiles) {
@@ -1225,7 +1226,7 @@ async function restoreFiles(args: string[]) {
     const rawStoragePath = info.storage_path || info.path; // v0.9 or legacy format
     if (!rawStoragePath) {
       console.error(`  Failed to restore ${originalPath}: redirect pointer ${redirectPath} has no storage_path`);
-      failed++;
+      failed.add(redirectPath);
       continue;
     }
     let storagePath: string;
@@ -1234,13 +1235,13 @@ async function restoreFiles(args: string[]) {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error(`  Failed to restore ${rawStoragePath}: ${msg}`);
-      failed++;
+      failed.add(redirectPath);
       continue;
     }
     const recordedHash = parseRecordedSha256(info.hash || info.original_hash);
     if (recordedHash.state === 'invalid') {
       console.error(`  Failed to restore ${storagePath}: invalid recorded hash "${recordedHash.raw}" in ${redirectPath} — keeping breadcrumb intact`);
-      failed++;
+      failed.add(redirectPath);
       continue;
     }
     assertManagedFilesystemWrite(originalPath);
@@ -1253,7 +1254,7 @@ async function restoreFiles(args: string[]) {
           `  Failed to restore ${storagePath}: SHA-256 mismatch ` +
           `(expected sha256:${recordedHash.hex.slice(0, 12)}, got sha256:${actualHash.slice(0, 12)}) — keeping ${redirectPath} intact`,
         );
-        failed++;
+        failed.add(redirectPath);
         continue;
       }
       let existingOriginal = null;
@@ -1264,7 +1265,7 @@ async function restoreFiles(args: string[]) {
         if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           const msg = statErr instanceof Error ? statErr.message : String(statErr);
           console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
-          failed++;
+          failed.add(redirectPath);
           statFailed = true;
         }
       }
@@ -1274,7 +1275,7 @@ async function restoreFiles(args: string[]) {
           console.error(
             `  CONFLICT ${originalPath}: local path already exists with different content — refusing to overwrite (keeping ${redirectPath} intact)`,
           );
-          failed++;
+          failed.add(redirectPath);
           continue;
         }
         assertManagedFilesystemWrite(redirectPath);
@@ -1289,12 +1290,12 @@ async function restoreFiles(args: string[]) {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
-      failed++;
+      failed.add(redirectPath);
     }
   }
 
-  console.log(`Restored ${restoredPaths.size} files.${failed > 0 ? ` ${failed} failed.` : ''}`);
-  if (failed > 0) {
+  console.log(`Restored ${restoredPaths.size} files.${failed.size > 0 ? ` ${failed.size} failed.` : ''}`);
+  if (failed.size > 0) {
     process.exit(1);
   }
 }

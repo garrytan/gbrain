@@ -32,6 +32,8 @@ const USER_LINES = [
   "*/5 * * * * timeout 30 gbrain autopilot --status || nice logger 'gbrain autopilot'",
   "0 4 * * 0 nice -n 10 cp '/home/alice-example/.gbrain/autopilot-run.sh' /backup/",
   '0 4 * * 0 bash /usr/local/bin/backup.sh /home/alice-example/.gbrain/autopilot-run.sh',
+  "0 7 * * * command -v '/home/alice-example/.gbrain/autopilot-run.sh' >/dev/null || logger missing",
+  "0 7 * * * bash -n '/home/alice-example/.gbrain/autopilot-run.sh' || logger 'syntax error'",
   '0 7 * * * gbrain autopilot --repo --status',
   '0 7 * * * gbrain autopilot retry-global',
 ];
@@ -50,6 +52,7 @@ const DAEMON_LINES = [
   '*/5 * * * * bash -l /home/alice-example/.gbrain/autopilot-run.sh',
   "@reboot su - alice-example -c 'gbrain autopilot --repo /data/brain'",
   "*/5 * * * * flock -n /tmp/ap.lock -c 'gbrain autopilot --repo /data/brain'",
+  "*/5 * * * * flock -n /tmp/ap.lock --command 'gbrain autopilot --repo /data/brain'",
   '*/5 * * * * [ -x "$HOME/.gbrain/autopilot-run.sh" ] && "$HOME/.gbrain/autopilot-run.sh"',
 ];
 
@@ -77,7 +80,7 @@ test('only a crontab -l that says there is none counts as an empty crontab', () 
   expect(listing(1, "crontab: can't open 'alice-example': No such file or directory\n")).toEqual({ table: '' });
   expect(listing(1, 'crontab: no crontab for alice-example')).toEqual({ table: '' });
   for (const failed of [listing(1, 'crontab: /etc/cron.deny: No such file or directory'), listing(1, 'crontab: read error', '# no crontab until next month\n'),
-    listing(1, 'no crontab for alice-example', '0 2 * * * backup\n'), listing(1, 'crontab: Permission denied'), listing(1, ''), listing(127, 'libselinux.so.1: No such file or directory'), listing(null, 'ETIMEDOUT')]) {
+    listing(1, 'crontab: no crontab for alice-example: Permission denied'), listing(1, 'no crontab for alice-example', '0 2 * * * backup\n'), listing(1, 'crontab: Permission denied'), listing(1, ''), listing(127, 'libselinux.so.1: No such file or directory'), listing(null, 'ETIMEDOUT')]) {
     expect(failed).toHaveProperty('error');
   }
 });

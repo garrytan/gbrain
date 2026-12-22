@@ -134,6 +134,9 @@ function suite(name: string, databaseUrl?: string): void {
       expect(out).toContain('Restored 0 files. 1 failed.');
       expect(existsSync(join(dir, 'gone.png'))).toBe(false);
       expect(readFileSync(join(dir, 'gone.png.redirect.yaml'), 'utf-8')).toBe(inner);
+
+      writeFileSync(join(dir, 'gone.png.redirect.yaml.redirect.yaml'), pointerTo('gone.png.redirect.yaml', inner));
+      expect((await files('restore', dir)).out).toContain('Restored 0 files. 1 failed.');
     });
   });
 }
