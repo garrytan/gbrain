@@ -166,6 +166,7 @@ describe('a zero-match search claims complete coverage only when it is true', ()
       row.ocr_status = 'complete';
       row.ocr_confidence = 0.99;
       if (row.issue_date === '1906-04-22') row.issue_date = '1906-02-31';
+      if (row.issue_date === '1906-04-21') row.issue_date = 'now';
     });
     expect(await states('undated-pages', undated, APRIL_18)).toEqual([['unknown_inventory', true]]);
     expect(await states('undated-pages', undated)).toEqual([['searched_no_match', false]]);

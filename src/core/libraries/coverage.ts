@@ -99,8 +99,12 @@ export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
 
 /** Index and query share these predicates, so the coverage checks stay on small partial indexes. */
 export const POOR_OCR_SQL = "ocr_status IN ('partial', 'missing_text_layer')";
-/** No calendar date: SQLite rolls 1906-02-31 over to March 3, so a real date is one that comes back unchanged. */
-export const UNDATED_SQL = '(doc_date IS NULL OR date(substr(doc_date, 1, 10)) IS NOT substr(doc_date, 1, 10))';
+/**
+ * No calendar date. SQLite rolls 1906-02-31 over to March 3, so a real date is one that comes back unchanged.
+ * The shape test runs first because an index may not evaluate date('now').
+ */
+export const UNDATED_SQL = `(CASE WHEN doc_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+  THEN date(substr(doc_date, 1, 10)) IS NOT substr(doc_date, 1, 10) ELSE 1 END)`;
 
 export interface RelevanceCandidate {
   title: string;
