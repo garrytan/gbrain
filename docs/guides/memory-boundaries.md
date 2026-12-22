@@ -108,10 +108,14 @@ automatic extraction adds them, and so do `remember` and edits to the file.
   without them, gbrain puts them back on their old row numbers, and the reply says so in `facts_kept`. It gives each
   fact's text, id and `forget` command, or only a message when the caller may not read the fact.
 
-A writer counts as having seen the page's facts when its table is empty (the section with no rows) or still has a row
-that automatic extraction, `remember` or a file edit put there, with the same `source`. If the only such row is the one
-you removed, it comes back with the notice. A row whose `source` label also appears in the sent table counts as that
-program's own and is replaced as before, unless `remember` or a file edit added it.
+A writer counts as having seen the page's facts when its table is empty (the section with no rows) or still states a
+row that automatic extraction, `remember` or a file edit put there: the same words with the same `source`, whatever its
+row number. If the only such row is the one you removed, it comes back with the notice. A row whose `source` label also
+appears in the sent table counts as that program's own and is replaced as before, unless `remember` or a file edit
+added it.
+
+A save whose table has text between its rows, so that the kept facts can't be written into it, is refused with
+`invalid_fence` and changes nothing. Move the text out of the table, or add the page's own facts to it, and save again.
 
 To remove a fact for certain, use `gbrain forget <id>` (the `forget` tool) or delete its row in the page's file.
 
