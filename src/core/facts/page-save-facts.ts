@@ -15,7 +15,7 @@ import type { ParsedFact } from '../facts-fence.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { readFenceBlocks } from '../generations/fence.ts';
-import { pageFenceRowKeys } from '../generations/fence-evidence.ts';
+import { fenceRefKey, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
 import { filedFacts, goneAutomaticFacts, rememberedIds, type Body, type FiledFact } from './filed-facts.ts';
 import { heldFenceFactRows } from './unfenced-facts.ts';
@@ -56,6 +56,8 @@ function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFa
  * so their ids and history; a row of the save on one of those numbers moves to a fresh one. With `hidden` the merge
  * restores private rows, so leaving a private fact out withdraws nothing, and it can give a save without a table one
  * (import-hidden-rows.ts); `reads` says the writer may read those rows all the same. A table the facts cannot be written into is refused, never published without them.
+ * A held row (the table says `world`, the fact is narrower until the owner accepts the widening) stays with that merge:
+ * its stored cells win over the writer's. A writer that may read it may drop it while the table states the confirmed fact it restates.
  * `keep` receives the facts the reply reports.
  */
 export async function settlePageFacts(engine: BrainEngine, input: { sourceId: string; slug: string; page: PageText; prior: Body; hidden: boolean; reads: boolean; forced: boolean;
@@ -65,21 +67,24 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   if (state === 'absent' && !hidden) return null;
   const filed = await filedFacts(engine, sourceId, slug);
   if (!filed.length) return null;
+  const before = await pageFenceRowKeys(engine, prior, slug, sourceId);
+  const held = (row: FiledFact) => row.visibility !== 'world' && before.has(fenceRefKey({ ...row, visibility: 'world' }));
   const gone = new Set(hidden ? (await goneAutomaticFacts(engine, { sourceId, slug, before: prior, after: page })).map(row => row.row_num) : []);
   const sent = tables(page, slug), rows = sent.flatMap(part => part.parsed.facts);
   const visible = (row: FiledFact) => !hidden || row.visibility === 'world';
   const readable = (row: FiledFact) => input.reads || visible(row);
   const remembered = await rememberedIds(engine, sourceId, filed.filter(row => (row.automatic || !row.added) && !gone.has(row.row_num) && !(readable(row) && states(rows, row))).map(row => row.id));
-  const { omitted, stated } = omittedAddedFacts(filed, rows, remembered, visible, readable);
+  const { omitted: absent, stated } = omittedAddedFacts(filed, rows, remembered, visible, readable);
+  const omitted = absent.filter(row => !(held(row) && readable(row) && filed.some(twin => twin.id !== row.id && twin.trusted && twin.fact === row.fact && states(rows, twin))));
   const seen = stated && !input.forced;
   const emptied = state === 'parsed' && !rows.length && !sent.some(part => part.parsed.warnings.length || holdsOtherText(page[part.section]));
   const unseen = seen || emptied ? omitted.filter(row => !visible(row)) : omitted;
-  const apart = new Set(unseen.filter(row => !readable(row) && !row.by_save).map(row => row.row_num));
+  const apart = new Set(unseen.filter(row => !readable(row) && !row.by_save && !held(row)).map(row => row.row_num));
   return { gone, apart, restore: async merged => {
     if (!unseen.length || readFenceBlocks(merged, 'facts').state === 'absent') return;
-    const holds = (row: FiledFact) => tables(merged, slug).some(part => part.parsed.facts.some(have => have.rowNum === row.row_num && have.claim === row.fact && have.active && label(have) === row.source && (readable(row) || have.visibility === row.visibility)));
+    const holds = (row: FiledFact) => tables(merged, slug).some(part => part.parsed.facts.some(have => have.rowNum === row.row_num && have.claim === row.fact && have.active && label(have) === row.source && (readable(row) || have.visibility === row.visibility || have.visibility === 'world' && held(row))));
     const missing = unseen.filter(row => !holds(row));
-    const back = missing.length ? await heldFenceFactRows(engine, sourceId, slug, { prior: await pageFenceRowKeys(engine, prior, slug, sourceId), added: new Set(missing.filter(row => row.added).map(row => row.id)) }) : [];
+    const back = missing.length ? await heldFenceFactRows(engine, sourceId, slug, { prior: before, added: new Set(missing.filter(row => row.added).map(row => row.id)) }) : [];
     const numbers = new Set(missing.map(row => row.row_num)), restoring = back.filter(row => numbers.has(row.rowNum));
     if (restoring.length) {
       const parts = tables(merged, slug), target = parts.find(part => part.parsed.facts.length) ?? parts[0]!;

@@ -20,6 +20,8 @@ import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absor
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { fenceUnfencedFacts, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
+import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { factTextGone } from '../src/core/facts/filed-facts.ts';
 
 const SLUG = 'notes/daily-report-example';
@@ -485,6 +487,23 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
        for (const answer of answers) expect(answer).toEqual(answers[0]);
        expect(answers[0]).toMatchObject({ state: 'committed', rows: ['#', n === 1 ? '2' : '3'] });
       }
+    });
+  }, 300_000);
+
+  test('a restatement held for the owner is dropped only while the confirmed fact it restates stays', async () => {
+    for (const confirmed of [true, false]) for (const stated of [true, false]) await brain(databaseUrl, async b => {
+      await b.save(PAGE('Text.', `${ROW(1, 'Program value 1')}\n${ROW(2, OWNER, 'private')}`));
+      const trust = (tier: string) => b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw('UPDATE facts SET trust_tier=$1 WHERE fact=$2', [tier, OWNER])), TEST_WRITE_ATTRIBUTION));
+      await trust('user_confirmed');
+      await b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'chat', visibility: 'world', request_id: randomUUID() }, true);
+      expect((await b.engine.executeRaw('SELECT visibility FROM facts WHERE fact=$1 AND expired_at IS NULL ORDER BY row_num', [OWNER]))).toEqual([{ visibility: 'private' }, { visibility: 'private' }]);
+      expect(await b.onPage()).toContain(`| 3 | ${OWNER} | fact | 1.0 | world |`);
+      if (!confirmed) await trust('operator_curated');
+      const reply = await b.save(PAGE('Text.', `${ROW(1, 'Program value 2')}${stated ? `\n${ROW(2, OWNER, 'private')}` : ''}`));
+      const dropped = confirmed && stated;
+      expect((await b.onPage()).includes('| 3 |')).toBe(!dropped);
+      expect(Boolean(reply.facts_kept)).toBe(!dropped);
+      expect(await b.active()).toEqual(['Program value 2', ...Array(dropped ? 1 : 2).fill(OWNER)].sort());
     });
   }, 300_000);
 
