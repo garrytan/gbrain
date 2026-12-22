@@ -773,19 +773,19 @@ describe.skipIf(!SERVER)('import of a PostgreSQL 17 brain in use', () => {
 
     const target = pages[5]!.key[0]!;
     expect((await report('missing', (db, id) => { db.query('DELETE FROM rows WHERE relation = ? AND key = ?').run(id('pages'), Buffer.from(target)); })).first)
-      .toEqual({ relation: 'pages', kind: 'missing_row', key: [target], access: false });
+      .toEqual({ relation: 'pages', kind: 'missing_row', key: target, access: false });
     expect((await report('field', (db, id) => setValue(db, id('pages'), target, columnAt('pages', 'title'), 'Another title'))).first)
-      .toMatchObject({ relation: 'pages', kind: 'changed_field', key: [target], column: 'title', access: false });
+      .toMatchObject({ relation: 'pages', kind: 'changed_field', key: target, column: 'title', access: false });
     const back = (db: Database, id: (relation: string) => number) => { db.query('INSERT INTO rows VALUES (?, ?, ?)').run(id('pages'), deletedRow.keyBytes, JSON.stringify(deletedRow.values)); };
-    expect((await report('resurrected', back, 'bundle')).first).toEqual({ relation: 'pages', kind: 'resurrected_row', key: deletedRow.key, access: false });
-    expect((await report('resurrected-live', back)).first).toEqual({ relation: 'pages', kind: 'extra_row', key: deletedRow.key, access: false });
+    expect((await report('resurrected', back, 'bundle')).first).toEqual({ relation: 'pages', kind: 'resurrected_row', key: deletedRow.key[0], access: false });
+    expect((await report('resurrected-live', back)).first).toEqual({ relation: 'pages', kind: 'extra_row', key: deletedRow.key[0], access: false });
     const readersAt = columnAt('pages', 'page_readers');
     const restricted = pages.find(p => p.values[readersAt] !== null)!;
     expect((await report('access', (db, id) => setValue(db, id('pages'), restricted.key[0]!, readersAt, null))).first)
-      .toMatchObject({ relation: 'pages', kind: 'changed_field', key: restricted.key, column: 'page_readers', access: true, actual: 'null' });
+      .toMatchObject({ relation: 'pages', kind: 'changed_field', key: restricted.key[0], column: 'page_readers', access: true, actual: 'null' });
     const softDeleted = pages.find(p => p.values[columnAt('pages', 'deleted_at')] !== null)!;
     expect((await report('undeleted', (db, id) => setValue(db, id('pages'), softDeleted.key[0]!, columnAt('pages', 'deleted_at'), null))).first)
-      .toMatchObject({ relation: 'pages', kind: 'resurrected_row', key: softDeleted.key, column: 'deleted_at' });
+      .toMatchObject({ relation: 'pages', kind: 'resurrected_row', key: softDeleted.key[0], column: 'deleted_at' });
     expect((await report('dimension', (db, id) => {
       const { key } = db.query('SELECT key FROM rows WHERE relation = ? ORDER BY key LIMIT 1 OFFSET 8').get(id('content_chunks')) as { key: Uint8Array };
       setValue(db, id('content_chunks'), Buffer.from(key).toString(), columnAt('content_chunks', 'embedding'), vectorText(1023, 1));

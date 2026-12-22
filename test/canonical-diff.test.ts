@@ -2,12 +2,14 @@
  * Canonical diff (src/core/pg-import/canonical-diff.ts), change-stream decoding (pgoutput.ts) and WAL positions, on
  * in-memory data. test/pg17-source-reader.serial.test.ts runs the same comparison on a real PostgreSQL 17 import.
  */
+import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'bun:test';
 import { canonicalDiff, type DiffSide } from '../src/core/pg-import/canonical-diff.ts';
 import { encodeKey, formatLsn, parseLsn, type ImportRelation } from '../src/core/pg-import/import-destination.ts';
 import { decodeTransactions, visibleIn } from '../src/core/pg-import/pgoutput.ts';
 
 type Row = (string | null)[];
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const relation = (name: string, columns: Record<string, string>): ImportRelation => ({
   relation: name, key: ['id'], columns: Object.entries(columns).map(([column, type]) => ({ name: column, type, typeOid: 0, typmod: 0 })),
 });
@@ -45,16 +47,16 @@ describe('canonical diff', () => {
       expect(verdict).toBe('different');
       return { relation: d!.relation, kind: d!.kind, key: d!.key, column: d!.column, access: d!.access };
     };
-    expect(await first(change(r => { r.pages!.splice(1, 1); }))).toEqual({ relation: 'pages', kind: 'missing_row', key: ['10'], column: undefined, access: false });
-    expect(await first(change(r => { r.pages!.push([null, '{}', '3', null]); }))).toEqual({ relation: 'pages', kind: 'extra_row', key: ['3'], column: undefined, access: false });
+    expect(await first(change(r => { r.pages!.splice(1, 1); }))).toEqual({ relation: 'pages', kind: 'missing_row', key: '10', column: undefined, access: false });
+    expect(await first(change(r => { r.pages!.push([null, '{}', '3', null]); }))).toEqual({ relation: 'pages', kind: 'extra_row', key: '3', column: undefined, access: false });
     expect(await first(change(r => { r.pages!.push([null, '{}', '3', null]); }), side(base(), { wasDeleted: (_, key) => key[0] === '3' })))
-      .toEqual({ relation: 'pages', kind: 'resurrected_row', key: ['3'], column: undefined, access: false });
-    expect(await first(change(r => { r.pages![1]![0] = null; }))).toEqual({ relation: 'pages', kind: 'resurrected_row', key: ['10'], column: 'deleted_at', access: false });
-    expect(await first(change(r => { r.pages![2]![1] = '{"x": 1}'; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: ['2'], column: 'frontmatter', access: false });
-    expect(await first(change(r => { r.pages![0]![1] = '{}'; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: ['1'], column: 'frontmatter', access: true });
-    expect(await first(change(r => { r.pages![0]![3] = null; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: ['1'], column: 'page_readers', access: true });
-    expect(await first(change(r => { r.access_groups = []; }))).toEqual({ relation: 'access_groups', kind: 'missing_row', key: ['g1'], column: undefined, access: true });
-    expect(await first(change(r => { r.content_chunks![0]![0] = '[1,2,3]'; }))).toEqual({ relation: 'content_chunks', kind: 'dimension_mismatch', key: ['1'], column: 'embedding', access: false });
+      .toEqual({ relation: 'pages', kind: 'resurrected_row', key: '3', column: undefined, access: false });
+    expect(await first(change(r => { r.pages![1]![0] = null; }))).toEqual({ relation: 'pages', kind: 'resurrected_row', key: '10', column: 'deleted_at', access: false });
+    expect(await first(change(r => { r.pages![2]![1] = '{"x": 1}'; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: '2', column: 'frontmatter', access: false });
+    expect(await first(change(r => { r.pages![0]![1] = '{}'; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: '1', column: 'frontmatter', access: true });
+    expect(await first(change(r => { r.pages![0]![3] = null; }))).toEqual({ relation: 'pages', kind: 'changed_field', key: '1', column: 'page_readers', access: true });
+    expect(await first(change(r => { r.access_groups = []; }))).toEqual({ relation: 'access_groups', kind: 'missing_row', key: `sha256:${sha256('g1')}`, column: undefined, access: true });
+    expect(await first(change(r => { r.content_chunks![0]![0] = '[1,2,3]'; }))).toEqual({ relation: 'content_chunks', kind: 'dimension_mismatch', key: '1', column: 'embedding', access: false });
     expect(await first(side(base(), {}, [GROUPS, relation('content_chunks', { embedding: 'vector(8)', id: 'integer' }), PAGES])))
       .toEqual({ relation: 'content_chunks', kind: 'dimension_mismatch', key: undefined, column: 'embedding', access: false });
     expect(await first(side(base(), {}, [GROUPS, PAGES]))).toEqual({ relation: 'content_chunks', kind: 'missing_relation', key: undefined, column: undefined, access: false });
@@ -67,6 +69,21 @@ describe('canonical diff', () => {
     expect(JSON.stringify(report)).not.toContain('secret');
     const reversed = () => change(r => { r.pages!.reverse(); });
     await expect(canonicalDiff(reversed(), reversed())).rejects.toThrow('not in key order');
+  });
+
+  test('a key that is not made of integers appears only as a hash', async () => {
+    const TOKENS = relation('oauth_tokens', { id: 'text', scope: 'text' });
+    const tokens = (...rows: Row[]) => side({ oauth_tokens: rows }, {}, [TOKENS]);
+    const reports = [
+      await canonicalDiff(tokens(['secret-key', 'a']), tokens()),
+      await canonicalDiff(tokens(), tokens(['secret-key', 'a'])),
+      await canonicalDiff(tokens(['secret-key', 'a']), tokens(['secret-key', 'b'])),
+    ];
+    for (const { first } of reports) expect(first!.key).toBe(`sha256:${sha256('secret-key')}`);
+    expect(JSON.stringify(reports)).not.toContain('secret-key');
+    const unordered = await canonicalDiff(tokens(['z', 'a'], ['secret-key', 'a']), tokens(['z', 'a'], ['secret-key', 'a'])).catch(e => String(e));
+    expect(unordered).toContain('not in key order');
+    expect(unordered).not.toContain('secret-key');
   });
 });
 

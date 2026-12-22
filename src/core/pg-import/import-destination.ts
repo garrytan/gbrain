@@ -5,6 +5,7 @@
  * Every value is the text PostgreSQL prints for it under the digest session settings (graduation-digest.ts), so a value
  * means the same in the base copy, in the change stream and in a later comparison.
  */
+import { createHash } from 'node:crypto';
 
 /** A column of a copied table. `typeOid` and `typmod` pin the exact type, a vector's dimensions included. */
 export interface ImportColumn { name: string; type: string; typeOid: number; typmod: number; /** Computed by the source; present only as part of a key. */ generated?: true }
@@ -111,3 +112,9 @@ export const formatLsn = (n: bigint): string => `${(n >> 32n).toString(16)}/${(n
 /** Key bytes whose byte order is the order of the key texts under COLLATE "C"; PostgreSQL text never holds a zero byte. */
 export const encodeKey = (key: readonly string[]): Buffer => Buffer.from(key.join('\u0000'), 'utf8');
 export const decodeKey = (key: Uint8Array): string[] => Buffer.from(key).toString('utf8').split('\u0000');
+
+export const hashKey = (key: Uint8Array): Buffer => createHash('sha256').update(key).digest();
+const INTEGERS = new Set(['smallint', 'integer', 'bigint']);
+/** A key for a message or report: integers as they are, any other key as a hash, because it can be a name, an address or a token's hash. */
+export const describeKey = (relation: ImportRelation, key: readonly string[]): string =>
+  relation.key.every(name => INTEGERS.has(relation.columns.find(c => c.name === name)?.type ?? '')) ? key.join(', ') : `sha256:${hashKey(encodeKey(key)).toString('hex')}`;

@@ -5,17 +5,15 @@
  * so a comparison can tell a row that came back from one that was never copied.
  */
 import { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
-  decodeKey, encodeKey, ImportError,
+  decodeKey, describeKey, encodeKey, hashKey, ImportError,
   type CopiedRange, type CopyProgress, type ImportDestination, type ImportEnd, type ImportOp, type ImportPlan, type ImportRelation, type ImportState, type RowValues,
 } from './import-destination.ts';
 
 export const BUNDLE_VERSION = 2;
 const PAGE_ROWS = 500;
-const keyHash = (key: Uint8Array) => createHash('sha256').update(key).digest();
 
 export interface BundleRow { key: string[]; keyBytes: Buffer; values: (string | null)[] }
 
@@ -136,7 +134,7 @@ export class ImportBundle implements ImportDestination {
 
   /** Whether the source deleted this row while it was being copied, and never inserted it again. */
   wasDeleted(relation: string, key: readonly string[]): boolean {
-    return this.db.query('SELECT 1 FROM deleted WHERE relation = ? AND key_sha256 = ?').get(this.id(relation), keyHash(encodeKey(key))) !== null;
+    return this.db.query('SELECT 1 FROM deleted WHERE relation = ? AND key_sha256 = ?').get(this.id(relation), hashKey(encodeKey(key))) !== null;
   }
 
   private applyOp(op: ImportOp): void {
@@ -148,7 +146,7 @@ export class ImportBundle implements ImportDestination {
       const drop = this.db.query('DELETE FROM rows WHERE relation = ? AND key = ?');
       for (const { key } of this.db.query('SELECT key FROM rows WHERE relation = ?').all(id) as { key: Uint8Array }[]) {
         if (!op.affects(decodeKey(key))) continue;
-        forget.run(id, keyHash(key));
+        forget.run(id, hashKey(key));
         drop.run(id, key);
       }
       return;
@@ -158,7 +156,7 @@ export class ImportBundle implements ImportDestination {
       const [from, to] = [Buffer.concat([bytes, Buffer.of(0)]), Buffer.concat([bytes, Buffer.of(1)])];
       const under = 'relation = ? AND (key = ? OR (key >= ? AND key < ?))';
       const forget = this.db.query('INSERT OR IGNORE INTO deleted VALUES (?, ?)');
-      for (const { key } of this.db.query(`SELECT key FROM rows WHERE ${under}`).all(id, bytes, from, to) as { key: Uint8Array }[]) forget.run(id, keyHash(key));
+      for (const { key } of this.db.query(`SELECT key FROM rows WHERE ${under}`).all(id, bytes, from, to) as { key: Uint8Array }[]) forget.run(id, hashKey(key));
       this.db.query(`DELETE FROM rows WHERE ${under}`).run(id, bytes, from, to);
       for (const row of op.rows) this.insert(id, op.relation, row.key, row.values);
       this.db.query('INSERT INTO rereads VALUES (?, ?, ?) ON CONFLICT (relation, key) DO UPDATE SET snapshot = excluded.snapshot').run(id, JSON.stringify(op.key), op.snapshot);
@@ -185,17 +183,17 @@ export class ImportBundle implements ImportDestination {
     const bytes = encodeKey(key);
     const { changes } = this.db.query('INSERT INTO rows (relation, key, row) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(id, bytes, JSON.stringify(values));
     if (changes !== 1) throw this.outOfSequence('inserts', relation, key);
-    this.db.query('DELETE FROM deleted WHERE relation = ? AND key_sha256 = ?').run(id, keyHash(bytes));
+    this.db.query('DELETE FROM deleted WHERE relation = ? AND key_sha256 = ?').run(id, hashKey(bytes));
   }
 
   private remove(id: number, relation: string, key: readonly string[]): void {
     const bytes = encodeKey(key);
     if (this.db.query('DELETE FROM rows WHERE relation = ? AND key = ?').run(id, bytes).changes !== 1) throw this.outOfSequence('deletes', relation, key);
-    this.db.query('INSERT OR IGNORE INTO deleted VALUES (?, ?)').run(id, keyHash(bytes));
+    this.db.query('INSERT OR IGNORE INTO deleted VALUES (?, ?)').run(id, hashKey(bytes));
   }
 
   private outOfSequence(verb: string, relation: string, key: readonly string[]): ImportError {
-    return new ImportError('change_out_of_sequence', `a change ${verb} ${relation} ${JSON.stringify(key)}, which the bundle ${verb === 'inserts' ? 'already holds' : 'does not hold'}`);
+    return new ImportError('change_out_of_sequence', `a change ${verb} ${relation} key ${describeKey(this.relations.get(relation)!, key)}, which the bundle ${verb === 'inserts' ? 'already holds' : 'does not hold'}`);
   }
 
   private id(relation: string): number {

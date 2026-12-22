@@ -11,6 +11,7 @@ const relation = (columns: [name: string, type: string, typeOid: number, generat
   relation: 't', key: columns.map(c => c[0]), columns: columns.map(([name, type, typeOid, generated]) => ({ name, type, typeOid, typmod: -1, ...(generated ? { generated } : {}) })),
 });
 const NUMBERS = relation([['id', 'bigint', 20]]);
+const NAMES = { ...relation([['name', 'text', 25]]), relation: 'names' };
 const TEXTS = relation([['a', 'text', 25], ['n', 'integer', 23]]);
 const GENERATED = relation([['page', 'integer', 23], ['staging', 'uuid', 2950, true]]);
 /** Snapshots that see every transaction below 100, 200 and 300. */
@@ -53,11 +54,11 @@ describe('rows copied under several snapshots', () => {
     expect([undefined, { ranges: [], rereads: [] }, { ranges: [{ through: ['1'], snapshot: S1 }], rereads: [] }, { ranges: [{ through: null, snapshot: S1 }], rereads: [] }].map(isCopied)).toEqual([false, false, false, true]);
   });
 
-  test('a batch that cannot be stored leaves neither its rows nor how far it reached', async () => {
+  test('a batch that cannot be stored leaves neither its rows nor how far it reached, and the error names no text key', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'copied-rows-'));
     const bundle = ImportBundle.open(join(dir, 'import.sqlite'));
     try {
-      await bundle.begin({ source: { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 }, slot: 's', publication: 'p', relations: [NUMBERS] });
+      await bundle.begin({ source: { systemIdentifier: '1', database: 'd', brainId: 'b', schemaVersion: 1, serverVersion: 170000 }, slot: 's', publication: 'p', relations: [NUMBERS, NAMES] });
       await bundle.opened('0/10');
       const rows = (...ids: string[]) => ids.map(id => ({ key: [id], values: [id] }));
       const stored = async () => { const state = await bundle.state(); return { cursor: state!.cursor, ranges: state!.progress.get('t')!.ranges, keys: [...bundle.rows('t')].map(r => r.key[0]) }; };
@@ -66,6 +67,12 @@ describe('rows copied under several snapshots', () => {
       await expect(bundle.writeBase('t', rows('3', '2'), { through: ['3'], snapshot: S2 })).rejects.toThrow('already holds');
       await expect(bundle.apply([{ kind: 'insert', relation: 't', key: ['4'], values: ['4'] }, { kind: 'delete', relation: 't', key: ['9'] }], '0/20')).rejects.toThrow('does not hold');
       expect(await stored()).toEqual(before);
+      for (const op of [{ kind: 'insert', key: ['secret-key'], values: ['secret-key'] }, { kind: 'delete', key: ['secret-other'] }, { kind: 'update', oldKey: ['secret-other'], key: ['secret-other'], values: ['secret-other'], unchanged: [] }] as const) {
+        const error = await bundle.apply([{ kind: 'insert', relation: 'names', key: ['secret-key'], values: ['secret-key'] }, { ...op, relation: 'names' }], '0/20').catch(e => e);
+        expect(error.code).toBe('change_out_of_sequence');
+        expect(String(error)).toMatch(/names key sha256:[0-9a-f]{64}, which/);
+        expect(String(error)).not.toContain('secret');
+      }
       expect(before).toEqual({ cursor: '0/10', ranges: [{ through: ['2'], snapshot: S1 }], keys: ['1', '2'] });
     } finally {
       bundle.close();

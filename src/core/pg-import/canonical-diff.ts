@@ -1,10 +1,10 @@
 /**
  * Compares what two stores hold, row by row, and names the first difference. Each side gives its rows in key order with
  * every value as PostgreSQL text, so neither side needs the other's SQL. A difference carries hashes and lengths, never the
- * values: the report can leave the machine the brain is on.
+ * values, and a key only when it is made of integers: the report can leave the machine the brain is on.
  */
 import { createHash } from 'node:crypto';
-import { encodeKey, type ImportRelation, type RowValues } from './import-destination.ts';
+import { describeKey, encodeKey, type ImportRelation, type RowValues } from './import-destination.ts';
 import type { ImportBundle } from './import-bundle.ts';
 import { IMPORT_MANIFEST } from './pg17-manifest.ts';
 
@@ -24,7 +24,8 @@ export type DifferenceKind =
 export interface Difference {
   relation: string;
   kind: DifferenceKind;
-  key?: readonly string[];
+  /** From `describeKey`: a hash unless the key is made of integers. */
+  key?: string;
   column?: string;
   /** The difference changes who may read or write. */
   access: boolean;
@@ -96,17 +97,17 @@ export async function canonicalDiff(expected: DiffSide, actual: DiffSide): Promi
     const columns = compareColumns(want, have);
     if (columns) return { ...report, first: { relation, ...columns, access: security || columns.access } };
 
-    const [left, right] = [cursor(expected.rows(relation), relation), cursor(actual.rows(relation), relation)];
+    const [left, right] = [cursor(expected.rows(relation), want), cursor(actual.rows(relation), have)];
     try {
       const hash = createHash('sha256');
       let rows = 0;
       let [a, b] = [await left.next(), await right.next()];
       while (a || b) {
         const order = !a ? 1 : !b ? -1 : Buffer.compare(a.bytes, b.bytes);
-        if (order < 0) return { ...report, first: { relation, kind: 'missing_row', key: a!.key, access: security } };
-        if (order > 0) return { ...report, first: { relation, kind: expected.wasDeleted?.(relation, b!.key) ? 'resurrected_row' : 'extra_row', key: b!.key, access: security } };
+        if (order < 0) return { ...report, first: { relation, kind: 'missing_row', key: describeKey(want, a!.key), access: security } };
+        if (order > 0) return { ...report, first: { relation, kind: expected.wasDeleted?.(relation, b!.key) ? 'resurrected_row' : 'extra_row', key: describeKey(want, b!.key), access: security } };
         const difference = compareValues(want, a!.values, b!.values);
-        if (difference) return { ...report, first: { relation, key: a!.key, ...difference } };
+        if (difference) return { ...report, first: { relation, key: describeKey(want, a!.key), ...difference } };
         hash.update(`${JSON.stringify([a!.key, a!.values])}\n`);
         rows++;
         report.rows++;
@@ -123,7 +124,7 @@ export async function canonicalDiff(expected: DiffSide, actual: DiffSide): Promi
 
 type Rows = ReturnType<DiffSide['rows']>;
 /** Reads a side one row at a time and refuses rows that are out of order, which a merge would report as missing. */
-function cursor(rows: Rows, relation: string) {
+function cursor(rows: Rows, relation: ImportRelation) {
   const iterator = Symbol.asyncIterator in rows ? rows[Symbol.asyncIterator]() : rows[Symbol.iterator]();
   let last: Buffer | undefined;
   return {
@@ -131,7 +132,7 @@ function cursor(rows: Rows, relation: string) {
       const step = await iterator.next();
       if (step.done) return null;
       const bytes = encodeKey(step.value.key);
-      if (last && Buffer.compare(last, bytes) >= 0) throw new Error(`Rows of ${relation} are not in key order at ${JSON.stringify(step.value.key)}`);
+      if (last && Buffer.compare(last, bytes) >= 0) throw new Error(`Rows of ${relation.relation} are not in key order at key ${describeKey(relation, step.value.key)}`);
       last = bytes;
       return { ...step.value, bytes };
     },
