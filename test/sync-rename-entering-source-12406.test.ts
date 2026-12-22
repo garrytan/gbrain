@@ -1,8 +1,8 @@
 /**
  * #12406: two classic sources synced from folders of one Git repository ('source-root' slugs, #4342). A file moved from
  * one folder into the other reaches the target source as a Git rename whose from-path lies outside its folder. That path
- * names no page of the target source, so the move is an add there: a page whose source path spells the same text keeps
- * its slug, id and body.
+ * names no page of the target source, so the file becomes a new page there: a page whose source path spells the same text
+ * keeps its slug, id and body.
  *
  * PGLite, and Postgres too when DATABASE_URL is set. No embeddings.
  */
@@ -16,6 +16,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
+import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -86,7 +87,7 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect(after.filter(page => page.slug !== '2024/plan')).toEqual(before);
       expect(after.find(page => page.slug === '2024/plan')?.body).toContain('The plan for this year.');
       expect({ status: result.status, added: result.added, renamed: result.renamed, deleted: result.deleted })
-        .toEqual({ status: 'synced', added: 1, renamed: 0, deleted: 0 });
+        .toEqual({ status: 'synced', added: 0, renamed: 1, deleted: 0 });
 
       expect((await sync(projects, 'projects')).deleted).toBe(1);
       expect(await pages(projects)).toEqual([]);
@@ -94,7 +95,7 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       expect((await sync(archive, 'archive')).status).toBe('up_to_date');
     }, 120_000);
 
-    test('an edited move confirmed by its frontmatter id is an add as well', async () => {
+    test('an edited move confirmed by its frontmatter id gets its own page as well', async () => {
       const text = (line: string) => `---\nid: plan-example\ntitle: Example plan\n---\n${'A shared paragraph of the plan.\n'.repeat(20)}${line}\n`;
       write('projects/budget.md', text('First line.'));
       write('archive/projects/budget.md', '# Old budget\n\nThe budget for last year.\n');
@@ -111,10 +112,10 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       const after = await pages(archive);
       expect(after.filter(page => page.slug !== '2024/budget')).toEqual(before);
       expect(after.find(page => page.slug === '2024/budget')?.body).toContain('An edited line.');
-      expect({ added: result.added, renamed: result.renamed }).toEqual({ added: 1, renamed: 0 });
+      expect({ added: result.added, renamed: result.renamed }).toEqual({ added: 0, renamed: 1 });
     }, 120_000);
 
-    test('a move whose title the database refuses to compare is an add, not a hold on the unchanged page', async () => {
+    test('a move whose title the database refuses to compare gets its own page, not a hold on the unchanged page', async () => {
       const text = (line: string) => `---\ntitle: Example plan\n---\n${'A shared paragraph of the plan.\n'.repeat(20)}${line}\n`;
       write('projects/plan.md', text('First line.'));
       commit('a longer plan');
@@ -136,11 +137,11 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       const after = await pages(archive);
       expect(after.filter(page => page.slug !== '2024/plan')).toEqual(before);
       expect(after.find(page => page.slug === '2024/plan')?.body).toContain('An edited line.');
-      expect({ added: result.added, renamed: result.renamed }).toEqual({ added: 1, renamed: 0 });
+      expect({ added: result.added, renamed: result.renamed }).toEqual({ added: 0, renamed: 1 });
       expect((await readGitSourceHolds(engine, { sourceIds: [archive] }))[0]?.holds ?? []).toEqual([]);
     }, 120_000);
 
-    test('an uncommitted move under --working-tree is an add as well', async () => {
+    test('an uncommitted move under --working-tree gets its own page as well', async () => {
       const before = await pages(archive);
       move('projects/plan.md', 'archive/2024/plan.md');
       const result = await sync(archive, 'archive', { workingTree: true });
@@ -148,7 +149,55 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       const after = await pages(archive);
       expect(after.filter(page => page.slug !== '2024/plan')).toEqual(before);
       expect(after.map(page => page.slug)).toContain('2024/plan');
-      expect({ added: result.added, renamed: result.renamed }).toEqual({ added: 1, renamed: 0 });
+      expect({ added: result.added, renamed: result.renamed }).toEqual({ added: 0, renamed: 1 });
+    }, 120_000);
+
+    const addEvent = (pageId: number) => maintenanceTransaction(engine, tx =>
+      tx.executeRaw("INSERT INTO timeline_entries (page_id, date, summary) VALUES ($1, '2026-01-02', 'example event')", [pageId]));
+    const events = async (pageId: number) => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM timeline_entries WHERE page_id = $1', [pageId]))[0]!.n;
+
+    test('a file arriving at the name of an undone, held move does not take the page that move named', async () => {
+      write('archive/old.md', '---\nslug: old\n---\n# Old\n\nThe text of the old page.\n');
+      write('projects/new.md', '# New\n\nAn unrelated note.\n');
+      commit('an old page and an unrelated note');
+      await sync(projects, 'projects');
+      await sync(archive, 'archive');
+      const old = (await pages(archive)).find(page => page.source_path === 'old.md')!;
+      await addEvent(old.id);
+
+      move('archive/old.md', 'archive/plan.md');
+      expect((await sync(archive, 'archive', { workingTree: true })).held).toMatchObject([{ path: 'plan.md' }]);
+      move('archive/plan.md', 'archive/old.md');
+      move('projects/new.md', 'archive/plan.md');
+      commit('move the unrelated note');
+      await sync(archive, 'archive');
+
+      const after = await pages(archive);
+      expect(after.find(page => page.source_path === 'old.md')).toEqual(old);
+      expect(await events(old.id)).toBe(1);
+      expect(after.find(page => page.source_path === 'plan.md')).toMatchObject({ slug: 'plan', body: expect.stringContaining('An unrelated note.') });
+    }, 120_000);
+
+    test('an edited code file keeps its page when a file with the same page name passes through', async () => {
+      const code = { strategy: 'code', concurrency: 1 } as const;
+      write('archive/jobs/watch.ts', 'export const holder = 1;\n');
+      write('projects/other.ts', 'export const other = 2;\nexport function otherRun() { return other; }\n');
+      commit('code');
+      await sync(projects, 'projects', code);
+      await sync(archive, 'archive', code);
+      const holder = (await pages(archive)).find(page => page.source_path === 'jobs/watch.ts')!;
+      await addEvent(holder.id);
+
+      write('archive/jobs/watch.ts', 'export const holder = 100;\n');
+      move('projects/other.ts', 'archive/jobs-watch.ts');
+      commit('edit the holder and move another file in');
+      await sync(archive, 'archive', code);
+      move('archive/jobs-watch.ts', 'projects/other.ts');
+      commit('move it back');
+      await sync(archive, 'archive', code);
+
+      expect((await pages(archive)).find(page => page.id === holder.id)).toMatchObject({ source_path: 'jobs/watch.ts', body: expect.stringContaining('holder = 100') });
+      expect(await events(holder.id)).toBe(1);
     }, 120_000);
 
     test('a move inside the source stays a rename that keeps its page', async () => {
