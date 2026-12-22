@@ -285,6 +285,24 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     for (const text of ['And the other one?', 'Confirmed the deployment.']) expect(await page('2026-11-12')).toContain(text);
   }, 120_000);
 
+  for (const [lost, now, today] of [['an exchange', 'QARBRB', [0, 0, 1, 1, 0]], ['a repeated exchange', 'RBQAQAQA', [1, 1, 0, 0, 0]], ['its first exchanges', 'RBNA', [0, 1, 0, 0, 1]]] as const) test(`exchanges written after a reset that lost ${lost} stay off the day an earlier release archived`, async () => {
+    const [stamp, last] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];
+    const said = { Q: ['user', 'Is it deployed?'], A: ['assistant', 'Confirmed the deployment.'], R: ['user', 'And the other one?'], B: ['assistant', 'That one is deployed as well.'], N: ['user', 'What comes next?'] } as const;
+    const lines = (turns: string) => [...turns].map(t => (said[t as 'Q'][0] === 'user' ? user : assistant)(said[t as 'Q'][1])).join('');
+    const count = (body: string) => Object.values(said).map(([, text]) => body.split(text).length - 1);
+    const old = lost === 'a repeated exchange' ? 'RBRBQAQA' : 'QAQARB';
+    writeFileSync(log, SYSTEM + lines(old));
+    summary(stamp, last);
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([...new Set(old.slice(0, -1))].map(t => [said[t as 'Q'][0], stamp, said[t as 'Q'][1]]).concat([[said[old.at(-1) as 'B'][0], last, said[old.at(-1) as 'B'][1]]]));
+    const before = await page('2026-11-10');
+    writeFileSync(log, SYSTEM + lines(now));
+    summary(stamp, '2026-11-12T13:00:00Z');
+    for (const at of ['2026-11-12T14:00:00Z', '2026-11-12T15:00:00Z']) await run(at);
+    expect(count(await page('2026-11-10'))).toEqual(count(before));
+    expect(count(await page('2026-11-12'))).toEqual([...today]);
+  }, 120_000);
+
   test('new turns of a session whose summary has no activity time are dated by the log', async () => {
     const createdOnly = (writtenAt: string) => {
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));

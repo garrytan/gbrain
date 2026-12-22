@@ -500,6 +500,18 @@ export interface KeptSession {
 export const sameWords = (saved: SavedTurns, messages: readonly TranscriptMessage[]) =>
   saved.turns.map(turn => stripped(turn.text)).join('') === messages.map(m => stripped(m.text)).join('');
 
+/** The place after the saved turn or turns at `at` when they show this text, else 0. A redacted turn shows any text with its words around the mark. */
+export function shownUntil(turns: readonly SavedTurn[], at: number, text: string): number {
+  const words = stripped(pageText(text));
+  let shown = '';
+  for (let end = at; end < turns.length && end - at < MAX_BLOCKS && turns[end]!.label === turns[at]!.label; end++) {
+    shown += stripped(turns[end]!.text);
+    if (shown === words || fillWhole(shown, words)) return end + 1;
+    if (shown.length > words.length && !shown.includes('<REDACTED:')) break;
+  }
+  return 0;
+}
+
 /**
  * The session to write: the file's messages with the saved turns it no longer holds. Null when it holds every one of
  * them, so the page is rendered from the file alone, as before. `only` are the message indexes of the page when the
