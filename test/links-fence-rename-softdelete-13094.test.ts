@@ -20,6 +20,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
 import { importManagedFile, importManagedFiles } from '../src/core/persistence/import-mutations.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
@@ -1166,6 +1167,43 @@ for (const backend of testBackends()) {
           `${BATCHED} start 2021-03-04`, `${IMPORTED} start 2021-03-04`, `${SYNCED} start 2021-03-04`]);
       });
     }, 120_000);
+
+    test('purging a page that reused an old name never sends its dated link to the renamed page, while a merged page keeps its redirect', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
+        const ctx = ctxFor(engine), attribution = await maintenanceAttribution(engine);
+        const write = <T>(fn: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => fn(tx), attribution));
+        await renameZebra(git, sync);
+        for (const route of ['purge', 'retention'] as const) {
+          await putManagedPage(engine, 'default', ZEBRA, note('Second Zebra', `Another company, ${route}.`, ['type: company']));
+          await settleManagedGitEffects(engine);
+          expect(await addLink.handler(ctx, { from: ALICE, to: ZEBRA, link_type: 'works_at', valid_from: '2021-03-04', context: 'second company' })).toEqual({ status: 'ok' });
+          await settleManagedGitEffects(engine);
+          const live = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+          await deletePage.handler(ctx, { slug: ZEBRA, expected_revision: live.revision, ...(route === 'purge' ? { purge: true } : {}) });
+          await settleManagedGitEffects(engine);
+          if (route === 'retention') {
+            await write(tx => tx.executeRaw("UPDATE pages SET deleted_at = now() - interval '80 hours' WHERE source_id = 'default' AND slug = $1", [ZEBRA]));
+            expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual([ZEBRA]);
+          }
+          expect(await engine.readPageSnapshot(ZEBRA, { sourceId: 'default', includeDeleted: true })).toBeNull();
+          expect(await addLink.handler(ctx, { from: ALICE, to: ACME, link_type: 'advises', context: route })).toEqual({ status: 'ok' });
+          await settleManagedGitEffects(engine);
+          expect((await rawEdgesFrom(engine, 'default')).map(e => e.to_slug)).toEqual([ACME]);
+          expect(await rawTransitionsFrom(engine, 'default')).toEqual([]);
+          // The next round starts from the same redirect.
+          await write(tx => tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'rename')", [ZEBRA, ALPHA_CO]));
+        }
+        await write(tx => tx.executeRaw('DELETE FROM slug_aliases WHERE alias_slug = $1', [ZEBRA]));
+
+        const twin = (await engine.getPage(BETA, { sourceId: 'default' }))!, survivor = (await engine.getPage(ALPHA_CO, { sourceId: 'default' }))!;
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        await write(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
+          survivor: { page_id: Number(survivor.id), slug: ALPHA_CO }, twin: { page_id: Number(twin.id), slug: BETA } }));
+        await write(tx => tx.executeRaw("UPDATE pages SET deleted_at = now() - interval '80 hours' WHERE source_id = 'default' AND slug = $1", [BETA]));
+        expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual([BETA]);
+        expect((await resolveLinksFenceTargets(engine, 'default', [BETA])).get(BETA)).toMatchObject({ slug: ALPHA_CO, rank: 1 });
+      });
+    }, 180_000);
 
     test('merging a page that reused an old name sends its links to the page it was merged into, not to the first page of that name', async () => {
       const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);

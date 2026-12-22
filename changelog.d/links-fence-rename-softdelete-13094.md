@@ -6,7 +6,7 @@ important: data-loss
 ### Fixed
 - Resolve `## Links` fence targets through `slug_aliases` and recovery-window soft-deleted rows with live-exact precedence, deduplicating alias and canonical rows before upsert so PostgreSQL never raises `SQLSTATE 21000`.
 - Keep every dated period when a page has one row under a target's old name and another under its new one. All their dates are stored, and the note comes from the current-name row even while the target is deleted.
-- Retire the redirect under a slug whenever a write, sync or file import brings back the deleted page there, so deleting that page later never moves its links to another page.
+- Retire the redirect under a slug whenever a write, sync or file import brings back the deleted page there, so deleting that page later never moves its links to another page. A page that reused a renamed page's slug takes the old redirect with it when it is purged, for the same reason.
 - Fold an old-name row into the current one in `add_link` only when nothing it states is lost, remove matching alias and canonical rows accurately in `remove_link`, and enforce remote visibility checks on the resolved canonical target.
 - Under `GBRAIN_ENFORCED_MEMBER`, `link` and `unlink` check the page an old slug now leads to, and refuse a page the member can't read and a missing page with the same answer.
 - Exclude soft-deleted endpoints from single-value previews and `doctor` edge-validity stats, and refresh `link_relationships` whenever a soft-deleted page is restored or revived on sync.

@@ -150,6 +150,11 @@ describe('links fence', () => {
     const same = body(row(acme.to, '2022-01-01', undefined, 'note'), row(current, '2022-01-01', undefined, 'note'));
     expect(parseLinksFence(update(same).body).rows).toEqual([row(current, '2022-01-01', undefined, 'note')]);
 
+    // One old name and no current one: a period that fits is completed, another period is a row of its own.
+    const open = body(row(acme.to, '2019-01-01', undefined, 'first period'));
+    expect(parseLinksFence(upsertLinksFenceRow(open, row(current, undefined, '2020-01-01', ''), [acme.to]).body).rows).toEqual([row(current, '2019-01-01', '2020-01-01', 'first period')]);
+    expect(parseLinksFence(update(body(old), '2022-01-01', 'second period').body).rows).toEqual([old, row(current, '2022-01-01', undefined, 'second period')]);
+
     // Two old names and no current one: the new date updates the row it fits, and is a row of its own when it fits none.
     const older = row('companies/acme-inc-example', '2015-01-01', undefined, '');
     const two = body(old, older), names = [acme.to, older.to];

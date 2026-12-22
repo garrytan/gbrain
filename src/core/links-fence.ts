@@ -194,16 +194,16 @@ function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | nu
 
 /**
  * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
- * A row under one of the target's old names (`aliases`) is the same link: it is updated when no row has the current
- * name, and folded into the updated row when that row then states everything it did. One that states another period or
- * note stays as it is, and so do several old-name rows the new values fit none of.
+ * A row under one of the target's old names (`aliases`) is the same link: it takes the new values when no row has the
+ * current name, and is folded into the written row, as long as that row then states everything it did. One that states
+ * another period or note stays as it is, beside the row this writes.
  * An identical row leaves the body unchanged (`changed` false).
  */
 export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = []): { body: string; changed: boolean; row: LinksFenceRow } {
   const rows = rewritableRows(body);
   const targetSlugs = new Set([row.to, ...aliases]);
   const matches = rows.filter(r => targetSlugs.has(r.to) && r.type === row.type && r.source === row.source);
-  const existing = matches.find(r => r.to === row.to) ?? (matches.length > 1 ? matches.find(r => absorbRow(row, r)) : matches[0]);
+  const existing = matches.find(r => r.to === row.to) ?? matches.find(r => absorbRow(row, r));
   const validFrom = row.validFrom ?? existing?.validFrom;
   const validUntil = row.validUntil ?? existing?.validUntil;
   let next: LinksFenceRow = { to: row.to, type: row.type, source: row.source, context: row.context || existing?.context || '',
