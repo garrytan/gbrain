@@ -196,10 +196,10 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
         }
-        const caughtUp = behind ? record.backfill?.done === true : true;
-        const through = forwardReach(forward) ?? state?.through;
-        if (caughtUp && (!state || through !== state.through)) {
-          await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: state?.at || at, ...(through ? { through } : {}) } satisfies ArchiveBackfillState));
+        if (forward.from && (!behind || record.backfill?.done)) {
+          // Nothing older than this window is missing, so even a forward run cut short reached the window's first day.
+          const through = forwardReach(forward) ?? (behind ? forward.from : from);
+          if (through !== state?.through) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: state?.at || at, through } satisfies ArchiveBackfillState));
         }
         if (record.errors.length) {
           record.status = 'partial';

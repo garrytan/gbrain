@@ -504,9 +504,8 @@ function recordedMessages(text: string): { sessionId?: string; ids: Set<string> 
   };
   const visit = (rec: unknown) => {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
-    const obj = rec as Record<string, unknown>;
-    const set = isGeminiMetadataRecord(obj) ? obj : obj.$set as Record<string, unknown> | undefined;
-    if (!set || typeof set !== 'object') return add(obj);
+    const set = (isGeminiMetadataRecord(rec) ? rec : (rec as { $set?: unknown }).$set) as Record<string, unknown> | undefined;
+    if (!set || typeof set !== 'object') return add(rec);
     mergeMetadata(meta, set);
     add(set.messages);
   };

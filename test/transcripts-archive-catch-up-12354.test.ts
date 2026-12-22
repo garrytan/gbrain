@@ -100,6 +100,18 @@ for (const backend of testBackends()) describe(`[${backend}] archive maintenance
     expect(await archivedDays()).toEqual(['2026-11-10', '2026-11-12', '2026-11-16']);
   }, 120_000);
 
+  test('a reader that fails only during the first forward run leaves its whole window to a later pass', async () => {
+    let calls = 0;
+    const flaky: ArchiveReader[] = [{ harness: 'codex', name: 'codex', list: async () => {
+      if (calls++ === 0) throw new Error('store is locked');
+      return [];
+    } }];
+    await pass('2026-11-10T09:00:00Z', flaky);
+    expect((await state()).through).toBe('2026-11-08');
+    await pass(MONDAY, daily(['2026-11-08', '2026-11-16']));
+    expect(await archivedDays()).toEqual(['2026-11-08', '2026-11-16']);
+  }, 120_000);
+
   test('a reach recorded by a clock that was ahead does not hide a gap', async () => {
     await pass('2026-11-02T09:00:00Z', daily(['2026-11-02']));
     await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at: '2026-11-02T09:00:00.000Z', through: '2027-11-02' }));
