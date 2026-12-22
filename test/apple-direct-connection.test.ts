@@ -29,7 +29,7 @@ beforeEach(() => { elsewhere.length = 0; seen.length = 0; });
 const cfg = () => ({ helperHost: '127.0.0.1', helperPort: helper.port as number, proxy: undefined });
 const calls: Record<string, { ok: unknown; path: string; run: () => Promise<unknown> }> = {
   'iMessage sync': { ok: { data: [], meta: {} }, path: '/v1/imessage/threads',
-    run: () => imessageHelper({ sourceId: 's', port: helper.port as number, token: TOKEN }).threads(null) },
+    run: () => imessageHelper({ sourceId: 's', port: helper.port as number, token: TOKEN }).threads() },
   'reading Contacts': { ok: { data: [], meta: { next_cursor: 'c1', more: false, full: true } }, path: '/v1/contacts/changes',
     run: () => appleContactsHelper({ sourceId: 's', cfg: cfg(), token: TOKEN, retryDelaysMs: [] }).changes(null) },
   'changing Contacts': { ok: { data: { batch: 'b-1', journal: 'j-1', results: [{ key: 'k1', op: 'fill', status: 'applied', id: 'card-a', reason: null }], stopped: null, side_effects: 'all', next: null } }, path: CONTACTS_WRITE_ROUTE,
