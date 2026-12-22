@@ -10,6 +10,7 @@ import { describe, test, expect } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { tmpdir } from 'os';
+import { BUN_START_FLAGS } from '../src/core/bun-start-flags.ts';
 
 import { gbrainChildCommand, runGbrainSubprocess } from '../src/commands/migrations/in-process.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -24,7 +25,7 @@ describe('#5184 gbrainChildCommand', () => {
 
   test('a source run invokes bun with the running cli.ts', () => {
     expect(gbrainChildCommand('gbrain extract links --source db', {}, '/usr/local/bin/bun', '/repo/src/cli.ts'))
-      .toBe("'/usr/local/bin/bun' '/repo/src/cli.ts' extract links --source db");
+      .toBe(`'/usr/local/bin/bun' ${BUN_START_FLAGS.join(' ')} '/repo/src/cli.ts' extract links --source db`);
   });
 
   test('paths with quotes stay one shell word', () => {
