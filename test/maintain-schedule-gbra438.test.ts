@@ -193,6 +193,21 @@ describe('gbrain maintain --schedule', () => {
     expect(crontab).toBe(before);
   });
 
+  test('#13202: a failed read whose output only mentions a missing file or crontab is not an empty crontab', async () => {
+    for (const failed of [{ stdout: '', stderr: 'crontab: /etc/cron.deny: No such file or directory' }, { stdout: '# no crontab until next month\n', stderr: 'crontab: read error' }]) {
+      const failing: CommandRunner = async (argv) => {
+        calls.push(argv);
+        return argv[0] === 'crontab' && argv[1] === '-l' ? { status: 1, ...failed } : run(argv);
+      };
+      const before = crontab;
+      _resetCliExitVerdictForTests();
+      await runMaintainSchedule(['--schedule', '--yes', '--json'], { ...env('linux'), run: failing });
+      expect(currentExitCode()).toBe(exitCodeForCode('schedule_install_failed'));
+      expect(calls.filter((c) => c[0] === 'crontab' && c[1] !== '-l')).toEqual([]);
+      expect(crontab).toBe(before);
+    }
+  });
+
   test('"no crontab for user" reads as an empty crontab, and an install keeps the other lines exactly, blank ones included', async () => {
     const none: CommandRunner = async (argv) => {
       if (argv[0] === 'crontab' && argv[1] === '-l') { calls.push(argv); return { status: 1, stdout: '', stderr: 'no crontab for user' }; }
