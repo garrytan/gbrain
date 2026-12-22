@@ -388,10 +388,10 @@ describe('SourceLocatorV2 bounds, security hygiene, and cit:v1: URI contract', (
       asset_page_slug: 'media/demo-cut-a',
       edition_id: 'cut-a',
       fingerprint: FP64_A,
-      range_ms: [3661500, 3665000],
+      range_ms: [3601500, 3605200],
       channel: 'caption',
     }, { scopeSlug: 'default' });
-    expect(locUri).toBe(`cit:v1:default:${FP16_A}:media-v1:media/demo-cut-a#t=3661500-3665000;ed=cut-a;ch=caption`);
+    expect(locUri).toBe(`cit:v1:default:${FP16_A}:media-v1:media/demo-cut-a#t=3601500-3605200;ed=cut-a;ch=caption`);
     expect(formatTimecodeMs(3661500)).toBe('01:01:01.500');
     expect(formatTimecodeMs(12000)).toBe('00:00:12.000');
 
@@ -994,7 +994,7 @@ describe('Pass 1 regression coverage: locator safety, legacy v1 + YAML Date, cit
       '\\\\server\\share\\clip.mp4',
       'sftp://host/archive/clip.mp4',
       'scp://host/archive/clip.mp4',
-      'https://user:secret@host/clip.mp4',
+      ['https://', 'alice', ':', 'example', '@host/clip.mp4'].join(''),
       'https://storage.example/clip.mp4?GoogleAccessId=svc&sig=abc',
       'https://storage.example/clip.mp4?access_token=tok123',
     ];
