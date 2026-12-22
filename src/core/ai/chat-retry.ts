@@ -1,12 +1,13 @@
-import type { BudgetEstimate, BudgetReservation, BudgetTracker } from '../budget/budget-tracker.ts';
 import { abortableSleep } from '../retry.ts';
+import { failedCallRawUsage } from './budget-record.ts';
 import { classifyGlobalLlmError, wrappedErrorLayers } from './errors.ts';
-import { hasAIInvocationGuard } from './invocation-guard.ts';
 
 /** The AI SDK's own default: two attempts after the first. */
-const CHAT_RETRIES = 2;
+export const CHAT_RETRIES = 2;
 const FIRST_BACKOFF_MS = 2_000;
 const LONGEST_WAIT_MS = 60_000;
+/** Rate limited, unavailable, overloaded: the provider turned the request away before running it, so it bills nothing. */
+const REFUSED = new Set<unknown>([429, 503, 529]);
 
 function requestedWaitMs(headers: unknown): number | undefined {
   if (!headers || typeof headers !== 'object') return undefined;
@@ -16,47 +17,31 @@ function requestedWaitMs(headers: unknown): number | undefined {
 }
 
 /**
- * How long to wait before attempt `retry + 1` of a chat call whose SDK retries are off because each attempt under a
- * spend cap needs its own reservation (#13159). Follows the SDK: only failures it marks retryable (429, 5xx, a lost
- * connection), after the provider's `retry-after`, else 2 s, then 4 s. Null when another attempt cannot help: any
- * other failure, a spent provider balance, or a wait of more than a minute.
+ * How long to wait before sending a refused chat request again: the provider's `retry-after`, else 2 s, then 4 s. Null
+ * when it must not be sent again: any failure that may have billed (another 5xx, a timeout, a lost connection, an
+ * error that reports usage), a spent provider balance, or a wait of more than a minute.
  */
-export function chatRetryWaitMs(err: unknown, retry: number): number | null {
+export function refusedChatWaitMs(err: unknown, retry: number): number | null {
   const api = [...wrappedErrorLayers(err)].find(layer => typeof layer.isRetryable === 'boolean');
-  if (api?.isRetryable !== true || classifyGlobalLlmError(err) === 'billing') return null;
+  if (api?.isRetryable !== true || !REFUSED.has(api.statusCode) || failedCallRawUsage(err) || classifyGlobalLlmError(err) === 'billing') return null;
   const wait = requestedWaitMs(api.responseHeaders) ?? FIRST_BACKOFF_MS * 2 ** retry;
   return wait <= LONGEST_WAIT_MS ? wait : null;
 }
 
 /**
- * Run one chat call with its projection reserved, freeing a reservation the call never billed. Under a USD cap the SDK
- * makes a single attempt per reservation, so its retries are made here: each with a reservation of its own, all within
- * the call's `timeoutMs`, and only while the cap has room for the most input it can bill (`inputTokenCeiling`), so a
- * dense prompt does not take the cap over. Otherwise the provider's error surfaces. `attempt` gets the input tokens its
- * reservation holds, which a failure that reports no usage stays booked at. A caller's `maxRetries`, the tracker's
- * `providerRetries` and an active invocation guard keep their attempt count.
+ * Send one capped chat request until the provider accepts it (#13159). Under a USD cap the SDK's own retries are off,
+ * because they also repeat attempts that may have billed. A refused attempt has not, so the call keeps the one
+ * reservation it was admitted with and costs the cap what it would have cost answered at once. The wait ends with
+ * the call: a cancel throws the caller's reason, the call's own timeout the provider's error.
  */
-export async function withChatReservation<T>(tracker: BudgetTracker | null, estimate: BudgetEstimate,
-  opts: { abortSignal?: AbortSignal; maxRetries?: number; timeoutMs: number; inputTokenCeiling: () => number },
-  attempt: (abortSignal: AbortSignal | undefined, reservation: BudgetReservation | undefined, estimatedInputTokens: number) => Promise<T>): Promise<T> {
-  const caller = opts.abortSignal;
-  const retries = tracker?.cap !== undefined && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
-  const deadline = Date.now() + opts.timeoutMs;
-  const signal = retries > 0 ? AbortSignal.any([AbortSignal.timeout(opts.timeoutMs), ...(caller ? [caller] : [])]) : caller;
-  const atCeiling = () => ({ ...estimate, estimatedInputTokens: opts.inputTokenCeiling() });
-  let held = estimate;
+export async function sendUntilAccepted<T>(retries: number, wait: { abortSignal: AbortSignal; caller?: AbortSignal }, send: () => Promise<T>): Promise<T> {
   for (let retry = 0; ; retry++) {
-    const reservation = tracker?.reserve(held);
     try {
-      return await attempt(signal, reservation, held.estimatedInputTokens);
+      return await send();
     } catch (err) {
-      const waitMs = retry < retries && !caller?.aborted ? chatRetryWaitMs(err, retry) : null;
-      if (waitMs === null || Date.now() + waitMs >= deadline || !tracker!.hasRoomFor(atCeiling())) throw err;
-      await abortableSleep(waitMs, caller).catch(() => caller!.throwIfAborted());
-      held = atCeiling();
-      if (Date.now() >= deadline || !tracker!.hasRoomFor(held)) throw err;
-    } finally {
-      tracker?.release(reservation);
+      const waitMs = retry < retries ? refusedChatWaitMs(err, retry) : null;
+      if (waitMs === null) throw err;
+      await abortableSleep(waitMs, wait.abortSignal).catch(() => { wait.caller?.throwIfAborted(); throw err; });
     }
   }
 }

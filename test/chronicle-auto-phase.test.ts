@@ -19,7 +19,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import type { ChronicleJudge, ChronicleJudgeResult } from '../src/core/chronicle/extract-events.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
-import { configureGateway, resetGateway, __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests, __setGenerateTextTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { _resetBudgetTrackerWarningsForTest } from '../src/core/budget/budget-tracker.ts';
 import { makeChronicleExtractHandler } from '../src/core/minions/handlers/chronicle-extract.ts';
 import { UnrecoverableError } from '../src/core/minions/errors.ts';
@@ -122,11 +122,11 @@ describe('daily reservation (E3)', () => {
     await settle(engine);
     configureGateway({ chat_model: 'anthropic:claude-haiku-5-5', env: { ANTHROPIC_API_KEY: 'example-not-a-key' } });
     let requests = 0;
-    __setChatTransportForTests(async () => {
+    __setGenerateTextTransportForTests(async () => {
       requests++;
       throw Object.assign(new Error('synthetic refusal'), { isRetryable: true, statusCode: 503, responseHeaders: { 'retry-after-ms': '1' } });
     });
-    await runPhaseChronicle(engine, {});
+    await runPhaseChronicle(engine, {}).finally(() => __setGenerateTextTransportForTests(null));
     expect(requests).toBe(1);
     expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM chronicle_judge_reservations'))[0].n).toBe(1);
   }), 120_000);

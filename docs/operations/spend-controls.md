@@ -628,28 +628,27 @@ cached tokens twice.
 
 ### Retries of a capped chat call
 
-Under a dollar cap the SDK's hidden retries are off, because every provider
-attempt needs its own reservation. `gateway.chat()` makes them instead: by
-default at most two more attempts on the same model, only for failures the SDK
-marks retryable (429, 5xx, a lost connection), after the provider's
+Under a dollar cap the SDK's hidden retries are off, because they also repeat
+attempts that may have billed. `gateway.chat()` repeats only what the provider
+turned away before running it (429, 503 or 529), which providers do not bill:
+by default up to two more attempts on the same model, after the provider's
 `retry-after`, else 2 s and then 4 s.
 
-- Each attempt has its own reservation and is booked once. A failed attempt
-  that reports no usage stays charged at its full reservation.
-- The first attempt reserves the usual input estimate (four characters per
-  token). A further attempt reserves the most its input can bill: one token per
-  UTF-8 byte, plus what the provider adds around the prompt and its tools.
-- When the cap has no room for another attempt, the provider asks for more than
-  a minute, the wait passes the call's own timeout, or the provider account is
-  out of credit, there is no further attempt: the provider's error surfaces, or
-  a configured `chat_fallback_chain` moves on to its next model.
-- A call whose highest cost is unknown gets no further attempt either: a model
-  without a known price, a `claude-cli` model, `provider_chat_options` that may
-  add input (such as OpenAI `instructions`), or history that names content the
-  provider stores, as replies from OpenAI models do.
-- Callers that set `maxRetries` and calls inside a job's spend approval keep
-  their own attempt count. Automatic event extraction under its page cap makes
-  no such retries; a page tried again later takes a daily slot of its own.
+- The call keeps the one reservation it was admitted with, also while it waits.
+  A call that is refused and then answered costs the cap what it would have cost
+  answered at once. One that fails in the end is booked once at its reservation,
+  like any failed call.
+- Any other failure (500, 502, 504, a timeout, a lost connection, an error that
+  reports usage) may have billed, so it is not sent again.
+- There is also no further attempt when the provider asks for more than a
+  minute, the call reaches its own timeout, or the provider account is out of
+  credit. The provider's error surfaces, or a configured `chat_fallback_chain`
+  moves on to its next model.
+- A model without a known price has no reservation under a default cap, so it is
+  sent once. Callers that set `maxRetries` and calls inside a job's spend
+  approval keep their own attempt count. Automatic event extraction under its
+  page cap makes no such retries; a page tried again later takes a daily slot of
+  its own.
 
 ### Multimodal image and OCR embed consent (`--no-images`)
 

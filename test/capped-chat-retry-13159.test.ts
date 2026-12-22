@@ -1,15 +1,13 @@
 /**
  * #13159 part 2: a chat call under a spend cap that meets a passing 429 or 503.
  *
- * #11616 turned the AI SDK's hidden retries off under a cap, because every provider attempt needs a reservation of its
- * own, and left nobody making the next attempt. One refusal failed the call and three in a row ended the nightly atoms
- * phase. These cases run the real gateway and the real SDK against a fake HTTP provider.
+ * #11616 turned the AI SDK's hidden retries off under a cap, because the SDK also repeats attempts that may have billed,
+ * and left nobody repeating a refused one. One refusal failed the call and three in a row ended the nightly atoms phase.
+ * These cases run the real gateway and the real SDK against a fake HTTP provider.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as gateway from '../src/core/ai/gateway.ts';
-import { chatInputTokenCeiling } from '../src/core/ai/chat-input-estimate.ts';
-import { chatRetryWaitMs } from '../src/core/ai/chat-retry.ts';
-import { repairToolPairing } from '../src/core/ai/gateway-tool-pairing.ts';
+import { refusedChatWaitMs } from '../src/core/ai/chat-retry.ts';
 import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { reservationCostUsd } from '../src/core/budget/reservation-cost.ts';
@@ -61,7 +59,7 @@ afterAll(() => {
 });
 
 describe('a chat call under a spend cap', () => {
-  for (const status of [429, 503]) test(`survives two ${status} answers, as the same call without a cap does`, async () => {
+  for (const status of [429, 503, 529]) test(`survives two ${status} answers, as the same call without a cap does`, async () => {
     serve(PAID, 'ready', refuse(2, status));
     expect((await ask(null)).text).toBe('ready');
     expect(requests).toBe(3);
@@ -71,136 +69,66 @@ describe('a chat call under a spend cap', () => {
     expect(requests).toBe(3);
   });
 
-  test('admits, books and settles every attempt once', async () => {
+  test('a refused call costs the cap what the same call costs when it is answered at once', async () => {
+    const dense = String.fromCodePoint(0x3400).repeat(1000);
+    const thinking = { providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 2048 } } } };
+    for (const extra of [{}, { maxTokens: 5 }, { messages: [{ role: 'user' as const, content: dense }] }, thinking]) {
+      const spend = async (refusals: number) => {
+        serve(PAID, 'ready', refuse(refusals, 503));
+        const tracker = capped(1);
+        await ask(tracker, extra);
+        expect(requests).toBe(refusals + 1);
+        const { callsRecorded, cumulativeCostUsd } = tracker.snapshot();
+        expect(callsRecorded).toBe(1);
+        // Nothing is left reserved: the whole remainder of the cap can be reserved again.
+        expect(() => tracker.holdUsd(1 - cumulativeCostUsd, PAID, 'rest')).not.toThrow();
+        return cumulativeCostUsd;
+      };
+      expect(await spend(2)).toBe(await spend(0));
+    }
+  });
+
+  test('the call keeps its one reservation while it waits, so a cap with room for one call still survives a refusal', async () => {
     serve(PAID, 'ready', refuse(1, 503));
-    const tracker = capped(1);
-    await ask(tracker);
-    const { callsRecorded, cumulativeCostUsd } = tracker.snapshot();
-    expect(callsRecorded).toBe(2);
-    // The 503 may have billed, so it stays booked at its own hold; the answer is booked at its reported usage.
-    const answerUsd = reservationCostUsd(PAID, 'chat', 20, 5)!;
-    expect(cumulativeCostUsd - answerUsd).toBeGreaterThan(attemptUsd() * 0.99);
-    expect(cumulativeCostUsd - answerUsd).toBeLessThan(attemptUsd() * 1.1);
-    // Nothing is left reserved: the whole remainder of the cap can be reserved again.
-    expect(() => tracker.holdUsd(1 - cumulativeCostUsd, PAID, 'rest')).not.toThrow();
+    const tracker = capped(attemptUsd() * 1.5);
+    const call = ask(tracker);
+    while (!requests) await Bun.sleep(0);
+    await expect(ask(tracker)).rejects.toBeInstanceOf(BudgetExhausted);
+    expect((await call).text).toBe('ready');
+    expect(requests).toBe(2);
   });
 
-  test('stops after three attempts and throws the provider error', async () => {
-    serve(PAID, 'ready', refuse(9, 503));
-    await expect(ask(capped(1))).rejects.toThrow(/synthetic refusal/);
-    expect(requests).toBe(3);
+  test('an attempt that may have billed is never sent again', async () => {
+    for (const status of [408, 500, 502, 504]) {
+      serve(PAID, 'ready', refuse(9, status));
+      await expect(ask(capped(1))).rejects.toThrow(/synthetic refusal/);
+      expect(requests).toBe(1);
+    }
+    serve(PAID, 'ready', () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket closed'), { code: 'ECONNRESET' }) }); });
+    await expect(ask(capped(1))).rejects.toThrow();
+    expect(requests).toBe(1);
+    expect(refusedChatWaitMs({ isRetryable: true, statusCode: 503, data: { usage: { input_tokens: 20 } } }, 0)).toBeNull();
   });
 
-  test('never retries past the cap: the provider error surfaces and the tracker does not report exhaustion', async () => {
+  test('stops after three attempts, throws the provider error and books the call once', async () => {
     serve(PAID, 'ready', refuse(9, 503));
-    const tracker = capped(attemptUsd() * 2.5);
+    const tracker = capped(attemptUsd() * 1.5);
     let exhausted = 0;
     tracker.onExhausted(() => { exhausted++; });
     await expect(ask(tracker)).rejects.toThrow(/synthetic refusal/);
-    expect(requests).toBe(2);
-    expect(tracker.totalSpent).toBeLessThanOrEqual(tracker.cap!);
+    expect(requests).toBe(3);
+    expect(tracker.totalSpent).toBeCloseTo(attemptUsd(), 12);
     expect(exhausted).toBe(0);
     // The next call is refused before it reaches the provider: the cap is real.
     await expect(ask(tracker)).rejects.toBeInstanceOf(BudgetExhausted);
-    expect(requests).toBe(2);
-    expect(exhausted).toBe(1);
-  });
-
-  test('a retry whose input may cost more than its estimate does not take the cap over', async () => {
-    serve(PAID, 'ready', refuse(1, 503));
-    const tracker = capped(0.000006); // two estimates fit; the 20 tokens the provider bills do not
-    await expect(ask(tracker, { maxTokens: 5 })).rejects.toThrow(/synthetic refusal/);
-    expect(requests).toBe(1);
-    expect(tracker.totalSpent).toBeLessThanOrEqual(0.000006);
-  });
-
-  test('a dense prompt is not sent again when its worst case does not fit the cap', async () => {
-    // Measured: a rare Han character costs up to 3 tokens on Claude and Gemini, one per UTF-8 byte.
-    const dense = String.fromCodePoint(0x3400).repeat(1000);
-    const ask503Then = async (maxCostUsd: number) => {
-      serve(PAID, 'ready', refuse(1, 503));
-      const tracker = capped(maxCostUsd);
-      await ask(tracker, { messages: [{ role: 'user', content: dense }], maxTokens: 1 }).catch(() => {});
-      return requests;
-    };
-    const first = reservationCostUsd(PAID, 'chat', 250, 1)!;
-    expect(await ask503Then(first + reservationCostUsd(PAID, 'chat', 3000, 1)!)).toBe(1);
-    expect(await ask503Then(first + reservationCostUsd(PAID, 'chat', 3200, 1)!)).toBe(2);
-  });
-
-  test('a prompt with parts the estimate cannot measure is sent once', async () => {
-    const send = async (extra: Partial<gateway.ChatOpts>, maxCostUsd = 1) => {
-      serve(PAID, 'ready', refuse(1, 503));
-      await ask(capped(maxCostUsd), { maxTokens: 1, ...extra }).catch((err: Error) => expect(err.message).toMatch(/synthetic refusal/));
-      return requests;
-    };
-    const options = (anthropic: Record<string, unknown>) => ({ providerOptions: { anthropic } });
-    expect(await send(options({ thinking: { type: 'disabled' } }))).toBe(2);
-    expect(await send(options({ container: { id: 'example-stored-context' } }))).toBe(1);
-    expect(await send(options({ mcpServers: [] }))).toBe(1);
-    for (const model of ['claude-cli:haiku', 'claude-cli/haiku', 'CLAUDE-CLI:haiku']) {
-      expect(chatInputTokenCeiling({ messages: [{ role: 'user', content: 'hello' }] }, model)).toBe(Infinity);
-    }
-
-    // The SDK sends an OpenAI item id as a reference to stored content, in place of the text beside it.
-    const replay = (metadata: Record<string, unknown>): gateway.ChatOpts['messages'] => [{ role: 'user', content: 'hello' },
-      { role: 'assistant', content: [{ type: 'reasoning', text: 'short', providerMetadata: metadata }] }, { role: 'user', content: 'go on' }];
-    expect(await send({ messages: replay({ openai: { itemId: 'rs_example' } }) })).toBe(1);
-    expect(await send({ messages: replay({ anthropic: { signature: 'example' } }) })).toBe(2);
-
-    const call = { type: 'tool-call' as const, toolCallId: 'a', toolName: 'count', input: {} };
-    const turn = (output: unknown): gateway.ChatOpts['messages'] => [{ role: 'user', content: 'hello' }, { role: 'assistant', content: [call] },
-      { role: 'user', content: [{ type: 'tool-result', toolCallId: 'a', toolName: 'count', output }] }];
-    const loop: Record<string, unknown> = {};
-    loop.self = loop;
-    expect(await send({ messages: turn({ count: 42n }) })).toBe(1);
-    expect(await send({ messages: turn(loop) })).toBe(1);
-    expect(await send({ messages: turn({ count: 42 }) })).toBe(2);
-  });
-
-  test('a retry counts the results filled in for unanswered tool calls', () => {
-    const calls = Array.from({ length: 20 }, (_, i) => ({ type: 'tool-call' as const, toolCallId: `c${i}`, toolName: 'count', input: {} }));
-    const messages: gateway.ChatOpts['messages'] = [{ role: 'user', content: 'hello' }, { role: 'assistant', content: calls }];
-    const unanswered = chatInputTokenCeiling({ messages }, PAID);
-    expect(unanswered).toBe(chatInputTokenCeiling({ messages: repairToolPairing(messages) }, PAID));
-    expect(unanswered - Buffer.byteLength(JSON.stringify(messages))).toBeGreaterThan(20 * 50);
-  });
-
-  test('a retry reserves the prompt as it is when the wait ends', async () => {
-    const messages: gateway.ChatOpts['messages'] = [{ role: 'user', content: 'hello' }];
-    serve(PAID, 'ready', () => {
-      if (requests === 1) setTimeout(() => messages.push({ role: 'user', content: 'x'.repeat(5000) }), 5);
-      return { status: 503, headers: { 'retry-after-ms': '50' } };
-    });
-    await expect(ask(capped(reservationCostUsd(PAID, 'chat', 3000, 1)!), { messages, maxTokens: 1 })).rejects.toThrow(/synthetic refusal/);
-    expect(requests).toBe(1);
-  });
-
-  test('a failed retry stays booked at what it reserved', async () => {
-    serve(PAID, 'ready', refuse(9, 503));
-    const first = reservationCostUsd(PAID, 'chat', 250, 1)!, retry = reservationCostUsd(PAID, 'chat', 1000, 1)!;
-    const tracker = capped(first + retry * 1.9);
-    await expect(ask(tracker, { messages: [{ role: 'user', content: 'x'.repeat(1000) }], maxTokens: 1 })).rejects.toThrow(/synthetic refusal/);
-    expect(requests).toBe(2);
-    expect(tracker.totalSpent).toBeGreaterThanOrEqual(first + retry);
-  });
-
-  test('sends nothing more when the machine slept through the call\'s time limit', async () => {
-    serve(PAID, 'ready', () => ({ status: 503, headers: { 'retry-after-ms': '20' } }));
-    const call = ask(capped(1), { timeoutMs: 250 }).catch(() => {});
-    while (!requests) await Bun.sleep(1);
-    await Bun.sleep(5);
-    const wake = Date.now() + 400;
-    while (Date.now() < wake) { /* a stopped machine runs no timers */ }
-    await call;
-    expect(requests).toBe(1);
+    expect(requests).toBe(3);
   });
 
   test('concurrent calls that all retry stay within the cap', async () => {
     serve(PAID, 'ready', refuse(99, 503));
-    const tracker = capped(attemptUsd() * 8.5);
+    const tracker = capped(attemptUsd() * 4.5);
     await Promise.allSettled(Array.from({ length: 6 }, () => ask(tracker)));
-    expect(requests).toBe(8);
+    expect(requests).toBe(4 * 3);
     expect(tracker.totalSpent).toBeLessThanOrEqual(tracker.cap!);
   });
 
@@ -251,16 +179,16 @@ describe('a chat call under a spend cap', () => {
 
   test('waits as the SDK does: the provider\'s hint, else 2 s then 4 s', () => {
     const failure = (responseHeaders?: Record<string, string>) => ({ cause: { isRetryable: true, statusCode: 503, responseHeaders } });
-    expect(chatRetryWaitMs(failure({ 'retry-after-ms': '250', 'retry-after': '9' }), 0)).toBe(250);
-    expect(chatRetryWaitMs(failure({ 'retry-after': '1.5' }), 0)).toBe(1500);
-    const dated = chatRetryWaitMs(failure({ 'retry-after': new Date(Date.now() + 20_000).toUTCString() }), 0)!;
+    expect(refusedChatWaitMs(failure({ 'retry-after-ms': '250', 'retry-after': '9' }), 0)).toBe(250);
+    expect(refusedChatWaitMs(failure({ 'retry-after': '1.5' }), 0)).toBe(1500);
+    const dated = refusedChatWaitMs(failure({ 'retry-after': new Date(Date.now() + 20_000).toUTCString() }), 0)!;
     expect(dated).toBeGreaterThan(15_000);
     expect(dated).toBeLessThanOrEqual(20_000);
-    expect(chatRetryWaitMs(failure({ 'retry-after': 'soon' }), 0)).toBe(2_000);
-    expect(chatRetryWaitMs(failure(), 0)).toBe(2_000);
-    expect(chatRetryWaitMs(failure(), 1)).toBe(4_000);
-    expect(chatRetryWaitMs(failure({ 'retry-after': '61' }), 0)).toBeNull();
-    expect(chatRetryWaitMs(new Error('no status'), 0)).toBeNull();
+    expect(refusedChatWaitMs(failure({ 'retry-after': 'soon' }), 0)).toBe(2_000);
+    expect(refusedChatWaitMs(failure(), 0)).toBe(2_000);
+    expect(refusedChatWaitMs(failure(), 1)).toBe(4_000);
+    expect(refusedChatWaitMs(failure({ 'retry-after': '61' }), 0)).toBeNull();
+    expect(refusedChatWaitMs(new Error('no status'), 0)).toBeNull();
   });
 });
 

@@ -39,7 +39,7 @@ import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FA
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
 import { failedCallUsage, failedChatBudgetRecord, partialChatCostUsd, recordOnTracker } from './budget-record.ts';
-import { chatInputTokenCeiling, estimateChatInputTokens } from './chat-input-estimate.ts';
+import { estimateChatInputTokens } from './chat-input-estimate.ts';
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, OCR_SYSTEM_PROMPT, ocrInputTokenCeiling } from './image-token-ceilings.ts';
 import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
 import { applyThinkingOff, setThinkingOffBaseUrls, thinkingOffMaxOutputTokens } from './thinking-off.ts';
@@ -88,7 +88,7 @@ import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationG
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
-import { withChatReservation } from './chat-retry.ts';
+import { CHAT_RETRIES, sendUntilAccepted } from './chat-retry.ts';
 installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
 const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand');
@@ -3523,10 +3523,13 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   // settles the reservation by id; the finally frees an attempt that never
   // billed (provider resolution failed, an invocation policy refused it).
   const policy = resolveChatCachePolicy(opts, modelStrEarly, gw().config);
-  const estimate = { modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, cacheWriteTtl: policy.cacheWriteTtl, kind: 'chat' as const, label: 'gateway.chat' };
-  return withChatReservation(tracker, estimate, { ...opts, timeoutMs: opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS, inputTokenCeiling: () => chatInputTokenCeiling({ ...opts, providerOptions: policy.providerOptions }, modelStrEarly) }, (abortSignal, reservation, heldInputTokens) =>
-    chatAdmitted({ ...opts, abortSignal }, { policy, tracker, modelStrEarly, estimatedInputTokens: heldInputTokens, maxOutputTokens,
-      chatRecord: { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat', reservation } }));
+  const reservation = tracker?.reserve({ modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, cacheWriteTtl: policy.cacheWriteTtl, kind: 'chat', label: 'gateway.chat' });
+  const chatRecord = { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat', reservation };
+  try {
+    return await chatAdmitted(opts, { policy, tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord });
+  } finally {
+    tracker?.release(reservation);
+  }
 }
 
 /**
@@ -3703,7 +3706,9 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     : undefined;
 
   const effectiveMaxRetries = hasAIInvocationGuard() || tracker?.cap !== undefined ? 0 : opts.maxRetries ?? tracker?.providerRetries;
-  const generate = (out: typeof output) => (lane
+  // Without a reservation (an unpriced model under a default cap) nothing covers another attempt.
+  const refusalRetries = tracker?.cap !== undefined && chatRecord.reservation && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
+  const generate = (out: typeof output, abortSignal = withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS)) => sendUntilAccepted(refusalRetries, { abortSignal, caller: opts.abortSignal }, () => (lane
     ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
     : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args, cacheWriteTtl))({
     model,
@@ -3716,12 +3721,12 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     output: out,
     // v0.42.20.0 — default a chat timeout (composes with the caller's signal,
     // shorter wins). Covers native-anthropic (the default provider + facts Haiku).
-    // Fresh signal per attempt so the schemaless retry gets its own timeout.
-    abortSignal: withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
+    // Fresh signal per generate() so the schemaless retry gets its own timeout.
+    abortSignal,
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
     ...(effectiveMaxRetries !== undefined ? { maxRetries: effectiveMaxRetries } : {}),
-  });
+  }));
 
   try {
     let result: Awaited<ReturnType<GenerateTextFn>>;

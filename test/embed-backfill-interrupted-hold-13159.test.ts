@@ -392,7 +392,7 @@ for (const kind of testBackends()) describe(`embed-backfill after its worker wen
       const send = () => withBudgetTracker(tracker, () => embed(['example']));
       await expect(send()).rejects.toThrow('connection lost');
       expect(calls).toBe(0);
-      expect(tracker.hasRoomFor({ modelId: PRICED, kind: 'embed', estimatedInputTokens: 15_000, maxOutputTokens: 0 })).toBe(true);
+      tracker.release(tracker.holdUsd(0.002, PRICED, 'the whole cap is free again'));
       await send();
       expect(calls).toBe(1);
 
