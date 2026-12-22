@@ -145,6 +145,7 @@ describe('what a call is charged', () => {
     const call: AIInvocation = { operation: 'test', kind: 'chat', model: 'openai:gpt-6.3-astra', maxInputTokens: 400_000, maxOutputTokens: 0 };
     expect(actualCents(call, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 100_000 })).toBeCloseTo(100, 6);
     expect(actualCents(call, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 300_000 })).toBeCloseTo(600, 6);
+    expect(actualCents({ ...call, model: 'openai/gpt-6.3-astra' }, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 100_000 })).toBeCloseTo(100, 6);
     expect(actualCents(call, { inputTokens: 100_000, outputTokens: 0 })).toBeCloseTo(80, 6);
     expect(actualCents({ ...call, model: 'openai:gpt-5.5' }, { inputTokens: 0, outputTokens: 0, cacheWriteTokens: 100_000 })).toBeCloseTo(40, 6);
   });

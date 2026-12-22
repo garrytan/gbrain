@@ -109,11 +109,12 @@ takes.
 An attempt that is alone may run with less room left than its maximum. So the
 last call of a group can go over the approved amount, by at most its own
 maximum cost; only one call of a group can. It reserves that whole maximum
-until its cost is known. A model with no known price is the exception: under a
-derived or default cap its calls are not limited, and the totals say how many
-were not counted. The approval question says both, and `book-mirror`,
-`reindex --synopsis` and `jobs list --group` show what was approved and what
-was really spent, also when it went over.
+until its cost is known. A model whose price or context size is unknown is the
+exception: under a derived or default cap its calls are not limited. The totals
+say how many calls were not counted because their cost is unknown. The approval
+question says which of this applies, and `book-mirror`, `reindex --synopsis`
+and `jobs list --group` show what was approved and what was really spent, also
+when it went over.
 
 When settled spend reaches the cap the job dies with `derived_cap_exhausted` or
 `cost_cap_exceeded`, the group amounts and the rerun command. `--max-usd off`

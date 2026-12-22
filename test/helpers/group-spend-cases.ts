@@ -26,7 +26,8 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
   beforeAll(async () => { ({ engine, close } = await open()); queue = new MinionQueue(engine); }, 120_000);
   afterAll(async () => { __setGroupPressureRetryMsForTests(null); await close(); });
   beforeEach(async () => {
-    __setGroupPressureRetryMsForTests(20);
+    // Slow enough that PGLite, which runs in this thread, leaves the calls' timers room to fire.
+    __setGroupPressureRetryMsForTests(100);
     for (const t of ['mcp_spend_reservations', 'mcp_spend_log', 'minion_lease_pressure_log', 'minion_jobs']) await engine.executeRaw(`DELETE FROM ${t}`);
   });
 
@@ -69,8 +70,6 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
 
   describe('jobs of one command under one approved total', () => {
     test('all finish when their calls cannot run side by side, however often each one waits', async () => {
-      // Slow enough that PGLite, which runs in this thread, leaves the calls' timers room to fire.
-      __setGroupPressureRetryMsForTests(100);
       const { jobs, spent } = await run(9, 10, 2, async () => { await call(864, 10, 400); return {}; });
       expect(jobs.map(j => j.status)).toEqual(Array.from({ length: 10 }, () => 'completed'));
       expect(jobs.every(j => j.attempts_made <= 1)).toBe(true);
@@ -95,14 +94,14 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
       expect(stopped.length).toBe(5);
       expect(stopped.every(j => j.error_text!.includes('spent $8.25'))).toBe(true);
       const amounts = (await jobGroupAmounts(engine, jobs[0]!.spend_authorization!))!;
-      expect(groupSpendLine('book-mirror', amounts)).toBe(`[spend] book-mirror: spent $8.25 of the approved $8.00, $0.25 over. ${LAST_CALL_NOTE}`);
+      expect(groupSpendLine('book-mirror', amounts)).toBe(`[spend] book-mirror: spent $8.25 of the approved $8.00, $0.25 over.`);
       expect(spendSubmitSummary(jobs[0]!.spend_authorization!, jobs, []).lines[0]).toEndWith(LAST_CALL_NOTE);
     }, 90_000);
 
     test('whoever approves the total is told how far it can be passed; a run in this process is not', async () => {
       const ask = (queued: boolean) => requireConsent({ command: 'book-mirror', effects: ['paid'], actor: 'agent', what: 'Mirror a book', why: 'w', risk: 'r',
         user_message: 'Spend about $6.00?', argv: ['gbrain', 'book-mirror'], est_usd: 6, args: [], queued }, { interactive: false, preapprovals: {} }).catch(e => e as { consent: { user_message: string } });
-      expect(await ask(true)).toMatchObject({ consent: { user_message: `Spend about $6.00? This approves $9.00. ${LAST_CALL_NOTE} Calls to a model with no known price are not counted or limited.` } });
+      expect(await ask(true)).toMatchObject({ consent: { user_message: `Spend about $6.00? This approves $9.00. ${LAST_CALL_NOTE} Calls to a model whose price or context size is unknown are not limited.` } });
       expect(await ask(false)).toMatchObject({ consent: { user_message: 'Spend about $6.00?' } });
     });
 
@@ -138,6 +137,21 @@ export function groupSpendCases(open: () => Promise<{ engine: BrainEngine; close
       await engine.executeRaw(`UPDATE mcp_spend_reservations SET expires_at = now() - interval '1 minute' WHERE status = 'pending'`);
       const more = await Promise.allSettled([start(50), start(50), start(50)]);
       expect(more.map(m => m.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    });
+
+    test('an approval says that a model with a price but no known context size is not limited either; one with the user\'s own cap runs no such call', async () => {
+      const spend = approval(1, 1);
+      const paid = (cents: number) => invokeAI({ operation: 'test', kind: 'chat', model: MODEL, maxOutputTokens: 0 }, async () => { await sleep(20); return 'ok'; }, () => ({ inputTokens: cents * 2500, outputTokens: 0 }));
+      await queue.add('subagent', {}, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
+      const job = (await queue.claim('tok', 60_000, 'default', ['subagent']))!;
+      const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as unknown as MinionJobContext;
+      await runWithJobSpend(engine, job, ctx, () => Promise.all([paid(90), paid(90)]));
+      expect(groupSpendLine('book-mirror', (await jobGroupAmounts(engine, spend))!)).toBe('[spend] book-mirror: spent $1.80 of the approved $1.00, $0.80 over.');
+      expect(spendSubmitSummary(spend, [job], []).lines.join('\n')).toContain('A model whose price or context size is unknown is not limited by this derived cap');
+      let sent = 0;
+      const capped = { ...job, spend_authorization: { ...spend, cap_source: 'user' as const } };
+      await expect(runWithJobSpend(engine, capped, ctx, () => invokeAI({ operation: 'test', kind: 'chat', model: MODEL, maxOutputTokens: 0 }, async () => { sent++; return 'ok'; }, () => null))).rejects.toThrow('no_context_ceiling');
+      expect(sent).toBe(0);
     });
 
     test('calls to a model with no known price are reported, not hidden behind $0.00', async () => {

@@ -72,7 +72,7 @@ export const LAST_CALL_NOTE = 'The last call can go over the approved amount, by
 /** What approving queued jobs allows them to spend: `maxUsd` when the user set it, else the cap derived from `estUsd`. */
 export function queuedApprovalNote(estUsd: number | null | undefined, maxUsd: number | null): string {
   const cap = maxUsd ?? (typeof estUsd === 'number' && Number.isFinite(estUsd) ? derivedCapUsd(estUsd) : DEFAULT_PAID_CAP_USD);
-  return `This approves ${formatUsdAmount(cap)}. ${LAST_CALL_NOTE}${maxUsd === null ? ' Calls to a model with no known price are not counted or limited.' : ''}`;
+  return `This approves ${formatUsdAmount(cap)}. ${LAST_CALL_NOTE}${maxUsd === null ? ' Calls to a model whose price or context size is unknown are not limited.' : ''}`;
 }
 
 /** The ambient inputs requireConsent reads; every field defaults to the live process. */

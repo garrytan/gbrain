@@ -131,7 +131,7 @@ export function groupAmounts(record: SpendAuthorization, spend: GroupSpend) {
 export function groupSpendLine(command: string, g: ReturnType<typeof groupAmounts>): string {
   const over = g.cap_usd === null ? 0 : usd(cents(g.spent_usd) - cents(g.cap_usd));
   return `[spend] ${command}: spent $${g.spent_usd.toFixed(2)}${g.cap_usd === null ? ' (uncapped)' : ` of the approved $${g.cap_usd.toFixed(2)}`}`
-    + `${over > 0 ? `, $${over.toFixed(2)} over. ${LAST_CALL_NOTE}` : '.'}`
+    + `${over > 0 ? `, $${over.toFixed(2)} over.` : '.'}`
     + `${g.reserved_usd > 0 ? ` Up to $${g.reserved_usd.toFixed(2)} more is held by calls that have not reported their cost.` : ''}`
     + `${g.uncounted_calls ? ` ${g.uncounted_calls} call${g.uncounted_calls === 1 ? '' : 's'} whose cost is unknown ${g.uncounted_calls === 1 ? 'is' : 'are'} not counted.` : ''}`;
 }
@@ -419,7 +419,7 @@ export function spendSubmitSummary(record: SpendAuthorization, jobs: MinionJob[]
   }
   if (reused.length) lines.push(`[spend] ${reused.length} finished job(s) reused: ${reused.join(', ')}.`);
   if (!record.uncapped && record.cap_source !== 'user') {
-    lines.push(`[spend] A model with no known price runs unmetered under this ${record.cap_source} cap (it warns); register its rate with \`gbrain pricing set\` to meter it.`);
+    lines.push(`[spend] A model whose price or context size is unknown is not limited by this ${record.cap_source} cap (it warns). \`gbrain pricing set\` registers a missing price.`);
   }
   return { summary: { group_id: record.group_id, cap_usd: record.cap_usd, cap_source: record.cap_source, uncapped: record.uncapped === true,
     queued_job_ids: fresh, reused_job_ids: reused, kept: [...kept.values()] }, lines };

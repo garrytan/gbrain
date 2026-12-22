@@ -5,7 +5,7 @@ export const ANTHROPIC_CACHE_WRITE_1H_MULT = 2;
 /** GPT-5.6 and later bill a 30-minute cache write at 1.25x input; earlier models bill none (developers.openai.com prompt-caching guide, checked 2026-12-22). */
 const OPENAI_CACHE_WRITE_MULT = 1.25;
 function openAIBillsCacheWrites(modelId: string): boolean {
-  const version = /^(?:openai:)?gpt-(\d+)(?:\.(\d+))?(?![\w.])/i.exec(modelId);
+  const version = /^(?:openai[:/])?gpt-(\d+)(?:\.(\d+))?(?![\w.])/i.exec(modelId);
   return version !== null && (Number(version[1]) > 5 || Number(version[1]) === 5 && Number(version[2] ?? 0) >= 6);
 }
 export type CacheWriteTtl = '5m' | '1h';
