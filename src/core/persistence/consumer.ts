@@ -46,6 +46,7 @@ import { isConnectionLoss } from '../retry-matcher.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
+import { autopilotPaused } from '../autopilot-paths.ts';
 
 type PhaseObservation = { name: string; started_at: string; deadline_exceeded: boolean; attempt: number; first_conn_ms?: number };
 /** #5373: set by a task that abandons a still-running preparation after losing its claim; its root is freed only once `until` settles. */
@@ -287,6 +288,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   /** GBRA-156: ends the effect drain where `stop()` would have, before the one-shot shutdown's housekeeping tick. */
   private effectsStop = new AbortController();
   private effectsPaused = 0;
+  private nextFactsReconcile: number;
+  private factsReconcileTicks = 0;
   /** #6317: the engine the tick's own statements run through (the direct route when the engine has one; consumer-lane.ts). */
   private readonly statements: BrainEngine;
   private routeLogged = false;
@@ -306,6 +309,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       zombieCap?: number;
       /** Write the long-drain progress line on stderr (serve; never a CLI command that may print --json). */
       drainNotice?: boolean;
+      /** Durable facts upkeep reconcile cadence in ms (0 = disabled; default 60000). */
+      factsReconcileMs?: number;
       /**
        * GBRA-156: the consumer of a one-shot command (`put`, `cli`, `import`, ...). While `waiting` says a caller in this
        * process awaits a write, it runs only what that write's claim can depend on; housekeeping (recovery and topology scans,
@@ -315,6 +320,23 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       oneShot?: { waiting: () => boolean } } = {}) {
     this.hostId = opts.hostId ?? hostIdFor(engine);
     this.statements = consumerStatementEngine(engine);
+    // Default defers the first pass by one cadence so startup/one-shot ticks incur 0 extra statements;
+    // explicit factsReconcileMs opts in immediately on the first eligible upkeep pass.
+    this.nextFactsReconcile = opts.factsReconcileMs !== undefined ? 0 : Date.now() + 60_000;
+  }
+  private async maybeRunFactsReconcile(): Promise<void> {
+    const intervalMs = this.opts.factsReconcileMs ?? 60_000;
+    if (intervalMs <= 0 || this.stopping || this.effectsPaused > 0 || this.housekeepingOnly) return;
+    if (Date.now() < this.nextFactsReconcile) return;
+    if (autopilotPaused()) return;
+    this.nextFactsReconcile = Date.now() + intervalMs;
+    const includeRevisionDrift = (++this.factsReconcileTicks % 5) === 0;
+    const { reconcileDueFactsPages } = await import('../facts/durable-coverage.ts');
+    await reconcileDueFactsPages(this.engine, {
+      limit: 50,
+      includeRevisionDrift,
+      shouldStop: () => this.stopping || this.effectsPaused > 0 || autopilotPaused(),
+    }).catch(error => this.report(error));
   }
   private get checkoutObservable(): ((listener: () => void) => () => void) | undefined {
     const engine = this.engine as { onCheckout?: unknown };
@@ -672,6 +694,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
           if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+            .then(yieldToEventLoop).then(() => this.maybeRunFactsReconcile())
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
         return;
@@ -711,6 +734,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        .then(yieldToEventLoop).then(() => this.maybeRunFactsReconcile())
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))
         .finally(() => { this.maintenanceWorker = undefined; });

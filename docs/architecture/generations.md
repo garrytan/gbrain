@@ -214,16 +214,15 @@ managed atoms).
 
 `gbrain repair generations --kind <kind>` is explicit-only and preview-bound (docs/guides/repair.md#generations):
 `--mode restore` (the default) republishes the item set the selected live generation replaced, `--mode release-held`
-publishes a held result once (a managed source releases an atom page key through its writer), and `--mode cleanup` lists
+publishes a held result once (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
-`--apply` retires; see [Synthesis](#synthesis)). A managed source restores retired atoms with `gbrain repair
+`--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair
 atoms-restore`; `--mode restore` refuses there for every kind but the fence kinds, whose restore is a guarded page write. Doctor reports `generation_retirements` (ok, with the restorable
 count), `generation_held` (warn) and `generation_pending` (warn).
 
 ## Purge
 
-A page purge nulls the purged item's preimages and every held proposal naming it, and drops the page's fence holds (it
-deletes every row they would retire); a fact purge nulls every preimage and proposal carrying the claim (`ledger-scrub.ts`). Restore then refuses that item (`no_preimage`).
+A page purge nulls the purged item's preimages and every held proposal naming it, and drops all page-origin holds owned by that page (fence, `atom`, `chronicle_event`, `extracted_facts`, and single-page holds) and their attempt counters; a fact purge nulls every preimage and proposal carrying the claim (`ledger-scrub.ts`). Restore then refuses that item (`no_preimage`).
 
 ## Census
 
