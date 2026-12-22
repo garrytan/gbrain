@@ -230,7 +230,7 @@ export class S3Storage implements StorageBackend {
             if (!isS3NotFoundError(probeErr)) throw err;
           }
           if (existsNow) throw new StorageAlreadyExistsError(path);
-          await this.client.send(new CompleteMultipartUploadCommand({
+          const completeRes = await this.client.send(new CompleteMultipartUploadCommand({
             ...target,
             UploadId: uploadId,
             MultipartUpload: { Parts: parts },
@@ -244,6 +244,11 @@ export class S3Storage implements StorageBackend {
               throw new Error(`S3 uploadFile(exclusive) verification failed: object ${path} missing on read-back; creation outcome is indeterminate`);
             }
             throw headErr;
+          }
+          const completeEtag = normalizeEtag(completeRes?.ETag);
+          const headEtag = normalizeEtag(headRes.ETag);
+          if (completeEtag && headEtag && completeEtag !== headEtag) {
+            throw new StorageAlreadyExistsError(path, 'ETag mismatch on read-back; another writer won');
           }
           const storedNonce = extractWriteNonce(headRes.Metadata);
           if (storedNonce !== undefined && nonce !== undefined && storedNonce !== nonce) {

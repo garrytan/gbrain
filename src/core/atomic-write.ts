@@ -288,9 +288,16 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
       const dstFd = openSync(tmpPath, 'wx', mode ?? 0o644);
       try {
         created = fstatSync(dstFd);
-        if (mode !== null) {
-          fchmodSync(dstFd, mode);
-          created = fstatSync(dstFd);
+        if (mode !== null && process.platform !== 'win32') {
+          try {
+            fchmodSync(dstFd, mode);
+            created = fstatSync(dstFd);
+          } catch (chmodErr) {
+            const chmodCode = (chmodErr as NodeJS.ErrnoException).code;
+            if (chmodCode !== 'EPERM' && chmodCode !== 'ENOTSUP' && chmodCode !== 'ENOSYS' && chmodCode !== 'EOPNOTSUPP' && chmodCode !== 'EINVAL') {
+              throw chmodErr;
+            }
+          }
         }
         const chunk = Buffer.allocUnsafe(64 * 1024);
         let bytesRead: number;

@@ -225,18 +225,22 @@ function localFileMatchesHash(destPath: string, expectedSha256: string, expected
   }
 }
 
-async function resolveUploadSourceId(engine: BrainEngine, args: string[]): Promise<string> {
+async function resolveUploadSourceWithTier(engine: BrainEngine, args: string[]) {
   const sourceArg = parseSourceFlag(args);
-  const { ALL_SOURCES, resolveSourceId } = await import('../core/source-resolver.ts');
-  const sourceId = await resolveSourceId(engine, sourceArg);
-  if (sourceId === ALL_SOURCES) {
+  const { ALL_SOURCES, resolveSourceWithTier } = await import('../core/source-resolver.ts');
+  const resolved = await resolveSourceWithTier(engine, sourceArg);
+  if (resolved.source_id === ALL_SOURCES) {
     throw opError(
       'invalid_params',
       'Cannot upload a file to all sources (__all__).',
       'Pass a single registered source with --source (run `gbrain sources list` to see registered sources).',
     );
   }
-  return sourceId;
+  return resolved;
+}
+
+async function resolveUploadSourceId(engine: BrainEngine, args: string[]): Promise<string> {
+  return (await resolveUploadSourceWithTier(engine, args)).source_id;
 }
 
 async function uploadFile(engine: BrainEngine, args: string[]) {
@@ -665,9 +669,9 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   // "uploaded" without ever calling the storage backend — every row it produced
   // was a phantom, even on a brain WITH storage configured.
   const { storage, storageConfig } = await requireStorageBackend('sync');
-  const explicitSourceArg = parseSourceFlag(args);
-  const defaultSourceId = await resolveUploadSourceId(engine, args);
-  const sourcePinned = explicitSourceArg !== null || Boolean(process.env.GBRAIN_SOURCE);
+  const resolvedSource = await resolveUploadSourceWithTier(engine, args);
+  const defaultSourceId = resolvedSource.source_id;
+  const sourcePinned = resolvedSource.tier !== 'seed_default';
 
   console.log(`Found ${files.length} files to sync`);
 

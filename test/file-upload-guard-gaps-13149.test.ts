@@ -363,6 +363,20 @@ for (const backend of testBackends()) {
       expect(crossRes.stderr).toContain(`CONFLICT ${notesSlug}/cv.pdf`);
       expect(readFileSync(join(storageDir, `${notesSlug}/cv.pdf`), 'utf8')).toBe('cv version 2');
 
+      // When sources.default pins 'default' (brain_default tier) and 'default' has NO active page at
+      // notesSlug, sync MUST NOT fall back to 'notes' or overwrite 'notes' attachment
+      await engine.setConfig('sources.default', 'default');
+      try {
+        _resetCliExitVerdictForTests();
+        process.exitCode = 0;
+        const pinnedDefaultRes = await runFilesCaptured(engine, ['sync', crossDir]);
+        expect(pinnedDefaultRes.exitCode).toBe(1);
+        expect(pinnedDefaultRes.stderr).toContain(`CONFLICT ${notesSlug}/cv.pdf`);
+        expect(readFileSync(join(storageDir, `${notesSlug}/cv.pdf`), 'utf8')).toBe('cv version 2');
+      } finally {
+        await engine.setConfig('sources.default', '');
+      }
+
       // When BOTH 'default' and 'notes' have a page at the same slug and 'notes' owns the key,
       // an unpinned sync targets 'default' and refuses to clobber 'notes'
       await makePage(notesSlug, 'default');
