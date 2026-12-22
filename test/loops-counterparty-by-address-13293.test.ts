@@ -24,6 +24,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import type { LearnedView } from '../src/core/learning/read.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
+import { closeOpenLoop, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { loopsOperations } from '../src/core/ops/loops.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -283,6 +284,18 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Alex Example', ALEX_ACME.toUpperCase(), 'owed_by_me', first.threadId)).toMatchObject({ page: acme });
     expect(await promise('Alex Example', 'alex@elsewhere.example.invalid', 'owed_by_me', first.threadId)).toMatchObject({ page: null, email: 'alex@elsewhere.example.invalid', fact: null });
     expect(await promise('Alex Example', ALEX_GLOBEX, 'owed_by_me', first.threadId)).toMatchObject({ page: globex, fact: globex });
+  }, 60_000);
+
+  test('a loop closed by hand keeps its person when an old mail from another address is read again', async () => {
+    const loop = { sourceId: SRC, dedupKey: 'thread:kept-13293:unanswered_inbound', loopType: 'unanswered_inbound' as const, summary: 'Reply owed', evidence: [], detector: 'deterministic_thread' as const, lastActivityAt: '2026-09-20T10:00:00Z' };
+    const { id } = await upsertOpenLoop(engine, { ...loop, counterpartySlug: acme, counterpartySourceId: SRC, counterpartyEmail: ALEX_ACME });
+    await closeOpenLoop(engine, SRC, id, 'done', 'manual');
+    const read = () => engine.executeRaw(`SELECT counterparty_slug, counterparty_email, status FROM open_loops WHERE dedup_key = $1`, [loop.dedupKey]);
+    const next = { ...loop, counterpartyEmail: 'alex@elsewhere.example.invalid' };
+    expect((await upsertOpenLoop(engine, next)).applied).toBe(false);
+    expect(await read()).toEqual([{ counterparty_slug: acme, counterparty_email: ALEX_ACME, status: 'done' }]);
+    expect((await upsertOpenLoop(engine, { ...next, lastActivityAt: '2026-09-21T10:00:00Z' })).applied).toBe(true);
+    expect(await read()).toEqual([{ counterparty_slug: null, counterparty_email: next.counterpartyEmail, status: 'open' }]);
   }, 60_000);
 
   test('two contacts titled alike stay two when the mail leaves out the punctuation', async () => {
