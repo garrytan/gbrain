@@ -50,6 +50,8 @@ export interface IMessageChatState {
   window: CoverageWindow | null;
   /** Days published in the lookback horizon: the page path and the fingerprint it was rendered from. */
   days: Record<string, { path: string; fp: string }>;
+  /** Unheld failing days retried individually on subsequent runs without keeping older days open to deletion. */
+  retry_days?: string[];
 }
 
 /** Where the last run put the pages, for `gbrain sources status` (pages_in). */
@@ -138,6 +140,27 @@ function heldDaysByChat(keys: string[]): Map<string, Set<string>> {
   return days;
 }
 
+function pendingRetryKeys(chats: Record<string, IMessageChatState>, shouldAttempt: (key: string) => boolean): string[] {
+  return Object.entries(chats).flatMap(([chatKey, ch]) =>
+    (ch.retry_days ?? []).filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && shouldAttempt(`${chatKey}/${day}`)).map(day => `${chatKey}/${day}`));
+}
+
+function pruneChatRetryDays(ch: IMessageChatState, chatKey: string, shouldAttempt: (key: string) => boolean): void {
+  if (!ch.retry_days?.length) return;
+  const kept = ch.retry_days.filter(day => /^\d{4}-\d{2}-\d{2}$/.test(day) && shouldAttempt(`${chatKey}/${day}`));
+  if (kept.length) ch.retry_days = kept;
+  else delete ch.retry_days;
+}
+
+function updateChatRetryDay(ch: IMessageChatState | undefined, day: string, keepFailed: boolean): void {
+  if (!ch) return;
+  const next = new Set(ch.retry_days ?? []);
+  if (keepFailed) next.add(day);
+  else next.delete(day);
+  if (next.size) ch.retry_days = [...next].sort();
+  else delete ch.retry_days;
+}
+
 function earliestWindowStart(state: IMessageState, cfg: IMessageSourceConfig, runStart: number, full: boolean | undefined,
   dueDays: Iterable<ReadonlySet<string>>): string {
   let earliest = chatWindow({ committed_to: null, window: null }, cfg, runStart).from;
@@ -177,7 +200,8 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const signal = opts.signal;
   const { source, cursorKey, state } = await readSyncState(engine, sourceId, managed);
   const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
-  const dueDays = heldDaysByChat(holds.dueHeldKeys());
+  const heldDueDays = heldDaysByChat(holds.dueHeldKeys());
+  const dueDays = heldDaysByChat([...holds.dueHeldKeys(), ...pendingRetryKeys(state.chats, key => holds.shouldAttempt(key))]);
   const activeSince = earliestWindowStart(state, cfg, runStart, opts.full, dueDays.values());
   const { helper, threads, complete, unreachable } = await readChatCatalog(engine, sourceId, cfg, activeSince, opts, deps.helper);
 
@@ -237,7 +261,9 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       ...connectorHoldsResult(sourceId, holds.summary()) };
   };
   const ops: DayOp[] = [];
-  const readyToClose = new Set<string>();
+  const horizons = new Map<string, number>();
+  const markRetryDay = (chatKey: string, day: string, ok: boolean) =>
+    updateChatRetryDay(state.chats[chatKey], day, !ok && !holds.isHeld(`${chatKey}/${day}`));
   const heldPaths = new Set(Object.keys(owned?.held ?? {}));
   const handle = async (key: string, work: () => Promise<void>, slug: string | null): Promise<boolean> => {
     try { await work(); holds.succeed(key); return true; } catch (error) {
@@ -285,27 +311,28 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
   const readMessages = (thread: IMessageThread, since: string) => helper!.messages(thread.threadId, since, signal,
     thread.firstActiveRowid === undefined ? undefined : thread.firstActiveRowid - 1);
 
-  /** One day read again on its own (a day an earlier run held). */
-  const rebuildDay = async (thread: IMessageThread, chatKey: string, day: string) => {
+  /** One day read again on its own (a held day, or a previously failing day retried outside the lookback). */
+  const rebuildDay = async (thread: IMessageThread, chatKey: string, day: string, allowDelete = true) => {
     const start = slackDayStartMs(day, cfg.timezone);
     const end = slackDayStartMs(nextSlackDay(day), cfg.timezone);
     const messages = (await readMessages(thread, new Date(start).toISOString())).filter(m => Date.parse(m.timestamp) < end && dayOf(m) === day);
     if (shownMessages(messages).length) publishDay(thread, chatKey, day, messages, imessageDayFingerprint(thread, day, messages));
-    else await deleteDayIfPresent(chatKey, day, true);
+    else if (allowDelete) await deleteDayIfPresent(chatKey, day, true);
   };
 
   const syncChat = async (thread: IMessageThread | null, chatKey: string) => {
     const ch = state.chats[chatKey] ??= { committed_to: null, window: null, days: {} };
+    pruneChatRetryDays(ch, chatKey, key => holds.shouldAttempt(key));
     if (opts.full) Object.assign(ch, { committed_to: null, window: null });
     const window = chatWindow(ch, cfg, runStart);
     const from = Date.parse(window.from);
-    const to = Math.max(Date.parse(window.to), runStart);
-    if (to > Date.parse(window.to)) window.to = new Date(to).toISOString();
+    const to = Date.parse(window.to);
     // When the helper confirmed active_since (computing lastMessageAt from message.date), a chat whose newest message is
     // older than the window is not read. On a legacy helper that ignored active_since, never treat a previewless join-table
     // lastMessageAt as proof of absence.
     const recent = !!thread && (!complete || thread.lastMessageAt === null || Date.parse(thread.lastMessageAt) >= from);
     const retries = dueDays.get(chatKey);
+    const heldRetries = heldDueDays.get(chatKey);
     const byDay = new Map<string, IMessageMessage[]>();
     for (const m of recent ? await readMessages(thread!, window.from) : []) {
       const at = Date.parse(m.timestamp);
@@ -313,13 +340,16 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       const day = dayOf(m);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
+    const attemptedDays = new Set<string>();
     for (const [day, messages] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
       const key = `${chatKey}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       if (!shownMessages(messages).length) { byDay.delete(day); continue; }
+      attemptedDays.add(day);
       const fp = imessageDayFingerprint(thread!, day, messages);
       if (!opts.full && ch.days[day]?.fp === fp && !retries?.has(day) && !heldPaths.has(imessagePagePath(chatKey, day))) continue;
-      await handle(key, async () => publishDay(thread!, chatKey, day, messages, fp), slugifyPath(imessagePagePath(chatKey, day)));
+      const ok = await handle(key, async () => publishDay(thread!, chatKey, day, messages, fp), slugifyPath(imessagePagePath(chatKey, day)));
+      markRetryDay(chatKey, day, ok);
     }
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
@@ -328,21 +358,20 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     }
     for (const day of retries ?? []) {
       const key = `${chatKey}/${day}`;
-      if (byDay.has(day) || !holds.shouldAttempt(key)) continue;
-      await handle(key, () => thread ? rebuildDay(thread, chatKey, day) : deleteDayIfPresent(chatKey, day, complete),
+      if (attemptedDays.has(day) || !holds.shouldAttempt(key)) continue;
+      const allowDelete = !!heldRetries?.has(day) || slackDayStartMs(day, cfg.timezone) >= from;
+      const ok = await handle(key, () => thread ? rebuildDay(thread, chatKey, day, allowDelete) : allowDelete ? deleteDayIfPresent(chatKey, day, complete) : Promise.resolve(),
         slugifyPath(imessagePagePath(chatKey, day)));
+      markRetryDay(chatKey, day, ok);
     }
-    readyToClose.add(chatKey);
+    horizons.set(chatKey, closeCoverageWindow(ch, cfg.lookbackDays));
   };
 
-  /** Close each finished chat's window and forget days older than its lookback horizon; chats with unheld failures stay open. */
-  const forgetClosedDays = (unfinishedChats: Set<string>) => {
-    for (const chatKey of readyToClose) {
-      if (unfinishedChats.has(chatKey)) continue;
+  /** Days that ended at or before a chat's closed window are forgotten, once this run's pages are in. */
+  const forgetClosedDays = () => {
+    for (const [chatKey, horizon] of horizons) {
       const ch = state.chats[chatKey];
-      if (!ch?.window) continue;
-      const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
-      for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
+      if (ch) for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
     }
   };
 
@@ -352,14 +381,10 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
    */
   const commitAndApply = async () => {
     const recorded = owned?.files ?? {};
-    const unfinishedChats = new Set<string>();
     if (destination.record !== 'folder') {
       if (owned) state.owned = { ...owned, held: { ...owned.held, ...staleHolds(recorded, ops.map(op => op.relPath), `changed while pages were database-only (${destination.reason})`) } };
-      for (const op of ops) {
-        const ok = await handle(op.key, () => applyOp(op), slugifyPath(op.relPath));
-        if (!ok && !holds.isHeld(op.key)) unfinishedChats.add(op.chatKey);
-      }
-      forgetClosedDays(unfinishedChats);
+      for (const op of ops) markRetryDay(op.chatKey, op.day, await handle(op.key, () => applyOp(op), slugifyPath(op.relPath)));
+      forgetClosedDays();
       return;
     }
     const writes = new Map<string, string>();
@@ -415,11 +440,8 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     if (!folderRefused) for (const hold of Object.values(batch.held)) {
       process.stderr.write(`[gbrain notice ${hold.code}] iMessage source ${sourceId}: ${hold.detail}; that day is in the database only until it is fixed.\n`);
     }
-    for (const op of apply) {
-      const ok = await handle(op.key, () => applyOp(op), slugifyPath(op.relPath));
-      if (!ok && !holds.isHeld(op.key)) unfinishedChats.add(op.chatKey);
-    }
-    forgetClosedDays(unfinishedChats);
+    for (const op of apply) markRetryDay(op.chatKey, op.day, await handle(op.key, () => applyOp(op), slugifyPath(op.relPath)));
+    forgetClosedDays();
     const live = new Set(Object.values(state.chats).flatMap(c => Object.values(c.days).map(d => d.path)));
     for (const p of Object.keys(held)) if (!live.has(p) && !files[p]) delete held[p];
   };

@@ -625,4 +625,72 @@ describe('managed connector per-page owner-file refusal holds and advances (#131
       expect(updated[0]!.n).toBe(5);
     }
   }), 180_000);
+
+  test('Slack retrying a failed old day never deletes an already-imported older day that aged out upstream', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const msg = (at: number, text: string, seq = 1) => ({ ts: slackTs(at, seq), user: 'UALICE0001', text });
+      const OLD_AGED_OUT = 'UNIQUE_AGED_OUT_SLACK_DAY_13154';
+      const agedMsg = msg(DAY_NOON - 13 * DAY, OLD_AGED_OUT, 1);
+      const channel = {
+        id: 'CGENERAL01',
+        name: 'general',
+        messages: [agedMsg, msg(DAY_NOON - 10 * DAY, 'Refused day initial message.', 1)],
+      };
+      const fake: FakeSlack = {
+        teamId: 'TACME00001',
+        users: { UALICE0001: { name: 'Alice Example' } },
+        calls: [],
+        channels: [channel],
+      };
+      const cfgFn = (dir: string) => ({ kind: 'slack', s_channels: ['CGENERAL01'], s_record: 'git', s_dir: dir, s_history_days: 14, s_lookback_days: 7, federated: false });
+      const { id, dir, cfg } = await initGitBoundSource(engine, cfgFn);
+      const parsed = parseSlackSourceConfig(cfg, '');
+      const syncAt = (nowMs: number) => {
+        const now = () => nowMs;
+        return runSlackSync(engine, id, parsed, options, {
+          now,
+          api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', fetchImpl: slackFetch(fake) as never, sleep: async () => {}, now }),
+        });
+      };
+
+      // Initial sync at DAY_NOON - 9d imports both -13d (aged-out candidate) and -10d (will be edited).
+      await syncAt(DAY_NOON - 9 * DAY);
+      await settleConnectorWrites(engine, id);
+      const initialPages = await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY source_path', [id]);
+      expect(initialPages).toHaveLength(2);
+      // Edit the newer of the two (-10d) and update it upstream.
+      const refusedPath = join(dir, initialPages[1]!.source_path);
+      writeFileSync(refusedPath, readFileSync(refusedPath, 'utf8') + OWNER_NOTE, 'utf8');
+      channel.messages.push(msg(DAY_NOON - 10 * DAY + 2000, 'Refused day follow-up.', 2));
+
+      // Run 1 at DAY_NOON: -10d refuses (attempt 1); -13d is already imported.
+      const run1 = await syncAt(DAY_NOON);
+      await settleConnectorWrites(engine, id);
+      expect(run1.status).toBe('partial');
+
+      // Now -13d ages out under Slack retention (removed from upstream history!).
+      channel.messages = channel.messages.filter(m => m !== agedMsg);
+
+      // Run 2 and Run 3: -10d retries and becomes HELD, while -13d MUST NOT be deleted!
+      const run2 = await syncAt(DAY_NOON + DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run2.status).toBe('partial');
+      expect(run2.deleted).toBe(0);
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${OLD_AGED_OUT}%'`, [id])).toHaveLength(1);
+
+      const run3 = await syncAt(DAY_NOON + 2 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run3.status).toBe('partial');
+      expect(run3.deleted).toBe(0);
+      expect((await readAllSourceHolds(engine, { sourceIds: [id] }))[0]?.held ?? []).toHaveLength(1);
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${OLD_AGED_OUT}%'`, [id])).toHaveLength(1);
+
+      // Run 4: -10d is skipped (held), run returns up_to_date, and -13d is still preserved!
+      const run4 = await syncAt(DAY_NOON + 3 * DAY);
+      await settleConnectorWrites(engine, id);
+      expect(run4.status).toBe('up_to_date');
+      expect(run4.deleted).toBe(0);
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND compiled_truth LIKE '%${OLD_AGED_OUT}%'`, [id])).toHaveLength(1);
+    }
+  }), 180_000);
 });
