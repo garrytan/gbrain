@@ -3,6 +3,7 @@
 ### Added
 
 - Add `gbrain-search` under `rust-next/stage1-integrated/`, still excluded from the default workspace. An edit writes about its own page. A purge writes again only the files of up to 16 MB that hold the page, and returns once no index file in use holds a word or a vector of it.
-- Vector search needs no training step and no rebuild. Groups of vectors split as they grow, and several embedding columns, facts and takes each have their own index, of any number of dimensions.
+- Vector search needs no training step and no rebuild, and several embedding columns, facts and takes each have their own index, of any number of dimensions. A search looks at every vector the caller may read, so it takes longer the more of them there are.
+- What a caller finds depends on the pages it may read and nothing else: pages hidden from it change no hit, order or score. How long a search takes can still depend on them.
 - A search says when its answer may be incomplete: the index hasn't been compared with the store since it was opened, or a file turned out to be damaged.
 - Add the five embedding states (`EMB_READY` to `EMB_PENDING`) to `gbrain-contract`.

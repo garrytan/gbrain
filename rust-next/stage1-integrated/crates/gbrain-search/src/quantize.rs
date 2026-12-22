@@ -1,8 +1,8 @@
 //! One bit per dimension for a first look at a vector, 16 bits for the final score.
 //!
-//! A vector is stored as the signs of its difference from its group's centre, after a fixed random rotation. The rotation spreads every
-//! vector's length evenly over the dimensions, so the signs alone give an unbiased estimate of a dot product, whatever the embedding model
-//! (Gao and Long, "RaBitQ", SIGMOD 2024). Nothing is trained, so nothing goes stale as a brain grows.
+//! A vector's short form is the signs of its numbers after a fixed random rotation. The rotation spreads every vector's length evenly over
+//! the dimensions, so the signs alone, or the signs of any part, give a good estimate of a dot product, whatever the embedding model (after
+//! Gao and Long, "RaBitQ", SIGMOD 2024). Nothing is trained: a vector's short form depends on that vector and nothing else.
 
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let (a, a_rest) = a.as_chunks::<16>();
@@ -118,60 +118,71 @@ fn hadamard(v: &mut [f32]) {
     v.iter_mut().for_each(|x| *x *= scale);
 }
 
-/// The one-bit form of a vector, relative to a centre.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// 256 dimensions, one bit each.
+pub type Piece = [u64; 4];
+const PIECE: usize = 256;
+
+/// The one-bit form of a unit vector: which numbers are above zero.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Code {
-    pub bits: Vec<u64>,
-    /// The part of every dot product that doesn't depend on the query.
-    pub offset: f32,
+    pub pieces: Vec<Piece>,
+    /// Turns a sum over the signs into an estimate of a dot product.
     pub factor: f32,
 }
 
+pub fn pieces(width: usize) -> usize {
+    width.div_ceil(PIECE)
+}
+
 impl Code {
-    pub fn new(v: &[f32], centre: &[f32]) -> Self {
-        let rest: Vec<f32> = v.iter().zip(centre).map(|(x, c)| x - c).collect();
-        let bits = rest.as_chunks::<64>().0.iter().map(|c| c.iter().enumerate().fold(0, |w, (i, x)| w | u64::from(*x > 0.0) << i)).collect();
-        let sum: f32 = rest.iter().map(|x| x.abs()).sum();
-        Self { bits, offset: dot(&rest, centre), factor: if sum > 0.0 { dot(&rest, &rest) / sum } else { 0.0 } }
-    }
-
-    pub fn ones(&self) -> u32 {
-        self.bits.iter().map(|w| w.count_ones()).sum()
+    pub fn new(v: &[f32]) -> Self {
+        let bits = |some: &[f32]| some.iter().enumerate().fold(0, |w, (i, x)| w | u64::from(*x > 0.0) << i);
+        let words: Vec<u64> = v.chunks(64).map(bits).collect();
+        let piece = |some: &[u64]| std::array::from_fn(|i| some.get(i).copied().unwrap_or(0));
+        Self { pieces: words.chunks(4).map(piece).collect(), factor: dot(v, v) / v.iter().map(|x| x.abs()).sum::<f32>() }
     }
 }
 
-/// A query prepared against one centre: 4 bits per dimension, one bit plane after another.
-pub struct Probe {
-    planes: Vec<u64>,
-    base: f32,
-    per_one: f32,
-    per_step: f32,
+/// Part of a query, in `PLANES` bits a dimension, one plane of bits after another.
+pub struct Probe<const PLANES: usize> {
+    planes: [Piece; PLANES],
+    /// The sum of the query's values, which are odd numbers from `1 - (1 << PLANES)` up.
+    all: i32,
 }
 
-impl Probe {
-    pub fn new(query: &[f32], centre: &[f32]) -> Self {
-        let words = query.len() / 64;
-        let rest: Vec<f32> = query.iter().zip(centre).map(|(q, c)| q - c).collect();
-        let (low, high) = rest.iter().fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
-        let step = ((high - low) / 15.0).max(f32::MIN_POSITIVE);
-        let mut planes = vec![0; words * 4];
-        for (w, chunk) in rest.as_chunks::<64>().0.iter().enumerate() {
-            let levels: [u8; 64] = std::array::from_fn(|i| ((chunk[i] - low) / step + 0.5) as u8);
-            for plane in 0..4 {
-                planes[plane * words + w] = levels.iter().enumerate().fold(0, |bits, (i, l)| bits | u64::from(l >> plane & 1) << i);
+impl<const PLANES: usize> Probe<PLANES> {
+    /// A probe for each piece of the query.
+    pub fn of(query: &[f32]) -> Vec<Self> {
+        // The steps that lose least for a normal distribution, which is what the rotation makes of every query.
+        let step = (dot(query, query) / query.len() as f32).sqrt() * [1.596, 0.996, 0.586, 0.335][PLANES - 1];
+        let most = (1 << PLANES) - 1;
+        let probe = |some: &[f32]| {
+            let (mut planes, mut all) = ([[0; 4]; PLANES], 0);
+            for (i, x) in some.iter().enumerate() {
+                let level = (x / step + most as f32 / 2.0 + 0.5).clamp(0.0, most as f32) as u64;
+                all += 2 * level as i32 - most;
+                planes.iter_mut().enumerate().for_each(|(p, plane)| plane[i / 64] |= (level >> p & 1) << (i % 64));
             }
-        }
-        Self { planes, base: -rest.iter().sum::<f32>(), per_one: 2.0 * low, per_step: 2.0 * step }
+            Self { planes, all }
+        };
+        query.chunks(PIECE).map(probe).collect()
     }
 
-    /// Estimates `query · vector - query · centre`.
-    pub fn estimate(&self, bits: &[u64], ones: u16, offset: f32, factor: f32) -> f32 {
-        let mut sum = 0;
-        for (shift, plane) in self.planes.chunks_exact(bits.len()).enumerate() {
-            sum += bits.iter().zip(plane).map(|(a, b)| (a & b).count_ones()).sum::<u32>() << shift;
+    /// Adds to each of `sums` the query's values where the vector's bit is set, and takes off the others. Sixty-four at a time is several times faster than one by one.
+    pub fn add(&self, vectors: &[Piece; 64], sums: &mut [i32; 64]) {
+        let middle = (1 << PLANES) - 1;
+        for (v, total) in vectors.iter().zip(sums) {
+            let mut sum = 0;
+            for (p, plane) in self.planes.iter().enumerate() {
+                sum += ((v[0] & plane[0]).count_ones() + (v[1] & plane[1]).count_ones() + (v[2] & plane[2]).count_ones() + (v[3] & plane[3]).count_ones()) << (p + 1);
+            }
+            let ones = v[0].count_ones() + v[1].count_ones() + v[2].count_ones() + v[3].count_ones();
+            *total += 2 * (sum as i32 - middle * ones as i32) - self.all;
         }
-        offset + factor * (self.base + self.per_one * f32::from(ones) + self.per_step * sum as f32)
     }
+
+    /// No sum over one piece is as far from zero as this.
+    pub const LIMIT: i32 = (PIECE << PLANES) as i32;
 }
 
 #[cfg(test)]
@@ -205,23 +216,20 @@ mod tests {
     }
 
     #[test]
-    fn estimates_have_no_bias() {
+    fn the_order_of_sums_follows_the_order_of_dot_products() {
         let turn = Rotation::new(1024);
         let v = |k: usize| turn.unit(&(0..1024).map(|i| ((i * i * (k + 1)) as f32 * 0.37).sin()).collect::<Vec<f32>>()).unwrap();
-        let centre: Vec<f32> = v(1000).iter().map(|x| x * 0.4).collect();
-        let errors: Vec<f32> = (0..500)
-            .map(|k| {
-                let query = v(k + 2000);
-                let near: Vec<f32> = v(k).iter().zip(&query).map(|(a, b)| a + b * (k as f32 / 500.0)).collect();
-                let length = dot(&near, &near).sqrt();
-                let near: Vec<f32> = near.iter().map(|x| x / length).collect();
-                let code = Code::new(&near, &centre);
-                let estimate = Probe::new(&query, &centre).estimate(&code.bits, code.ones() as u16, code.offset, code.factor);
-                dot(&query, &centre) + estimate - dot(&near, &query)
-            })
-            .collect();
-        let mean = errors.iter().sum::<f32>() / 500.0;
-        let spread = (errors.iter().map(|e| e * e).sum::<f32>() / 500.0).sqrt();
-        assert!(mean.abs() < 0.005 && spread < 0.04, "mean {mean}, spread {spread}");
+        let query = v(2000);
+        let made: Vec<Vec<f32>> = (0..64).map(|k| turn.unit(&v(k).iter().zip(&query).map(|(a, b)| a + b * (k as f32 / 64.0)).collect::<Vec<_>>()).unwrap()).collect();
+        let codes: Vec<Code> = made.iter().map(|m| Code::new(m)).collect();
+        let mut sums = [0; 64];
+        for (i, probe) in Probe::<4>::of(&query).iter().enumerate() {
+            probe.add(&std::array::from_fn(|k| codes[k].pieces[i]), &mut sums);
+        }
+        let step = 0.335 / 32.0 / 2.0;
+        for ((m, code), sum) in made.iter().zip(&codes).zip(sums) {
+            let estimate = code.factor * sum as f32 * step;
+            assert!((estimate - dot(m, &query)).abs() < 0.08, "{estimate} for {}", dot(m, &query));
+        }
     }
 }

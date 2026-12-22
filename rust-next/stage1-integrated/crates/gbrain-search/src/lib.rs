@@ -3,14 +3,14 @@
 //!
 //! - **An entry names a page by its number and `text_lsn`,** the save that last changed its text. The caller checks both against the page's
 //!   row before it shows a hit.
-//! - **The indexes know nothing about access.** A search ranks within a bitmap of page numbers.
+//! - **The indexes know nothing about access.** A search ranks within a bitmap of page numbers, and what it finds, in what order and with
+//!   what scores, depends on those pages alone. How long it takes can depend on the others.
 //! - **A put is found at once** and is on disk after the next `flush`. After a crash the caller puts again what its log still holds.
 //! - **After `open`, the caller compares** its pages with `pages` and the `version`s here, puts what differs, purges what it doesn't have,
 //!   then calls `checked`. Until then every search says that it may be incomplete.
 //!
-//! What stays after a purge, by file: nothing of the page's words or vectors. The centres of vector groups are averages of at least 32
-//! vectors, and one can include a purged page's until its group splits or empties. Disk blocks freed by the filesystem keep their old
-//! content until they are used again: the keyword files hold hashes of words, not the words.
+//! After a purge no index file in use holds anything of the page's words or vectors. Disk blocks that the filesystem has freed keep their
+//! old content until they are used again: hashes of words, not the words.
 
 #![forbid(unsafe_code)]
 
@@ -47,7 +47,7 @@ pub(crate) fn best_first(a: &Hit, b: &Hit) -> Ordering {
 }
 
 /// The answer to a search.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub hits: Vec<Hit>,
     /// False if the index hasn't been compared with the store since it was opened, or a file turned out to be damaged. The hits are real,
