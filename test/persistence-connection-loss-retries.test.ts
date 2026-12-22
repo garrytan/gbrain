@@ -180,9 +180,9 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     expect((await spend()).reserved_usd).toBeCloseTo(other, 12);
   });
 
-  for (const shape of ['large', 'large-segmented'] as const) check(`a drop between two requests of one batch books the batch, so a retry cannot pass the page's cap (${shape} page)`, async engine => {
+  for (const shape of ['large', 'large-segmented'] as const) for (const at of ['dropPolicyBetween', 'dropBetween'] as const) check(`a drop between two requests of one batch books the batch, so a retry cannot pass the page's cap (${shape} page, ${at})`, async engine => {
     const { pass, spend, cap } = await embeddingEffect(engine, shape);
-    expect(await pass({ dropPolicyBetween: () => driverError('ECONNABORTED') })).toMatchObject({ calls: 1, state: 'queued' });
+    expect(await pass({ [at]: () => driverError('ECONNABORTED') })).toMatchObject({ calls: 1, state: 'queued' });
     expect((await spend()).spent_usd).toBeGreaterThan(0);
     expect(await pass()).toMatchObject({ calls: 0, state: 'committed' });
     const { spent_usd, reserved_usd } = await spend();
@@ -205,9 +205,17 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
   });
 
-  check('a renewal that drops between two requests of one batch stays terminal, as before', async engine => {
+  check('a renewal that drops between two requests of one batch is charged and retried, within the attempts (segmented page)', async engine => {
+    const { pass, attempts } = await embeddingEffect(engine, 'segmented');
+    expect(await pass({ dropBetween: dropped })).toMatchObject({ calls: 1, state: 'queued' });
+    expect(await attempts()).toBe(1);
+    expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  check('renewals that keep dropping between requests end the effect at its attempts', async engine => {
     const { pass } = await embeddingEffect(engine, 'segmented');
-    expect(await pass({ dropBetween: dropped })).toMatchObject({ calls: 1, state: 'failed', error_code: 'embedding_budget_refused' });
+    for (let i = 1; i <= MAX_RATE_LIMIT_RETRIES; i++) expect(await pass({ dropBetween: dropped })).toMatchObject(
+      i < MAX_RATE_LIMIT_RETRIES ? { calls: 1, state: 'queued' } : { calls: 1, state: 'failed', error_code: 'embedding_attempts_exhausted' });
   });
 
   check('drops in the policy read are not charged either', async engine => {

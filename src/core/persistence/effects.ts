@@ -897,7 +897,7 @@ const callUnsent = (attempt: EffectAttempt) => attempt.provider === undefined ||
 
 /**
  * #12167: the spend reservation of one embed call. It counts as held from before its write is sent, since a write whose reply was lost may have
- * landed, until its settlement landed; an attempt that may leave a hold behind is not given back (`sentState`). It is settled at most once: grants
+ * landed, until its settlement landed; an attempt that may leave a hold behind is not given back (`attemptUnpaid`). It is settled at most once: grants
  * of a page share one window, so repeating a settlement whose reply was lost could release another's. When the database stops a check between two
  * requests of a call, the reservation is booked, since the earlier requests are paid and a repeat must stay under the page's cap.
  */
@@ -914,11 +914,10 @@ const trackReservation = (attempt: EffectAttempt): TrackReservation => async res
   } } };
 };
 
-/** What a failed attempt may have cost: a request of `this batch`, or only an `earlier` batch or a hold left behind, which a repeat does not pay again. */
-type SentState = 'nothing' | 'earlier' | 'this batch';
-const sentState = (attempt: EffectAttempt): SentState => !callUnsent(attempt) ? 'this batch' : attempt.sentBefore || attempt.reserved ? 'earlier' : 'nothing';
+/** Whether the attempt sent nothing to the provider and left no hold on the page's cap. */
+const attemptUnpaid = (attempt: EffectAttempt) => callUnsent(attempt) && !attempt.sentBefore && !attempt.reserved;
 
-async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, sent: SentState = 'nothing'): Promise<void> {
+async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures, deletedTarget?: boolean, unpaid = true): Promise<void> {
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
@@ -935,16 +934,15 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
       await failEffect(engine, effect, 'embedding_configuration'); return;
     }
     // #12167: the attempts bound provider calls. A database that went away before one was made spends none: the base moves with the claim. A statement
-    // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop that follows an earlier batch or leaves a hold behind.
+    // timeout (57014) is charged, since a page whose own read always times out must still end; so is a drop that follows a request or leaves a hold behind.
     const source = databaseFailure(error);
-    const unsentDrop = sent !== 'this batch' && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014';
-    if (unsentDrop && sent === 'nothing') {
+    if (unpaid && !signal?.aborted && source !== undefined && (source as { code?: unknown }).code !== '57014') {
       const base = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
       await whenDatabaseAnswers(() => requeueEffect(engine, effect, { ...effect.data, [base]: (effect.data[base] ?? 0) + 1 }, code, UNPAID_RETRY_MS), signal);
       return;
     }
-    // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer retries below.
-    if ((code !== 'embedding_storage_unavailable' && !unsentDrop && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
+    // #7772: the guard marks whatever the invocation preflight throws as a refusal, the stop signal's abort included; a stopped consumer and a failing database retry below.
+    if ((source === undefined && code !== 'embedding_storage_unavailable' && !signal?.aborted && isAIInvocationPolicyError(error)) || (error as { tag?: string } | null)?.tag === 'BUDGET_EXHAUSTED') {
       await failEffect(engine, effect, 'embedding_budget_refused'); return;
     }
     if (!signal?.aborted && normalizeAIError(error) instanceof AIConfigError) {
@@ -1209,7 +1207,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
         : effect.kind === 'links' ? runLinksEffect(engine, effect, opts.hostId)
           : embedPage(engine, config, effect, opts, attempt));
       if (DERIVED_KINDS.includes(effect.kind)) derived.run.succeed();
-    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget, sentState(attempt)); }
+    } catch (error) { await recordFailure(engine, effect, error, opts.signal, attempt.target, derived, attempt.deletedTarget, attemptUnpaid(attempt)); }
     finally { await lock?.release(); }
   };
   // A git effect first needs its durability probe (git child processes, one

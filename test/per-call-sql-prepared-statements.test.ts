@@ -1,7 +1,8 @@
 /**
- * #12211 / #12516: a statement whose text carries a per-call value is a new prepared statement on every call, and the
+ * #12211 / #12516 / #12161: a statement whose text carries a per-call value is a new prepared statement on every call, and the
  * driver and the Postgres backend keep each one for the connection's life. Fact writes carried their embedding that way
- * and dated link reads their day, so a serving process grew with every `remember` and every new `as_of`.
+ * and dated link reads their day, and two search reads their page ids, so a serving process grew with every `remember`,
+ * every new `as_of` and every new result set.
  *
  * A one-connection pool makes `pg_prepared_statements` the count. PGLite, whose own statement cache is
  * bounded, runs the same calls for their answers.
@@ -20,6 +21,7 @@ for (const kind of testBackends()) describe(`statements whose values change per 
   let engine: BrainEngine;
   let close: () => Promise<unknown>;
   let dims = 0;
+  let ids: number[] = [];
   beforeAll(async () => {
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 1));
     else {
@@ -29,7 +31,7 @@ for (const kind of testBackends()) describe(`statements whose values change per 
     }
     const [column] = await engine.executeRaw<{ dims: number }>("SELECT atttypmod::int AS dims FROM pg_attribute WHERE attrelid='facts'::regclass AND attname='embedding'");
     dims = column!.dims;
-    const ids = (await engine.executeRaw<{ id: number }>(`INSERT INTO pages (source_id, slug, type, title, compiled_truth)
+    ids = (await engine.executeRaw<{ id: number }>(`INSERT INTO pages (source_id, slug, type, title, compiled_truth)
       SELECT 'default', 'notes/dated-' || g, 'note', 'Status report ' || g, 'Project plan ' || g FROM generate_series(1, 3) g RETURNING id`)).map(r => Number(r.id)).sort((a, b) => a - b);
     await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source)
       VALUES ($1, $2, 'works_at', 'manual'), ($1, $3, 'works_at', 'manual'), ($2, $3, 'works_at', 'manual')`, ids);
@@ -93,5 +95,16 @@ for (const kind of testBackends()) describe(`statements whose values change per 
     expect([await paths(4), await paths(5)]).toEqual([2, 1]);
     await keepsNoStatements(paths);
     await keepsNoStatements(i => engine.traverseGraph('notes/dated-1', 1, { sourceId: 'default', temporal: { asOf: day(i) } }));
+  }, 120_000);
+
+  test('search reads with their page ids in the text answer and keep no statement per set of ids', async () => {
+    const unseen = (i: number) => [...ids, 1_000_000_000 + i];
+    const boosts = (pageIds: number[]) => engine.getAdjacencyBoosts(pageIds, { sourceIds: ['default'] });
+    expect((await boosts(ids)).get(ids[2]!)?.hits).toBe(2);
+    await keepsNoStatements(i => boosts(unseen(i)));
+    const hop = (frontier: number[]) => engine.relationalChainHop(frontier, { sourceIds: ['default'], linkTypes: ['works_at'], toward: 'object',
+      subjectTypes: ['note'], objectTypes: ['note'], degreeLinkTypes: ['works_at'], neighborCap: 10 });
+    expect((await hop([ids[0]!])).map(edge => edge.to_page_id).sort((a, b) => a - b)).toEqual([ids[1]!, ids[2]!]);
+    await keepsNoStatements(i => hop(unseen(i)));
   }, 120_000);
 });
