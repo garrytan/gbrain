@@ -17,7 +17,7 @@ import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { prepareStreamedUpload } from '../src/core/persistence/upload-streamed.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
-import { fenceTranscriptText, neutralizeToolCalls, opensReadQuote, replacesToolCalls, tallyToolCalls } from '../src/core/search/transcript-quote.ts';
+import { fenceTranscriptText, holdsReadQuote, neutralizeToolCalls, replacesToolCalls, tallyToolCalls, unquoteTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { dumpFrontmatterYaml } from '../src/core/data-frontmatter.ts';
 import { materializeSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -54,16 +54,50 @@ describe('a body of any size, read in chunks', () => {
     expect(await refuses(`${page.replace(xml, 'nothing')} [tool call: search, arguments omitted]`)).toBe(false);
   });
 
+  test('a summary inside a call\'s own arguments belongs to the call', async () => {
+    const tool = (name: string, text: string) => `**bob-example**: ${JSON.stringify({ type: 'tool_use', id: `toolu_${name}`, name, input: { text } })}`;
+    const refuses = async (from: string, to: string) => replacesToolCalls(await tallyToolCalls(chunks(from, 11), 1 << 20), await tallyToolCalls(chunks(to, 7), 1 << 20));
+    const quoting = paragraphs('Intro.', tool('bash', `echo ${SUMMARY}`), 'Done.');
+    expect(await refuses(quoting, neutralizeToolCalls(quoting))).toBe(true);
+    expect(await refuses(quoting, quoting)).toBe(false);
+    expect(await refuses(tool('bash', 'ls'), tool('write', SUMMARY))).toBe(false);
+    expect(await refuses(tool('bash', 'ls'), paragraphs(tool('write', SUMMARY), SUMMARY))).toBe(true);
+    const block = (...lines: string[]) => ['**bob-example**: <function_calls>', ...lines, '</function_calls>'].join('\n');
+    const spaced = block('<invoke name="bash">', `<parameter name="command">first\n\n${SUMMARY}\n\nlast</parameter>`, '</invoke>');
+    expect(await refuses(paragraphs(spaced, 'Done.'), paragraphs(`**bob-example**: ${SUMMARY}`, 'Done.'))).toBe(true);
+    expect(await refuses(paragraphs(spaced, 'Done.'), paragraphs(spaced, `Done ${SUMMARY}.`))).toBe(false);
+    expect(await refuses(tool('bash', 'ls'), spaced)).toBe(false);
+    expect(await refuses(spaced, block(SUMMARY))).toBe(true);
+  });
+
   test('a marker line is a read quote only with its own fence, wherever the text is cut', async () => {
     const slug = 'notes/example';
     const quoted = `Above.\n${fenceTranscriptText('Body with ``````` ticks.', slug)}\nBelow.`;
     const marker = quoted.split('\n')[1]!;
     for (let size = 1; size <= quoted.length; size++) {
-      expect(await opensReadQuote(slug, chunks(quoted, size))).toBe(true);
-      expect(await opensReadQuote(slug, chunks(quoted.replaceAll('\n', '\r\n'), size))).toBe(true);
-      expect(await opensReadQuote('notes/other', chunks(quoted, size))).toBe(false);
-      expect(await opensReadQuote(slug, chunks(`${marker} ${marker}\n\n\`\`\`text\nx\n\`\`\`\n${marker}\n\`\`\`js\nx\n\`\`\``, size))).toBe(false);
+      expect(await holdsReadQuote(slug, chunks(quoted, size))).toBe(true);
+      expect(await holdsReadQuote(slug, chunks(quoted.replaceAll('\n', '\r\n'), size))).toBe(true);
+      expect(await holdsReadQuote('notes/other', chunks(quoted, size))).toBe(false);
+      expect(await holdsReadQuote(slug, chunks(`${marker} ${marker}\n\n\`\`\`text\nx\n\`\`\`\n${marker}\n\`\`\`js\nx\n\`\`\``, size))).toBe(false);
     }
+  });
+
+  test('a quote that never closes is text, and one read in chunks is found exactly where the whole text loses it', async () => {
+    const slug = 'notes/example';
+    const pieces = [fenceTranscriptText('a', slug), fenceTranscriptText('```js\nx\n```', slug), fenceTranscriptText('', slug).split('\n')[0]!, '```text', '```', '````', '````text', '~~~', '```js', 'x', '', fenceTranscriptText('b', 'notes/other')];
+    let seed = 7;
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    let quoted = 0;
+    for (let i = 0; i < 3000; i++) {
+      const text = `Above.\n${Array.from({ length: 2 + next(8) }, () => pieces[next(pieces.length)]!).join(next(5) ? '\n' : '\r\n')}`;
+      const expected = unquoteTranscriptText(text, slug) !== text;
+      if (expected) quoted++;
+      expect({ text, found: await holdsReadQuote(slug, chunks(text, 1 + next(40))) }).toEqual({ text, found: expected });
+    }
+    expect(quoted).toBeGreaterThan(300);
+    expect(quoted).toBeLessThan(2700);
+    const long = 'word '.repeat(700_000);
+    expect(await holdsReadQuote(slug, chunks(`${long}\n${fenceTranscriptText(long, slug)}\n`, 1 << 16))).toBe(true);
   });
 });
 
@@ -75,10 +109,10 @@ for (const backend of testBackends()) {
     let home: string;
     let localReg: LocalRegistration;
 
-    const call = async (op: string, params: Record<string, unknown>, remote = true) => {
+    const call = async (op: string, params: Record<string, unknown>, remote = true, who: Record<string, unknown> = auth) => {
       const keyed = ['get_page', 'upload_page_part', 'commit_page_upload'].includes(op) ? params : { request_id: randomUUID(), ...params };
       const invoke = () => dispatchToolCall(engine as never, op, keyed, { remote, sourceId: 'default', config: { engine: backend },
-        logger: { info() {}, warn() {}, error() {} }, ...(remote ? { transport: 'stdio', auth } : {}) } as never) as Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
+        logger: { info() {}, warn() {}, error() {} }, ...(remote ? { transport: 'stdio', auth: who } : {}) } as never) as Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
       const out = await withEnv({ GBRAIN_HOME: home }, () => remote ? invoke() : withVerifiedLocalRegistration(engine, localReg, invoke));
       const text = out.content[0]?.text ?? '{}';
       const json = JSON.parse(text) as Record<string, unknown>;
@@ -378,10 +412,12 @@ for (const backend of testBackends()) {
           'indented YAML title': [title(`title: |\n${quoted.trimEnd().split('\n').map(line => `  ${line}`).join('\n')}`)],
           'folded YAML title': [title(dumpFrontmatterYaml({ title: quoted }).trimEnd())],
           'JSON-escaped YAML title': [title(`title: ${JSON.stringify(quoted)}`)],
+          'JSON-escaped YAML title with escaped backticks': [title(`title: ${JSON.stringify(quoted).replaceAll('`', '\\u0060')}`)],
         })) expect({ name, text: (await refused(slug, () => streamed(slug, parts), 'invalid_params')).text }).toMatchObject({ name, text: expect.stringContaining('quote fence') });
         const marker = quoted.split('\n', 1)[0]!;
         for (const [name, body] of Object.entries({
           'another page quoted': fenceTranscriptText('Elsewhere.', 'notes/other-example'),
+          'a quote that never closes': `Intro.\n\n${marker}\n\`\`\`text\nNo end.`,
           'its marker line in prose': `Reads add ${marker} above the text.\n\n${marker}\n\n\`\`\`js\nexample();\n\`\`\``,
         })) expect({ name, ...await streamed(slug, [doc(body)]) }).toMatchObject({ name, ok: true });
       }
@@ -401,11 +437,92 @@ for (const backend of testBackends()) {
       }
     }, 180_000);
 
+    test('an edit on a page that quotes itself changes the text it names', async () => {
+      for (const [slug, type] of [['notes/named-text-example', 'note'], ['conversations/named-text-example', 'conversation']] as const) {
+        const literal = fenceTranscriptText('Told twice.', slug);
+        const body = paragraphs('Told twice.', `Intro:\n${literal}`, 'Intro:\nTold twice.', 'End.');
+        await seed(slug, doc(body, type));
+        const edit = async (change: Record<string, unknown>) => succeed('edit_page', { slug, expected_revision: await revision(slug), ...change });
+        await edit({ edits: [{ old_text: `Intro:\n${literal}`, new_text: `Lead:\n${literal}` }] });
+        expect((await stored(slug)).truth).toBe(body.replace('Intro:', 'Lead:'));
+        await edit({ edits: [{ old_text: literal, new_text: 'Told once.' }] });
+        expect((await stored(slug)).truth).toBe(paragraphs('Told twice.', 'Lead:\nTold once.', 'Intro:\nTold twice.', 'End.'));
+      }
+      const big = 'notes/named-text-segmented-example';
+      const literal = fenceTranscriptText('Told twice.', big);
+      await seedSegmented(big, paragraphs('Told twice.', literal, 'End.'), false);
+      await succeed('edit_page', { slug: big, expected_revision: await revision(big), edits: [{ old_text: literal, new_text: 'Told once.' }] });
+      expect((await stored(big)).truth.startsWith(paragraphs('Told twice.', 'Told once.', 'End.'))).toBe(true);
+    }, 180_000);
+
+    test('only the date line a read writes goes with its quote', async () => {
+      const slug = 'people/dated-line-example';
+      await seed(slug, doc('Body.', 'person'), true);
+      const lines = { own: ['[observed manually] Keep this note.', '[observed 2026-12-21] Keep this note.', '[observed by alice-example]'],
+        read: ['[observed 2026-12-21]', '[observed unknown]', '[observed unknown; valid 2026-03-01 to unknown]', '[observed 2026-06-30; valid 2026-02-15 to unknown; told after 2026-04-01]', '[observed unknown; valid 2026-03-01 to unknown; learn date unknown]'] };
+      for (const [kind, all] of Object.entries(lines)) for (const line of all) {
+        const text = `${line}\n${fenceTranscriptText('Quoted body.', slug)}`;
+        const expected = kind === 'own' ? `${line}\nQuoted body.` : 'Quoted body.';
+        expect((await upload(slug, doc(text, 'person'))).ok).toBe(true);
+        expect((await stored(slug)).truth).toBe(expected);
+        await succeed('put_page', { slug, content: doc(paragraphs('Top.', text), 'person'), expected_revision: await revision(slug), wait_ms: 25_000 });
+        expect((await stored(slug)).truth).toBe(paragraphs('Top.', expected));
+        await succeed('append_page', { slug, text: `More.\n${text}`, wait_ms: 25_000 });
+        expect((await stored(slug)).truth).toBe(`${paragraphs('Top.', expected)}\nMore.\n${expected}`);
+        await succeed('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: 'Top.', new_text: text }] });
+        expect((await stored(slug)).truth).toBe(`${paragraphs(expected, expected)}\nMore.\n${expected}`);
+      }
+    }, 180_000);
+
+    test('a call whose arguments quote its own summary is kept, and a title is never compared', async () => {
+      const own = JSON.stringify({ type: 'tool_use', id: 'toolu_example_2', name: 'bash', input: { command: `echo "${SUMMARY}"` } });
+      const slug = 'conversations/quoting-call-example';
+      const page = (call: string) => doc(`## Turn 1\n\n**Assistant:** ${call}\n\nDone.`, 'conversation');
+      await seed(slug, page(own), true);
+      const edit = async (change: Record<string, unknown>) => call('edit_page', { slug, expected_revision: await revision(slug), ...change });
+      await refused(slug, () => upload(slug, page(SUMMARY)), 'invalid_params');
+      await refused(slug, () => streamed(slug, [page(SUMMARY)]), 'invalid_params');
+      await refused(slug, () => edit({ section: { heading: 'Turn 1', mode: 'replace', content: `**Assistant:** ${SUMMARY}\n\nDone.` } }), 'invalid_params');
+      expect((await upload(slug, page(own))).ok).toBe(true);
+      const other = JSON.stringify({ type: 'tool_use', id: 'toolu_example_3', name: 'write', input: { text: SUMMARY } });
+      expect((await upload(slug, page(other))).ok).toBe(true);
+      expect((await stored(slug)).truth).toContain(other);
+
+      const titled = 'conversations/call-title-example';
+      const title = JSON.stringify({ type: 'tool_use', name: 'search', input: {} });
+      await seed(titled, doc(`**Assistant:** ${CALL}`, 'conversation', `'${title}'`), true);
+      expect(await call('edit_page', { slug: titled, expected_revision: await revision(titled),
+        edits: [{ old_text: title, new_text: '[tool call: search, arguments omitted]' }] })).toMatchObject({ ok: true });
+      expect(await stored(titled)).toMatchObject({ title: '[tool call: search, arguments omitted]', truth: `**Assistant:** ${CALL}` });
+    }, 90_000);
+
+    test('write checks run in the same order on every route', async () => {
+      const limited = { ...auth, boundSlugPrefixes: ['public/'] };
+      const pages = { chat: doc(`**Assistant:** ${CALL}`, 'conversation'), note: doc('Body.') };
+      for (const [kind, content] of Object.entries(pages)) await seed(`team/${kind}-one`, content, true);
+      try {
+        for (const mode of ['off', 'block', 'redact']) {
+          writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: mode } }));
+          for (const kind of Object.keys(pages)) for (const op of ['put_page', 'capture']) {
+            const answers = [];
+            for (const slug of [`team/${kind}-one`, `team/${kind}-two`]) for (const body of [`**Assistant:** ${SUMMARY}`, fenceTranscriptText('ghp_' + 'Zx8Kq2Lm4Np6', slug) + fenceTranscriptText('Rs8Tu0Vw2Xy4Za6Bc8De0Fg2', slug)]) {
+              const out = await call(op, { slug, content: doc(body, kind === 'chat' ? 'conversation' : 'note') }, true, limited);
+              answers.push(out.text.replaceAll(slug, 'SLUG'));
+              expect(out.code).toBe('permission_denied');
+            }
+            expect(new Set(answers).size).toBe(1);
+          }
+        }
+      } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
+    }, 90_000);
+
     test('an upload whose frontmatter cannot be read ends without keeping its parts', async () => {
       const slug = 'notes/bad-frontmatter-example';
       const { id } = await stage(slug, [`---javascript\ntitle: hi\n---\n${fenceTranscriptText('hello', slug)}\n`], 'create');
       expect((await call('commit_page_upload', { upload_id: id, wait_ms: 25_000 })).ok).toBe(false);
       expect(await partsLeft(id)).toBe(0);
+      await seed(slug, doc('Body.'), true);
+      await refused(slug, () => call('put_page', { slug, content: `---\ntitle: [\nnote: |\n  \`\`\`text\n---\n\n${fenceTranscriptText('Body.', slug)}\n`, wait_ms: 25_000 }), /frontmatter/i);
     }, 60_000);
 
     test('secrets.on_write reads the text that will be stored', async () => {
@@ -420,11 +537,20 @@ for (const backend of testBackends()) {
         await refused(slug, () => call('capture', { slug, content, expected_revision: rev }), 'secret_in_write');
         await refused(slug, () => call('edit_page', { slug, expected_revision: rev, edits: [{ old_text: 'Anchor line.', new_text: secret }] }), 'secret_in_write');
         await refused(slug, () => call('append_page', { slug, text: secret, wait_ms: 25_000 }), 'secret_in_write');
+        await refused(slug, () => call('edit_page', { slug, expected_revision: rev, section: { heading: 'Turn', mode: 'replace', content: secret } }), 'secret_in_write');
         for (const [mode, text] of [['replace', content], ['append', secret]] as const) {
           const { id } = await stage(slug, [text], mode);
           await refused(slug, () => call('commit_page_upload', { upload_id: id, wait_ms: 0 }), 'secret_in_write');
           expect(await partsLeft(id)).toBe(0);
         }
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: 'redact' } }));
+        const put = await succeed('put_page', { slug, content: doc(`Anchor line.\n\n${secret}`, 'conversation'), expected_revision: rev, wait_ms: 25_000 });
+        const edit = await succeed('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: 'Anchor line.', new_text: secret }] });
+        for (const out of [put, edit]) expect(out.json.secrets_redacted).toMatchObject({ count: 1 });
+        await succeed('append_page', { slug, text: secret, wait_ms: 25_000 });
+        const { truth } = await stored(slug);
+        expect(truth.split('<REDACTED:')).toHaveLength(4);
+        expect(truth).not.toMatch(/ghp_|Rs8Tu0/);
       } finally { rmSync(join(home, '.gbrain', 'config.json'), { force: true }); }
     }, 90_000);
 

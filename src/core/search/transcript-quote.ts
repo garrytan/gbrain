@@ -339,6 +339,29 @@ function xmlNames(block: string): string[] {
   return [...new Set(names.filter(n => NAME_RE.test(n)))];
 }
 
+const isMarkup = (name: string, text: string, after: number) =>
+  ENDS_LINE_RE.test(text.slice(after, after + 64)) || (name === 'tool_call' && /^\s*\{/.test(text.slice(after, after + 64)));
+
+/** Whether an opening call tag met outside any call starts one. */
+function opensCall(name: string, attrs: string, text: string, after: number): boolean {
+  const named = /\bname\s*=/.test(attrs);
+  return name === 'parameter' ? named : isMarkup(name, text, after) || (name === 'invoke' && named);
+}
+
+/** The XML call element, if any, `paragraph` leaves open, given the one open before it. A message anchor line ends one. */
+function openCallAfter(paragraph: string, open: { name: string; depth: number } | null): { name: string; depth: number } | null {
+  if (!paragraph.includes('<') && !open) return null;
+  const from = anchorsOf(paragraph).texts.at(-1);
+  if (from !== undefined) open = null;
+  for (const m of paragraph.matchAll(XML_TAG_RE)) {
+    const [tag, slash, name, attrs] = m as unknown as [string, string, string, string];
+    if (m.index < (from ?? 0)) continue;
+    if (open) { if (name === open.name && (open.depth += slash ? -1 : 1) === 0) open = null; }
+    else if (!slash && opensCall(name, attrs, paragraph, m.index + tag.length)) open = { name, depth: 1 };
+  }
+  return open;
+}
+
 /**
  * XML-style call blocks: the outermost function_calls, invoke or tool_use
  * element (namespace prefix optional) with its parameter children. A block
@@ -375,11 +398,11 @@ function xmlEdits(segment: string): Edit[] {
       if (stack.length === 0) add(blockStart, after);
       continue;
     }
-    const markup = ENDS_LINE_RE.test(segment.slice(after, after + 64)) || (name === 'tool_call' && /^\s*\{/.test(segment.slice(after, after + 64)));
-    const named = /\bname\s*=/.test(attrs);
-    if (slash) { if (markup) add(floor(m.index), after); continue; }
-    if (name === 'parameter') { if (named) { blockStart = floor(m.index); blockEnd = bound(segment, a, m.index); reset(name); } continue; }
-    if (markup || (name === 'invoke' && named)) { blockStart = m.index; blockEnd = bound(segment, a, m.index); reset(name); }
+    if (slash) { if (isMarkup(name, segment, after)) add(floor(m.index), after); continue; }
+    if (!opensCall(name, attrs, segment, after)) continue;
+    blockStart = name === 'parameter' ? floor(m.index) : m.index;
+    blockEnd = bound(segment, a, m.index);
+    reset(name);
   }
   if (stack.length > 0) add(blockStart, blockEnd);
   return spans.map(({ start, end }) => ({ start, end, text: summary(xmlNames(segment.slice(start, end))) }));
@@ -452,8 +475,11 @@ function neutralizeWithMap(text: string, header: boolean, untrusted = false): { 
   return { text: out, map };
 }
 
-/** The longest quote fence line looked for across chunks (opensReadQuote): a host's is one longer than the longest backtick run it quotes. */
+/** The longest quote fence line looked for across chunks (holdsReadQuote): a host's is one longer than the longest backtick run it quotes. */
 const MAX_FENCE_CHARS = 1024 * 1024;
+/** Stands for a literal summary while the text around it is read (summaryTally); no page can name this process's. */
+const LITERAL_MARK = `gbrainsummary${Math.random().toString(36).slice(2)}x`;
+const LITERAL_MARK_RE = new RegExp(`${LITERAL_MARK}(\\d+)${LITERAL_MARK}`, 'g');
 const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
 
 /**
@@ -462,12 +488,11 @@ const SUMMARY_RE = /\[tool calls?(?:: [^\]\n]*)?, arguments omitted\]/g;
  */
 function summaryTally(s: string): { literal: Map<string, number>; calls: Map<string, number> } {
   const add = (counts: Map<string, number>, summary: string) => counts.set(summary, (counts.get(summary) ?? 0) + 1);
-  const mark = `gbrainsummary${Math.random().toString(36).slice(2)}x`;
   const literals: string[] = [];
-  const read = neutralizeToolCalls(s.replace(SUMMARY_RE, summary => `${mark}${literals.push(summary) - 1}${mark}`));
+  const read = neutralizeToolCalls(s.replace(SUMMARY_RE, summary => `${LITERAL_MARK}${literals.push(summary) - 1}${LITERAL_MARK}`));
   const literal = new Map<string, number>();
   const calls = new Map<string, number>();
-  for (const [, i] of read.matchAll(new RegExp(`${mark}(\\d+)${mark}`, 'g'))) add(literal, literals[Number(i)]!);
+  for (const [, i] of read.matchAll(LITERAL_MARK_RE)) add(literal, literals[Number(i)]!);
   for (const [summary] of read.matchAll(SUMMARY_RE)) add(calls, summary);
   return { literal, calls };
 }
@@ -489,33 +514,46 @@ export function holdsSummarizedToolCalls(stored: string, text: string): boolean 
     || (!page.calls.has(s) && !page.literal.has(s) && (lostCall || /^\[tool calls?, /.test(s))));
 }
 
-/** What a text says of its tool calls, by summary text: every literal summary in it and the calls a whole read of it summarizes. */
+/** What a text says of its tool calls, by summary text: the literal summaries outside its call blocks and the calls a whole read of it summarizes. */
 export interface ToolCallTally { literal: Map<string, number>; calls: Map<string, number> }
 
 const BLANK_LINE_RE = /\n[ \t\r]*\n/;
 
 /**
  * #13054: the tally of a body of any size, read in `chunks` and counted one paragraph at a time, so the same paragraph
- * counts the same in every body and at most one is held. One over `cap` characters is cut there, at the same place each time.
+ * counts the same in every body. A paragraph that leaves an XML call open is counted with the ones that finish it. At
+ * most `cap` characters are held; a longer run is cut there, at the same place each time.
  */
 export async function tallyToolCalls(chunks: AsyncIterable<string>, cap: number): Promise<ToolCallTally> {
   const total: ToolCallTally = { literal: new Map(), calls: new Map() };
-  const count = (paragraph: string) => {
-    for (let at = 0; at < paragraph.length; at += cap) {
-      const part = paragraph.slice(at, at + cap);
-      for (const [summary] of part.matchAll(SUMMARY_RE)) total.literal.set(summary, (total.literal.get(summary) ?? 0) + 1);
-      if (!/["<]/.test(part)) continue; // every call block has one, and most paragraphs of a large page have neither
-      for (const [summary] of neutralizeToolCalls(part.replace(SUMMARY_RE, 'summary')).matchAll(SUMMARY_RE)) total.calls.set(summary, (total.calls.get(summary) ?? 0) + 1);
+  const add = (counts: Map<string, number>, summary: string, n = 1) => counts.set(summary, (counts.get(summary) ?? 0) + n);
+  const count = (text: string) => {
+    for (let at = 0; at < text.length; at += cap) {
+      const part = text.slice(at, at + cap);
+      // Every call block has one of these, and most paragraphs of a large page have neither.
+      const tally = /["<]/.test(part) ? summaryTally(part) : null;
+      tally?.calls.forEach((n, summary) => add(total.calls, summary, n));
+      // A block that names no tool can be what a cut read left around a call's summary, so a summary in it is not the block's.
+      if (tally && ![...tally.calls.keys()].some(summary => /^\[tool calls?, /.test(summary))) tally.literal.forEach((n, summary) => add(total.literal, summary, n));
+      else for (const [summary] of part.matchAll(SUMMARY_RE)) add(total.literal, summary);
     }
+  };
+  let held = '';
+  let open: ReturnType<typeof openCallAfter> = null;
+  const paragraph = (text: string) => {
+    open = openCallAfter(text, open);
+    held += held ? `\n\n${text}` : text;
+    if (!open || held.length >= cap) { count(held); held = ''; open = null; }
   };
   let rest = '';
   for await (const chunk of chunks) {
     const paragraphs = (rest + chunk).split(BLANK_LINE_RE);
     rest = paragraphs.pop()!;
-    paragraphs.forEach(count);
-    if (rest.length >= cap) { const whole = rest.length - rest.length % cap; count(rest.slice(0, whole)); rest = rest.slice(whole); }
+    paragraphs.forEach(paragraph);
+    if (rest.length >= cap) { const whole = rest.length - rest.length % cap; paragraph(rest.slice(0, whole)); rest = rest.slice(whole); }
   }
-  count(rest);
+  paragraph(rest);
+  count(held);
   return total;
 }
 
@@ -533,24 +571,33 @@ export function replacesToolCalls(stored: ToolCallTally, sent: ToolCallTally): b
   return lost.length > 0 && added.some(a => !a.length || !named.length || named.some(l => l.length >= 5 || a.some(name => l.includes(name))));
 }
 
+/** How many quotes still open at once holdsReadQuote follows; unquoteTranscriptText gives up after about as many. */
+const MAX_OPEN_QUOTES = 8;
+
 /**
- * #13054: whether a body of any size, read in `chunks`, holds a marker line naming `slug` with its own fence under it:
- * what unquoteTranscriptText removes. A marker line alone is text.
+ * #13054: whether a body of any size, read in `chunks`, holds a quote fence naming `slug`: what unquoteTranscriptText
+ * removes after the start of a text. A marker line alone, or one whose fence never closes, is text.
  */
-export async function opensReadQuote(slug: string, chunks: AsyncIterable<string>): Promise<boolean> {
+export async function holdsReadQuote(slug: string, chunks: AsyncIterable<string>): Promise<boolean> {
   const marker = markerLine(slug);
-  const opening = /^\r?\n`{3,}text\r?\n/;
+  const open: OpenQuote[] = [];
+  let marked = false;
+  const closes = (line: string, ended: boolean) => {
+    if (open.some(quote => closesQuote(quote, line))) return true;
+    const fence = marked && ended ? /^(`{3,})text\r?$/.exec(line)?.[1] : undefined;
+    if (fence && open.length < MAX_OPEN_QUOTES) open.push({ fence, inner: null, first: true });
+    marked = line.endsWith(marker) || line.endsWith(`${marker}\r`);
+    return false;
+  };
   let rest = '';
   for await (const chunk of chunks) {
-    const text = rest + chunk;
-    rest = text.slice(-marker.length);
-    for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
-      const after = text.slice(at + marker.length, at + marker.length + MAX_FENCE_CHARS);
-      if (opening.test(after)) return true;
-      if (after.length < MAX_FENCE_CHARS && /^\r?\n?`*t?e?x?t?\r?$/.test(after)) { rest = text.slice(at); break; }
-    }
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop()!;
+    if (lines.some(line => closes(line, true))) return true;
+    // Only a line's first and last characters say what it is, so a long one is not held whole.
+    if (rest.length > 2 * MAX_FENCE_CHARS) rest = rest.slice(0, MAX_FENCE_CHARS) + rest.slice(-marker.length - 1);
   }
-  return false;
+  return closes(rest, false);
 }
 
 /**
@@ -628,7 +675,7 @@ export async function quoteFacts<T extends { id: number; fact: string; source?: 
  * (put_page, whose content is a whole-markdown read an agent edited), a fence opening the text whose closing line the edit
  * replaced is removed too, so the page is not stored with its read's marker and its frontmatter inside the body.
  */
-const LEADING_OBSERVED_LINE_RE = /(?:^|\n)(\[observed [^\]\r\n]*\][^\r\n]*\r?\n)$/;
+const LEADING_OBSERVED_LINE_RE = /(?:^|\n)(\[observed (?:\d{4}-\d\d-\d\d|unknown)(?:; valid (?:\d{4}-\d\d-\d\d|unknown) to (?:\d{4}-\d\d-\d\d|unknown)(?:; told after \d{4}-\d\d-\d\d|; learn date unknown)?)?\]\r?\n)$/;
 
 export function unquoteTranscriptText(text: string, slug: string, unclosed = false): string {
   const marker = markerLine(slug);
@@ -689,6 +736,24 @@ function unquoteMarked(text: string, find: (from: number) => { i: number; length
   return out + text.slice(at);
 }
 
+/** A quote fence being read line by line: `inner` is the code block its own text has open, `first` until one line is read. */
+interface OpenQuote { fence: string; inner: { char: string; length: number } | null; first: boolean }
+
+const BARE_FENCE_RE = /^(`{3,}|~{3,})[ \t]*\r?$/;
+
+/** Reads the next line of `quote`'s text: whether it closes the quote (closingLine has the rule). */
+function closesQuote(quote: OpenQuote, line: string): boolean {
+  const { fence, inner, first } = quote;
+  const bare = BARE_FENCE_RE.exec(line)?.[1];
+  const closes = bare === fence || line.startsWith(`${fence}${MARKER_START}`);
+  if (!first && closes && (!inner || inner.char !== '`' || inner.length < fence.length)) return true;
+  quote.first = false;
+  const run = /^(`{3,}|~{3,})/.exec(line)?.[1];
+  if (inner) { if (bare && bare[0] === inner.char && bare.length >= inner.length) quote.inner = null; }
+  else if (run && !(run[0] === '`' && line.slice(run.length).includes('`'))) quote.inner = { char: run[0]!, length: run.length };
+  return false;
+}
+
 /**
  * #8384: where the quote fence opened at `start` closes: the first line that is exactly `fence` (trailing blanks allowed,
  * or the next quote's marker right after it, as concatenated windows join) outside a code block the text opens itself,
@@ -700,17 +765,12 @@ function unquoteMarked(text: string, find: (from: number) => { i: number; length
  * hostile content of many unclosed markers stays linear.
  */
 function closingLine(text: string, start: number, fence: string, work: { left: number }): { end: number; after: number } | null | 'spent' {
-  let inner: { char: string; length: number } | null = null;
+  const quote: OpenQuote = { fence, inner: null, first: true };
   for (let pos = start; pos <= text.length;) {
     const nl = text.indexOf('\n', pos);
     const line = text.slice(pos, nl < 0 ? text.length : nl);
     if ((work.left -= line.length + 1) < 0) return 'spent';
-    const bare = /^(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
-    const closes = bare?.[1] === fence || line.startsWith(`${fence}${MARKER_START}`);
-    if (pos > start && closes && (!inner || inner.char !== '`' || inner.length < fence.length)) return { end: pos - 1, after: pos + (bare ? line.replace(/\r$/, '').length : fence.length) };
-    const run = /^(`{3,}|~{3,})/.exec(line)?.[1];
-    if (inner) { if (bare && bare[1][0] === inner.char && bare[1].length >= inner.length) inner = null; }
-    else if (run && !(run[0] === '`' && line.slice(run.length).includes('`'))) inner = { char: run[0], length: run.length };
+    if (closesQuote(quote, line)) return { end: pos - 1, after: pos + (BARE_FENCE_RE.test(line) ? line.replace(/\r$/, '').length : fence.length) };
     if (nl < 0) break;
     pos = nl + 1;
   }

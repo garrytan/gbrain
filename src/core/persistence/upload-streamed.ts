@@ -28,7 +28,7 @@ import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { stripNul } from '../batch-rows.ts';
 import { frontmatterBodyOffset } from '../markdown.ts';
-import { fenceTranscriptText, opensReadQuote } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
 import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
 import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -116,7 +116,7 @@ async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot
     } finally { await file.close(); }
   };
   const inHead = withoutReadQuotes(row.slug, head) !== head;
-  if (inHead || await opensReadQuote(row.slug, body())) {
+  if (inHead || await holdsReadQuote(row.slug, body())) {
     const sample = inHead ? head : `${head}\n${fenceTranscriptText('', row.slug)}\n`;
     if (await unquotedPutContent(engine, row.source_id, row.slug, sample, 'commit_page_upload') !== sample) {
       await authorizePageVisibility(engine, row.authority, row.slug);

@@ -53,7 +53,7 @@ import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisori
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
-import { holdsSummarizedToolCalls, isQuotedPageType, opensReadQuote, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { holdsSummarizedToolCalls, isQuotedPageType, holdsReadQuote, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { readStoredBody } from '../facts/file-body-guard.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -418,7 +418,7 @@ function unquotedStrings(value: unknown, slug: string): unknown {
  */
 function unquotedFrontmatter(sent: string, content: string, slug: string): string {
   const offset = frontmatterBodyOffset(content);
-  if (!offset || !frontmatterBodyOffset(sent) || !content.slice(0, offset).includes('```text')) return content;
+  if (!offset || !frontmatterBodyOffset(sent) || !/```text|\\[xuU]/.test(content.slice(0, offset))) return content;
   let frontmatter: Record<string, unknown>;
   try {
     ({ frontmatter } = parseMarkdownHead(content));
@@ -494,17 +494,18 @@ export async function unquotedPutContent(engine: BrainEngine, sourceId: string, 
   // A segmented body reads NULL inline columns, so its segments are read for one.
   const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
   const quotesItself = body?.compiled_truth != null ? unquoteTranscriptText(storedText, slug) !== storedText
-    : stored.body_storage !== 'segmented' || await segmentedPageQuotesItself(engine, sourceId, slug);
+    : stored.body_storage !== 'segmented' || await pageQuotesItself(engine, sourceId, slug);
   const kept = quotesItself ? content : withoutReadQuotes(slug, content, true);
   if (fragment) return kept;
   const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];
   return JSON.stringify(unquotedStrings(storedMeta, slug)) === JSON.stringify(storedMeta) ? unquotedFrontmatter(content, kept, slug) : kept;
 }
 
-async function segmentedPageQuotesItself(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+/** Whether the stored page's body, of any size, holds a quote of the page itself (true too when there is no page to read). */
+async function pageQuotesItself(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
   const { storedBodyChunks } = await import('./read-quote-guard.ts');
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
-  return !snapshot || opensReadQuote(slug, storedBodyChunks(engine, snapshot.page));
+  return !snapshot || holdsReadQuote(slug, storedBodyChunks(engine, snapshot.page));
 }
 
 /**
@@ -516,9 +517,15 @@ async function unquotedPageText(ctx: OperationContext, operation: string, source
   Promise<{ params: Record<string, unknown>; redacted: SecretsRedacted | null }> {
   const fragment = operation === 'edit_page' || operation === 'append_page';
   let changed = false;
+  // An edit names text by its exact bytes, so on a page that quotes itself every field is used as sent. One read answers for all of them.
+  let asSent: Promise<boolean> | undefined;
+  const editText = async (value: string) => {
+    const text = withoutReadQuotes(slug, value, true);
+    return text !== value && await (asSent ??= pageQuotesItself(ctx.engine, sourceId, slug)) ? value : text;
+  };
   const unquote = async (value: unknown) => {
     if (typeof value !== 'string') return value;
-    const text = await unquotedPutContent(ctx.engine, sourceId, slug, value, operation, fragment);
+    const text = operation === 'edit_page' ? await editText(value) : await unquotedPutContent(ctx.engine, sourceId, slug, value, operation, fragment);
     changed ||= text !== value;
     return text;
   };
@@ -676,21 +683,10 @@ export async function preparePageAdmission(ctx: OperationContext,
   // A managed file import keeps the file canonical: its content is re-read and compared at preparation.
   const nulRemoved = input.managedFileImport ? 0 : stripPageTextNul(input.operation, p);
   if (nulRemoved) ctx.logger?.warn(`[nul_removed] ${input.operation} ${JSON.stringify(String(p.slug))}: removed ${nulRemoved} U+0000 character(s) from the page text; the page is stored without them.`);
-  // After the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
-  if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string' && typeof p.slug === 'string') {
-    Object.assign(p, await unquotePageText(normalizeSlug(p.slug)));
-  }
   let slug = storedKey ?? (typeof p.slug === 'string' ? normalizeSlug(p.slug) : '');
   const intent = ['takes_add','takes_update','takes_supersede','takes_resolve','takes_remove'].includes(input.operation)
     ? await (await import('./takes-prepare.ts')).normalizeTakesIntent(ctx,p) : { ...p };
   delete intent.request_id;
-  // #5969 (D3): read before normalization; a replay carries the section its first admission read.
-  if (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined && typeof p.content === 'string') {
-    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
-  }
-  if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
-  const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
-    ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
   if (input.operation === 'capture') {
     const type = await validateCaptureContent(ctx, p.content, p.type);
     const rawCaptureContent = p.content as string;
@@ -731,7 +727,19 @@ export async function preparePageAdmission(ctx: OperationContext,
     () => ctx.engine.getConfig('sync.write_through'),
     async () => !source.local_path && sourceId === 'default' ? ctx.engine.getConfig('sync.repo_path') : null,
   ]) as [Awaited<ReturnType<typeof submissionAuthority>>, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, Awaited<ReturnType<typeof getWorktreeBinding>>, string | null, string | null];
-  // Authorize slug fence + page visibility first so unquotedPutContent never reveals hidden-page state to an unauthorized capture caller.
+  // Every route unquotes after its write checks, and after the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
+  if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string') {
+    const unquoted = await unquotePageText(slug);
+    Object.assign(p, unquoted);
+    Object.assign(intent, unquoted);
+  }
+  // #5969 (D3): read before normalization; a replay carries the section its first admission read.
+  if (input.operation === 'put_page' && input.managedFileImport !== true && p.kind === undefined && typeof p.content === 'string') {
+    intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
+  }
+  if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
+  const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
+    ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
   if (input.operation === 'capture' && ctx.remote !== false && typeof p.content === 'string') {
     const unquoted = String((await unquotePageText(slug)).content);
     if (unquoted !== p.content) {
