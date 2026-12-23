@@ -54,25 +54,26 @@ import {
   type ParsedFact,
 } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { assertFenceRewritable } from '../fence-shared.ts';
+import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown } from '../markdown.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
 import { logPhantomEvent, type PhantomOutcome } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { preserveWithdrawnFenceRows } from '../facts/withdrawal.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { isWriteThroughDisabled, recordedPathFromFileUri, resolvePageWriteTarget, sanitizeRecordedSourcePath, scannerSlugRootMode } from '../write-through.ts';
 import { OperationError } from '../ops/contract.ts';
 import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-claims.ts';
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
-import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
-import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
+import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
+import { phantomHasUnmovedRows, recordPhantomRedirectTombstone, repointMovedFactDerivationInputs } from '../engine-sql/phantom-residue.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -255,6 +256,11 @@ async function acquireLockWithRetry(
  * holds the phantom the same way.
  * A parse-validation failure throws before any DB state has moved.
  */
+type PreparedCanonicalPlan =
+  | { mode: 'none'; canonicalId: number; renumber: Map<number, number> }
+  | { mode: 'body'; canonicalId: number; next: { compiled_truth: string; timeline: string }; expected: StoredBody; renumber: Map<number, number> }
+  | { mode: 'file'; canonicalId: number; canonicalPath: string; realCanonicalDir: string; tmpPath: string; bytes: string; newBody: string; stored: StoredBody | null; hash: string | null; renumber: Map<number, number> };
+
 export function inspectRegularFile(filePath: string): 'missing' | 'not_regular' | 'regular' {
   try {
     return fs.lstatSync(filePath).isFile() ? 'regular' : 'not_regular';
@@ -320,16 +326,17 @@ async function mergeIntoCanonicalFile(
   engine: BrainEngine,
   phantomSlug: string,
   canonical: string,
+  canonicalId: number,
   sourceId: string,
   canonicalPath: string,
   phantomFacts: ParsedFact[],
   dbMaxRowNum: number,
   canonicalHasRecordedFile = false,
-): Promise<{ renumber: Map<number, number> } | { held: string }> {
+): Promise<PreparedCanonicalPlan | { held: string }> {
   if (canonicalHasRecordedFile && !fs.existsSync(canonicalPath)) {
     return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
   }
-  if (phantomFacts.length === 0) return { renumber: new Map<number, number>() };
+  if (phantomFacts.length === 0) return { mode: 'none', canonicalId, renumber: new Map<number, number>() };
   if (!canonicalHasRecordedFile) {
     await materializeCanonicalToDisk(engine, canonical, sourceId, canonicalPath);
   }
@@ -345,9 +352,18 @@ async function mergeIntoCanonicalFile(
   const { body: newBody, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical, { compiled_truth: bytes })).compiled_truth, phantomFacts, dbMaxRowNum);
   const stored = await readStoredBody(engine, sourceId, canonical);
   if (stored && !fileBodyMatchesStored(bytes, canonical, stored)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
-  if (newBody === null) return { renumber };
+  if (newBody === null) return { mode: 'none', canonicalId, renumber };
 
-  const tmpPath = `${canonicalPath}.tmp`;
+  let realCanonicalDir: string;
+  try {
+    realCanonicalDir = fs.realpathSync(path.dirname(canonicalPath));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
+    }
+    throw err;
+  }
+  const tmpPath = path.join(realCanonicalDir, `${path.basename(canonicalPath)}.tmp`);
   fs.writeFileSync(tmpPath, newBody, 'utf-8');
   const reparsed = parseFactsFence(newBody);
   if (reparsed.warnings.length > 0) {
@@ -356,37 +372,19 @@ async function mergeIntoCanonicalFile(
       `phantom-redirect: rendered fence failed re-parse: ${reparsed.warnings.join('; ')}`,
     );
   }
-  if (!stored) {
-    fs.renameSync(tmpPath, canonicalPath);
-    return { renumber };
+  let hash: string | null = null;
+  if (stored) {
+    const parsed = parseMarkdown(newBody, `${canonical}.md`);
+    hash = contentHash({ title: parsed.title, type: parsed.type, compiled_truth: parsed.compiled_truth, timeline: parsed.timeline,
+      frontmatter: parsed.frontmatter, tags: await engine.getTags(canonical, { sourceId }) });
   }
-  const parsed = parseMarkdown(newBody, `${canonical}.md`);
-  const hash = contentHash({ title: parsed.title, type: parsed.type, compiled_truth: parsed.compiled_truth, timeline: parsed.timeline,
-    frontmatter: parsed.frontmatter, tags: await engine.getTags(canonical, { sourceId }) });
-  const fileMoved = new Error('canonical file changed during the phantom redirect');
-  const written = await maintenanceTransaction(engine, async tx => {
-    if (!await mirrorFileBody(tx, sourceId, canonical, newBody, stored, hash)) return false;
-    let currentBytes: string;
-    try {
-      currentBytes = fs.readFileSync(canonicalPath, 'utf-8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw fileMoved;
-      throw err;
-    }
-    if (currentBytes !== bytes) throw fileMoved;
-    fs.renameSync(tmpPath, canonicalPath);
-    return true;
-  }).catch(err => { if (err === fileMoved) return false; throw err; });
-  if (written) return { renumber };
-  fs.rmSync(tmpPath, { force: true });
-  return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'during') };
+  return { mode: 'file', canonicalId, canonicalPath, realCanonicalDir, tmpPath, bytes, newBody, stored, hash, renumber };
 }
 
 /**
- * #6982, write-through off: the database is the copy of record, so the
- * phantom's rows merge into the canonical's database body under a row lock,
- * keeping the prior body in page_versions; no file is read or written. A body
- * that moved since it was read holds the phantom.
+ * #6982, write-through off: prepare the merged canonical body in memory so the
+ * canonical row update commits in the same FOR UPDATE transaction as the
+ * phantom residue check, withdrawal/fact/link moves, and soft-delete.
  */
 async function mergeIntoCanonicalBody(
   engine: BrainEngine,
@@ -394,15 +392,95 @@ async function mergeIntoCanonicalBody(
   sourceId: string,
   phantomFacts: ParsedFact[],
   dbMaxRowNum: number,
-): Promise<{ renumber: Map<number, number> } | { held: string }> {
+): Promise<PreparedCanonicalPlan> {
   const expected = canonical && await readStoredBody(engine, sourceId, canonical.slug);
   if (!canonical || !expected) throw new Error('canonical page is gone');
   const { body, renumber } = mergePhantomFenceRows((await withHeldFactsFence(engine, sourceId, canonical.slug, { compiled_truth: expected.compiled_truth ?? '', timeline: expected.timeline })).compiled_truth,
     phantomFacts, dbMaxRowNum);
-  if (body === null) return { renumber };
-  const written = await maintenanceTransaction(engine, tx =>
-    replaceStoredBody(tx, sourceId, canonical.slug, { compiled_truth: body, timeline: expected.timeline ?? '' }, expected));
-  return written ? { renumber } : { held: fileDatabaseDriftToken(canonical.slug, sourceId, 'during', 'the phantom was not redirected; the next cycle retries', 'the phantom redirect') };
+  if (body === null) return { mode: 'none', canonicalId: canonical.id, renumber };
+  return { mode: 'body', canonicalId: canonical.id, next: { compiled_truth: body, timeline: expected.timeline ?? '' }, expected, renumber };
+}
+
+async function commitPhantomRedirectTx(
+  engine: BrainEngine,
+  page: Page,
+  canonical: string,
+  sourceId: string,
+  plan: PreparedCanonicalPlan,
+  expectedRevision: string,
+  overlaidPhantomTruth: string,
+): Promise<{ outcome: 'deleted' | 'gone' | 'changed' | 'residue' | 'canonical_drift'; migrated: number }> {
+  const canonicalId = plan.canonicalId;
+  const fileMoved = new Error('canonical file changed during the phantom redirect');
+  try {
+    return await maintenanceTransaction(engine, async tx => {
+      // Acquire sources FOR SHARE, page_write_guards, and pages FOR UPDATE in
+      // canonical (sourceId, slug) order via lockPageKeys so concurrent writers
+      // (autoLink, withdrawal, rename, purge) cannot AB-BA deadlock.
+      await tx.lockPageKeys(
+        canonical === page.slug
+          ? [{ sourceId, slug: page.slug }]
+          : [{ sourceId, slug: page.slug }, { sourceId, slug: canonical }],
+      );
+      const currentSnap = await tx.readPageSnapshot(page.slug, { sourceId });
+      if (!currentSnap) return { outcome: 'gone' as const, migrated: 0 };
+      if (currentSnap.page.id !== page.id || currentSnap.page.content_hash !== page.content_hash || currentSnap.revision !== expectedRevision) {
+        return { outcome: 'changed' as const, migrated: 0 };
+      }
+      const canonicalCheck = await tx.getPage(canonical, { sourceId });
+      if (!canonicalCheck || canonicalCheck.id !== canonicalId) {
+        return { outcome: 'canonical_drift' as const, migrated: 0 };
+      }
+      if (await preserveWithdrawnFenceRows(tx, sourceId, overlaidPhantomTruth, page.slug) !== overlaidPhantomTruth) {
+        return { outcome: 'changed' as const, migrated: 0 };
+      }
+      if (await phantomHasResidue(tx, currentSnap.page)) return { outcome: 'residue' as const, migrated: 0 };
+
+      if (plan.mode === 'body') {
+        if (!await replaceStoredBody(tx, sourceId, canonical, plan.next, plan.expected)) {
+          return { outcome: 'canonical_drift' as const, migrated: 0 };
+        }
+      } else if (plan.mode === 'file' && plan.stored) {
+        if (!await mirrorFileBody(tx, sourceId, canonical, plan.newBody, plan.stored, plan.hash!)) {
+          return { outcome: 'canonical_drift' as const, migrated: 0 };
+        }
+      }
+
+      const canonicalPage = await tx.getPage(canonical, { sourceId });
+      if (!canonicalPage || canonicalPage.id !== canonicalId) {
+        return { outcome: 'canonical_drift' as const, migrated: 0 };
+      }
+
+      // Withdrawals move first so the withdrawal trigger honors them as the
+      // phantom's fact rows take the canonical subject.
+      await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, page.slug, canonical]);
+      const migrated = await movePhantomFacts(tx, sourceId, page.slug, canonical, plan.renumber, page.id, canonicalPage.id);
+      await mergePhantomLinks(tx, page.id, canonicalPage.id);
+      await tx.softDeletePage(page.slug, { sourceId });
+      await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
+      await recordRenameAlias(tx, sourceId, page.slug, canonical);
+
+      if (plan.mode === 'file') {
+        let currentBytes: string;
+        try {
+          if (inspectRegularFile(plan.canonicalPath) !== 'regular') throw fileMoved;
+          if (fs.realpathSync(path.dirname(plan.canonicalPath)) !== plan.realCanonicalDir) throw fileMoved;
+          currentBytes = fs.readFileSync(plan.canonicalPath, 'utf-8');
+        } catch (err) {
+          if (err === fileMoved || (err as NodeJS.ErrnoException).code === 'ENOENT') throw fileMoved;
+          throw err;
+        }
+        if (currentBytes !== plan.bytes) throw fileMoved;
+        fs.renameSync(plan.tmpPath, plan.canonicalPath);
+      }
+      return { outcome: 'deleted' as const, migrated };
+    });
+  // capability-refusal-ok: only catches local fileMoved sentinel; rethrows every other error
+  } catch (err) {
+    if (plan.mode === 'file') fs.rmSync(plan.tmpPath, { force: true });
+    if (err === fileMoved) return { outcome: 'canonical_drift', migrated: 0 };
+    throw err;
+  }
 }
 
 /** #6982: the hold entry for a phantom whose canonical file and database body differ (or moved during the redirect). */
@@ -484,23 +562,14 @@ export function mergePhantomFenceRows(
  * moves expired and detached (row_num NULL) instead of being deleted.
  * Returns the number of rows that moved into the canonical fence.
  */
-async function migratePhantomFacts(
-  engine: BrainEngine,
-  sourceId: string,
-  phantomSlug: string,
-  canonicalSlug: string,
-  rowMap: ReadonlyMap<number, number>,
-): Promise<number> {
-  return maintenanceTransaction(engine, tx => movePhantomFacts(tx, sourceId, phantomSlug, canonicalSlug, rowMap));
-}
-
-/** The body of migratePhantomFacts inside the caller's transaction. */
 export async function movePhantomFacts(
   tx: BrainEngine,
   sourceId: string,
   phantomSlug: string,
   canonicalSlug: string,
   rowMap: ReadonlyMap<number, number>,
+  phantomId?: number,
+  canonicalId?: number,
 ): Promise<number> {
   const rows = await tx.executeRaw<{ id: number; row_num: number | null }>(
     'SELECT id, row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2',
@@ -524,6 +593,9 @@ export async function movePhantomFacts(
         WHERE id = $1 AND source_id = $2`,
       [row.id, sourceId, canonicalSlug, target ?? null],
     );
+  }
+  if (phantomId !== undefined && canonicalId !== undefined && rows.length > 0) {
+    await repointMovedFactDerivationInputs(tx, phantomId, canonicalId, rows.map(r => Number(r.id)));
   }
   return moved;
 }
@@ -642,13 +714,27 @@ async function materializeCanonicalToDisk(
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
 const PHANTOM_STUB_FRONTMATTER = new Set(['title', 'type', 'tags']);
 
-/** Anything a redirect would lose: body beyond the fence, timeline text or rows, custom frontmatter. */
+function hasNonEmptyFrontmatterTags(tags: unknown): boolean {
+  if (Array.isArray(tags)) return tags.some(t => typeof t === 'string' ? t.trim().length > 0 : t != null);
+  if (typeof tags === 'string') return tags.trim().length > 0;
+  return false;
+}
+
+/**
+ * Anything a redirect would lose: body beyond the fence, timeline text, custom
+ * frontmatter, non-empty tags, or any unmoved database row (attachments,
+ * raw_data, entity_identities, takes, tags, timeline_entries, link_transitions,
+ * aliases, open_loops, holds, etc.).
+ */
 export async function phantomHasResidue(engine: BrainEngine, page: Page): Promise<boolean> {
+  if (page.body_storage === 'segmented') return true;
   const residue = stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '')
     + (page.timeline ?? '').trim()
     + Object.keys(page.frontmatter ?? {}).filter(key => !PHANTOM_STUB_FRONTMATTER.has(key)).join(',');
   if (residue.length > 0) return true;
-  return (await engine.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [page.id])).length > 0;
+  if (hasNonEmptyFrontmatterTags(page.frontmatter?.tags)) return true;
+  const fenceRowNums = parseFactsFence(page.compiled_truth ?? '').facts.map(f => f.rowNum);
+  return phantomHasUnmovedRows(engine, page.id, page.source_id ?? 'default', page.slug, fenceRowNums);
 }
 
 function unlinkVerifiedClassicStubFile(args: {
@@ -780,7 +866,7 @@ export async function tryRedirectPhantom(
 
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
   // the parser skipped rows of would lose them: leave it for a person.
-  if (parseFactsFence(page.compiled_truth ?? '').warnings.length > 0) {
+  if (fenceRewriteWarnings(parseFactsFence(page.compiled_truth ?? '')).length > 0) {
     logPhantomEvent({
       phantom_slug: page.slug,
       outcome: 'drift',
@@ -853,15 +939,25 @@ export async function tryRedirectPhantom(
     return { outcome: 'redirected', canonical };
   }
 
+  const expectedSnap = await engine.readPageSnapshot(page.slug, { sourceId });
+  if (!expectedSnap || expectedSnap.page.id !== page.id || expectedSnap.page.content_hash !== page.content_hash) {
+    logPhantomEvent({ phantom_slug: page.slug, outcome: 'drift', source_id: sourceId, reason: 'phantom changed before commit' });
+    return { outcome: 'drift', canonical };
+  }
   const target = await engine.getPage(canonical, { sourceId });
-  if (target) assertInlineBody(target, 'phantom redirect');
-  const phantomFence = parseFactsFence(page.compiled_truth ?? '');
+  if (!target) {
+    logPhantomEvent({ phantom_slug: page.slug, outcome: 'drift', source_id: sourceId, reason: 'canonical disappeared before redirect' });
+    return { outcome: 'drift', canonical };
+  }
+  assertInlineBody(target, 'phantom redirect');
+  const overlaidPhantomTruth = await preserveWithdrawnFenceRows(engine, sourceId, page.compiled_truth ?? '', page.slug);
+  const phantomFence = parseFactsFence(overlaidPhantomTruth);
   const [dbMax] = await engine.executeRaw<{ n: number | string | null }>(
     'SELECT MAX(row_num) AS n FROM facts WHERE source_id = $1 AND source_markdown_slug = $2',
     [sourceId, canonical],
   );
-  let merged: Awaited<ReturnType<typeof mergeIntoCanonicalFile>>;
-  if (writeThroughOff) merged = await mergeIntoCanonicalBody(engine, target, sourceId, phantomFence.facts, Number(dbMax?.n ?? 0));
+  let plan: PreparedCanonicalPlan | { held: string };
+  if (writeThroughOff) plan = await mergeIntoCanonicalBody(engine, target, sourceId, phantomFence.facts, Number(dbMax?.n ?? 0));
   else {
     // The canonical file is the page's file of record (recorded source_path,
     // own-local_path roots), resolved like every other fence writer. Only a
@@ -940,10 +1036,11 @@ export async function tryRedirectPhantom(
         return { outcome: 'drift', canonical };
       }
     }
-    merged = await mergeIntoCanonicalFile(
+    plan = await mergeIntoCanonicalFile(
       engine,
       page.slug,
       canonical,
+      target.id,
       sourceId,
       canonicalFilePath,
       phantomFence.facts,
@@ -951,24 +1048,33 @@ export async function tryRedirectPhantom(
       canonicalTarget.hasRecordedFile,
     );
   }
-  if ('held' in merged) return driftHold(page.slug, sourceId, canonical, merged.held);
-  const rowMap = merged.renumber;
+  if ('held' in plan) return driftHold(page.slug, sourceId, canonical, plan.held);
 
-  // Withdrawals are scoped to the entity; the phantom was the canonical
-  // entity. Moved first, so the withdrawal trigger honors them as the
-  // phantom's rows take the canonical subject.
-  await engine.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, page.slug, canonical]);
-  const migrated = await migratePhantomFacts(engine, sourceId, page.slug, canonical, rowMap);
-
-  const canonicalPage = await engine.getPage(canonical, { sourceId });
-  if (canonicalPage) await mergePhantomLinks(engine, page.id, canonicalPage.id);
-  await recordRenameAlias(engine, sourceId, page.slug, canonical);
-
-  // Round 19/20: soft-delete + unlink. Order matters — softDelete first
-  // so a concurrent sync that observes the phantom .md gone treats it as
-  // a normal deletion (not a regression). The file is re-read right before
-  // the unlink: one that changed since it was compared is kept and reported.
-  await maintenanceTransaction(engine, tx => tx.softDeletePage(page.slug, { sourceId }));
+  // Round 19/20 + #13009: execute canonical body/file mirror, phantom FOR UPDATE
+  // re-verification, withdrawals, facts, links, soft-delete, and rename alias in
+  // one atomic transaction so any concurrent drift or residue arrival aborts
+  // cleanly without partial canonical updates or withdrawal resurrection.
+  const softDeleteResult = await commitPhantomRedirectTx(engine, page, canonical, sourceId, plan, expectedSnap.revision, overlaidPhantomTruth);
+  if (softDeleteResult.outcome !== 'deleted') {
+    if (plan.mode === 'file') fs.rmSync(plan.tmpPath, { force: true });
+    if (softDeleteResult.outcome === 'canonical_drift') {
+      return driftHold(page.slug, sourceId, canonical, writeThroughOff
+        ? fileDatabaseDriftToken(canonical, sourceId, 'during', 'the phantom was not redirected; the next cycle retries', 'the phantom redirect')
+        : canonicalDriftToken(canonical, page.slug, sourceId, 'during'));
+    }
+    logPhantomEvent({
+      phantom_slug: page.slug,
+      outcome: 'drift',
+      source_id: sourceId,
+      reason: softDeleteResult.outcome === 'residue'
+        ? 'phantom gained unmoved data before soft-delete'
+        : softDeleteResult.outcome === 'changed'
+          ? 'phantom changed before soft-delete'
+          : 'phantom disappeared before soft-delete',
+    });
+    return { outcome: 'drift', canonical };
+  }
+  const migrated = softDeleteResult.migrated;
   const held = phantomFile && phantomPath && phantomRoot
     ? unlinkVerifiedClassicStubFile({
         slug: page.slug,

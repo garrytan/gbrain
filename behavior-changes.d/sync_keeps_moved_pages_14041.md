@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A managed sync that withheld deletions now keeps the old pages of files that moved, or that Git can't show were just deleted, also once fewer are left than the delete limits allow. Before, joining most of them with gbrain repair moved-pages, or stopping that repair halfway, let the next sync delete the rest with the links and history only they held, without a word. The sync output and gbrain sync status name the kept pages and the repair (`deletes_withheld.trip` is `moved_files`; `moved` counts the moved files among a set a limit withheld). Every other deletion goes through as before. The kept pages go when they are joined, deleted with gbrain delete, or let go with GBRAIN_ALLOW_MASS_RECONCILE=1. A sync without a withheld record is unchanged. gbrain delete now also deletes a page that a sync kept this way although a commit removed its file; before, it refused with source_changed. Every other page whose file is missing still refuses.
