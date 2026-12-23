@@ -616,7 +616,7 @@ src/core/link-single-value.ts	execute_raw	2
 src/core/link-source-check-repair.ts	execute_raw	3
 src/core/link-temporal-apply.ts	execute_raw	8
 src/core/links-fence-projection.ts	execute_raw	8
-src/core/loops/loops-store.ts	execute_raw	11
+src/core/loops/loops-store.ts	execute_raw	12	setLoopOwnerOnly: one guarded UPDATE of a loop row beside the other raw statements of this store; it converts with the store
 src/core/maintenance/run.ts	execute_raw	1
 src/core/maintenance/status.ts	execute_raw	1
 src/core/mcp-request-log-retention.ts	execute_raw	4
@@ -1236,6 +1236,7 @@ src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
 src/core/trust/fence-guard.ts	execute_raw	8
 src/core/trust/held-removals.ts	execute_raw	4
+src/core/trust/hidden-inputs.ts	execute_raw	2	whether an input of a written page is hidden from other readers, and the inline text of the pages a prompt quoted raw; the predicate is shared as SQL text with the raw scans of repair/atom-fence-rows.ts and converts with them
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4

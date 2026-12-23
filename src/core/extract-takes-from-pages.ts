@@ -35,6 +35,7 @@ import { isDbOnly, loadStorageConfig } from './storage-config.ts';
 import { serializePageToMarkdown } from './markdown.ts';
 import { BudgetMeter, loadPricingOverrides } from './cycle/budget-meter.ts';
 import { parseTakesFence } from './takes-fence.ts';
+import { stripProtectedFencesForLlmExtraction } from './facts/durable-coverage.ts';
 
 export const ALLOWED_PAGE_TYPES = [
   'concept', 'atom', 'lore', 'briefing', 'writing', 'originals',
@@ -393,7 +394,8 @@ export async function extractTakesFromPages(
     }
 
     // Truncate to keep per-page cost bounded (~20K chars → ~5K input tokens).
-    const text = (managedSnapshot?.page.compiled_truth ?? page.compiled_truth).slice(0, 20_000);
+    // Without the page's facts and takes fences: those rows are claims already, some of them hidden from other readers.
+    const text = stripProtectedFencesForLlmExtraction(managedSnapshot?.page.compiled_truth ?? page.compiled_truth).slice(0, 20_000);
 
     const budget = meter.check({
       modelId: model,

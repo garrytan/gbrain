@@ -369,9 +369,9 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
   },
   {
     id: 'atom_fence_rows', resolution: 'repair', registration: 'wave',
-    hostOnly: 'Narrowing atoms to private is a host-side, explicit-only repair.',
-    count: d => Number(d.count ?? 0),
-    impact: 'Some world atoms carry text of a fence row their source page shows only to the owner',
+    hostOnly: 'Hiding these from other readers is a host-side, explicit-only repair.',
+    count: d => Number(d.count ?? 0) + Number(d.events_deleted ?? 0),
+    impact: 'Some atoms, timeline events, open loops or syntheses carry a row that only the owner should get',
     run: async (engine, scope) => (await import('./checks/atom-fence-rows.ts')).atomFenceRowsCheck(engine, scope.sourceIds),
   },
   {

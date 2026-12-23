@@ -67,6 +67,9 @@ Two rules are enforced after the model answers, before anything is written:
   never takes a slot; the first dated proposals in the extraction's order are
   kept and the rest are dropped as `over_cap`. Counting costs no model call.
 
+Extraction gets the same input as atoms and facts. A change to the page's facts or
+takes tables alone doesn't pay for another call.
+
 The phase result reports dropped proposals by reason in `events_dropped`. When
 every proposed event of a page is dropped, its ledger row records that reason
 instead of `no_events` (never `over_cap`: the cap always keeps at least one).

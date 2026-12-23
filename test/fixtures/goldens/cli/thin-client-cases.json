@@ -810,6 +810,8 @@
         "        stop new loops and close its open reply-owed loops",
         "  unmute sender <email> | thread <thread-id>  [--source <id>] [--dry-run]",
         "        undo a mute; loops it closed are re-checked on the next sync",
+        "  hide  <id>   keep a loop from other readers of this brain; you still see it here",
+        "  share <id>   undo hide",
         "",
         "The ranked digest lives at: gbrain waiting"
       ]

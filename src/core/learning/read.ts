@@ -18,6 +18,7 @@ import { quoteFacts } from '../search/transcript-quote.ts';
 import { CHANGE_KINDS, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_KEY, QUESTION_KINDS, type LearningKind } from './kinds.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import type { LiveDuplicate } from './duplicates.ts';
+import { ownerOnlyLoopSql } from '../loops/loops-store.ts';
 
 export const LEARNED_DEFAULT_LIMIT = 15;
 export const LEARNED_MAX_LIMIT = 100;
@@ -118,9 +119,10 @@ function queries(f: CallerFilters, pendingFacts = false): Array<{ kinds: Learnin
        ORDER BY li.created_at DESC, li.id DESC LIMIT $4` },
     { kinds: ['promise_found'], sql: `${windowed("'promise_found'", 'open_loops')} SELECT ${ITEM_COLUMNS}, l.id AS loop_id, l.summary, l.counterparty_slug, l.page_slug, l.thread_id
         FROM li JOIN LATERAL (SELECT * FROM open_loops l WHERE l.id = li.target_id OFFSET 0) l ON TRUE
-       WHERE l.status = 'open'
-         AND (l.page_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug
-              AND (lp.deleted_at IS NOT NULL OR NOT ${f.pages.lp})))
+       WHERE l.status = 'open'${f.worldOnly ? ` AND NOT ${ownerOnlyLoopSql('l')}` : ''}
+         AND (l.page_slug IS NULL OR ${f.full ? `NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug
+              AND (lp.deleted_at IS NOT NULL OR NOT ${f.pages.lp}))` : `EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = l.source_id AND lp.slug = l.page_slug
+              AND lp.deleted_at IS NULL AND ${f.pages.lp})`})
        ORDER BY li.created_at DESC, li.id DESC LIMIT $4` },
     { kinds: ['page_filled'], sql: `${windowed("'page_filled'", 'page_versions')} SELECT ${ITEM_COLUMNS}, v.id AS version_id, p.slug, p.title
         FROM li JOIN LATERAL (SELECT v.id, v.page_id FROM page_versions v WHERE v.id = li.target_id OFFSET 0) v ON TRUE
