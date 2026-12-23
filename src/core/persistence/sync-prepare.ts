@@ -931,7 +931,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     return prepareManagedSyncImage(engine, row, { content: p.content, sourcePath: p.sourcePath, path: p.path, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly },
       { root, snapshot, ...(moved && moved.slug !== row.slug ? { renamedFrom: { slug: moved.slug, sourcePath: moved.sourcePath, pageId: moved.pageId, revision: moved.revision } } : {}), noEmbed: p.processingOptions?.noEmbed === true || p.embedDeferred === true, companyApproval: !!p.companyApproval, validate, releaseHold, clock, screening: !!screening,
         recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content, 'base64')),
-        refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause) });
+        refuse: (code, message, cause, detail) => {
+          const error = syncPublicationRefusal(code, message, row, p, cause);
+          return detail ? withSyncRefusal(error, detail) : error;
+        } });
   }
   if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval },
     { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });

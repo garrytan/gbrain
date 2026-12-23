@@ -31,9 +31,11 @@ import {
   folderAccessWidened,
   hasExposedForeignSlugAttachments,
   hasUnprotectedDerivedFromDependents,
+  isImageHoldOrigin,
   previewImageRenameWidensFolderAccess,
   readImageFolderAccessState,
   rebindRenamedImageSlugAttachments,
+  type ImageRefusalOrigin,
 } from '../engine-sql/image-files.ts';
 
 /** The frozen intent fields of an image entry: the bytes as base64 and their hash (`rawHash` and `content` agree on a committed, clean file). */
@@ -60,7 +62,7 @@ export interface ManagedSyncImageContext {
   /** #6712 PR 1: records the page's import provenance (revision, disk bytes, parser) in the publishing transaction. */
   recordProvenance: (tx: BrainEngine) => Promise<void>;
   /** The caller's publication refusal, so the image branch names requests, retries and codes the way the text branch does. */
-  refuse: (code: RegistryCode, message: string, cause: string) => OperationError;
+  refuse: (code: RegistryCode, message: string, cause: string, detail?: { origin: ImageRefusalOrigin }) => OperationError;
   clock?: ClaimPhaseClock;
   /** A no-op screen without admission (`sameContentAtOrigin`, the waiver): never provider work. */
   screening?: boolean;
@@ -107,6 +109,7 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
         'invalid_params',
         'Renaming this image would leave an attachment without access protection.',
         `Another source or page at ${ctx.renamedFrom.slug} has a slug-only or page-bound attachment whose read protection depended on this slug. Bind, isolate, or remove that attachment first, then sync again.`,
+        { origin: 'image_rename_foreign_attachment' },
       );
     }
     if (await hasUnprotectedDerivedFromDependents(engine, row.source_id, ctx.renamedFrom.slug)) {
@@ -114,6 +117,7 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
         'invalid_params',
         'Renaming this private image would remove derived_from privacy protection from a dependent page.',
         `Another page in ${row.source_id} lists ${ctx.renamedFrom.slug} in derived_from without its own visibility: private label. Mark the dependent page private or update derived_from first, then sync again.`,
+        { origin: 'image_rename_derived_from' },
       );
     }
     if (await previewImageRenameWidensFolderAccess(engine, row.source_id, ctx.renamedFrom.slug, row.slug)) {
@@ -121,6 +125,7 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
         'invalid_params',
         'Renaming this image leaves a restricted folder policy and would widen access to retained data.',
         `Moving ${ctx.renamedFrom.slug} to ${row.slug} drops folder-level access coverage on its retained attachments and raw data. Keep the image under the same folder policy or adjust access rules first, then sync again.`,
+        { origin: 'image_rename_folder_access' },
       );
     }
   }
@@ -130,8 +135,11 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
     prepare: async (value: Omit<PreparedContentImport, 'parsedPage'>) => { prepared = value; return value.result; } };
   if (renamedSnapshot) attachRenamedImagePage(importOpts, renamedSnapshot.page);
   const result = await importImageFile(engine, filePath, p.sourcePath, importOpts);
-  if (!prepared || prepared.slug !== row.slug) throw refuse('invalid_params', result.error ?? 'The image could not be prepared.',
-    `${p.sourcePath} could not be prepared as page ${row.slug}${result.error ? ` (${result.error})` : ''}; fix the file, then sync again.`);
+  if (!prepared || prepared.slug !== row.slug) {
+    const detail = isImageHoldOrigin(result.skip_reason) ? { origin: result.skip_reason } : undefined;
+    throw refuse('invalid_params', result.error ?? 'The image could not be prepared.',
+      `${p.sourcePath} could not be prepared as page ${row.slug}${result.error ? ` (${result.error})` : ''}; fix the file, then sync again.`, detail);
+  }
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw refuse('revision_conflict', 'The image page changed during preparation.',
     `Page ${row.slug} changed while this sync was being prepared.`);
@@ -141,11 +149,19 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
     noop: ready.noop && !ctx.renamedFrom, contentUnchanged: ready.noop && !ctx.renamedFrom, deferEmbedding: true, apply: async tx => {
       let movedPreimage: PageSnapshot | null = null;
       if (ctx.renamedFrom) {
+        const lockedRenamed = await tx.readPageSnapshot(ctx.renamedFrom.slug, { ...source, includeDeleted: true });
+        if (!lockedRenamed || lockedRenamed.page.deleted_at != null
+          || (ctx.renamedFrom.pageId !== undefined && lockedRenamed.page.id !== ctx.renamedFrom.pageId)
+          || (ctx.renamedFrom.revision !== undefined && lockedRenamed.revision !== ctx.renamedFrom.revision)) {
+          throw refuse('revision_conflict', 'The renamed page changed after sync admission.',
+            `Page ${ctx.renamedFrom.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
+        }
         if (await hasExposedForeignSlugAttachments(tx, row.source_id, ctx.renamedFrom.slug)) {
           throw refuse(
             'invalid_params',
             'Renaming this image would leave an attachment without access protection.',
             `Another source or page at ${ctx.renamedFrom.slug} has a slug-only or page-bound attachment whose read protection depended on this slug. Bind, isolate, or remove that attachment first, then sync again.`,
+            { origin: 'image_rename_foreign_attachment' },
           );
         }
         if (await hasUnprotectedDerivedFromDependents(tx, row.source_id, ctx.renamedFrom.slug)) {
@@ -153,6 +169,7 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
             'invalid_params',
             'Renaming this private image would remove derived_from privacy protection from a dependent page.',
             `Another page in ${row.source_id} lists ${ctx.renamedFrom.slug} in derived_from without its own visibility: private label. Mark the dependent page private or update derived_from first, then sync again.`,
+            { origin: 'image_rename_derived_from' },
           );
         }
         const beforeFolderAccess = await readImageFolderAccessState(tx, row.source_id, ctx.renamedFrom.slug);
@@ -166,6 +183,7 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
             'invalid_params',
             'Renaming this image leaves a restricted folder policy and would widen access to retained data.',
             `Moving ${ctx.renamedFrom.slug} to ${row.slug} drops folder-level access coverage on its retained attachments and raw data. Keep the image under the same folder policy or adjust access rules first, then sync again.`,
+            { origin: 'image_rename_folder_access' },
           );
         }
         movedPreimage = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });

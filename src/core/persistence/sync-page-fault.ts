@@ -41,6 +41,7 @@ import { classifyTerminal } from './terminal-classify.ts';
 import { VERSION } from '../../version.ts';
 import { concurrentWriteHold, concurrentWriteProof } from './sync-concurrent-write.ts';
 import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
+import { isImmediateImageHoldOrigin, isRepeatedImageHoldOrigin, type ImageRefusalOrigin } from '../engine-sql/image-files.ts';
 
 export { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 
@@ -235,34 +236,81 @@ export function heldDeletionHeadMoved(done: Pick<WriteRequest, 'state' | 'error_
   return done.state !== 'committed' && done.error_code === 'source_changed' && done.error_message === HELD_DELETION_HEAD_MOVED;
 }
 
-/** A `revision_conflict` receipt whose page really moved (its live revision differs from the frozen one); run-level conflicts stay blocking. */
-export async function pageMovedSinceAdmission(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, pending: { slug: string; pageId: number | null; intent: Pick<SyncIntent, 'expected_revision'> },
-  done: Pick<WriteRequest, 'state' | 'error_code'>): Promise<{ revision: string | null } | null> {
+/** A `revision_conflict` receipt whose target or renamed source page really moved (its live revision differs from the frozen one); run-level conflicts stay blocking. */
+export async function pageMovedSinceAdmission(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, pending: { slug: string; pageId: number | null; intent: Pick<SyncIntent, 'expected_revision' | 'renameFrom'> },
+  done: Pick<WriteRequest, 'state' | 'error_code'>): Promise<{ revision: string | null; slug?: string } | null> {
   if (done.state === 'committed' || done.error_code !== 'revision_conflict') return null;
   const revision = await liveRevision(engine, sourceId, pending);
-  return revision === (pending.intent.expected_revision === null || pending.intent.expected_revision === undefined ? null : String(pending.intent.expected_revision)) ? null : { revision };
+  if (revision !== (pending.intent.expected_revision === null || pending.intent.expected_revision === undefined ? null : String(pending.intent.expected_revision))) return { revision };
+  const moved = pending.intent.renameFrom;
+  if (!moved || moved.slug === pending.slug) return null;
+  const origin = await liveRevision(engine, sourceId, { slug: moved.slug, pageId: moved.pageId ?? null });
+  return origin === (moved.revision === null || moved.revision === undefined ? null : String(moved.revision)) ? null : { revision: origin, slug: moved.slug };
+}
+
+const IMAGE_REFUSAL_FALLBACK: Record<ImageRefusalOrigin, string> = {
+  image_empty: 'The image file is empty and cannot be imported.',
+  image_too_large: 'The image exceeds the 20 MB multimodal image limit.',
+  image_decode_failed: 'The image could not be decoded.',
+  image_decode_timeout: 'Decoding the image timed out.',
+  image_protected_ocr: 'The image OCR contains protected sections.',
+  image_symlink: 'The image path is a symlink.',
+  image_rename_foreign_attachment: 'Renaming this image would leave an attachment without access protection.',
+  image_rename_derived_from: 'Renaming this private image would remove derived_from privacy protection from a dependent page.',
+  image_rename_folder_access: 'Renaming this image leaves a restricted folder policy and would widen access to retained data.',
+};
+
+function imageHoldContent(entry: HoldEntry, intent: Pick<SyncIntent, 'content'>): string | null {
+  if (typeof intent.content !== 'string') return null;
+  return entry.working ? Buffer.from(intent.content, 'base64').toString('utf8') : intent.content;
+}
+
+function buildImageRefusalHold(entry: HoldEntry, pending: { slug: string; pageId: number | null; intent: SyncIntent },
+  done: Pick<WriteRequest, 'request_id' | 'error_code' | 'error_message'>, origin: ImageRefusalOrigin, attempts: number): HeldEntry {
+  const raw = typeof done.error_message === 'string' ? done.error_message.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 300) : '';
+  const detail = raw || IMAGE_REFUSAL_FALLBACK[origin];
+  const rename = origin.startsWith('image_rename_');
+  const next = rename
+    ? `Page ${entry.renameFrom?.slug ?? pending.slug} stayed under its existing name and access policy. Move the file back, or adjust the access policy or dependents and run gbrain sources retry-held.`
+    : origin === 'image_decode_timeout'
+      ? `Its decode timed out ${attempts} times (request ${done.request_id}). Re-export the image as PNG or JPEG and commit, or run gbrain sources retry-held.`
+      : 'Replace or remove the file and commit, or run gbrain sources retry-held.';
+  return base(entry, pending.slug, pending.pageId, 'page_write_failed',
+    `${entry.path}: ${detail} The image is held and the rest of the source synced. ${next}`,
+    imageHoldContent(entry, pending.intent), typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
+    { ...(entry.working && typeof pending.intent.rawHash === 'string' ? { working_hash: pending.intent.rawHash } : {}),
+      write_failure: { code: done.error_code ?? 'invalid_params', origin, error_class: null, errno: null, request_id: done.request_id, attempts, gbrain_version: VERSION } });
 }
 
 /**
- * The hold a terminal receipt of a page request earns when its page moved under the sync, or null when the receipt is
- * not such a fault: #6194's proven race (`concurrent_write` with the competing request), a `revision_conflict` whose page
- * really moved (`concurrent_write` by revision), or a `pinned_git_worktree_conflict` (`worktree_dirty`). Shared by the
- * run's receipt branch and the start-of-run conversion of an older release's blocked cursor.
+ * The hold a terminal receipt of a page request earns when its page moved under the sync or its image failed a per-file
+ * refusal, or null when the receipt is not such a fault: deterministic image refusals (#13014/#13899, held on first
+ * failure), repeated unplaced failures or repeated image decode timeouts (`PAGE_WRITE_FAILURE_REPEATS`), #6194's proven
+ * race (`concurrent_write` with the competing request), a `revision_conflict` whose target or renamed source page really
+ * moved (`concurrent_write` by revision), or a `pinned_git_worktree_conflict` (`worktree_dirty`). Shared by the run's
+ * receipt branch and the start-of-run conversion of an older release's blocked cursor.
  */
 export async function receiptPageFaultHold(engine: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; incarnation: string; entry: HoldEntry;
   pending: { slug: string; pageId: number | null; intent: SyncIntent }; done: Pick<WriteRequest, 'request_id' | 'state' | 'error_code' | 'error_message' | 'error_detail'> }): Promise<HeldEntry | null> {
   const { entry, pending, done } = input;
+  const detailOrigin = (done.error_detail as { origin?: unknown } | null | undefined)?.origin;
+  if (done.state === 'failed' && done.error_code === 'invalid_params' && isImmediateImageHoldOrigin(detailOrigin)) {
+    return buildImageRefusalHold(entry, pending, done, detailOrigin, 1);
+  }
   const repeated = await repeatedWriteFailure(engine, input.sourceId, input.incarnation, pending.slug, done);
-  if (repeated) return base(entry, pending.slug, pending.pageId, 'page_write_failed',
-    `${entry.path}: its ${entry.action === 'delete' ? 'deletion' : 'import'} failed the same way ${repeated.attempts} times (${repeated.origin ?? repeated.code}${repeated.errno ? `, SQLSTATE ${repeated.errno}` : ''}${repeated.error_class ? `, ${repeated.error_class}` : ''}; request ${done.request_id}), so it is held and the rest of the source synced. `
-      + 'Read the receipt with gbrain write-request, report it or fix the file, then gbrain sources retry-held; an upgrade re-tests it on its own.',
-    typeof pending.intent.content === 'string' ? pending.intent.content : null, typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
-    { write_failure: { ...repeated, request_id: done.request_id, gbrain_version: VERSION } });
+  if (repeated) {
+    if (isRepeatedImageHoldOrigin(repeated.origin)) return buildImageRefusalHold(entry, pending, done, repeated.origin, repeated.attempts);
+    return base(entry, pending.slug, pending.pageId, 'page_write_failed',
+      `${entry.path}: its ${entry.action === 'delete' ? 'deletion' : 'import'} failed the same way ${repeated.attempts} times (${repeated.origin ?? repeated.code}${repeated.errno ? `, SQLSTATE ${repeated.errno}` : ''}${repeated.error_class ? `, ${repeated.error_class}` : ''}; request ${done.request_id}), so it is held and the rest of the source synced. `
+        + 'Read the receipt with gbrain write-request, report it or fix the file, then gbrain sources retry-held; an upgrade re-tests it on its own.',
+      typeof pending.intent.content === 'string' ? pending.intent.content : null, typeof pending.intent.blobOid === 'string' ? pending.intent.blobOid : null,
+      { write_failure: { ...repeated, request_id: done.request_id, gbrain_version: VERSION } });
+  }
   const page = pending.intent.kind === 'managed_sync_import' && typeof pending.intent.content === 'string';
   const proof = page ? await concurrentWriteProof(engine, { sourceId: input.sourceId, incarnation: input.incarnation, pending, done }) : null;
   if (proof) return concurrentWriteHold(entry, pending.slug, pending.pageId!, pending.intent, proof);
   const moved = await pageMovedSinceAdmission(engine, input.sourceId, pending, done);
-  if (moved) return pageChangedHold(entry, pending.slug, pending.pageId, pending.intent, { proof: null, revision: moved.revision, why: `page ${pending.slug} changed in the database` });
+  if (moved) return pageChangedHold(entry, pending.slug, pending.pageId, pending.intent, { proof: null, revision: moved.revision, why: `page ${moved.slug ?? pending.slug} changed in the database` });
   return page && pinnedWorktreeConflict(done) ? worktreeDirtyHold(entry, pending.slug, pending.pageId, pending.intent, done.error_message === CANONICAL_WRITEBACK_CONFLICT ? 'writeback' : 'page') : null;
 }
 
@@ -275,18 +323,21 @@ export const PAGE_WRITE_FAILURE_REPEATS = 3;
 /** The terminal categories that place no fault (an owner exception, a refusal the receipt does not explain); writer, binding and schema stops are not among them. */
 const UNPLACED = new Set(['owner_exception', 'diagnosis_required']);
 /**
- * GBRA-130 A-6: the fault of a failed sync page receipt the terminal classifier cannot place, once the same path failed with
- * the same (code, origin, error class, SQLSTATE) `PAGE_WRITE_FAILURE_REPEATS` times; null otherwise (one occurrence still
- * stops the run, so a transient defect never holds a file).
+ * GBRA-130 A-6: the fault of a failed sync page receipt the terminal classifier cannot place (or a repeated image decode
+ * timeout, #13899), once the same path failed with the same (code, origin, error class, SQLSTATE) `PAGE_WRITE_FAILURE_REPEATS`
+ * times; null otherwise (one occurrence still stops the run, so a transient defect never holds a file).
  */
 async function repeatedWriteFailure(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, incarnation: string, slug: string,
   done: Pick<WriteRequest, 'request_id' | 'state' | 'error_code' | 'error_message' | 'error_detail'>): Promise<Omit<PageWriteFailureMeta, 'request_id' | 'gbrain_version'> | null> {
   if (done.state !== 'failed' || !done.error_code) return null;
   const detail = (done.error_detail ?? null) as Record<string, unknown> | null;
-  const verdict = classifyTerminal({ source_id: sourceId, slug, operation: 'submit_job', state: 'failed', error_code: done.error_code, error_detail: detail,
-    recovery: null, blocked_reason: null, compacted: false, error_message: done.error_message ?? null, intent_kind: 'managed_sync_import' });
-  if (!verdict || !UNPLACED.has(verdict.category)) return null;
   const field = (key: string) => typeof detail?.[key] === 'string' ? detail[key] as string : null;
+  const repeatedImage = done.error_code === 'invalid_params' && isRepeatedImageHoldOrigin(field('origin'));
+  if (!repeatedImage) {
+    const verdict = classifyTerminal({ source_id: sourceId, slug, operation: 'submit_job', state: 'failed', error_code: done.error_code, error_detail: detail,
+      recovery: null, blocked_reason: null, compacted: false, error_message: done.error_message ?? null, intent_kind: 'managed_sync_import' });
+    if (!verdict || !UNPLACED.has(verdict.category)) return null;
+  }
   const fault = { code: done.error_code, origin: field('origin'), error_class: field('error_class'), errno: field('errno') ?? field('sqlstate') };
   const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND slug=$3
     AND state='failed' AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND error_code=$4 AND COALESCE(error_detail->>'origin','')=$5

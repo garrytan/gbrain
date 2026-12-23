@@ -347,6 +347,8 @@ export interface FrozenImportScreen {
   blob?: TreeBlob | null; oversize?: { size: number | null };
   /** Wave B: frozen by reference (`content` is null); its owner's streamed preparation screens it, and a refusal there is held. */
   streamed?: boolean;
+  /** Image entry: enforce renameHeld and legacySlugs at freeze without running Markdown content screens. */
+  image?: boolean;
   /** The `--retry-failed` command that resumes after a parser-regression fix. */
   retryCommand: string;
   /** #6188 dry run: told the fixes when Tier 1 admits the file by rewriting a fence. */
@@ -414,7 +416,7 @@ export async function screenFrozenImport(engine: BrainEngine, input: FrozenImpor
       + `record${several ? '' : 's'} no file${several ? ' and sync cannot tell which is its page' : ' and has a slug sync cannot write as it stands'}, so sync held the file instead of creating another page.` }, content, blob);
     return { ...held, meta: { ...held.meta, legacy_slugs: entry.legacySlugs } };
   }
-  if (content === null) return null;
+  if (input.image || content === null) return null;
   // GST-2312 (#9024): a committed blob a Git filter owns is held alone; sync never runs the filter that would turn it into text.
   const { gitRoot, target, entries } = input.cursor;
   const filtered = filterOwnedRefusal(entry.path, content, entry.working || !gitRoot || !target || !entries ? null
@@ -484,9 +486,11 @@ export async function dryRunScreen(engine: BrainEngine, discovery: SyncDiscovery
     try {
       const blob = entry.working ? null : blobs.get(syncGitPath(discovery, entry.path)) ?? null;
       if (isImageFilePath(entry.path)) {
-        // #6529: with multimodal embedding on, the coordinated image importer takes the entry (only its size is screened).
+        // #6529: with multimodal embedding on, the coordinated image importer takes the entry (size and rename_held still screen).
         const hold = isMultimodalEnabled()
-          ? blob && blob.size > SYNC_READ_BOUND ? oversizeHold(entry, entry.slug!, entry.pageId ?? null, blob.size, blob) : null
+          ? entry.renameHeld
+            ? heldEntry(entry, entry.slug!, entry.pageId ?? null, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, null, blob)
+            : blob && blob.size > SYNC_READ_BOUND ? oversizeHold(entry, entry.slug!, entry.pageId ?? null, blob.size, blob) : null
           : managedImageHold(entry, blob ? null : readSyncFile(discovery.root, entry.path)?.toString('utf8') ?? null, blob);
         if (hold) held.push(gitHoldItem({ version: 1, source_id: discovery.sourceId, incarnation: discovery.incarnation, ...hold,
           observed_at: observed, held_at: observed, updated_at: observed, run_id: null, mode: 'managed' }));

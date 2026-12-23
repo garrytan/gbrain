@@ -34,6 +34,13 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { buildChecks } from '../src/commands/doctor.ts';
 import { executeRawJsonb } from '../src/core/sql-query.ts';
 import { upsertImageAssetFile } from '../src/core/engine-sql/image-files.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { gitHoldStatusJson, gitHoldStatusLines, readGitHoldStatuses } from '../src/core/persistence/connector-status.ts';
+import { retryHeld } from '../src/commands/sources-retry-held.ts';
+import { restampSource } from '../src/core/access/policy.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { pageMovedSinceAdmission } from '../src/core/persistence/sync-page-fault.ts';
+import { opError } from '../src/core/ops/contract.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { __setEmbedTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -158,6 +165,7 @@ for (const backend of testBackends()) {
     });
 
     afterEach(() => {
+      installFaultHook(undefined);
       globalThis.fetch = origFetch;
       __setEmbedTransportForTests(null);
       __setGenerateTextTransportForTests(null);
@@ -985,8 +993,9 @@ for (const backend of testBackends()) {
           performManagedSync(engine, { sourceId, noPull: true }),
         );
         expect(ocrCalls).toBe(0);
-        expect(protSync.status).toBe('blocked_by_failures');
-        expect(protSync.failures?.[0]?.message).toContain('Image OCR contains protected sections');
+        expect(protSync.status).toBe('synced');
+        const protHolds = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+        expect(protHolds.some(h => h.path === protB && h.code === 'page_write_failed' && h.meta.write_failure?.origin === 'image_protected_ocr' && h.message.includes('Image OCR contains protected sections'))).toBe(true);
         expect(await engine.getPage(protB, { sourceId, includeDeleted: true })).toBeNull();
         const stillProtA = (await engine.getPage(protA, { sourceId }))!;
         expect(stillProtA.compiled_truth).toContain('<!--- gbrain:facts:begin -->');
@@ -1547,7 +1556,12 @@ for (const backend of testBackends()) {
         git(foreignImgRoot, 'mv', foreignOld, foreignNew);
         commit(foreignImgRoot, 'rename restricted image with foreign slug-only attachment');
         const foreignSync = await performManagedSync(engine, { sourceId: foreignImgSrc, noPull: true });
-        expect(foreignSync.status).toBe('blocked_by_failures');
+        expect(foreignSync.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [foreignImgSrc] }))[0]?.holds[0]).toMatchObject({
+          path: foreignNew,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_foreign_attachment' } },
+        });
         expect(await engine.getPage(foreignOld, { sourceId: foreignImgSrc })).not.toBeNull();
         expect(await callOp('file_list', foreignAttSrc, { slug: foreignOld }, true)).toEqual([]);
         await expect(callOp('file_url', foreignAttSrc, { storage_path: foreignAttPath }, true)).rejects.toThrow(/File not found/);
@@ -1594,7 +1608,12 @@ for (const backend of testBackends()) {
         git(multiRootA, 'mv', multiOld, multiNew);
         commit(multiRootA, 'rename source A image off shared slug');
         const multiSync = await performManagedSync(engine, { sourceId: multiSrcA, noPull: true });
-        expect(multiSync.status).toBe('blocked_by_failures');
+        expect(multiSync.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [multiSrcA] }))[0]?.holds[0]).toMatchObject({
+          path: multiNew,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_foreign_attachment' } },
+        });
         expect(await engine.getPage(multiOld, { sourceId: multiSrcA })).not.toBeNull();
         expect(await withCallerAccess(bobAccess, () => callOp('file_list', multiSrcC, { slug: multiOld }, true))).toEqual([]);
         await expect(withCallerAccess(bobAccess, () => callOp('file_url', multiSrcC, { storage_path: multiAttPath }, true))).rejects.toThrow(/File not found/);
@@ -1659,7 +1678,12 @@ for (const backend of testBackends()) {
         git(folderRoot, 'mv', folderSubRel, publicRel);
         commit(folderRoot, 'attempt moving restricted image to public');
         const outSync = await performManagedSync(engine, { sourceId: folderSrc, noPull: true });
-        expect(outSync.status).toBe('blocked_by_failures');
+        expect(outSync.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [folderSrc] }))[0]?.holds[0]).toMatchObject({
+          path: publicRel,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_folder_access' } },
+        });
         expect(await engine.getPage(folderSubRel, { sourceId: folderSrc })).not.toBeNull();
         expect(await engine.getPage(publicRel, { sourceId: folderSrc })).toBeNull();
         expect(await withCallerAccess(bobAccess, () => callOp('file_list', folderSrc, { slug: folderSubRel }, true))).toEqual([]);
@@ -1684,7 +1708,12 @@ for (const backend of testBackends()) {
         git(pendRoot, 'mv', pendRel, pendOutRel);
         commit(pendRoot, 'attempt moving pending-covered image to public');
         const pendSync = await performManagedSync(engine, { sourceId: pendSrc, noPull: true });
-        expect(pendSync.status).toBe('blocked_by_failures');
+        expect(pendSync.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [pendSrc] }))[0]?.holds[0]).toMatchObject({
+          path: pendOutRel,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_folder_access' } },
+        });
         expect(await engine.getPage(pendRel, { sourceId: pendSrc })).not.toBeNull();
         expect(await engine.getPage(pendOutRel, { sourceId: pendSrc })).toBeNull();
       }), 240_000);
@@ -1742,7 +1771,12 @@ for (const backend of testBackends()) {
         git(rootA, 'mv', crossSlug, crossMovedA);
         commit(rootA, 'attempt moving source A image off shared slug');
         const syncForward = await performManagedSync(engine, { sourceId: srcA, noPull: true });
-        expect(syncForward.status).toBe('blocked_by_failures');
+        expect(syncForward.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [srcA] }))[0]?.holds[0]).toMatchObject({
+          path: crossMovedA,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_foreign_attachment' } },
+        });
         expect(await engine.getPage(crossSlug, { sourceId: srcA })).not.toBeNull();
         expect(await withCallerAccess(bobAccess, () => callOp('file_list', srcB, { slug: crossSlug }, true))).toEqual([]);
         await expect(withCallerAccess(bobAccess, () => callOp('file_url', srcB, { storage_path: boundPath }, true))).rejects.toThrow(/File not found/);
@@ -1751,7 +1785,12 @@ for (const backend of testBackends()) {
         git(rootB, 'mv', crossSlug, crossMovedB);
         commit(rootB, 'attempt moving source B image and bound attachment off shared slug');
         const syncReverse = await performManagedSync(engine, { sourceId: srcB, noPull: true });
-        expect(syncReverse.status).toBe('blocked_by_failures');
+        expect(syncReverse.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [srcB] }))[0]?.holds[0]).toMatchObject({
+          path: crossMovedB,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_foreign_attachment' } },
+        });
         expect(await engine.getPage(crossSlug, { sourceId: srcB })).not.toBeNull();
         expect(await withCallerAccess(bobAccess, () => callOp('file_list', srcB, { slug: crossSlug }, true))).toEqual([]);
         await expect(withCallerAccess(bobAccess, () => callOp('file_url', srcB, { storage_path: boundPath }, true))).rejects.toThrow(/File not found/);
@@ -1798,7 +1837,12 @@ for (const backend of testBackends()) {
         git(legRootB, 'mv', legSlug, legMoved);
         commit(legRootB, 'attempt moving source B with legacy {} upload at own path off shared slug');
         const legSync = await performManagedSync(engine, { sourceId: legSrcB, noPull: true });
-        expect(legSync.status).toBe('blocked_by_failures');
+        expect(legSync.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [legSrcB] }))[0]?.holds[0]).toMatchObject({
+          path: legMoved,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_foreign_attachment' } },
+        });
         expect(await engine.getPage(legSlug, { sourceId: legSrcB })).not.toBeNull();
         expect(await withCallerAccess(bobAccess, () => callOp('file_list', legSrcB, { slug: legSlug }, true))).toEqual([]);
         await expect(withCallerAccess(bobAccess, () => callOp('file_url', legSrcB, { storage_path: legSlug }, true))).rejects.toThrow(/File not found/);
@@ -1834,7 +1878,12 @@ for (const backend of testBackends()) {
         git(depRoot, 'mv', depOld, depNew);
         commit(depRoot, 'attempt renaming private image with derived_from dependent');
         const depSync = await performManagedSync(engine, { sourceId: depSrc, noPull: true });
-        expect(depSync.status).toBe('blocked_by_failures');
+        expect(depSync.status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [depSrc] }))[0]?.holds[0]).toMatchObject({
+          path: depNew,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_derived_from' } },
+        });
         expect(await engine.getPage(depOld, { sourceId: depSrc })).not.toBeNull();
         expect(await callOp('list_pages', depSrc, { type: 'note' }, true)).toEqual([]);
 
@@ -2627,6 +2676,326 @@ for (const backend of testBackends()) {
         });
         expect(mdTypeImgPurged.status).toBe('purged');
         expect(mdTypeImgPurged.purge.blobs_remaining).toEqual([]);
+      }), 240_000);
+
+    test('refused photo move holds only the photo while other files sync, surfaces in sources status, clears on move-back and rule change + retry-held, and never widens access', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+        const aliceAccess = { identity: ['member:alice-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+
+        // 1. Move-back lifecycle + multi-file same commit + later commit + sources status + remote read isolation.
+        const oldPath1 = `partners/alice-example/photo-back-${tag}.png`;
+        const newPath1 = `family/photo-back-${tag}.png`;
+        const planSlug1 = `notes/plan-back-${tag}`;
+        const laterSlug1 = `notes/later-back-${tag}`;
+        const { sourceId: src1, root: root1 } = await setupManagedSource({
+          [oldPath1]: pngWithTag(`move-back-${tag}`),
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [src1]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+          [src1],
+        );
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('first_sync');
+        const origPage1 = (await engine.getPage(oldPath1, { sourceId: src1 }))!;
+        const pdf1 = join(home, `hold-back-${tag}.pdf`);
+        writeFileSync(pdf1, Buffer.from(`hold-back-secret-${tag}`));
+        const attPath1 = String((await callOp('file_upload', src1, { path: pdf1, page_slug: oldPath1 })).storage_path);
+        await engine.putRawData(oldPath1, 'image-meta', { secret: `hold-back-raw-${tag}` }, { sourceId: src1 });
+        const alice1 = { ...aliceAccess, satisfiedRuleIds: [`${src1}:alice-only`] };
+
+        // Commit 2: move restricted photo out AND add notes/plan in the SAME commit (family/ sorts before notes/).
+        mkdirSync(join(root1, 'family'), { recursive: true });
+        git(root1, 'mv', oldPath1, newPath1);
+        writeRepoFile(root1, `${planSlug1}.md`, '---\ntype: note\ntitle: Plan Back\n---\n# Plan Back\n');
+        commit(root1, 'move photo out + add plan');
+        const syncMove1 = await performManagedSync(engine, { sourceId: src1, noPull: true });
+        expect(syncMove1.status).toBe('synced');
+        expect(await engine.getPage(planSlug1, { sourceId: src1 })).not.toBeNull();
+        expect(await engine.getPage(oldPath1, { sourceId: src1 })).not.toBeNull();
+        expect(await engine.getPage(newPath1, { sourceId: src1 })).toBeNull();
+
+        // sources status names the held photo and plain-English reason.
+        const status1 = (await readGitHoldStatuses(engine, [src1])).get(src1)!;
+        expect(status1.count).toBe(1);
+        const statusJson1 = gitHoldStatusJson(src1, status1, { mode: 'summary' });
+        expect(statusJson1.items[0]).toMatchObject({ path: newPath1, code: 'page_write_failed' });
+        expect(statusJson1.items[0]!.message).toContain('restricted folder policy');
+        expect(gitHoldStatusLines(src1, status1).join('\n')).toContain(newPath1);
+
+        // Unauthorized remote Bob cannot see the held photo, its attachment, or its raw_data; Alice still can.
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', src1, { slug: oldPath1 }, true))).toEqual([]);
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', src1, { slug: newPath1 }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', src1, { storage_path: attPath1 }, true))).rejects.toThrow(/File not found/);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', src1, { slug: oldPath1 }, true))).toEqual([]);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', src1, { slug: newPath1 }, true))).toEqual([]);
+        expect((await withCallerAccess(alice1, () => callOp('file_url', src1, { storage_path: attPath1 }, true))).storage_path).toBe(attPath1);
+        expect(await withCallerAccess(alice1, () => callOp('get_raw_data', src1, { slug: oldPath1 }, true))).toHaveLength(1);
+
+        // Commit 3: later sync with another file works cleanly while the photo stays held.
+        writeRepoFile(root1, `${laterSlug1}.md`, '---\ntype: note\ntitle: Later Back\n---\n# Later Back\n');
+        commit(root1, 'add later note');
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(laterSlug1, { sourceId: src1 })).not.toBeNull();
+        expect((await readGitSourceHolds(engine, { sourceIds: [src1] }))[0]?.count).toBe(1);
+
+        // Commit 4: moving the photo back clears the hold without deleting the page or dropping access/attachments/raw_data.
+        git(root1, 'mv', newPath1, oldPath1);
+        commit(root1, 'move photo back under restricted folder');
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [src1] }))[0]?.holds ?? []).toEqual([]);
+        const pageBack1 = (await engine.getPage(oldPath1, { sourceId: src1 }))!;
+        expect(Number(pageBack1.id)).toBe(Number(origPage1.id));
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', src1, { slug: oldPath1 }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', src1, { storage_path: attPath1 }, true))).rejects.toThrow(/File not found/);
+        expect(await withCallerAccess(bobAccess, () => callOp('get_raw_data', src1, { slug: oldPath1 }, true))).toEqual([]);
+        expect((await withCallerAccess(alice1, () => callOp('file_url', src1, { storage_path: attPath1 }, true))).storage_path).toBe(attPath1);
+
+        // 2. Access rule change + gbrain sources retry-held clears the hold and completes the rename in place.
+        const oldPath2 = `partners/alice-example/photo-rule-${tag}.png`;
+        const newPath2 = `family/photo-rule-${tag}.png`;
+        const planSlug2 = `notes/plan-rule-${tag}`;
+        const { sourceId: src2, root: root2 } = await setupManagedSource({
+          [oldPath2]: pngWithTag(`move-rule-${tag}`),
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [src2]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+          [src2],
+        );
+        expect((await performManagedSync(engine, { sourceId: src2, noPull: true })).status).toBe('first_sync');
+        const origPage2 = (await engine.getPage(oldPath2, { sourceId: src2 }))!;
+        const pdf2 = join(home, `hold-rule-${tag}.pdf`);
+        writeFileSync(pdf2, Buffer.from(`hold-rule-secret-${tag}`));
+        const attPath2 = String((await callOp('file_upload', src2, { path: pdf2, page_slug: oldPath2 })).storage_path);
+        await engine.putRawData(oldPath2, 'image-meta', { secret: `hold-rule-raw-${tag}` }, { sourceId: src2 });
+        mkdirSync(join(root2, 'family'), { recursive: true });
+        git(root2, 'mv', oldPath2, newPath2);
+        writeRepoFile(root2, `${planSlug2}.md`, '---\ntype: note\ntitle: Plan Rule\n---\n# Plan Rule\n');
+        commit(root2, 'move photo out + add plan');
+        expect((await performManagedSync(engine, { sourceId: src2, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(planSlug2, { sourceId: src2 })).not.toBeNull();
+        expect((await readGitSourceHolds(engine, { sourceIds: [src2] }))[0]?.holds[0]).toMatchObject({
+          path: newPath2,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_folder_access' } },
+        });
+        await engine.executeRaw("DELETE FROM access_rules WHERE source_id = $1 AND rule_id = 'alice-only'", [src2]);
+        await restampSource(engine, src2);
+        const retryRec2 = await retryHeld(engine, src2);
+        expect(retryRec2.scheduled).toBe(1);
+        expect((await performManagedSync(engine, { sourceId: src2, noPull: true })).status).toBe('synced');
+        expect((await readGitSourceHolds(engine, { sourceIds: [src2] }))[0]?.holds ?? []).toEqual([]);
+        const movedPage2 = (await engine.getPage(newPath2, { sourceId: src2 }))!;
+        expect(Number(movedPage2.id)).toBe(Number(origPage2.id));
+        expect(await engine.getPage(oldPath2, { sourceId: src2 })).toBeNull();
+        expect((await callOp('file_url', src2, { storage_path: attPath2 })).storage_path).toBe(attPath2);
+        expect(await engine.getRawData(newPath2, undefined, { sourceId: src2 })).toHaveLength(1);
+
+        // 3. Red-team security: editing, re-moving, or updating the original restricted page while held NEVER creates an unrestricted public page.
+        const oldPath3 = `partners/alice-example/photo-sec-${tag}.png`;
+        const heldPath3 = `family/photo-sec-${tag}.png`;
+        const movedAgain3 = `public/photo-sec-${tag}.png`;
+        const { sourceId: src3, root: root3 } = await setupManagedSource({
+          [oldPath3]: pngWithTag(`move-sec-v1-${tag}`),
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [src3]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+          [src3],
+        );
+        expect((await performManagedSync(engine, { sourceId: src3, noPull: true })).status).toBe('first_sync');
+        mkdirSync(join(root3, 'family'), { recursive: true });
+        git(root3, 'mv', oldPath3, heldPath3);
+        commit(root3, 'move restricted photo out');
+        expect((await performManagedSync(engine, { sourceId: src3, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(heldPath3, { sourceId: src3 })).toBeNull();
+
+        // 3a. Editing held destination pixels keeps it held under rename_from, never importing as a new public page.
+        writeRepoFile(root3, heldPath3, pngWithTag(`move-sec-v2-${tag}`));
+        commit(root3, 'edit held photo bytes');
+        expect((await performManagedSync(engine, { sourceId: src3, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(heldPath3, { sourceId: src3 })).toBeNull();
+        expect((await readGitSourceHolds(engine, { sourceIds: [src3] }))[0]?.holds[0]).toMatchObject({
+          path: heldPath3,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_rename_folder_access' } },
+        });
+
+        // 3b. Re-moving the held photo to public/ carries rename_from and stays refused/held.
+        mkdirSync(join(root3, 'public'), { recursive: true });
+        git(root3, 'mv', heldPath3, movedAgain3);
+        commit(root3, 're-move held photo to public');
+        expect((await performManagedSync(engine, { sourceId: src3, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(heldPath3, { sourceId: src3 })).toBeNull();
+        expect(await engine.getPage(movedAgain3, { sourceId: src3 })).toBeNull();
+        const holds3b = (await readGitSourceHolds(engine, { sourceIds: [src3] }))[0]?.holds ?? [];
+        expect(holds3b.map(h => h.path)).toEqual([movedAgain3]);
+        expect(holds3b[0]).toMatchObject({ code: 'page_write_failed', meta: { write_failure: { origin: 'image_rename_folder_access' } } });
+
+        // 3c. Updating the original restricted page in the DB (bumping knowledge_revision) while held must hit rename_held, NOT create a public page.
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw(
+          "UPDATE pages SET title = 'Updated Restricted', knowledge_revision = gen_random_uuid() WHERE source_id = $1 AND slug = $2",
+          [src3, oldPath3],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        await retryHeld(engine, src3);
+        await performManagedSync(engine, { sourceId: src3, noPull: true });
+        expect(await engine.getPage(movedAgain3, { sourceId: src3 })).toBeNull();
+        expect((await readGitSourceHolds(engine, { sourceIds: [src3] }))[0]?.holds[0]).toMatchObject({
+          path: movedAgain3,
+          code: 'rename_held',
+          meta: { reason: 'rename_source_changed' },
+        });
+        expect(await withCallerAccess(bobAccess, () => callOp('list_pages', src3, {}, true))).toEqual([]);
+
+        // 4. sync.holds=fail still blocks instead of holding.
+        const oldPath4 = `partners/alice-example/photo-fail-${tag}.png`;
+        const newPath4 = `family/photo-fail-${tag}.png`;
+        const { sourceId: src4, root: root4 } = await setupManagedSource({
+          [oldPath4]: pngWithTag(`move-fail-${tag}`),
+        });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [src4]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+          [src4],
+        );
+        expect((await performManagedSync(engine, { sourceId: src4, noPull: true })).status).toBe('first_sync');
+        await engine.setConfig('sync.holds', 'fail');
+        try {
+          mkdirSync(join(root4, 'family'), { recursive: true });
+          git(root4, 'mv', oldPath4, newPath4);
+          commit(root4, 'move restricted photo with sync.holds=fail');
+          const failSync = await performManagedSync(engine, { sourceId: src4, noPull: true });
+          expect(failSync.status).toBe('blocked_by_failures');
+          expect((await readGitSourceHolds(engine, { sourceIds: [src4] }))[0]?.holds ?? []).toEqual([]);
+        } finally {
+          await engine.setConfig('sync.holds', 'hold');
+        }
+      }), 240_000);
+
+    test('#13899: empty, oversize, and undecodable images hold only the broken image while other files sync, replaced images import, decode timeout holds after 3 tries, and provider outages still block', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+
+        // 1. Empty PNG, corrupt HEIC, and oversize (>20MB, <=24MB) PNG committed alongside a note (weekly/ sorts after photos/).
+        const emptyPath = `photos/empty-${tag}.png`;
+        const corruptPath = `photos/corrupt-${tag}.heic`;
+        const bigPath = `photos/oversize-${tag}.png`;
+        const planSlug = `weekly/plan-${tag}`;
+        const laterSlug = `weekly/later-${tag}`;
+        const { sourceId: src1, root: root1 } = await setupManagedSource({ 'README.md': '# Seed\n' });
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('first_sync');
+        writeRepoFile(root1, emptyPath, Buffer.alloc(0));
+        writeRepoFile(root1, corruptPath, Buffer.from('not-a-valid-heic-payload'));
+        writeRepoFile(root1, bigPath, Buffer.alloc(20 * 1024 * 1024 + 1));
+        writeRepoFile(root1, `${planSlug}.md`, '---\ntype: note\ntitle: Weekly Plan\n---\n# Weekly Plan\n');
+        commit(root1, 'add broken images + weekly plan');
+        const brokenSync = await performManagedSync(engine, { sourceId: src1, noPull: true });
+        expect(brokenSync.status).toBe('synced');
+        expect(await engine.getPage(planSlug, { sourceId: src1 })).not.toBeNull();
+        expect(await engine.getPage(emptyPath, { sourceId: src1 })).toBeNull();
+        expect(await engine.getPage(corruptPath, { sourceId: src1 })).toBeNull();
+        expect(await engine.getPage(bigPath, { sourceId: src1 })).toBeNull();
+
+        // sources status names all three held images with plain-English reasons.
+        const status1 = (await readGitHoldStatuses(engine, [src1])).get(src1)!;
+        expect(status1.count).toBe(3);
+        const byPath = new Map(((await readGitSourceHolds(engine, { sourceIds: [src1] }))[0]?.holds ?? []).map(h => [h.path, h]));
+        expect(byPath.get(emptyPath)).toMatchObject({ code: 'page_write_failed', meta: { write_failure: { origin: 'image_empty' } } });
+        expect(byPath.get(emptyPath)!.message).toContain('empty image');
+        expect(byPath.get(corruptPath)).toMatchObject({ code: 'page_write_failed', meta: { write_failure: { origin: 'image_decode_failed' } } });
+        expect(byPath.get(corruptPath)!.message).toContain('Decode failed');
+        expect(byPath.get(bigPath)).toMatchObject({ code: 'page_write_failed', meta: { write_failure: { origin: 'image_too_large' } } });
+        expect(byPath.get(bigPath)!.message).toContain('Image too large');
+        const statusText = gitHoldStatusLines(src1, status1).join('\n');
+        expect(statusText).toContain(emptyPath);
+        expect(statusText).toContain(corruptPath);
+        expect(statusText).toContain(bigPath);
+
+        // Later commit with another note syncs cleanly while the broken images stay held.
+        writeRepoFile(root1, `${laterSlug}.md`, '---\ntype: note\ntitle: Later Note\n---\n# Later Note\n');
+        commit(root1, 'add later weekly note');
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(laterSlug, { sourceId: src1 })).not.toBeNull();
+
+        // Replacing the empty image with a valid PNG imports it on the next sync and clears only its hold.
+        writeRepoFile(root1, emptyPath, pngWithTag(`replaced-empty-${tag}`));
+        commit(root1, 'replace empty image with valid png');
+        expect((await performManagedSync(engine, { sourceId: src1, noPull: true })).status).toBe('synced');
+        expect(await engine.getPage(emptyPath, { sourceId: src1 })).not.toBeNull();
+        const remainingPaths = ((await readGitSourceHolds(engine, { sourceIds: [src1] }))[0]?.holds ?? []).map(h => h.path).sort();
+        expect(remainingPaths).toEqual([corruptPath, bigPath].sort());
+
+        // 2. Decode timeout: retries transiently on tries 1 & 2, then holds page_write_failed on try 3 so the source unblocks.
+        const slowPath = `photos/slow-${tag}.heic`;
+        const afterTimeoutSlug = `weekly/after-timeout-${tag}`;
+        const { sourceId: src2, root: root2 } = await setupManagedSource({ 'README.md': '# Seed\n' });
+        expect((await performManagedSync(engine, { sourceId: src2, noPull: true })).status).toBe('first_sync');
+        writeRepoFile(root2, slowPath, pngWithTag(`slow-heic-${tag}`));
+        writeRepoFile(root2, `${afterTimeoutSlug}.md`, '---\ntype: note\ntitle: After Timeout\n---\n# After Timeout\n');
+        commit(root2, 'add slow-decoding image + note');
+        installFaultHook(async (point, detail) => {
+          if (point !== 'consumer:preparing' || detail.operation !== 'submit_job' || !detail.requestId) return;
+          const [row] = await engine.executeRaw<{ slug: string }>('SELECT slug FROM persistence_requests WHERE request_id = $1::uuid', [detail.requestId]);
+          if (row?.slug !== slowPath) return;
+          const err = opError('invalid_params', `Decode failed for ${slowPath}: HEIC/AVIF decode exceeded the 15000ms subprocess timeout and was terminated.`, 'Re-export as PNG or JPEG.');
+          err.syncRefusal = { origin: 'image_decode_timeout' };
+          throw err;
+        });
+        const t1 = await performManagedSync(engine, { sourceId: src2, noPull: true });
+        const t2 = await performManagedSync(engine, { sourceId: src2, noPull: true });
+        expect([t1.status, t2.status]).toEqual(['blocked_by_failures', 'blocked_by_failures']);
+        expect((await readGitSourceHolds(engine, { sourceIds: [src2] }))[0]?.holds ?? []).toEqual([]);
+        expect(await engine.getPage(afterTimeoutSlug, { sourceId: src2 })).toBeNull();
+        const t3 = await performManagedSync(engine, { sourceId: src2, noPull: true });
+        installFaultHook(undefined);
+        expect(t3.status).toBe('synced');
+        expect(await engine.getPage(afterTimeoutSlug, { sourceId: src2 })).not.toBeNull();
+        const slowHold = (await readGitSourceHolds(engine, { sourceIds: [src2] }))[0]?.holds[0];
+        expect(slowHold).toMatchObject({
+          path: slowPath,
+          code: 'page_write_failed',
+          meta: { write_failure: { origin: 'image_decode_timeout', attempts: 3 } },
+        });
+        expect(slowHold!.message).toContain('timed out');
+
+        // 3. Provider outage (embedMultimodal failure) must stay source-blocking rather than silently holding valid images.
+        const validOutagePath = `photos/outage-${tag}.png`;
+        const { sourceId: src3, root: root3 } = await setupManagedSource({ 'README.md': '# Seed\n' });
+        expect((await performManagedSync(engine, { sourceId: src3, noPull: true })).status).toBe('first_sync');
+        writeRepoFile(root3, validOutagePath, pngWithTag(`outage-${tag}`));
+        commit(root3, 'add valid image during provider outage');
+        const savedFetch = globalThis.fetch;
+        globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+          if (String(url).includes('voyageai.com')) return new Response('service unavailable', { status: 503 });
+          return savedFetch(url as string, init);
+        }) as unknown as typeof fetch;
+        try {
+          const out1 = await performManagedSync(engine, { sourceId: src3, noPull: true });
+          const out2 = await performManagedSync(engine, { sourceId: src3, noPull: true });
+          const out3 = await performManagedSync(engine, { sourceId: src3, noPull: true });
+          expect([out1.status, out2.status, out3.status]).toEqual(['blocked_by_failures', 'blocked_by_failures', 'blocked_by_failures']);
+          expect((await readGitSourceHolds(engine, { sourceIds: [src3] }))[0]?.holds ?? []).toEqual([]);
+        } finally {
+          globalThis.fetch = savedFetch;
+        }
+
+        // 4. pageMovedSinceAdmission detects renamed source page movement (revision_conflict -> concurrent_write hold instead of blocking).
+        const mvOld = `photos/mv-adm-old-${tag}.png`;
+        const mvNew = `photos/mv-adm-new-${tag}.png`;
+        const { sourceId: src4 } = await setupManagedSource({ [mvOld]: pngWithTag(`mv-adm-${tag}`) });
+        expect((await performManagedSync(engine, { sourceId: src4, noPull: true })).status).toBe('first_sync');
+        const mvSnap = (await engine.readPageSnapshot(mvOld, { sourceId: src4, includeDeleted: true }))!;
+        const moved = await pageMovedSinceAdmission(
+          engine,
+          src4,
+          { slug: mvNew, pageId: null, intent: { expected_revision: null, renameFrom: { sourcePath: mvOld, slug: mvOld, pageId: mvSnap.page.id, revision: randomUUID() } } },
+          { state: 'conflict', error_code: 'revision_conflict' },
+        );
+        expect(moved).toEqual({ revision: mvSnap.revision, slug: mvOld });
       }), 240_000);
   });
 }

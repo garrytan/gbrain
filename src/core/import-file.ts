@@ -17,7 +17,7 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
-import { IMAGE_IMPORT_STORAGE_ORIGIN, normalizeImageStoragePath, preserveImageAccessLabels, preserveImagePageType, readRenamedImagePage, upsertImageAssetFile } from './engine-sql/image-files.ts';
+import { IMAGE_IMPORT_STORAGE_ORIGIN, normalizeImageStoragePath, preserveImageAccessLabels, preserveImagePageType, readRenamedImagePage, upsertImageAssetFile, type ImageRefusalOrigin } from './engine-sql/image-files.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
@@ -31,7 +31,7 @@ import { prepareFenceAwareMarkdownChunks } from './markdown-chunks.ts';
 import { prepareCodeChunks, installCodeChunkEdges, mapCodeEdges } from './code-chunks.ts';
 import { detectCodeLanguage, CHUNKER_VERSION, GRAMMAR_REVISIONS, type SupportedCodeLanguage } from './chunkers/code.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
-import { decodeGuardedIsobmffImage, parseMaxImagePixelsConfig, readOptionalEngineConfig } from './converters/index.ts';
+import { decodeGuardedIsobmffImage, DocumentConversionError, parseMaxImagePixelsConfig, readOptionalEngineConfig } from './converters/index.ts';
 import { continueDeferredProjection, DEFERRED_CHUNK_REPLACEMENT, installPageEmbeddings, installPageProjection, preparePageProjection, projectionBelowSafeFence, queuePageProjection,
   readProjectionSnapshot, resealSafeChunks, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
 import { sanitizeText } from './batch-rows.ts';
@@ -139,7 +139,7 @@ export interface ImportResult {
    * skip repeats until one file is renamed. #5988: a content refusal carries
    * its hold code (with `refusal`); sync holds it, other callers fail it.
    */
-  skip_reason?: 'malformed_path' | 'slug_collision' | ContentRefusal['code'];
+  skip_reason?: 'malformed_path' | 'slug_collision' | ContentRefusal['code'] | ImageRefusalOrigin;
   /**
    * Advisory (schema.type_warnings): the page's explicit frontmatter `type:`
    * is an alias of a canonical pack type or undeclared in the pack. The type
@@ -1833,14 +1833,12 @@ export async function importImageFile(
   // Defense-in-depth: reject symlinks before reading bytes.
   const lstat = lstatSync(filePath);
   if (lstat.isSymbolicLink()) {
-    return { slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, error: `Skipping symlink: ${filePath}` };
+    return { slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, skip_reason: 'image_symlink', error: `Skipping symlink: ${filePath}` };
   }
   const stat = statSync(filePath);
   if (stat.size > MAX_IMAGE_BYTES) {
     return {
-      slug: slugifyPath(relativePath),
-      status: 'skipped',
-      chunks: 0,
+      slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, skip_reason: 'image_too_large',
       error: `Image too large (${stat.size} bytes, max ${MAX_IMAGE_BYTES}). Voyage multimodal caps at 20MB per input.`,
     };
   }
@@ -1857,9 +1855,9 @@ export async function importImageFile(
     : undefined;
   const buf = opts.prepare && opts.bytes ? opts.bytes : readSourceFileSync(filePath);
   if (buf.byteLength === 0) {
-    return { slug: imageSlug, status: 'error', chunks: 0, error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
+    return { slug: imageSlug, status: 'error', chunks: 0, skip_reason: 'image_empty', error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
   }
-  if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
+  if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, skip_reason: 'image_too_large', error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
   const hash = createHash('sha256').update(buf).digest('hex');
 
   const existing = await engine.getPage(imageSlug, { ...sourceOpts, includeDeleted: true });
@@ -1868,7 +1866,7 @@ export async function importImageFile(
   if (hadProtectedOcr && prior?.content_hash === hash) {
     // OCR being disabled, failing, or returning clean text on a later run (including a rename)
     // cannot make the same protected pixels safe for visual ranking.
-    return { slug: imageSlug, status: 'skipped', chunks: 0,
+    return { slug: imageSlug, status: 'skipped', chunks: 0, skip_reason: 'image_protected_ocr',
       error: 'Image OCR contains protected sections. Remove that content from the source image and reimport the changed image.' };
   }
   if (existing?.content_hash === hash) {
@@ -1900,10 +1898,9 @@ export async function importImageFile(
     const maxPixels = parseMaxImagePixelsConfig(await readOptionalEngineConfig(engine, 'ingestion.max_image_pixels'));
     decoded = await decodeIfNeeded(ext, buf, maxPixels);
   } catch (err) {
+    const skipReason: ImageRefusalOrigin = err instanceof DocumentConversionError && err.docReason === 'image_decode_timeout' ? 'image_decode_timeout' : 'image_decode_failed';
     return {
-      slug: imageSlug,
-      status: 'error',
-      chunks: 0,
+      slug: imageSlug, status: 'error', chunks: 0, skip_reason: skipReason,
       error: `Decode failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}`,
     };
   }

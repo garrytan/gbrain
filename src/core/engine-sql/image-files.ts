@@ -25,6 +25,42 @@ import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fra
 
 export const IMAGE_IMPORT_STORAGE_ORIGIN = 'image_import';
 
+/**
+ * Closed refusal origins for managed image imports and renames (#13014, #13899).
+ * Persisted in `persistence_requests.error_detail.origin` so per-file hold
+ * classification never depends on human-facing error message text.
+ */
+export const IMAGE_HOLD_IMMEDIATE_ORIGINS = [
+  'image_empty',
+  'image_too_large',
+  'image_decode_failed',
+  'image_protected_ocr',
+  'image_symlink',
+  'image_rename_foreign_attachment',
+  'image_rename_derived_from',
+  'image_rename_folder_access',
+] as const;
+export type ImageHoldImmediateOrigin = typeof IMAGE_HOLD_IMMEDIATE_ORIGINS[number];
+
+export const IMAGE_HOLD_REPEATED_ORIGINS = [
+  'image_decode_timeout',
+] as const;
+export type ImageHoldRepeatedOrigin = typeof IMAGE_HOLD_REPEATED_ORIGINS[number];
+
+export type ImageRefusalOrigin = ImageHoldImmediateOrigin | ImageHoldRepeatedOrigin;
+
+export function isImmediateImageHoldOrigin(origin: unknown): origin is ImageHoldImmediateOrigin {
+  return typeof origin === 'string' && (IMAGE_HOLD_IMMEDIATE_ORIGINS as readonly string[]).includes(origin);
+}
+
+export function isRepeatedImageHoldOrigin(origin: unknown): origin is ImageHoldRepeatedOrigin {
+  return typeof origin === 'string' && (IMAGE_HOLD_REPEATED_ORIGINS as readonly string[]).includes(origin);
+}
+
+export function isImageHoldOrigin(origin: unknown): origin is ImageRefusalOrigin {
+  return isImmediateImageHoldOrigin(origin) || isRepeatedImageHoldOrigin(origin);
+}
+
 const RENAMED_IMAGE_PAGE = Symbol('gbrain.renamedImagePage');
 
 /** Internal side-channel passing a managed-sync rename source page to `importImageFile` without expanding the public `ImportImageOptions` surface. */
