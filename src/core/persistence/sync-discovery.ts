@@ -851,7 +851,7 @@ function heldOriginPresent(discovered: SyncDiscovery, originSourcePath: string, 
   const o = syncOriginPath(originSourcePath);
   const prefix = originScope?.slugMode === 'source-root' && originScope.scope ? `${originScope.scope}/` : null;
   const rel = prefix && o.startsWith(prefix) ? o.slice(prefix.length) : o;
-  if (working) { try { readSyncFile(discovered.root, rel); return true; } catch { return false; } }
+  if (working) return workingTreeFilePresent(discovered.root, rel);
   return readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(rel)]).has(gitPathOf(rel));
 }
 async function applyHeldMove(engine: BrainEngine, input: { discovered: SyncDiscovery; selected: SyncEntry[]; identities: HeldIdentity[]; deleted: Set<number>;
@@ -876,7 +876,12 @@ async function heldRowMatchesEntry(engine: BrainEngine, input: { discovered: Syn
   const { discovered, row, winner, renameHolds, originScope, working, state, gitPathOf } = input;
   if (winner.path === row.path) return false;
   const format: 'sha1' | 'sha256' = discovered.target.length === 64 ? 'sha256' : 'sha1';
-  const readBytes = (relPath: string): Buffer | null => { try { return readSyncFile(discovered.root, relPath); } catch { return null; } };
+  const readBytes = (relPath: string): Buffer | null => {
+    try { return readSyncFile(discovered.root, relPath); }
+    catch { // silent-read-ok: missing or non-regular working-tree entry has no bytes for content matching
+      return null;
+    }
+  };
   const winnerBytes = working || winner.working ? readBytes(winner.path) : null;
   const winnerHash = winnerBytes ? sha256(winnerBytes) : null;
   const winnerOid = winnerBytes ? gitBlobOid(winnerBytes, format) : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(winner.path)]).get(gitPathOf(winner.path))?.oid ?? null;
