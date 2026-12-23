@@ -36,7 +36,7 @@ import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS, type ChatResul
 import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { mergedProviderEnv } from '../ai/provider-env.ts';
 import { loadConfig, type GBrainConfig } from '../config.ts';
-import { providerKeyReady, resolveModel, TIER_DEFAULTS } from '../model-config.ts';
+import { firstMeasuredModel, resolveModel, TIER_DEFAULTS } from '../model-config.ts';
 import { dailyLedger, estimateChatCallUsd, FENCE_REPAIR_LEDGER, settleChatAnswerUsd, type DailyLedger } from '../budget/daily-ledger.ts';
 import { extractFailedChatAttempts, type ChatCallUsage } from '../budget/chat-usage.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
@@ -62,8 +62,7 @@ export async function resolveContentRepairModelWithSource(engine: Pick<BrainEngi
   if ((await read(CONTENT_REPAIR_MODEL_KEY))?.trim()) return { model: await resolveModel(engine, { configKey: CONTENT_REPAIR_MODEL_KEY, tier: 'deep', fallback: TIER_DEFAULTS.deep }), source: 'config' };
   if ((await read(FENCE_REPAIR_MODEL_KEY))?.trim()) return { model: await resolveModel(engine, { configKey: FENCE_REPAIR_MODEL_KEY, tier: 'deep', fallback: TIER_DEFAULTS.deep }), source: 'fence_config' };
   const keys = env ? Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => !!e[1])) : mergedProviderEnv(fileConfig(), process.env);
-  const measured = [...CONTENT_REPAIR_MEASURED_MODELS, ...FENCE_REPAIR_MEASURED_MODELS].find(model => providerKeyReady(model, keys)) ?? null;
-  return { model: measured, source: 'measured' };
+  return { model: firstMeasuredModel([...CONTENT_REPAIR_MEASURED_MODELS, ...FENCE_REPAIR_MEASURED_MODELS], keys), source: 'measured' };
 }
 
 export async function resolveContentRepairModel(engine: Pick<BrainEngine, 'getConfig'>, env?: Record<string, string | undefined>): Promise<string | null> {
