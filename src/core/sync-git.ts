@@ -358,10 +358,46 @@ export async function gitAsync(
   return raw ? r.stdout : r.stdout.trim();
 }
 
-/** #13388: whether a commit after `base`, up to `head`, touched `path`: true when Git can't say. */
-export async function touchedSince(repoPath: string, base: string, head: string, path: string): Promise<boolean> {
-  // silent-read-ok: a history Git can't read leaves the file's origin unknown, so the caller holds it and keeps both pages
-  return gitAsync(repoPath, ['rev-list', '-1', '--full-history', `${base}..${head}`, '--', `:(top,literal)${path}`], { silenceStderr: true }).then(Boolean, () => true);
+/** #13388: what the commits after `base` did to the files: where each file still in place came from, and every path a commit touched. */
+export interface CommitHistory { renamed: Map<string, { from: string; similarity: number }>; touched: Set<string> }
+
+/**
+ * #13388: follows every file through the commits after `base` up to `head`, one commit at a time. A diff of the two ends can't
+ * tell which of two equal files was renamed, or that a file was removed before another took its name. Neither can one commit that
+ * drops both: Git then picks one, so that pair is left out. Null when Git can't say.
+ */
+export async function commitHistory(repoPath: string, base: string, head: string): Promise<CommitHistory | null> {
+  // silent-read-ok: without a readable history the caller keeps to the two ends and names no page it can't tell apart
+  const out = await gitAsync(repoPath, ['log', '--reverse', '--topo-order', '--diff-merges=first-parent', '--no-show-signature', '--raw', '-z', '--no-abbrev', '-M', '-B', '--format=%x01%P', `${base}..${head}`], { silenceStderr: true, raw: true }).catch(() => null);
+  if (out === null) return null;
+  const origin = new Map<string, { from: string; similarity: number } | null>(), touched = new Set<string>();
+  let moves: Array<{ from: string; to: string; similarity: number; blob: string }> = [], placed: string[] = [], left: string[] = [], merge = false;
+  const endCommit = () => {
+    const came = moves.map(({ from, to, similarity, blob }) => {
+      if (left.indexOf(blob) !== left.lastIndexOf(blob)) return [to, null] as const;
+      const before = origin.has(from) ? origin.get(from)! : { from, similarity: 100 };
+      return [to, before && { from: before.from, similarity: Math.min(before.similarity, similarity) }] as const;
+    });
+    for (const path of [...moves.map(move => move.from), ...placed]) origin.set(path, null);
+    for (const [to, from] of came) origin.set(to, from);
+    moves = []; placed = []; left = [];
+  };
+  const tokens = out.split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]!.startsWith('\x01')) { endCommit(); merge = tokens[i]!.includes(' '); continue; }
+    const status = /^\n?:\S+ \S+ (\S+) \S+ ([A-Z])(\d*)$/.exec(tokens[i]!);
+    if (!status) continue;
+    const path = tokens[++i]!;
+    touched.add(path);
+    const to = status[2] === 'R' ? tokens[++i]! : null;
+    if (to !== null) touched.add(to);
+    // The commits a merge brought in are followed one by one; its own changes only count as touched.
+    if (merge) continue;
+    if (to !== null) { left.push(status[1]!); moves.push({ from: path, to, similarity: Number(status[3]), blob: status[1]! }); }
+    else if (status[2] === 'A' || status[2] === 'D') { placed.push(path); if (status[2] === 'D') left.push(status[1]!); }
+  }
+  endCommit();
+  return { renamed: new Map([...origin].flatMap(([path, from]) => from && from.from !== path ? [[path, from] as const] : [])), touched };
 }
 
 /**

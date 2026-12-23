@@ -39,6 +39,7 @@ import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { explicitMarkdownTitle } from './markdown.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason, type RenameSideSource, type SyncManifest } from './sync.ts';
 import { computeSyncDelta, type SyncDeltaResult } from './sync-delta.ts';
+import type { CommitHistory } from './sync-git.ts';
 
 const HEAD_BYTES = 64 * 1024;
 
@@ -423,8 +424,22 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'executeRaw'>
   return decided.renamed.length ? 'confirmed' : 'downgraded';
 }
 
+/** #13388: a range's manifest with the renames its commits recorded, for the files the range removed. They replace what the two ends alone suggest. */
+export function withCommitRenames(manifest: SyncManifest, history: CommitHistory): SyncManifest {
+  const gone = new Set([...manifest.deleted, ...manifest.renamed.map(pair => pair.from)]);
+  const recorded = [...history.renamed].filter(([, { from }]) => gone.has(from)).map(([to, { from, similarity }]) => ({ from, to, similarity }));
+  if (!recorded.length) return manifest;
+  const from = new Set(recorded.map(pair => pair.from)), to = new Set(recorded.map(pair => pair.to));
+  const dropped = manifest.renamed.filter(pair => from.has(pair.from) || to.has(pair.to));
+  return { ...manifest,
+    added: [...manifest.added, ...dropped.map(pair => pair.to)].filter(path => !to.has(path)),
+    modified: manifest.modified.filter(path => !to.has(path)),
+    deleted: [...manifest.deleted, ...dropped.map(pair => pair.from)].filter(path => !from.has(path)),
+    renamed: [...manifest.renamed.filter(pair => !dropped.includes(pair)), ...recorded] };
+}
+
 /** `computeSyncDelta` of a commit range with its renames confirmed (the commit-range half of every incremental sync). */
-export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
+export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts & { history?: CommitHistory | null }): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
   const delta = computeSyncDelta(repo, from, to);
-  return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, delta.manifest, opts) } : delta;
+  return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, opts.history ? withCommitRenames(delta.manifest, opts.history) : delta.manifest, opts) } : delta;
 }

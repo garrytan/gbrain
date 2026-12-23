@@ -293,6 +293,117 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect(await holds()).toEqual([]);
   }, 180_000);
 
+  for (const [what, gone, pause] of [['live', null, false], ['deleted with gbrain delete', 'deleted', false], ['deleted and purged', 'purged', false], ['live, deletes paused', null, true]] as const) test(`two notes with the same text, one removed and the other renamed to the name of a file removed with it, before one sync (its page ${what}): the renamed note keeps its page`, async () => {
+    write('people/a.md', person('Alice Example'));
+    write('people/new.md', person('Another Example', 'Another page.'));
+    const { old } = await arrange({ stored: null });
+    if (gone) await removeStored();
+    if (gone === 'purged') await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+    git('rm', '-q', 'people/a.md', 'people/new.md');
+    commit();
+    rename();
+    if (pause) { await engine.setConfig('sync.admission', 'imports_only'); try { await sync(); await sync(); } finally { await engine.unsetConfig('sync.admission'); } }
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: gone === 'purged' ? 'people/new' : 'people/old', live: true, ...ROWS } }));
+    expect((await holds()).map(hold => [hold.path, hold.meta.rename_from?.slug])).toEqual(gone === 'purged' ? [] : [['people/new.md', 'people/old']]);
+    git('mv', 'people/new.md', 'people/alice.md');
+    commit();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
+  for (const pause of [false, true]) test(`a file removed in one commit and a note with the same text renamed to its name in the next, before one sync${pause ? ', deletes paused' : ''}: the note keeps its page`, async () => {
+    for (const path of ['people/new.md', 'people/twin.md']) write(path, person('Alice Example'));
+    const { old } = await arrange({ stored: null });
+    git('rm', '-q', 'people/new.md');
+    commit();
+    rename();
+    if (pause) { await engine.setConfig('sync.admission', 'imports_only'); try { await sync(); await sync(); } finally { await engine.unsetConfig('sync.admission'); } }
+    await everyStep(async step => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
+      expect({ step, held: (await holds()).map(hold => [hold.path, hold.meta.rename_from?.slug]) }).toEqual({ step, held: [['people/new.md', 'people/old']] });
+    });
+    git('mv', 'people/new.md', 'people/alice.md');
+    commit();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
+  for (const gone of [false, true]) test(`a file removed in one commit and a note renamed to its name with an edit in the next, before one sync${gone ? ' (its page deleted with gbrain delete)' : ''}: the note keeps its page`, async () => {
+    write('people/new.md', person('Another Example', 'Another page.'));
+    const { old } = await arrange({ stored: null });
+    if (gone) await removeStored();
+    git('rm', '-q', 'people/new.md');
+    commit();
+    rename('people/new.md', person('Alice Example', `${LONG}\nAn added line.`));
+    await everyStep(async step => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
+      expect({ step, held: (await holds()).map(hold => [hold.path, hold.meta.rename_from?.slug]) }).toEqual({ step, held: [['people/new.md', 'people/old']] });
+    });
+    git('mv', 'people/new.md', 'people/alice.md');
+    commit();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
+  test('a note renamed to a purged name that a page stored without a file took since: both pages stay', async () => {
+    write('people/new.md', person('Another Example', 'Another page.'));
+    const { old } = await arrange({ stored: null });
+    await removeStored();
+    await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+    await writes(false);
+    await engine.transaction(tx => withCoordinatedWrite(tx, [source], () => tx.putPage('people/new', { type: 'person', title: 'Another page', compiled_truth: 'A page stored later.' }, { sourceId: source }), TEST_WRITE_ATTRIBUTION));
+    await writes(true);
+    const [{ id: stored }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/new'", [source]) as [{ id: number }];
+    git('rm', '-q', 'people/new.md');
+    commit();
+    rename();
+    await everyStep(async step => {
+      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
+      expect({ step, stored: await page(stored) }).toMatchObject({ step, stored: { slug: 'people/new', live: true, body: 'A page stored later.' } });
+    });
+    expect((await holds()).map(hold => [hold.path, hold.meta.rename_from?.slug])).toEqual([['people/new.md', 'people/old']]);
+  }, 180_000);
+
+  for (const purged of [false, true]) test(`the file of a ${purged ? 'purged' : 'deleted'} page that nobody touched takes no part when a note with the same text is deleted`, async () => {
+    write('people/new.md', person('Alice Example'));
+    const { old } = await arrange({ stored: null });
+    await removeStored();
+    if (purged) await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+    git('rm', '-q', 'people/old.md');
+    commit();
+    await sync();
+    expect(await page(old)).toMatchObject({ slug: 'people/old', live: false });
+    await sync({ full: true });
+    expect(await page(old)).toMatchObject({ slug: 'people/old', live: false });
+    expect(await engine.executeRaw("SELECT id FROM pages WHERE source_id=$1 AND slug='people/new' AND deleted_at IS NULL", [source])).toEqual([]);
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
+  test('two notes with the same text leave in the commit that replaces a purged page\'s file with that text: neither page takes the name', async () => {
+    write('people/a.md', person('Alice Example'));
+    write('people/new.md', person('Another Example', Array.from({ length: 40 }, (_, i) => `Entry ${i * 7} about something else entirely.`).join('\n')));
+    const { old } = await arrange({ stored: null });
+    const [{ id: twin }] = await engine.executeRaw<{ id: number }>("SELECT id::int AS id FROM pages WHERE source_id=$1 AND slug='people/a'", [source]) as [{ id: number }];
+    await removeStored();
+    await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+    git('rm', '-q', 'people/a.md', 'people/new.md');
+    rename();
+    for (const full of [false, false, true]) {
+      await sync({ full });
+      expect([await page(old), await page(twin)]).toMatchObject([{ slug: 'people/old', ...ROWS }, { slug: 'people/a' }]);
+    }
+  }, 180_000);
+
+  test('two notes with the same text, one removed and the other renamed to a free name in the next commit: the renamed note\'s page moves', async () => {
+    write('people/a.md', person('Alice Example'));
+    const { old } = await arrange({ stored: null });
+    git('rm', '-q', 'people/a.md');
+    commit();
+    rename('people/alice.md');
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
+  }, 180_000);
+
   for (const deleted of [false, true]) test(`sync.holds=fail with a ${deleted ? 'deleted' : 'live'} stored page: sync stops and says why, and the note's page stays`, async () => {
     const { old, stored } = await arrange();
     if (deleted) await removeStored();
