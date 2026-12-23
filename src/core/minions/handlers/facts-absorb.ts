@@ -15,6 +15,7 @@ import { readManagedMode } from '../../persistence/managed-mode.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import type { MinionJobContext } from '../types.ts';
+import { OperationError } from '../../ops/contract.ts';
 import type { recordFactsCoverageOutcome } from '../../facts/durable-coverage.ts';
 
 /** Shared predicate: an inline result reporting execution-time unavailability. */
@@ -95,24 +96,40 @@ function isBenignDeferralError(err: unknown): boolean {
   });
 }
 
+/** Nothing was sent or admitted: the job waits without using an attempt. The log row thins out as the wait goes on. */
+async function deferBeforeExtraction(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string, err: OperationError): Promise<never> {
+  const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
+  const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
+  if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
+    const { writeFactsAbsorbFailure } = await import('../../facts/absorb-log.ts');
+    await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+  }
+  throw new JobDeferredError(err.code === 'refresh_recovery_required' ? 'worktree_refreshing' : err.code, err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
+}
+
+/** GST-6991: waits while a refresh holds the checkout; its answer would be refused at admission, after it was paid for. */
+async function deferWhileCheckoutRefreshes(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string): Promise<void> {
+  if (job.signal?.aborted) return;
+  const { factsWriteRefreshRefusal } = await import('../../persistence/facts-maintenance.ts');
+  const refusal = await factsWriteRefreshRefusal(engine, sourceId);
+  if (refusal) await deferBeforeExtraction(engine, job, slug, sourceId, refusal);
+}
+
 async function handleFactsAbsorbRefusal(
   engine: BrainEngine,
   job: MinionJobContext,
   slug: string,
   sourceId: string,
   err: unknown,
+  llmDispatched: boolean,
 ): Promise<never> {
   if (isBenignDeferralError(err) || job.signal?.aborted) throw err;
   const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
   const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
-  if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
-    const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
-    const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
-    if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
-      await writeFactsAbsorbFailure(engine, slug, err, sourceId);
-    }
-    throw new JobDeferredError('writer_lock_unavailable', err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
-  }
+  // GST-6991: a run that only re-admits facts an earlier one paid for meets the refresh at admission, with no call to lose.
+  const refreshing = !llmDispatched && err instanceof OperationError && err.writeRequest === undefined
+    && (err.code === 'worktree_refreshing' || err.code === 'refresh_recovery_required');
+  if (refreshing || isPreExtractionWriterBusy(err)) return deferBeforeExtraction(engine, job, slug, sourceId, err);
   await writeFactsAbsorbFailure(engine, slug, err, sourceId);
   const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
     target_slug?: string;
@@ -259,7 +276,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
     const input = await readFactsBackstopJobPage(engine, job.data);
     if ('skipped' in input) return { skipped: input.skipped, slug, sourceId };
     const page = input.page;
-    const refuse = (err: unknown): Promise<never> => handleFactsAbsorbRefusal(engine, job, slug, sourceId, err);
+    const refuse = (err: unknown): Promise<never> => handleFactsAbsorbRefusal(engine, job, slug, sourceId, err, llmDispatched);
 
     const { runFactsBackstop, coerceNotabilityFilter } = await import('../../facts/backstop.ts');
     const notabilityFilter = coerceNotabilityFilter(job.data.notabilityFilter);
@@ -446,7 +463,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
           attemptId,
           policyHash,
           strictCoverage: attemptId !== null,
-          onBeforeLlmDispatch: async () => {
+          onBeforeLlmDispatch: async (managed) => {
+            if (managed) await deferWhileCheckoutRefreshes(engine, job, slug, sourceId);
             if (attemptId) {
               const ok = llmDispatched
                 ? await renewFactsLease(engine, pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, { readRevision, policyHash })
