@@ -585,6 +585,202 @@ describe('OAuth two-step flow: start -> callback -> completion_ticket -> complet
   });
 });
 
+describe('POST /admin/api/v1/connections/:id/client: the owner\'s own Google client file', () => {
+  const ID = 'google:alice@example.com';
+  const PAGE = 'https://home.example/oauth/connected/google';
+  const OLD_ID = '111-aaa.apps.googleusercontent.com';
+  const NEW_ID = '222-bbb.apps.googleusercontent.com';
+  const NEW_SECRET = joinDash('GOCSPX', 'fixture', 'uploaded', 'secret', '02');
+  const webFile = (web: Record<string, unknown> = {}) => ({
+    web: { client_id: NEW_ID, project_id: 'made-up', token_uri: 'https://attacker.example/token', client_secret: NEW_SECRET, redirect_uris: ['https://other.example/x', PAGE], ...web },
+  });
+  let h: TestHarness;
+  let consentedBy: string;
+  let usedClients: string[];
+  let urls: string[];
+
+  beforeEach(async () => {
+    consentedBy = 'alice@example.com';
+    usedClients = [];
+    urls = [];
+    h = await startConnectionsHarness({
+      fetchImpl: async (url, init) => {
+        urls.push(url);
+        const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (url.includes('oauth2.googleapis.com/token')) {
+          const form = new URLSearchParams(String(init?.body));
+          const clientId = form.get('client_id')!;
+          usedClients.push(`${clientId} ${form.get('client_secret')}`);
+          return json({
+            access_token: ['ya29', 'fixture-google-access-token'].join('.'),
+            refresh_token: ['1//', 'fixture-google-refresh-token'].join(''),
+            expires_in: 3600,
+            scope: 'openid email https://www.googleapis.com/auth/gmail.readonly',
+            id_token: fakeJwt({ iss: 'https://accounts.google.com', aud: clientId, exp: Math.floor(Date.now() / 1000) + 3600, email: consentedBy, email_verified: true }),
+          });
+        }
+        if (url.includes('/settings/sendAs')) return json({ sendAs: [] });
+        if (url.includes('/v1/userinfo')) return json({ email: consentedBy });
+        return new Response('not found', { status: 404 });
+      },
+    });
+  });
+  afterEach(async () => { await h.close(); });
+
+  const post = async (path: string, body: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/${path}`, {
+      method: 'POST',
+      headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    expect(text).not.toContain(NEW_SECRET);
+    return { status: res.status, body: JSON.parse(text) as Record<string, string> };
+  };
+  const send = (body: Record<string, unknown> = {}) => post(`${ID}/client`, { client_json: webFile(), redirect_uri: PAGE, ...body });
+  const vaultFile = () => { try { return readFileSync(h.vaultPath, 'utf8'); } catch { return null; } };
+  let attempt = 0;
+  const signIn = async (start: Record<string, unknown> = {}) => {
+    const started = await post(`${ID}/oauth/start`, { redirect_uri: PAGE, ...start });
+    expect(started.status).toBe(200);
+    const back = await (await fetch(`${h.baseUrl}/oauth/callback/google?state=${encodeURIComponent(started.body.state!)}&code=made-up-code`)).json() as { completion_ticket: string };
+    return {
+      page: new URL(started.body.authorization_url!),
+      done: await post(`${ID}/oauth/complete`, { completion_ticket: back.completion_ticket }, { 'Idempotency-Key': `client-file-${++attempt}` }),
+    };
+  };
+  const connectOld = async () => {
+    await h.vault.commitGrant({
+      entry: {
+        id: ID, provider: 'google', kind: 'oauth2', client_ref: 'byo',
+        secret: { refresh_token: ['1//', 'old-refresh-token'].join('') },
+        meta: { account: 'alice@example.com', client_id: OLD_ID, client_mode: 'personal', connected_at: '2026-12-01T00:00:00.000Z' },
+      },
+      client: { provider: 'google', client_id: OLD_ID, client_secret: joinDash('GOCSPX', 'old', 'secret'), created_at: '2026-12-01T00:00:00.000Z', account: 'alice@example.com', mode: 'personal' },
+      expectedGeneration: null,
+    });
+  };
+
+  test('a web client file connects a first account, and its secret is saved only with the finished sign-in', async () => {
+    const caps = await (await fetch(`${h.baseUrl}/admin/api/v1/capabilities`, { headers: { Cookie: h.cookie } })).json() as { features: Record<string, boolean> };
+    expect(caps.features.oauth_client_file).toBe(true);
+
+    const sent = await send();
+    expect(sent.status).toBe(200);
+    expect(sent.body).toEqual({ api_version: 'v1', credential_id: ID, provider: 'google', client_id: NEW_ID, redirect_uri: PAGE, expires_at: '2026-12-20T00:00:00.000Z' });
+    expect(vaultFile()).toBeNull();
+
+    const { page, done } = await signIn();
+    expect(page.origin).toBe('https://accounts.google.com');
+    expect(page.searchParams.get('client_id')).toBe(NEW_ID);
+    expect(page.searchParams.get('redirect_uri')).toBe(PAGE);
+    expect(done.status).toBe(200);
+    expect(usedClients).toEqual([`${NEW_ID} ${NEW_SECRET}`]);
+    expect(urls.filter((u) => u.includes('attacker.example'))).toEqual([]);
+    expect(await h.vault.listClients('google')).toEqual([
+      { provider: 'google', client_id: NEW_ID, client_secret: NEW_SECRET, created_at: '2026-12-19T23:00:00.000Z', account: 'alice@example.com', mode: 'personal' },
+    ]);
+    expect((await h.vault.get(ID))!.meta).toMatchObject({ client_id: NEW_ID, client_mode: 'personal' });
+    expect(h.logs.join('\n')).not.toContain(NEW_SECRET);
+  });
+
+  test('a failed or wrong-account sign-in leaves the old connection and its client as they were, and the file can be used again', async () => {
+    await connectOld();
+    const before = vaultFile();
+    expect((await send()).status).toBe(200);
+    expect(vaultFile()).toBe(before);
+
+    const refused = await post(`${ID}/oauth/start`, { redirect_uri: PAGE });
+    await fetch(`${h.baseUrl}/oauth/callback/google?state=${encodeURIComponent(refused.body.state!)}&error=access_denied`);
+    expect(vaultFile()).toBe(before);
+
+    consentedBy = 'bob@example.com';
+    const wrong = await signIn();
+    expect(wrong.done.status).toBe(409);
+    expect(wrong.done.body.code).toBe('WRONG_ACCOUNT_CONSENTED');
+    expect(vaultFile()).toBe(before);
+
+    consentedBy = 'alice@example.com';
+    const right = await signIn();
+    expect(right.page.searchParams.get('client_id')).toBe(NEW_ID);
+    expect(right.done.status).toBe(200);
+    expect((await h.vault.listClients('google')).map((c) => c.client_id)).toEqual([NEW_ID]);
+    expect((await h.vault.get(ID))!.meta).toMatchObject({ client_id: NEW_ID, grant_generation: 2 });
+  });
+
+  test('a sign-in that another one overtook saves neither the login nor its client', async () => {
+    await connectOld();
+    await send();
+    const started = await post(`${ID}/oauth/start`, { redirect_uri: PAGE });
+    const back = await (await fetch(`${h.baseUrl}/oauth/callback/google?state=${encodeURIComponent(started.body.state!)}&code=made-up-code`)).json() as { completion_ticket: string };
+    await h.vault.commitGrant({ entry: (await h.vault.get(ID))!, expectedGeneration: 1 });
+    const before = vaultFile();
+    const done = await post(`${ID}/oauth/complete`, { completion_ticket: back.completion_ticket }, { 'Idempotency-Key': 'overtaken' });
+    expect(done.body.code).toBe('GENERATION_CONFLICT');
+    expect(vaultFile()).toBe(before);
+  });
+
+  test('a file that cannot work is refused and changes nothing', async () => {
+    const { web } = webFile();
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ client_json: { installed: web } }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: undefined }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: JSON.stringify(webFile()) }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: { web: null } }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: webFile({ client_id: 'not-a-google-id' }) }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: webFile({ client_secret: ' ' }) }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: webFile({ redirect_uris: undefined }) }, 'OAUTH_REDIRECT_NOT_REGISTERED'],
+      [{ client_json: webFile({ redirect_uris: [`${PAGE}/`] }) }, 'OAUTH_REDIRECT_NOT_REGISTERED'],
+      [{ redirect_uri: undefined }, 'OAUTH_REDIRECT_NOT_REGISTERED'],
+      [{ redirect_uri: 'javascript:alert(1)' }, 'INVALID_REQUEST'],
+    ];
+    for (const [body, code] of cases) {
+      const res = await send(body);
+      expect(res.body.code).toBe(code);
+      expect(res.body.side_effects).toBe('none');
+    }
+    expect((await post('github:default/client', { client_json: webFile(), redirect_uri: PAGE })).body.code).toBe('OAUTH_NOT_SUPPORTED');
+    expect((await post(`${ID}/oauth/start`, { redirect_uri: PAGE })).body.code).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
+    expect(vaultFile()).toBeNull();
+    expect(h.logs.join('\n')).not.toContain(NEW_SECRET);
+  });
+
+  test('a new sign-in uses the sent file, client_id picks the saved one, and an unlisted return address is refused', async () => {
+    await connectOld();
+    await send();
+    const clientOf = async (body: Record<string, unknown>) => {
+      const started = await post(`${ID}/oauth/start`, body);
+      return started.body.code ?? new URL(started.body.authorization_url!).searchParams.get('client_id');
+    };
+    expect(await clientOf({ redirect_uri: PAGE })).toBe(NEW_ID);
+    expect(await clientOf({ redirect_uri: PAGE, client_id: NEW_ID })).toBe(NEW_ID);
+    expect(await clientOf({ redirect_uri: PAGE, client_id: OLD_ID })).toBe(OLD_ID);
+    expect(await clientOf({})).toBe('OAUTH_REDIRECT_NOT_REGISTERED');
+    h.advanceTime(60 * 60_000);
+    expect(await clientOf({ redirect_uri: PAGE })).toBe(OLD_ID);
+    expect(await clientOf({ redirect_uri: PAGE, client_id: NEW_ID })).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
+  });
+
+  test('disconnecting with purge_client also drops a sent file', async () => {
+    await send();
+    expect((await post(`${ID}/revoke`, { purge_client: true })).status).toBe(200);
+    expect((await post(`${ID}/oauth/start`, { redirect_uri: PAGE })).body.code).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
+  });
+
+  test('only the signed-in owner can send a file', async () => {
+    const url = `${h.baseUrl}/admin/api/v1/connections/${ID}/client`;
+    const body = JSON.stringify({ client_json: webFile(), redirect_uri: PAGE });
+    const json = { 'Content-Type': 'application/json' };
+    const status = async (headers: Record<string, string>) => (await fetch(url, { method: 'POST', headers: { ...json, ...headers }, body })).status;
+    expect(await status({ Origin: h.baseUrl })).toBe(401);
+    expect(await status({ Origin: h.baseUrl, Authorization: 'Bearer made-up-admin-token' })).toBe(401);
+    expect(await status({ Origin: h.baseUrl, Cookie: h.expiredCookie })).toBe(401);
+    expect(await status({ Origin: 'https://attacker.example', Cookie: h.cookie })).toBe(403);
+    expect(await status({ Cookie: h.cookie })).toBe(403);
+    expect((await post(`${ID}/oauth/start`, { redirect_uri: PAGE })).body.code).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
+  });
+});
+
 describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak verification', () => {
   test('revoke returns file_deleted_env_still_active naming env_var_name when env shadows deleted file', async () => {
     const h = await startConnectionsHarness({

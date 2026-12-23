@@ -43,6 +43,7 @@ import {
   fetchSendAsAliases,
   fetchUserinfoEmail,
   generatePkce,
+  parseWebClientJson,
   proveGrantIdentity,
   type FetchImpl,
 } from '../core/creds/providers/google.ts';
@@ -72,6 +73,7 @@ import {
   DEFAULT_COMPLETION_TICKET_TTL_MS,
   DEFAULT_OAUTH_STATE_TTL_MS,
   GOOGLE_REVOKE_URL,
+  UPLOADED_CLIENT_TTL_MS,
   MAX_PENDING_FLOWS,
   MAX_PENDING_TICKETS,
   PROVIDER_MANUAL_REVOKE_URLS,
@@ -100,6 +102,7 @@ import {
   type PendingOAuthFlow,
   type ProviderRow,
   type SecretProbeOutcome,
+  type UploadedClient,
 } from './serve-http-connections-model.ts';
 
 export {
@@ -145,6 +148,7 @@ export class ConnectionsService {
   private readonly completionTicketTtlMs: number;
   private readonly pendingFlows = new Map<string, PendingOAuthFlow>();
   private readonly pendingTickets = new Map<string, PendingCompletionTicket>();
+  private readonly uploadedClients = new Map<string, UploadedClient>();
 
   constructor(deps: ConnectionsServiceDeps) {
     this.gbrainHome = deps.gbrainHome;
@@ -680,6 +684,82 @@ export class ConnectionsService {
     return { provider_row: row, notice: savedKeyWarning(provider, this.env) ?? (envVarName ? `Saved, but ${envVarName} is in use.` : row?.saved_key_note ?? null) };
   }
 
+  /**
+   * Takes the "Web application" client file Google gives the owner for one
+   * account. It stays in memory: the vault holds one client per account, so
+   * writing it now would cut off a login that still renews with the old one.
+   * completeOAuth writes both together.
+   */
+  saveClientFile(
+    rawId: string,
+    body: Record<string, unknown>,
+    correlationId: string,
+    secretsOut: string[],
+  ): {
+    api_version: typeof CONNECTIONS_API_VERSION;
+    credential_id: string;
+    provider: string;
+    client_id: string;
+    redirect_uri: string;
+    expires_at: string;
+  } {
+    const parsed = parseConnectionId(rawId, correlationId);
+    if (parsed.provider !== GOOGLE_PROVIDER) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'OAUTH_NOT_SUPPORTED', detail: `Provider "${parsed.provider}" does not take an OAuth client file.`, upstream: parsed.provider, correlationId }),
+      );
+    }
+    const file = parseWebClientJson(body.client_json);
+    if (!file) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'OAUTH_CLIENT_FILE_INVALID', detail: 'client_json must be the JSON file of a Google OAuth client of type "Web application", with its client ID and secret.', upstream: parsed.provider, correlationId }),
+      );
+    }
+    secretsOut.push(file.client_secret);
+    const redirectUri = this.oauthRedirectUri(body, parsed.provider, correlationId);
+    this.assertRedirectRegistered(file.redirect_uris, redirectUri, correlationId);
+    const nowMs = this.now();
+    const expiresAt = nowMs + UPLOADED_CLIENT_TTL_MS;
+    this.uploadedClients.set(parsed.credentialId, {
+      record: {
+        provider: GOOGLE_PROVIDER,
+        client_id: file.client_id,
+        client_secret: file.client_secret,
+        created_at: new Date(nowMs).toISOString(),
+        account: parsed.account,
+        mode: 'personal',
+      },
+      redirectUris: file.redirect_uris,
+      expiresAt,
+    });
+    return {
+      api_version: CONNECTIONS_API_VERSION,
+      credential_id: parsed.credentialId,
+      provider: parsed.provider,
+      client_id: file.client_id,
+      redirect_uri: redirectUri,
+      expires_at: new Date(expiresAt).toISOString(),
+    };
+  }
+
+  private uploadedClient(credentialId: string, requestedClientId?: string): UploadedClient | undefined {
+    for (const [id, c] of this.uploadedClients) if (c.expiresAt <= this.now()) this.uploadedClients.delete(id);
+    const uploaded = this.uploadedClients.get(credentialId);
+    return requestedClientId && uploaded?.record.client_id !== requestedClientId ? undefined : uploaded;
+  }
+
+  private oauthRedirectUri(body: Record<string, unknown>, provider: string, correlationId: string): string {
+    return parseOptionalHttpUrl(body.redirect_uri, 'redirect_uri', correlationId)
+      ?? new URL(`/oauth/callback/${provider}`, this.issuerUrl).toString();
+  }
+
+  private assertRedirectRegistered(registered: string[], redirectUri: string, correlationId: string): void {
+    if (registered.includes(redirectUri)) return;
+    throw new ConnectionProblemError(
+      buildProblemDetails({ code: 'OAUTH_REDIRECT_NOT_REGISTERED', detail: `The client file does not list ${redirectUri} under its redirect URIs, so Google would refuse the sign-in.`, upstream: GOOGLE_PROVIDER, correlationId }),
+    );
+  }
+
   async startOAuth(
     rawId: string,
     sessionIdHash: string,
@@ -733,7 +813,8 @@ export class ConnectionsService {
     }
 
     const requestedClientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : undefined;
-    const client = await this.resolveGoogleClient(parsed.account, requestedClientId);
+    const uploaded = this.uploadedClient(parsed.credentialId, requestedClientId);
+    const client = uploaded?.record ?? await this.resolveGoogleClient(parsed.account, requestedClientId);
     if (!client) {
       throw new ConnectionProblemError(
         buildProblemDetails({
@@ -745,8 +826,8 @@ export class ConnectionsService {
       );
     }
 
-    const redirectUri = parseOptionalHttpUrl(body.redirect_uri, 'redirect_uri', correlationId)
-      ?? new URL(`/oauth/callback/${parsed.provider}`, this.issuerUrl).toString();
+    const redirectUri = this.oauthRedirectUri(body, parsed.provider, correlationId);
+    if (uploaded) this.assertRedirectRegistered(uploaded.redirectUris, redirectUri, correlationId);
     const returnUrl = parseOptionalSameOriginReturnUrl(body.return_url, this.issuerUrl, correlationId);
 
     const nowMs = this.now();
@@ -764,6 +845,7 @@ export class ConnectionsService {
       sessionIdHash,
       pkceVerifier: pkce.verifier,
       clientId: client.client_id,
+      ...(uploaded ? { newClient: uploaded.record } : {}),
       redirectUri,
       returnUrl,
       scopes: requestedScopes,
@@ -961,7 +1043,7 @@ export class ConnectionsService {
         );
       }
 
-      client = await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
+      client = ticket.flow.newClient ?? await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
       if (!client) {
         throw new ConnectionProblemError(
           buildProblemDetails({
@@ -1038,13 +1120,16 @@ export class ConnectionsService {
         },
       };
 
+      const newClient = ticket.flow.newClient;
       let committed: CredentialEntry;
       if (isGrantVault(this.vault)) {
-        committed = await this.vault.commitGrant({ entry, expectedGeneration: expectedGen });
+        committed = await this.vault.commitGrant({ entry, ...(newClient ? { client: newClient } : {}), expectedGeneration: expectedGen });
       } else {
+        if (newClient) await this.vault.putClient(newClient);
         await this.vault.put(entry);
         committed = entry;
       }
+      if (newClient && this.uploadedClients.get(parsed.credentialId)?.record === newClient) this.uploadedClients.delete(parsed.credentialId);
 
       const shadow = detectEnvShadow(parsed.provider, this.env);
       return {
@@ -1303,6 +1388,7 @@ export class ConnectionsService {
     const parsed = parseConnectionId(rawId, correlationId);
     const expectedGen = parseExpectedGeneration(body, correlationId);
     const revokeAtProvider = body.revoke_at_provider !== false;
+    if (body.purge_client === true) this.uploadedClients.delete(parsed.credentialId);
     const shadow = detectEnvShadow(parsed.provider, this.env);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
 
