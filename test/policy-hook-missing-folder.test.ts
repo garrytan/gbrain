@@ -766,18 +766,19 @@ describe('setup, enforce and doctor (PGLite)', () => {
     });
   });
 
-  test('turning enforcement off, held up while the owner turns it on again, never lowers the hooks once the connection is gone', async () => {
+  for (const at of ['setConfig', 'readPersistenceBrainId'] as const) test(`turning enforcement off, held up in ${at} while the owner turns it on again, never leaves the hooks lowered once the connection is gone`, async () => {
     const r = root();
     await setEnforcement(engine, 'enforced', { probe: owner });
     const { brain } = await policyHookEnforcement(engine);
-    let gone = false;
+    let saved = false, gone = false;
     const late = new Proxy(engine, { get(target, key) {
       const value = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
       return async (...args: unknown[]) => {
         if (gone) throw new Error('connection lost');
         const result = await value.apply(target, args);
-        if (key === 'setConfig') { await setEnforcement(engine, 'enforced', { probe: owner }); gone = true; }
+        saved ||= key === 'setConfig';
+        if (saved && key === at) { await setEnforcement(engine, 'enforced', { probe: owner }); gone = true; }
         return result;
       };
     } }) as unknown as BrainEngine;

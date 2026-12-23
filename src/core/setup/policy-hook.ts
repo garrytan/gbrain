@@ -351,9 +351,9 @@ export interface PolicyHookMarking { harness: PolicyHookHarness; state: 'updated
  * Codex's trust moves with the command. An event's hook the user turned off in Codex stays as it is, so setup still finds
  * it off, while the other one follows. One in a group that covers only some tools is refused. Never throws.
  */
-export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; confirmed?: boolean; paths?: PolicyHookPaths }): PolicyHookMarking[] {
+export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; confirmed?: boolean; paths?: PolicyHookPaths; harnesses?: readonly PolicyHookHarness[] }): PolicyHookMarking[] {
   const paths = opts.paths ?? {};
-  return (['claude-code', 'codex'] as const).flatMap((harness): PolicyHookMarking[] => {
+  return (opts.harnesses ?? ['claude-code', 'codex'] as const).flatMap((harness): PolicyHookMarking[] => {
     const path = fileOf(harness, paths);
     const setup = `gbrain policy setup --harness ${harness}`;
     try {
@@ -403,13 +403,19 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
  * markPolicyHooks with what the brain says now, not what a request asked for: two enforcement changes can finish in either
  * order, so the brain is read right before the write and again after it. `saved`: the caller just turned
  * enforcement on in the brain; it is written first without reading it back, so a connection lost since then can't keep it
- * out of the hooks. `confirmed`: the owner just turned enforcement off.
+ * out of the hooks. A hook lowered here goes back to enforced when that second read fails: the owner may have turned
+ * enforcement on again meanwhile. `confirmed`: the owner just turned enforcement off.
  */
 export async function reconcilePolicyHooks(engine: Pick<BrainEngine, 'getConfig' | 'readPersistenceBrainId'>, opts: { saved?: PolicyHookEnforcement & { enforced: true }; confirmed?: boolean; paths?: PolicyHookPaths } = {}): Promise<PolicyHookMarking[]> {
   let enforcement: PolicyHookEnforcement = opts.saved ?? await policyHookEnforcement(engine);
+  const paths = opts.paths ? { paths: opts.paths } : {};
   for (let i = 0; ; i++) {
-    const rows = markPolicyHooks({ enforcement, confirmed: opts.confirmed && !enforcement.enforced, ...(opts.paths ? { paths: opts.paths } : {}) });
-    const now = await policyHookEnforcement(engine);
+    const strict = enforcement.enforced ? [] : (['claude-code', 'codex'] as const).map(harness => ({ harness, ...inspectPolicyHook(harness, opts.paths) })).filter(h => h.mark === 'enforced');
+    const rows = markPolicyHooks({ enforcement, confirmed: opts.confirmed && !enforcement.enforced, ...paths });
+    const now = await policyHookEnforcement(engine).catch((e: unknown) => {
+      for (const h of strict) markPolicyHooks({ enforcement: { enforced: true, proven: true, brain: h.brain ?? null }, harnesses: [h.harness], ...paths });
+      throw e;
+    });
     if (i === 4 || JSON.stringify(now) === JSON.stringify(enforcement)) return rows;
     enforcement = now;
   }
