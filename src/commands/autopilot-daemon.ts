@@ -20,6 +20,7 @@ import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { OwnerShutdown } from '../core/abort-signals.ts';
 import {
   attemptAutopilotSelfUpgrade,
   computeAutopilotIdle,
@@ -209,7 +210,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   const { startResidentNotifier } = await import('../core/notifier/resident.ts');
   const notifier = startResidentNotifier(engine, { resident: 'autopilot', log: line => console.log(line) });
   const closeEngine = async () => {
-    shutdownAbort.abort(new Error('autopilot shutdown'));
+    shutdownAbort.abort(new OwnerShutdown('autopilot shutdown'));
     await notifier?.stop().catch(() => undefined);
     if (state.inflightInlineCycle) {
       // ponytail: 2s cap keeps us inside process-cleanup's 3s deadline; a

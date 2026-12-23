@@ -27,6 +27,8 @@ export type DerivedCoverageOutcome =
 export interface DerivedCoverageWritePolicy {
   origin_kind: string;
   pending_revision?: string;
+  /** #13122: this content's one retry of a call our own shutdown interrupted was used. Outlives deferrals; dropped once the content or policy changes, is covered, or an operator retries. */
+  shutdown_retry_used?: true;
   authority_revision?: string;
   authority_extractable_hash?: string;
   authority_body_generation?: number;
@@ -120,8 +122,68 @@ export function isHeldOutcome(o: DerivedCoverageOutcome | null): boolean {
   return o !== null && HELD_OUTCOMES.has(o);
 }
 
+function withoutShutdownRetryUsed(policy: DerivedCoverageWritePolicy | null): DerivedCoverageWritePolicy | null {
+  if (!policy?.shutdown_retry_used) return policy;
+  const { shutdown_retry_used: _used, ...rest } = policy;
+  return rest;
+}
+
 export function policyScopeRevision(wp: DerivedCoverageWritePolicy | null | undefined): string | null {
   return wp?.authority_revision ?? wp?.pending_revision ?? null;
+}
+
+/** The policy an unmanaged extraction is about to publish under. */
+export interface FactsOffer {
+  visibility: string;
+  notabilityFilter: NonNullable<DerivedCoverageWritePolicy['notability_filter']>;
+  remoteWrite: boolean;
+  /** Set for a job without a page revision (queued by hand or by an older gbrain): it asks for the page as it is now. */
+  currentText?: boolean;
+  /** Recorded with an offer the claim itself makes, so a later re-queue of the page keeps the same policy hash and session. */
+  originKind?: string;
+  sessionKey?: string;
+}
+
+/** Whether a page's newest offer was made for this body. Tag and timeline edits keep the hash, so they keep the offer. */
+export function offerCoversBody(
+  policy: DerivedCoverageWritePolicy,
+  body: { revision: string; extractableHash?: string | null; bodyGeneration?: number | null },
+): boolean {
+  if (body.extractableHash != null && policy.authority_extractable_hash != null) return policy.authority_extractable_hash === body.extractableHash;
+  if (body.bodyGeneration != null && policy.authority_body_generation != null) return policy.authority_body_generation === body.bodyGeneration;
+  const offered = policyScopeRevision(policy);
+  return offered === null || offered === body.revision;
+}
+
+/** Prefix of `last_error_code` on an interrupted page parked because its text may no longer be sent. */
+export const SKIPPED_CUT_C = 'skipped_cut_c_';
+
+/** Whether reconciliation or a skip took the page's offer back, as opposed to a row that never recorded one. */
+export function offerWithdrawn(row: Pick<DerivedCoverageRow, 'write_policy' | 'outcome' | 'last_error_code'>): boolean {
+  return row.write_policy === null
+    && (isTerminalCoveredOutcome(row.outcome) || row.last_error_code?.startsWith(SKIPPED_CUT_C) === true);
+}
+
+/** Names the text a fact job was queued for: its extractable hash, or the generation of a segmented body. */
+export function offeredText(body: { extractableHash?: string | null; bodyGeneration?: number | null }): string | undefined {
+  return body.extractableHash ?? (body.bodyGeneration != null ? `generation:${body.bodyGeneration}` : undefined);
+}
+
+export function offerMatches(policy: DerivedCoverageWritePolicy, offer: FactsOffer): boolean {
+  return (policy.visibility ?? offer.visibility) === offer.visibility
+    && (policy.notability_filter ?? offer.notabilityFilter) === offer.notabilityFilter
+    && (policy.remote_write === true) === offer.remoteWrite;
+}
+
+/**
+ * Whether an offer asks for the extraction the row already tracks, by another route: same visibility and fact filter for the
+ * same text. The policy hash also covers the origin, so a sync and a save of one text differ there, yet it is paid for once.
+ */
+function sameUnmanagedPolicy(row: DerivedCoverageRow, offer: { visibility?: string; notabilityFilter?: string }): boolean {
+  const policy = row.write_policy;
+  return policy !== null && row.authority_request_id === null && policy.authority_revision === undefined
+    && policy.visibility !== undefined && policy.visibility === offer.visibility
+    && policy.notability_filter !== undefined && policy.notability_filter === offer.notabilityFilter;
 }
 
 export function isLiveLease(row: Pick<DerivedCoverageRow, 'in_flight_attempt_id' | 'in_flight_lease_expires_at'>, nowMs: number): boolean {
@@ -256,7 +318,17 @@ export function transitionMarkPending(
     };
   }
 
-  const samePolicy = (existing.policy_hash ?? null) === (input.policyHash ?? null);
+  const sameExtractableContent =
+    (extractableHash !== null
+      && existing.write_policy?.authority_extractable_hash != null
+      && existing.write_policy.authority_extractable_hash === extractableHash)
+    || (input.bodyGeneration != null
+      && existing.write_policy?.authority_body_generation != null
+      && existing.write_policy.authority_body_generation === input.bodyGeneration);
+  const samePolicyHash = (existing.policy_hash ?? null) === (input.policyHash ?? null);
+  const samePolicy = samePolicyHash
+    || (sameExtractableContent && authReqId === null && effectivePolicy !== null && effectivePolicy.authority_revision === undefined
+      && sameUnmanagedPolicy(existing, { visibility: effectivePolicy.visibility, notabilityFilter: effectivePolicy.notability_filter }));
   const sameCoveredPolicy = samePolicy || existing.policy_hash === null;
 
   if (isContentCoveredOutcome(existing.outcome) && sameCoveredPolicy) {
@@ -281,18 +353,17 @@ export function transitionMarkPending(
   }
 
   const sameAttemptRevision = existing.last_attempted_revision === input.revision;
-  const sameExtractableContent =
-    (extractableHash !== null
-      && existing.write_policy?.authority_extractable_hash != null
-      && existing.write_policy.authority_extractable_hash === extractableHash)
-    || (input.bodyGeneration != null
-      && existing.write_policy?.authority_body_generation != null
-      && existing.write_policy.authority_body_generation === input.bodyGeneration);
   const sameContentScope = sameAttemptRevision || sameExtractableContent;
   const liveLease = existing.in_flight_attempt_id !== null && isLiveLease(existing, clock.nowMs);
   const nextAttemptRevision = liveLease
     ? existing.last_attempted_revision
     : (existing.last_attempted_revision !== null ? input.revision : null);
+
+  const keepUsedRetry = (policy: DerivedCoverageWritePolicy | null): DerivedCoverageWritePolicy | null =>
+    policy && existing.write_policy?.shutdown_retry_used ? { ...policy, shutdown_retry_used: true } : policy ?? existing.write_policy;
+
+  // Held or running work stays with the offer it was made for, so the job that did it can still be retried; only its revision moves.
+  const trackedPolicy = samePolicyHash ? effectivePolicy : { ...existing.write_policy!, pending_revision: input.revision };
 
   if (isHeldOutcome(existing.outcome) && sameContentScope && samePolicy) {
     return {
@@ -300,7 +371,7 @@ export function transitionMarkPending(
         ...existing,
         last_attempted_revision: nextAttemptRevision,
         authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: effectivePolicy ?? existing.write_policy,
+        write_policy: keepUsedRetry(trackedPolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: true },
@@ -319,7 +390,7 @@ export function transitionMarkPending(
         ...existing,
         last_attempted_revision: nextAttemptRevision,
         authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: effectivePolicy ?? existing.write_policy,
+        write_policy: keepUsedRetry(trackedPolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: false },
@@ -344,7 +415,7 @@ export function transitionMarkPending(
         first_pending_at: existing.first_pending_at ?? clock.nowIso,
         next_retry_at: null,
         authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: effectivePolicy ?? existing.write_policy,
+        write_policy: keepUsedRetry(effectivePolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: false },
@@ -530,6 +601,8 @@ export interface ClearAuthorityOnSkipInput {
   reason: string;
   preserveCovered?: boolean;
   extractableHash?: string | null;
+  /** #13122: this body; the row is left alone when an offer for it arrived meanwhile. */
+  unlessOffered?: { extractableHash: string | null; bodyGeneration: number | null };
 }
 
 export function transitionClearAuthorityOnSkip(
@@ -539,6 +612,9 @@ export function transitionClearAuthorityOnSkip(
   clock: TransitionClock,
 ): TransitionDecision<boolean> {
   if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.revision) {
+    return { write: null, result: false };
+  }
+  if (input.unlessOffered && existing?.write_policy && offerCoversBody(existing.write_policy, { ...input.unlessOffered, revision: input.revision })) {
     return { write: null, result: false };
   }
   const requestedVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
@@ -658,6 +734,24 @@ export interface ClaimLeaseInput {
   attemptId: string;
   leaseMs?: number;
   idempotencyKey: string;
+  /** Set by an unmanaged extraction; a managed one is authorized by its write request. */
+  offer?: FactsOffer;
+  /** The page's stored watermark is for exactly this body: it was extracted already, also when the row records no hash. */
+  bodyWatermarked?: boolean;
+}
+
+/**
+ * Whether a job that names no revision may offer the page's current text itself. Text a skip set aside stays aside, and text
+ * the row already covers is not paid for again; a page migration v358 marked as covered has no offer, but its next edit still
+ * owes its facts. Only a page last offered as world stays world.
+ */
+function mayOfferCurrentText(row: DerivedCoverageRow, input: ClaimLeaseInput, offer: FactsOffer): boolean {
+  if (offer.visibility === 'world' && row.write_policy?.visibility !== 'world') return false;
+  return !offerWithdrawn(row) || (
+    isContentCoveredOutcome(row.outcome)
+    && row.covered_revision !== input.readRevision
+    && (row.covered_extractable_hash === null ? !input.bodyWatermarked : row.covered_extractable_hash !== input.extractableHash)
+  );
 }
 
 export function transitionClaimLease(
@@ -673,11 +767,30 @@ export function transitionClaimLease(
   if (page.knowledgeRevision !== input.readRevision) {
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: null } };
   }
+  // #13122: an unmanaged extraction publishes only the body and policy of the page's newest offer. Checked under the row
+  // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility. Once
+  // the offer was withdrawn, a job from before that has nothing to send.
+  const recorded = existing?.write_policy ?? null;
+  const covered = recorded !== null && (!input.offer || offerCoversBody(recorded, { ...input, revision: input.readRevision }));
+  if (input.offer && existing && !(covered
+    ? offerMatches(recorded!, input.offer)
+    : input.offer.currentText ? mayOfferCurrentText(existing, input, input.offer) : recorded === null && !offerWithdrawn(existing))) {
+    return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
+  }
 
   const targetVer = input.pipelineVersion ?? DERIVED_COVERAGE_PIPELINE_VERSION[input.pipeline];
   const leaseMs = Math.max(1_000, input.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS);
   const leaseExpiresAt = new Date(clock.nowMs + leaseMs).toISOString();
   const extractableHash = input.extractableHash ?? null;
+  // A page queued before offers were recorded, or by a job that names no text, gets its offer here, so later claims are held to it too.
+  // The claiming job's origin is part of its policy hash, so it is recorded either way: a re-queue must recognize this attempt.
+  const writePolicy = !input.offer ? recorded : covered ? { ...recorded!, origin_kind: input.offer.originKind ?? recorded!.origin_kind } : enrichWritePolicy(
+    {
+      origin_kind: input.offer.originKind ?? recorded?.origin_kind ?? 'unknown', visibility: input.offer.visibility, notability_filter: input.offer.notabilityFilter,
+      remote_write: input.offer.remoteWrite, session_key: input.offer.sessionKey ?? recorded?.session_key ?? null,
+    },
+    extractableHash, input.bodyGeneration, input.readRevision,
+  );
 
   if (existing) {
     if (targetVer < existing.pipeline_version) {
@@ -688,7 +801,8 @@ export function transitionClaimLease(
     }
 
     const sameVer = existing.pipeline_version === targetVer;
-    const samePolicy = !input.policyHash || existing.policy_hash === null || existing.policy_hash === input.policyHash;
+    const samePolicy = !input.policyHash || existing.policy_hash === null || existing.policy_hash === input.policyHash
+      || (input.offer !== undefined && covered && sameUnmanagedPolicy(existing, input.offer));
 
     if (sameVer && samePolicy && isTerminalCoveredOutcome(existing.outcome)) {
       if (existing.covered_revision === input.readRevision) {
@@ -709,8 +823,9 @@ export function transitionClaimLease(
       }
     }
 
+    // A tag edit moves the revision but not the text, so the offer above still covers it and its attempts still count.
     const sameContentAuthority =
-      policyScopeRevision(existing.write_policy) === input.readRevision
+      (input.offer !== undefined || policyScopeRevision(existing.write_policy) === input.readRevision)
       && (
         (extractableHash !== null && existing.write_policy?.authority_extractable_hash === extractableHash)
         || (input.bodyGeneration != null && existing.write_policy?.authority_body_generation === input.bodyGeneration)
@@ -737,6 +852,7 @@ export function transitionClaimLease(
         ...existing,
         pipeline_version: Math.max(existing.pipeline_version, targetVer),
         policy_hash: input.policyHash ?? existing.policy_hash,
+        write_policy: writePolicy,
         outcome: 'uncertain_reconciling',
         last_attempted_revision: input.readRevision,
         last_attempted_at: clock.nowIso,
@@ -770,6 +886,7 @@ export function transitionClaimLease(
       ...existing,
       pipeline_version: Math.max(existing.pipeline_version, targetVer),
       policy_hash: input.policyHash ?? existing.policy_hash,
+      write_policy: scopeChanged ? withoutShutdownRetryUsed(writePolicy) : writePolicy,
       outcome: 'pending',
       last_attempted_revision: input.readRevision,
       last_attempted_at: clock.nowIso,
@@ -792,6 +909,7 @@ export function transitionClaimLease(
   const fresh: DerivedCoverageRow = {
     ...blankCoverageRow(input.pageId, input.pipeline, targetVer, clock.nowIso),
     policy_hash: input.policyHash ?? null,
+    write_policy: writePolicy,
     outcome: 'pending',
     last_attempted_revision: input.readRevision,
     last_attempted_at: clock.nowIso,
@@ -943,7 +1061,7 @@ export function transitionRecordOutcome(
         dispatched_at: null,
         provider_batch_ref: null,
         authority_request_id: (input.outcome === 'skipped_policy' || input.clearAuthority) ? null : base.authority_request_id,
-        write_policy: (input.outcome === 'skipped_policy' || input.clearAuthority) ? null : base.write_policy,
+        write_policy: (input.outcome === 'skipped_policy' || input.clearAuthority) ? null : withoutShutdownRetryUsed(base.write_policy),
         updated_at: clock.nowIso,
       },
       result: { applied: true, outcome: input.outcome },
@@ -1093,6 +1211,44 @@ function matchesLeaseScope(
     }
   }
   return true;
+}
+
+/** A paid call our own shutdown interrupted (post-dispatch, no receipt possible yet): eligible for one retry. */
+export const SHUTDOWN_POST_DISPATCH = 'shutdown_post_dispatch';
+/** That retry is under way: another interruption of any kind is held, like any other unexplained drop. */
+export const SHUTDOWN_RETRY = 'shutdown_retry';
+
+/**
+ * #13122: turns the claimed Cut C row of a call our own shutdown interrupted into a fresh attempt. The caller has found no
+ * receipt. The failure budget the interruption spent stays spent, and the marker is used up here, before the call is sent.
+ */
+export function transitionGrantShutdownRetry(
+  page: LockedPageSnapshot | null,
+  existing: DerivedCoverageRow | null,
+  attemptId: string,
+  clock: TransitionClock,
+): TransitionDecision<DerivedCoverageRow | null> {
+  if (
+    !page
+    || page.deletedAt !== null
+    || !existing
+    || existing.in_flight_attempt_id !== attemptId
+    || !isLiveLease(existing, clock.nowMs)
+    || existing.last_error_code !== SHUTDOWN_POST_DISPATCH
+    || existing.write_policy?.shutdown_retry_used === true
+    || existing.provider_batch_ref !== null
+  ) {
+    return { write: null, result: null };
+  }
+  const next: DerivedCoverageRow = {
+    ...existing,
+    outcome: 'pending',
+    dispatched_at: null,
+    last_error_code: SHUTDOWN_RETRY,
+    write_policy: { ...(existing.write_policy ?? { origin_kind: 'unknown' }), shutdown_retry_used: true },
+    updated_at: clock.nowIso,
+  };
+  return { write: next, result: next };
 }
 
 export function transitionMarkDispatched(

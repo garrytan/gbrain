@@ -3,13 +3,18 @@
  * coverage (page_extraction_state, v358).
  */
 import type { BrainEngine } from '../engine.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
 import {
   DERIVED_COVERAGE_PIPELINE_VERSION,
   isContentCoveredOutcome,
+  offerMatches,
+  offeredText,
+  SKIPPED_CUT_C,
   type DerivedCoverageOutcome,
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DerivedPipeline,
+  type FactsOffer,
 } from './derived-coverage-state.ts';
 
 export const FACTS_DURABLE_SINCE_KEY = 'derived.facts_durable_since_at';
@@ -576,6 +581,53 @@ export async function probeCutCFactsReceiptsSql(
   };
 }
 
+/** Whether the page's stored facts watermark is for exactly this body, i.e. the text was extracted already. */
+export async function isFactsBodyWatermarkedSql(engine: BrainEngine, pageId: number, bodySha256Candidates: readonly string[]): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ matched: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM page_extraction_state
+       WHERE page_id = $1::integer AND pipeline = 'facts_backstop' AND watermark_sha256 = ANY($2::text[])) AS matched`,
+    [pageId, [...bodySha256Candidates]],
+  );
+  return row?.matched === true;
+}
+
+/** A fact job no write request authorizes: the policy and the text it was queued for. */
+export interface UnmanagedFactsJob extends FactsOffer {
+  revision: string | null;
+  /** `offeredText` at queue time; absent on a job from before it was recorded. */
+  text: string | null;
+  hashExtractable: (truth: string) => string;
+}
+
+/**
+ * Whether a retried job may release its page's hold: the job must stand for the page's current offer. A tag edit moves the
+ * revision but not the text, so there the text decides. A job that names neither, one queued for another text, and one
+ * without a write request on a page a request authorizes release nothing.
+ */
+async function jobHoldsCurrentOffer(tx: BrainEngine, pageId: number, pipeline: DerivedPipeline, liveRev: string | null, job: UnmanagedFactsJob): Promise<boolean> {
+  const [state] = await tx.executeRaw<{ write_policy: unknown; authority_request_id: string | null }>(
+    'SELECT write_policy, authority_request_id FROM page_extraction_state WHERE page_id = $1::integer AND pipeline = $2::text FOR UPDATE',
+    [pageId, pipeline],
+  );
+  const policy = parseWritePolicy(state?.write_policy);
+  if (state?.authority_request_id || policy?.authority_revision) return false;
+  const sameRevision = job.revision !== null && job.revision === liveRev;
+  // A hold from before claims recorded their offer has nothing to compare the job with.
+  if (!policy) return sameRevision || job.revision === null;
+  if (!offerMatches(policy, job)) return false;
+  if (sameRevision) return true;
+  const [page] = await tx.executeRaw<{ body_storage: string | null; body_generation: number | string | null }>('SELECT body_storage, body_generation FROM pages WHERE id = $1::integer', [pageId]);
+  const segmented = page?.body_storage === 'segmented';
+  const live = {
+    extractableHash: segmented ? null : job.hashExtractable((await inlineRegions(tx, pageId)).truth),
+    bodyGeneration: segmented && page.body_generation != null ? Number(page.body_generation) : null,
+  };
+  const text = offeredText(live);
+  return text !== undefined
+    && text === offeredText({ extractableHash: segmented ? null : policy.authority_extractable_hash, bodyGeneration: segmented ? policy.authority_body_generation : null })
+    && (job.text === text || job.revision === policy.pending_revision);
+}
+
 export async function resetHeldDerivedCoverageForRetrySql(
   engine: BrainEngine,
   params: {
@@ -586,12 +638,13 @@ export async function resetHeldDerivedCoverageForRetrySql(
     pipeline?: DerivedPipeline;
     mode?: 'all' | 'transient_budget_only';
     jobId?: number | string | null;
+    unmanaged?: UnmanagedFactsJob;
   },
 ): Promise<number> {
   const pipeline = params.pipeline ?? 'facts_backstop';
   const mode = params.mode ?? 'all';
   const sameOwner = params.jobId != null ? `job:${params.jobId}` : null;
-  const expectedRev = params.expectedRevision ?? null;
+  let expectedRev = params.expectedRevision ?? null;
 
   return engine.transaction(async (tx) => {
     let targetPageId = params.pageId ?? null;
@@ -613,7 +666,10 @@ export async function resetHeldDerivedCoverageForRetrySql(
       liveRev = live.rev;
     }
     if (targetPageId == null) return 0;
-    if (expectedRev !== null && liveRev !== expectedRev) return 0;
+    if (params.unmanaged) {
+      if (!(await jobHoldsCurrentOffer(tx, targetPageId, pipeline, liveRev, params.unmanaged))) return 0;
+      expectedRev = null;
+    } else if (expectedRev !== null && liveRev !== expectedRev) return 0;
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state
@@ -621,6 +677,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
               failure_budget_spent = 0,
               consecutive_failures = 0,
               last_error_code = NULL,
+              write_policy = write_policy - 'shutdown_retry_used',
               next_retry_at = NULL,
               first_pending_at = now(),
               dispatched_at = NULL,
@@ -632,6 +689,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
+          AND NOT ($6::boolean AND write_policy IS NULL AND starts_with(COALESCE(last_error_code, ''), $7::text))
           AND ($5::text IS NULL OR COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
           AND NOT (
             in_flight_attempt_id IS NOT NULL
@@ -649,7 +707,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
             )
           )
         RETURNING page_id`,
-      [targetPageId, pipeline, mode, sameOwner, expectedRev],
+      [targetPageId, pipeline, mode, sameOwner, expectedRev, params.unmanaged !== undefined, SKIPPED_CUT_C],
     );
     return rows.length;
   });

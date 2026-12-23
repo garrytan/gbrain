@@ -162,7 +162,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
-  }
+  } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 

@@ -13,6 +13,7 @@ import {
   transitionAttachProviderBatchRef,
   transitionClaimLease,
   transitionClearAuthorityOnSkip,
+  transitionGrantShutdownRetry,
   transitionMarkDispatched,
   transitionMarkPending,
   transitionRecordOutcome,
@@ -26,6 +27,7 @@ import {
   type DerivedCoverageRow,
   type DerivedCoverageWritePolicy,
   type DerivedPipeline,
+  type FactsOffer,
   type LeaseScopeFence,
   type LockedPageSnapshot,
   type MarkPendingResult,
@@ -373,6 +375,7 @@ export async function clearStaleFactsAuthorityOnSkipSql(
     reason: string;
     preserveCovered?: boolean;
     extractableHash?: string | null;
+    unlessOffered?: { extractableHash: string | null; bodyGeneration: number | null };
     inTransaction?: boolean;
     lockedPage?: LockedPageSnapshot;
   },
@@ -409,6 +412,8 @@ export async function claimDerivedCoverageLeaseSql(
     attemptId?: string;
     leaseMs?: number;
     idempotencyKey?: string;
+    offer?: FactsOffer;
+    bodyWatermarked?: boolean;
   },
 ): Promise<ClaimLeaseResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';
@@ -432,6 +437,19 @@ export async function markDerivedDispatchedSql(
     engine,
     { pageId, pipeline, allowInsert: false },
     (page, existing, clock) => transitionMarkDispatched(page, existing, attemptId, clock, scope),
+  );
+}
+
+export async function grantShutdownRetrySql(
+  engine: BrainEngine,
+  pageId: number,
+  attemptId: string,
+  pipeline: DerivedPipeline = 'facts_backstop',
+): Promise<DerivedCoverageRow | null> {
+  return runCoverageTransition(
+    engine,
+    { pageId, pipeline, allowInsert: false },
+    (page, existing, clock) => transitionGrantShutdownRetry(page, existing, attemptId, clock),
   );
 }
 

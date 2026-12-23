@@ -819,6 +819,8 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
             sessionId: `sync:${slug}`,
             source: 'sync:import',
             mode: 'queue',
+            durable: true,
+            ...(opts.remote === true ? { remote: true } : {}),
             notabilityFilter: 'high-only',
           },
         );
