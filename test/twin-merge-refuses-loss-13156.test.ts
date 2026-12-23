@@ -531,6 +531,34 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 the merge a 
     expect((await engine.executeRaw<{ body: string }>("SELECT v.compiled_truth AS body FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug='notes/a-copy'")).map(v => v.body)).toContain('The committed body.');
   }, { ...(backend === 'postgres' ? { databaseUrl: process.env.DATABASE_URL } : {}), setup }), 180_000);
 
+  for (const [name, op, params, swept] of [
+    ['a write', 'put_page', { content: 'New text.', force: true }, false],
+    ['a restore', 'restore_page', { force: true }, false],
+    ['a write whose merge record is gone', 'put_page', { content: 'New text.', force: true }, true],
+  ] as const) test(`${name} on a merged page's name that a connected agent undoes leaves the page a merged page, so the automatic purge keeps it`, () => managedBrain(async ({ engine, root, ctx }) => {
+    expect((await syncDuplicate(engine, root, 'both')).origin_twins_resolved?.twins_merged).toBe(1);
+    const call = async (operation: string, more: Record<string, unknown>) => operationsByName[operation]!.handler({ ...ctx, remote: true, transport: 'http', takesHoldersAllowList: ['world'] } as never,
+      { slug: 'notes/a-copy', source_id: 'default', request_id: randomUUID(), ...more });
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw("UPDATE slug_aliases SET created_at=created_at-interval '1 day' WHERE alias_slug='notes/a-copy'");
+    }, TEST_WRITE_ATTRIBUTION));
+    await call(op, params);
+    if (swept) await engine.executeRaw("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone'");
+    const [hidden] = await engine.executeRaw<{ id: number }>("SELECT v.id FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug='notes/a-copy' AND v.is_deleted ORDER BY v.id DESC LIMIT 1");
+    await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot('notes/a-copy', { sourceId: 'default', includeDeleted: true }))!.revision });
+    const read = async () => (await engine.executeRaw<{ live: boolean; body: string; hash: string }>("SELECT deleted_at IS NULL AS live, compiled_truth AS body, content_hash AS hash FROM pages WHERE slug='notes/a-copy'"))[0];
+    expect(await read()).toMatchObject({ live: false, body: 'The committed body.' });
+
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw("UPDATE pages SET deleted_at=deleted_at-interval '10 days' WHERE slug='notes/a-copy'");
+      await tx.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at)) FROM pages p WHERE p.slug='notes/a-copy' AND op='sync-delete-tombstone' AND fingerprint=p.id::text AND completed_keys->0->>'deleted_at' IS NOT NULL AND (completed_keys->0->>'deleted_at')::timestamptz=p.deleted_at+interval '10 days'");
+    }, TEST_WRITE_ATTRIBUTION));
+    expect((await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true })).slugs).toEqual([]);
+    expect(await read()).toEqual({ live: false, body: 'The committed body.', hash: expect.stringMatching(/^merged:/) });
+    await call('restore_page', { force: true });
+    expect(await read()).toEqual({ live: true, body: 'The committed body.', hash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  }, { ...(backend === 'postgres' ? { databaseUrl: process.env.DATABASE_URL } : {}), setup }), 180_000);
+
   test('purging the kept page names the hidden copy and how to remove it', () => managedBrain(async ({ engine, root, ctx }) => {
     expect((await syncDuplicate(engine, root, 'both')).origin_twins_resolved?.twins_merged).toBe(1);
     const purge = async (slug: string) => {

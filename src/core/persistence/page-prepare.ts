@@ -63,7 +63,7 @@ import { isUnboundSourcePage } from './unbound-source.ts';
 import { fileIsOldRendering } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
-import { twinTextStillUsed } from './twin-merge.ts';
+import { keepRevertedTwin, twinTextStillUsed } from './twin-merge.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { isStagingBodyRef, prepareStagedUpload } from './page-upload.ts';
@@ -1402,7 +1402,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         if (core) await core.record(tx, final?.revision ?? null);
         publication.postimage = final;
       } else {
-        if (targetDeleted) await tx.softDeletePage(row.slug, source);
+        if (targetDeleted) { await tx.softDeletePage(row.slug, source); await keepRevertedTwin(tx, row.source_id, row.slug); }
         // Index installation and terminal receipt share this transaction. The import sealed the projection
         // as its last revision-changing step; only a later revision change (restore, tags, links, delete) reseals.
         if (applied?.segmented) { if (applied.segmented.complete && applied.pageId !== undefined) await sealSegmentedPage(tx, applied.pageId); }

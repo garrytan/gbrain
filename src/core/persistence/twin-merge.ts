@@ -89,6 +89,23 @@ export async function hideMergedHashes(tx: Pick<BrainEngine, 'executeRaw'>, sour
     AND ${mergedTwinSql('p')} ${pageIds ? 'AND p.id=ANY($2::int[])' : ''}`, pageIds ? [source, [...pageIds]] : [source]);
 }
 
+/**
+ * In a transaction that hides the live page `slug` again by reverting it to a version it was hidden in (undoing a write or
+ * restore on a merged page): the page has a new delete time, so its merge record gets that too and the automatic purge
+ * keeps it. The kept page comes from the record, or from the alias once a checkpoint cleanup dropped the record. Does
+ * nothing for a page that no merge hid.
+ */
+export async function keepRevertedTwin(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
+  const rows = await tx.executeRaw<{ id: number | string }>(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
+    SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'kept_page_id', kept.id, 'deleted_at', p.deleted_at))
+    FROM pages p CROSS JOIN LATERAL (SELECT k.id FROM pages k LEFT JOIN op_checkpoints r ON r.op='${SYNC_DELETE_TOMBSTONE_OP}' AND r.fingerprint=p.id::text AND r.completed_keys->0->>'kept_page_id'=k.id::text
+      LEFT JOIN slug_aliases a ON a.source_id=p.source_id AND a.alias_slug=p.slug AND a.canonical_slug=k.slug
+      WHERE k.source_id=p.source_id AND k.id<>p.id AND (r.op IS NOT NULL OR a.alias_slug IS NOT NULL) ORDER BY r.op IS NULL LIMIT 1) kept
+    WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NOT NULL AND p.database_only_reason='${ORIGIN_TWIN_REASON}'
+    ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys=EXCLUDED.completed_keys RETURNING fingerprint AS id`, [sourceId, slug]);
+  if (rows.length) await hideMergedHashes(tx, sourceId, rows.map(row => Number(row.id)));
+}
+
 /** The sources with a merged page whose hash `hideMergedHashes` hasn't changed yet: one an older version merged. */
 export async function sourcesWithOpenMergedHashes(engine: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> {
   return (await engine.executeRaw<{ source_id: string }>(`SELECT DISTINCT p.source_id FROM pages p WHERE NOT starts_with(p.content_hash, '${MERGED_HASH_PREFIX}') AND ${mergedTwinSql('p')} ORDER BY 1`)).map(row => row.source_id);
