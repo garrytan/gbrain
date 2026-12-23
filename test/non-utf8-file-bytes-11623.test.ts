@@ -852,6 +852,8 @@ each('unmanaged: merging two pages of one person leaves both files alone when on
 
 each('managed: a file saved while the new bytes are staged is kept and the write is refused', async engine => {
   const f = await fixture(engine, true, { menu: note('Menu') });
+  // The test drives the write by hand; the writer the sync started would recover the same request at the same moment.
+  await disposePersistenceConsumer(engine);
   const binding = (await getWorktreeBinding(engine, f.id))!, host = hostIdFor(engine), late = cp1252(note('Menu', `${PROSE} Closed on Sunday.`));
   const write = async (stagingFlushed: () => void) => {
     const authority = await submissionAuthority({ engine, remote: false, sourceId: f.id } as OperationContext, 'put_page', f.id, binding.source_incarnation, 'menu');
@@ -876,6 +878,8 @@ each('managed: a file saved while the new bytes are staged is kept and the write
 
 each('managed: a file saved while a failed write is being undone is kept', async engine => {
   const f = await fixture(engine, true, { menu: note('Menu') });
+  // The test drives the write by hand; the writer the sync started would recover the same request at the same moment.
+  await disposePersistenceConsumer(engine);
   const binding = (await getWorktreeBinding(engine, f.id))!, host = hostIdFor(engine), late = cp1252(note('Menu', `${PROSE} Closed on Sunday.`));
   const authority = await submissionAuthority({ engine, remote: false, sourceId: f.id } as OperationContext, 'put_page', f.id, binding.source_incarnation, 'menu');
   const page = (await engine.readPageSnapshot('menu', { sourceId: f.id }))!, intent = { content: note('Menu', 'Rewritten.') };
