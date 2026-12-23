@@ -106,6 +106,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   deletedPageProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant soft-deleted-page NOT EXISTS predicate over a literal table name and caller alias; no values',
   quarantinedProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant quarantined-page NOT EXISTS predicate over a literal table name and caller alias; no values',
   withdrawnFactHiddenSql: 'src/core/eligibility/sql.ts: constant fact_withdrawals NOT EXISTS predicate over a caller facts alias using canonical withdrawalCoversRowSplitSql; no values',
+  withdrawnHistoryHiddenSql: 'src/core/eligibility/sql.ts: constant withdrawal predicate for history reads over a caller facts alias (withdrawnFactHiddenSql without its expired-row exemption); no values',
   privateFactFilterForCaller: 'src/core/search/private-visibility.ts: privateProvenanceFilterFragment ANDed with privateEntityFilterForCaller (the caller page policy over a constant entity-page alias); no values',
   privateProvenanceFilterFragment: 'src/core/search/private-visibility.ts: constant fact-provenance visibility predicate over a caller alias',
   readersAllowedSql: 'src/core/search/private-visibility.ts: GBRA-218 readers predicate over a caller alias; splices only identities that pass validIdentity (member:/group: plus [a-z0-9._-]), else none',

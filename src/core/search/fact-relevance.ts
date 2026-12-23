@@ -42,7 +42,7 @@ import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, withdrawnHistoryHiddenSql } from '../eligibility/sql.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
@@ -277,6 +277,7 @@ function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefine
     ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
     ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
     projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
+    ...(scope.worldOnly && filters?.includeExpired ? [withdrawnHistoryHiddenSql('f')] : []),
   ];
   if (filters?.entities) {
     clauses.push(`(f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${bind(filters.entities.map(e => e.sourceId))}::text[], ${bind(filters.entities.map(e => e.slug))}::text[]))`);

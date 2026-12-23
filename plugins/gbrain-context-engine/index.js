@@ -14338,12 +14338,13 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
   const omit = new Set;
   const demote = new Map;
   const unconfirmed = new Set;
-  const held = new Set;
+  const held = new Set(opts.hideHeld ? rows.filter((row) => row.forgotten).map((row) => row.rowNum) : []);
   for (const row of found) {
     const rowNum = Number(row.row_num);
-    if (row.narrower === true)
+    const hidden = row.narrower === true || row.withdrawn === true && !held.has(rowNum);
+    if (hidden)
       held.add(rowNum);
-    if (row.narrower === true || row.purged === true || row.held === true) {
+    if (hidden || row.purged === true || row.held === true) {
       omit.add(rowNum);
       continue;
     }
@@ -14357,7 +14358,7 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
     if (isPending ? pending.unconfirmed === true : row.row_flagged === true)
       unconfirmed.add(rowNum);
   }
-  return omit.size || demote.size ? { omit, demote, ...unconfirmed.size ? { unconfirmed } : {}, ...held.size ? { held } : {} } : undefined;
+  return omit.size || demote.size || held.size ? { omit, demote, ...unconfirmed.size ? { unconfirmed } : {}, ...held.size ? { held } : {} } : undefined;
 }
 async function heldRowsForCaller(engine, remote, page) {
   return worldOnlyFacts(remote) ? (await loadFenceChunkOverlay(engine, page, { hideHeld: true }))?.held : undefined;
@@ -21012,6 +21013,10 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
   if (!incoming.length)
     return [];
   const narrowerCand = trustedSql(opts.hideHeld ? "EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world' AND (hn.row_num = i.row_num OR hn.fact = i.claim))" : "false");
+  const withdrawn = trustedSql(opts.hideHeld ? `EXISTS (SELECT 1 FROM fact_withdrawals fw WHERE fw.source_id = v.source_id AND fw.visibility = i.visibility
+      AND fw.fact_hash IN (gbrain_fact_fingerprint(i.claim), gbrain_fact_fingerprint_v1(i.claim))
+      AND (fw.subject IN ('*', v.slug) OR EXISTS (SELECT 1 FROM facts wf WHERE wf.source_id = v.source_id AND wf.source_markdown_slug = v.slug
+        AND wf.entity_slug = fw.subject AND gbrain_fact_fingerprint(wf.fact) = gbrain_fact_fingerprint(i.claim))))` : "false");
   const flagged = trustedSql(activationSuppressedSql("facts", "f"));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
   SELECT i.row_num,
@@ -21025,7 +21030,8 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
     EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind = 'fact' AND h.source_id = v.source_id
       AND h.status = 'held' AND h.fingerprint = i.fp
       AND ${trustedSql(holdAppliesToPageSql("h", "(SELECT p.id FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug)", "v.slug"))}) AS held,
-    ${narrowerCand} AS narrower_cand
+    ${narrowerCand} AS narrower_cand,
+    ${withdrawn} AS withdrawn
   FROM ROWS FROM (jsonb_to_recordset(${JSON.stringify(incoming)}::text::jsonb) AS (row_num integer, claim text, visibility text, fp text)) WITH ORDINALITY AS i(row_num, claim, visibility, fp, ord)
   CROSS JOIN v
   ORDER BY i.ord`);
@@ -21069,7 +21075,8 @@ async function readFenceOverlayRows(raw, page, incoming, opts) {
     row_flagged: r.row_flagged,
     purged: r.purged === true,
     held: r.held === true,
-    narrower: narrowerByRow.has(idx) || narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx].claim)
+    narrower: narrowerByRow.has(idx) || narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx].claim),
+    withdrawn: r.withdrawn === true
   }));
 }
 var init_cli_reads_ops = __esm(() => {

@@ -29,7 +29,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
-import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql, withdrawnHistoryHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -57,13 +57,18 @@ async function embeddingCast(exec: SqlExecutor, probe: ResolveEmbeddingCast | un
  * silently misses matches outside the newest-N window on high-cardinality
  * entities. Parity with the pglite engine's `_listFacts`.
  */
-/** #5575: the read-eligibility predicate for list reads that pass a policy (eligibility/sql.ts); every read hides a deleted page's facts. */
-function eligibilityClause(opts: Pick<FactListOpts, 'eligibility'> | undefined, excludeWithdrawn = false) {
+/**
+ * #5575: the read-eligibility predicate for list reads that pass a policy (eligibility/sql.ts); every read hides a deleted page's facts.
+ * With `history` (the read returns expired rows), a visibility list without 'private' leaves withdrawn rows out (withdrawnHistoryHiddenSql).
+ */
+function eligibilityClause(opts: Pick<FactListOpts, 'eligibility' | 'visibility'> | undefined, excludeWithdrawn = false, history = !excludeWithdrawn) {
+  const unforgotten = history && opts?.visibility?.length && !opts.visibility.includes('private')
+    ? sqlFragment` AND ${trustedSql(withdrawnHistoryHiddenSql('facts'))}` : sqlFragment``;
   if (opts?.eligibility) {
-    return sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts.eligibility))}`;
+    return sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts.eligibility))}${unforgotten}`;
   }
   const withdrawn = excludeWithdrawn ? sqlFragment` AND ${trustedSql(withdrawnFactHiddenSql('facts'))}` : sqlFragment``;
-  return sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}${withdrawn}`;
+  return sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}${withdrawn}${unforgotten}`;
 }
 
 /** GST-359 C2: a visibility list, widened only to the caller's own member-page private facts (access/member-facts.ts). */
@@ -581,7 +586,7 @@ export async function listSupersessions(
       WHERE source_id = ${source_id}
         AND superseded_by IS NOT NULL
         ${since ? sqlFragment`AND COALESCE(expired_at, valid_until) >= ${since}` : sqlFragment``}
-        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, true)}
+        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, true, true)}
       ORDER BY COALESCE(expired_at, valid_until) DESC, id DESC
       LIMIT ${limit}
     `)).rows;
