@@ -294,9 +294,11 @@ the pooler automatically (one stderr warning, then single-pool mode for the
 rest of the process) — but the pooler's ~2-min statement timeout can truncate
 very long migrations or bulk imports.
 
-Fix: make the direct connection reachable over IPv4. Either set
+Fix: make the direct connection reachable over IPv4. For the host brain, set
 `GBRAIN_DIRECT_DATABASE_URL` to the **Session pooler** string (port 5432 on the
-`pooler.supabase.com` host, IPv4), or enable Supabase's IPv4 add-on.
+`pooler.supabase.com` host, IPv4), or enable Supabase's IPv4 add-on. Mounted
+brains ignore that variable: use the mount's own reachable session URL, or
+enable the add-on.
 `GBRAIN_DISABLE_DIRECT_POOL=1` skips the direct pool (and the fallback warning)
 entirely. Verify by running `gbrain sync` and checking that the page count in
 `gbrain stats` matches the syncable file count in the repo.
@@ -326,8 +328,9 @@ gbrain sync --source <id> && gbrain embed --stale
 Run every 5-30 minutes: `gbrain sync --source <id> && gbrain embed --stale`.
 
 **OpenClaw:** schedule `*/15 * * * *` with `gbrain sync --source <id> && gbrain embed --stale`;
-if sync reports an unreachable host or timeout, set `GBRAIN_DIRECT_DATABASE_URL` to the
-Session pooler (or enable the IPv4 add-on).
+if sync reports an unreachable host or timeout, follow
+[the direct connection prerequisites](#prerequisite-a-reachable-direct-connection)
+for the selected brain.
 
 **Hermes:**
 ```

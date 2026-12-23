@@ -4,6 +4,7 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
+import { assertSameAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
 import { SCHEMA_SQL } from './schema-embedded.generated.ts';
@@ -224,13 +225,13 @@ export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgr
     rows = await pool.unsafe(`SELECT current_setting('server_version_num') AS server, (SELECT value FROM config WHERE key='version') AS schema,
       current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database,${CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL}`) as unknown as typeof rows;
   } catch (err) {
-    // Missing config table (42P01) or foreign config table lacking key/value or with incompatible types/keys:
+    // Missing config table (42P01) or foreign config table lacking key/value, with incompatible types/keys, or unreadable to this role:
     // verify the connection with SELECT 1 so startup guards (e.g. foreign-database refusal) can report the real cause.
     const code = (err as { code?: string }).code;
     if (
       code !== '42P01' &&
       !isMissingSchemaObject(err, 'column', ['key', 'value']) &&
-      code !== '42883' && code !== '22P02' && code !== '21000'
+      code !== '42883' && code !== '22P02' && code !== '21000' && code !== '42501'
     ) throw err;
     await pool`SELECT 1`;
     return;
@@ -585,6 +586,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
         'database_url_mismatch',
       );
     }
+    assertSameAddress(config, sql);
     return false; // joined an existing singleton — caller is a borrower
   }
 
@@ -622,6 +624,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       array_types: resolveArrayTypes(url),
       ...readPoolPipelineOptions(url),
       ...transactionPipelineOptions(url),
+      ...rememberedAddress(config),
     };
     opts.connection = { ...timeouts, application_name: gbrainApplicationName() };
     if (typeof prepare === 'boolean') {
@@ -704,6 +707,7 @@ export async function initSchema(): Promise<void> {
   // Lock-census (PR6 D5): INTENTIONALLY brain-global (session lock, fixed key 42) — schema replay mutates the whole database, not one source.
   await conn`SELECT pg_advisory_lock(42)`;
   try {
+    await (await import('./taken-table-names.ts')).assertTableNamesFree('postgres', q => conn.unsafe(q)); // #13352
     // #4477: run the same forward-reference bootstrap as
     // PostgresEngine.initSchema BEFORE replaying the schema blob. Without
     // it, an older brain whose tables predate the blob's forward-referenced
