@@ -13,8 +13,7 @@ import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } fro
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 21; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=21 no longer restarts a resolver worker that is still loading its library
-export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20;
-export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
+export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20, OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
@@ -521,8 +520,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     fp,
     waiters: new Map(),
     pendingCommits: new Set(),
-    warmed: false,
-    startBy: performance.now() + startBoundMs,
+    warmed: false, startBy: performance.now() + startBoundMs,
     warmedCatalogs: new Set(catalogs),
     retiring: false,
     stagingTimer: null,
@@ -1211,8 +1209,7 @@ async function resolveTurn(event, ctx, opts) {
     if (reset) resetSoon(resolverSession);
     const cold = workerSlot === slot ? !resolvedInWorker.has(a.catalog) : false;
     const workerWaitMs = Math.round(askMs * 10) / 10;
-    // A worker still loading its library is slow, not stuck: replacing it would start that load over.
-    if (workerSlot === slot && (slot.warmed || performance.now() >= slot.startBy)) {
+    if (workerSlot === slot && (slot.warmed || performance.now() >= slot.startBy)) { // still loading is slow, not stuck: a new worker would start the load over
       timeouts += 1;
       if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
     }
