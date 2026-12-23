@@ -43,7 +43,7 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep, withWriteAttribution } from '../persistence/context.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { applySegmentedBody, sealSegmentedPage } from '../persistence/segmented-apply.ts';
+import { applySegmentedBody, sealAppliedPage, segmentedRebuildOwed } from '../persistence/segmented-apply.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { materializeSegmentedBody, prepareSegmentedBody } from '../page-body/ingest.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
@@ -329,8 +329,8 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
     const applied = await withPageTierKept(tx, { sourceId: page.source_id, slug: page.slug }, () => applySegmentedBody(tx, { slug: page.slug, sourceId: page.source_id,
       pageId: page.id, prepared, promotion: false, retireMaxRows: flipRetireMaxRows,
       meta: { title, type: page.type as never, frontmatter, page_kind: page.page_kind as never } }));
-    if (applied.complete) await sealSegmentedPage(tx, page.id);
-    else unsealed = true;
+    await sealAppliedPage(tx, page.id, applied);
+    if (!applied.complete) unsealed = true;
   } else if (pageChanged) {
     await setRedactedPageFields(tx, page, title, frontmatter, compiled, timeline);
   }
@@ -348,8 +348,9 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
   for (const [id, data] of rawData) await tx.executeRaw('UPDATE raw_data SET data=$2::text::jsonb WHERE id=$1', [id, JSON.stringify(data)]);
   if (!pageChanged) {
     // Rows alone changed: a new revision tells caches and projections the page's knowledge moved.
+    const rebuildOwed = await segmentedRebuildOwed(tx, page.id);
     await tx.executeRaw('UPDATE pages SET knowledge_revision=gen_random_uuid() WHERE id=$1', [page.id]);
-    if (page.body_storage === 'segmented') await sealSegmentedPage(tx, page.id);
+    if (page.body_storage === 'segmented') await sealAppliedPage(tx, page.id, { complete: true, rebuildOwed });
   }
   // Rows holding a value are matched here, never in SQL, so no secret is ever sent as a statement parameter (which a
   // server's slow-statement log would keep).

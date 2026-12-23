@@ -83,7 +83,7 @@ import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { resolveImportContextualMode } from '../import-contextual-mode.ts';
-import { abortSegmentedStaging, sealSegmentedPage, segmentedOverCeiling, stageSegmentedImport, wholeBodySnapshot, type SegmentedImport } from '../persistence/segmented-apply.ts';
+import { abortSegmentedStaging, sealAppliedPage, segmentedOverCeiling, stageSegmentedImport, wholeBodySnapshot, type SegmentedImport } from '../persistence/segmented-apply.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { resolveFactWriteTarget } from '../persistence/fact-write-target.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
@@ -843,7 +843,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
           import_filename: sp.import_filename ?? null, source_path: sp.source_path ?? null,
           source_kind: null, source_uri: null, ingested_via: null,
         }, segCtx);
-        if (applied.complete) await sealSegmentedPage(tx, applied.pageId);
+        await sealAppliedPage(tx, applied.pageId, applied);
       } else if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {
         return false;
       }

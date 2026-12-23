@@ -15,7 +15,7 @@ import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { FACTS_FENCE_END } from '../facts-fence.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
-import { applySegmentedBody, sealSegmentedPage } from '../persistence/segmented-apply.ts';
+import { applySegmentedBody, sealAppliedPage } from '../persistence/segmented-apply.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { prepareSegmentedBody, readSegmentedBody, type SegmentedStagingOwner } from './ingest.ts';
 import { FENCE_MAX_BYTES, readPageBodyPolicy, stageBatchBytes } from './limits.ts';
@@ -192,7 +192,7 @@ export async function rewriteLiveSegmentedFences(tx: BrainEngine, pageId: number
   const applied = await withPageTierKept(tx, { sourceId, slug }, () => applySegmentedBody(tx, { slug, sourceId, pageId, prepared, promotion: false,
     retireMaxRows: flipRetireMaxRows, meta: { title: page.title, type: page.type as never, frontmatter, page_kind: page.page_kind as never } }));
   if (page.deleted_at) await tx.executeRaw('UPDATE pages SET deleted_at=$2 WHERE id=$1', [pageId, page.deleted_at]);
-  if (applied.complete) await sealSegmentedPage(tx, pageId);
+  await sealAppliedPage(tx, pageId, applied);
   const derivations = await deleteRewrittenDerivations(tx, pageId, rows, units);
   return { replaced: replacedShas(rows, units), sealed: applied.complete, derivations };
 }

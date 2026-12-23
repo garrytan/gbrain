@@ -50,7 +50,7 @@ import { unreadPageImportScreen } from '../persistence/sync-screen.ts';
 import { PAGE_BODY_FAULT_CODES } from '../persistence/sync-fault-class.ts';
 import { preserveWithdrawnFenceRows } from '../facts/withdrawal.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
+import { applySegmentedBody, sealAppliedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { prepareSegmentedBody, stringBodyFlags, stringRegion } from '../page-body/ingest.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
@@ -236,7 +236,7 @@ async function republish(tx: BrainEngine, page: HealPage, body: { truth: string;
   const applied = await withPageTierKept(tx, { sourceId: page.source_id, slug: page.slug }, () => applySegmentedBody(tx, { slug: page.slug, sourceId: page.source_id,
     pageId: page.page_id, prepared, promotion: false, retireMaxRows: flipRetireMaxRows,
     meta: { title: row!.title, type: row!.type as never, frontmatter: frontmatter as never, page_kind: row!.page_kind as never } }));
-  if (applied.complete) await sealSegmentedPage(tx, page.page_id);
+  await sealAppliedPage(tx, page.page_id, applied);
   // When the republished revision is what the file at HEAD imports, the import record names that blob and revision, so the next sync
   // prescreens the file instead of holding it file_drift as a database-only edit. Kept metadata the file no longer imports stays guarded.
   if (body.asStored) {

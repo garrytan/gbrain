@@ -178,12 +178,12 @@ export async function releaseDeferredReplacementClaim(raw: EngineRawRead, slug: 
  * A page whose text projection is sealed at that revision is unsealed to REBUILD_DUE_REVISION in the same statement: the
  * `pages_projection_queue` trigger deletes the job of a sealed page on any update of its row, so the seal and a queued
  * rebuild never stand together. Search serves the page from the index it has until the rebuild seals it. A page no
- * queued rebuild re-chunks (an image, a code page without a recorded source path, a body stored in segments) keeps its seal.
+ * queued rebuild re-chunks (an image, a code page without a recorded source path) keeps its seal.
  */
 export async function queuePageProjectionJob(raw: EngineRawRead, sourceId: string, slug: string, reason: string): Promise<void> {
   await raw(`WITH due AS (UPDATE pages p SET text_projection_revision=$4::uuid
       WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL AND p.text_projection_revision=p.knowledge_revision
-        AND p.body_storage IS DISTINCT FROM 'segmented' AND (p.page_kind='markdown' OR (p.page_kind='code' AND COALESCE(p.frontmatter->>'file',p.source_path) IS NOT NULL)))
+        AND (p.page_kind='markdown' OR (p.page_kind='code' AND COALESCE(p.frontmatter->>'file',p.source_path) IS NOT NULL)))
     INSERT INTO page_projection_jobs(source_incarnation,slug,revision,reason)
     SELECT s.incarnation,p.slug,p.knowledge_revision,$3 FROM pages p JOIN sources s ON s.id=p.source_id
     WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL

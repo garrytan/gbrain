@@ -55,7 +55,7 @@ import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } f
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteLinkHint } from './page-advisories.ts';
-import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { applySegmentedBody, materializedSnapshot, sealAppliedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
 import { pageDatabaseOnlyPublication, pageFix, pageRefusal, preparePageMutation, prepareFileTarget, snapshotLedger } from './page-prepare.ts';
 import { submitPageMutation } from './page-mutations.ts';
@@ -383,7 +383,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
   try {
     const file = content ? await prepareFileTarget(engine, row, stored, content, undefined, { activePack: pack?.manifest, remote: row.authority.remote }) : undefined;
     const { flipRetireMaxRows } = policy;
-    let applied: { complete: boolean } | null = null;
+    let applied: { complete: boolean; rebuildOwed: boolean } | null = null;
     return { observedRevision: stored.revision, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
       validate: async tx => { assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); },
       apply: async tx => {
@@ -392,7 +392,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
           meta: { title: stored.page.title, type: stored.page.type, frontmatter: frontmatter as never, page_kind: page.pageKind as never,
             content_author: row.authority.remote ? `mcp:${row.operation}` : null } });
         const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: stored.revision }) : null;
-        if (applied.complete) await sealSegmentedPage(tx, pageId);
+        await sealAppliedPage(tx, pageId, applied);
         if (gate) await recordPageGateReceipt(tx, { slug: row.slug, sourceId: row.source_id, assessment: gate, requestId: row.id });
         const gateOutcome = gate && gate.verdict !== 'allow' ? gateField(gate, `p:${row.source_id}/${row.slug}`, null, await loadAgentActivationMode(tx)) : undefined;
         const [after] = await tx.executeRaw<{ body_bytes: string }>('SELECT body_bytes::text AS body_bytes FROM pages WHERE id=$1', [pageId]);
@@ -405,7 +405,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
       },
       afterCommit: async target => {
         if (!applied) { await abort(); return; }
-        if (!applied.complete) await buildSegmentedProjection(target, { sourceId: row.source_id, slug: row.slug }).catch(() => undefined);
+        if (!applied.complete || applied.rebuildOwed) await buildSegmentedProjection(target, { sourceId: row.source_id, slug: row.slug }).catch(() => undefined);
         await segmentWriteScope(target, row.source_id).then(writes => writes(exec => exec.sweepSegments({ pageId }))).catch(() => undefined);
       } };
   } catch (error) {
