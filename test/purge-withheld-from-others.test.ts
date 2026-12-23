@@ -289,6 +289,11 @@ for (const kind of testBackends()) {
       expect(after).toContain(`~~${FACT}~~`);
       expect(after).toContain('Owns a bike.');
       expect((await restored.executeRaw('SELECT 1 FROM facts WHERE id=$1 AND expired_at IS NOT NULL', [devon])).length).toBe(1);
+      const table = ['<!--- gbrain:facts:begin -->', 'My own note.', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', `|${'---|'.repeat(10)}`,
+        '| 1 | Owns a kite. | fact | 0.734 | world | medium | 2026-01-01 |  | manual |  |', '<!--- gbrain:facts:end -->'].join('\n');
+      await importFromContent(restored, DEVON, `---\ntype: person\ntitle: Devon Example\n---\n# Devon Example\n\nLikes tea.\n\n## Facts\n\n${table}\n`, { noEmbed: true, sourcePath: `${DEVON}.md` });
+      const beside = await stored();
+      expect(['My own note.', '| 1 | Owns a kite. | fact | 0.734 |', `~~${FACT}~~`].filter(part => !beside.includes(part))).toEqual([]);
       expect(await closedNow(restored)).toEqual(['default']);
     }), 120_000);
 

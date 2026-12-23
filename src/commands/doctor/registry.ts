@@ -201,6 +201,7 @@ import { renameIdentityDowngradesEntry } from './checks/rename-identity-downgrad
 import { legacySlugSpellingsEntry } from './checks/legacy-slug-spellings.ts';
 import { unindexedFilesEntry } from './checks/unindexed-files.ts';
 import { syncLandingGapsEntry } from './checks/landing-gaps.ts';
+import { claimedFolderSyncEntry } from './checks/claimed-folder-sync.ts';
 import { derivedOriginParkedEntry, purgeParkedPagesEntry } from './checks/purge-parks.ts';
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
@@ -417,6 +418,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   legacySlugSpellingsEntry,
   purgeParkedPagesEntry,
   derivedOriginParkedEntry,
+  claimedFolderSyncEntry,
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,

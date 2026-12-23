@@ -100,6 +100,8 @@ export interface PersistenceIpcCapabilities {
   agent_marker?: true;
   /** The owner purges no fact without the revision of its preview (facts/purge.ts). */
   purge_revision?: true;
+  /** The owner asks for the brain owner's code before it withdraws or purges a saved rule while enforcement is on. */
+  saved_rules?: true;
   /** G8: the reads beyond `operations` this owner answers (PERSISTENCE_IPC_READ_EXTENSIONS); an entry this build does not know is ignored. */
   read_extensions?: readonly PersistenceIpcOperation[];
   /** G8: the owner's read-behavior environment (cli-socket behaviorEnv: value hashes and credential names, never a value). */
@@ -299,6 +301,7 @@ export async function startPersistenceIpcServer(
               meta: true,
               agent_marker: true,
               purge_revision: true,
+              saved_rules: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
             } satisfies PersistenceIpcCapabilities }));

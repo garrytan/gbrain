@@ -41,7 +41,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 for (const kind of testBackends()) {
   describe(`what was made from a closed source (${kind})`, () => {
-    let brain: CopyableBrain, engine: BrainEngine, answer: string;
+    let brain: CopyableBrain, engine: BrainEngine, answer: string, later: string;
     const tokens: Record<string, string> = {};
     const one = async (sql: string, params: unknown[]) => Number((await engine.executeRaw<{ id: number }>(sql, params))[0]!.id);
     const pageId = (slug: string, source: string) => one('SELECT id FROM pages WHERE slug = $1 AND source_id = $2', [slug, source]);
@@ -71,6 +71,7 @@ for (const kind of testBackends()) {
         recall: await read(who, 'recall', { entity: TEAM }),
         takes: await read(who, 'takes_list', { page_slug: HELD[1] }),
         timeline: await read(who, 'get_timeline', { slug: HELD[2] }),
+        later: await read(who, 'get_page', { slug: later }),
       };
       return Object.entries(answers).filter(([, said]) => /QUARTZTOKEN|blue locker/i.test(said)).map(([name]) => name);
     };
@@ -98,11 +99,12 @@ for (const kind of testBackends()) {
     afterAll(() => withEnv(env, () => brain?.close()), 60_000);
 
     test('the owner\'s jobs write it to an open source, and nobody else reads it there until the owner opens the closed one', () => withEnv(env, async () => {
-      await closeAfterReplay(engine, 'run', { default: { at: '2026-01-01T00:00:00.000Z', purges: {} } });
       const result = await runThink(engine, { question: 'Where is the locker of Devon?', remote: false, allowedSources: ['default', 'team'],
         stubResponse: { answer: FACT, citations: [], gaps: [] } });
       expect(result.pagesGathered).toBeGreaterThan(0);
       answer = (await persistSynthesis(engine, result, { sourceId: 'team' })).slug;
+      // As an earlier version saved it: now an answer from another source is private from the start (trust/hidden-inputs.ts).
+      await engine.executeRaw("UPDATE pages SET frontmatter = frontmatter - 'visibility' WHERE source_id = 'team' AND slug = $1", [answer]);
       // The owner's agent takes a fact from that answer, and GBrain writes it on the page of the person it's about.
       const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 };
       __setChatTransportForTests(async () => ({ text: JSON.stringify({ facts: [{ fact: FACT, kind: 'fact', entity: ERIN, confidence: 1, notability: 'high' }] }), blocks: [], stopReason: 'end', usage, model: 'test:stub', providerId: 'test' }));
@@ -110,6 +112,12 @@ for (const kind of testBackends()) {
         const taken = await dispatchToolCall(engine, 'extract_facts', { turn_text: `The answer was: ${FACT}`, source_slug: answer, visibility: 'world' }, { remote: false, sourceId: 'team' });
         expect(JSON.parse(taken.content[0]!.text)).toMatchObject({ inserted: 1 });
       } finally { __setChatTransportForTests(null); }
+      await closeAfterReplay(engine, 'run', { default: { at: '2026-01-01T00:00:00.000Z', purges: {} } });
+      // As this version saves it, it's private: once the source is open, only its owner's logins read it.
+      const meanwhile = await runThink(engine, { question: 'Which locker does Devon use now?', remote: false, allowedSources: ['default', 'team'],
+        stubResponse: { answer: FACT, citations: [], gaps: [] } });
+      later = (await persistSynthesis(engine, meanwhile, { sourceId: 'team' })).slug;
+      expect(later).not.toBe(answer);
       const devon = await pageId(DEVON, 'default'), team = await pageId(TEAM, 'team');
       for (const [slug, from] of [['notes/again', await pageId(answer, 'team')], ['notes/gone', await pageId('notes/leaves', 'default')], ['notes/named', 'team:notes/again'], ['notes/renamed', 'team:notes/was'], ['notes/open', team]] as const) {
         await importFromContent(engine, slug, text(slug === 'notes/open' ? 'Open' : `Blue locker, from ${slug}`, slug === 'notes/open' ? 'Fridays, says the team.' : FACT), { noEmbed: true, sourceId: 'team' });
@@ -133,14 +141,14 @@ for (const kind of testBackends()) {
         expect(JSON.parse(JSON.parse(await read(who, 'find_pages', { pattern: 'notes/' }))[0].text)).toMatchObject({ total: 3, complete: true });
         for (const [slug, words] of [[TEAM, 'on Fridays'], ['notes/open', 'says the team'], ['notes/was', 'of its own']] as const) expect(await read(who, 'get_page', { slug })).toContain(words);
       }
-      expect(JSON.stringify((await dispatchToolCall(engine, 'get_page', { slug: answer }, { remote: false, sourceId: 'team' })).content)).toContain('QUARTZTOKEN');
+      for (const slug of [answer, later]) expect(JSON.stringify((await dispatchToolCall(engine, 'get_page', { slug }, { remote: false, sourceId: 'team' })).content)).toContain('QUARTZTOKEN');
 
       const dir = join(root, `export-${kind}`);
-      expect(await runExport(engine, ['--dir', dir, '--source', 'team'])).toMatchObject({ made_from_closed_sources: 10 });
+      expect(await runExport(engine, ['--dir', dir, '--source', 'team'])).toMatchObject({ made_from_closed_sources: 11 });
       expect(readdirSync(join(dir, 'notes')).sort()).toEqual(['open.md', 'team-example.md', 'was.md']);
 
       await openCli(engine, 'default', { interactive: () => true, print: () => {}, ask: async () => 'open' });
-      for (const who of ['reader', 'owner'] as const) expect({ who, giving: await giving(who) }).toEqual({ who, giving: everything });
+      for (const who of ['reader', 'owner'] as const) expect({ who, giving: await giving(who) }).toEqual({ who, giving: who === 'owner' ? [...everything, 'later'] : everything });
       expect(await engine.executeRaw('SELECT 1 FROM owner_only_marks')).toEqual([]);
     }), 180_000);
   });
