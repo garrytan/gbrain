@@ -27,7 +27,7 @@ import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { ownerUnavailableReason } from './owner-refusal.ts';
-import { sha256 } from './digest.ts';
+import { gitBlobOid, sha256 } from './digest.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { ERROR_CATALOGUE } from '../error-catalogue.ts';
 import { currentCompanyBrainSync } from '../company-brain/profile.ts';
@@ -36,7 +36,7 @@ import { assertDistinctSyncOrigins, legacySyncOrigin, sameSyncOrigin, selectOrig
 import { assertManagedSyncActive } from './sync-authority.ts';
 import { decideOriginTwins, readOriginClaimants, slugPathOccupied, type OriginConflict } from './origin-twins.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
-import { holdBasisMoved, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds, readSyncImportProvenances } from './sync-holds.ts';
+import { holdBasisMoved, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds, readSyncImportProvenances, type GitHoldRecord, type SyncImportProvenance } from './sync-holds.ts';
 import { readBlobContents, readTreeBlobs, SYNC_READ_BOUND } from './sync-blobs.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
@@ -753,7 +753,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   // Origins that differ only by case or separator spelling may be one file on another platform; refuse rather than
   // guess. The one exception is a case-only respelling whose old file this very sync removes.
   const spelling = (origin: string) => origin.replaceAll('\\', '/').toLowerCase();
-  const retired = new Set<SyncEntry>();
+  const retired = new Set<SyncEntry>(), heldMoveState: { prov?: Promise<Map<number, SyncImportProvenance>>; claimed: Set<number> } = { claimed: new Set() };
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
   for (const [slug, candidates] of claims) {
@@ -796,7 +796,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
       continue;
     }
     // #5988: a held rename destination (or a held one renamed again) still owes its page the move; the deletion of a held path stays to clear its hold.
-    const held = heldRenameForMove(holdByPath, winner.path, deletion?.path, from, originScope, path => relative(nativeGitRoot, join(nativeRoot, path)).split(sep).join('/'));
+    const held = await heldRenameForMove(engine, { discovered, holdByPath, winner, deletionPath: deletion?.path, from, originScope, working, state: heldMoveState, gitPathOf: path => relative(nativeGitRoot, join(nativeRoot, path)).split(sep).join('/') });
     const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
     if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) {
       if (origin.knowledge_revision === held.revision) winner.renameFrom = held;
@@ -817,11 +817,47 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   }
   return discovered;
 }
-function heldRenameForMove(holdByPath: Map<string, { path: string; meta: { rename_from?: SyncRename } }>, winnerPath: string, deletionPath: string | undefined, from: string | undefined,
-  originScope: SyncOriginScope | undefined, gitPathOf: (path: string) => string): SyncRename | undefined {
-  return holdByPath.get(winnerPath)?.meta.rename_from ?? (deletionPath ? holdByPath.get(deletionPath)?.meta.rename_from : undefined)
+async function heldRenameForMove(engine: BrainEngine, input: { discovered: SyncDiscovery; holdByPath: Map<string, GitHoldRecord>; winner: SyncEntry; deletionPath: string | undefined;
+  from: string | undefined; originScope: SyncOriginScope | undefined; working: boolean; state: { prov?: Promise<Map<number, SyncImportProvenance>>; claimed: Set<number> }; gitPathOf: (path: string) => string }): Promise<SyncRename | undefined> {
+  const { discovered, holdByPath, winner, deletionPath, from, originScope, working, state, gitPathOf } = input;
+  const direct = holdByPath.get(winner.path)?.meta.rename_from ?? (deletionPath ? holdByPath.get(deletionPath)?.meta.rename_from : undefined)
     ?? (from === undefined ? undefined : [...holdByPath.values()].find(row => row.meta.rename_from
       && (gitPathOf(row.path) === from || gitPathOf(row.meta.rename_from.sourcePath) === from || sameSyncOrigin(row.meta.rename_from.sourcePath, from, originScope, row.meta.rename_from.slug)))?.meta.rename_from);
+  if (direct) return direct;
+  const renameHolds = [...holdByPath.values()].filter((row): row is GitHoldRecord & { meta: { rename_from: SyncRename } } => !!row.meta.rename_from);
+  if (!renameHolds.length) return undefined;
+  const format: 'sha1' | 'sha256' = discovered.target.length === 64 ? 'sha256' : 'sha1';
+  const readBytes = (relPath: string): Buffer | null => { try { return readSyncFile(discovered.root, relPath); } catch { return null; } };
+  const winnerBytes = working || winner.working ? readBytes(winner.path) : null;
+  const winnerHash = winnerBytes ? sha256(winnerBytes) : null;
+  const winnerOid = winnerBytes ? gitBlobOid(winnerBytes, format) : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(winner.path)]).get(gitPathOf(winner.path))?.oid ?? null;
+  if (!winnerOid && !winnerHash) return undefined;
+  const prov = await (state.prov ??= readSyncImportProvenances(engine, discovered.sourceId, discovered.incarnation, [...new Set(renameHolds.map(r => r.meta.rename_from.pageId))]));
+  const pathRel = (origin: string) => {
+    const o = syncOriginPath(origin);
+    const prefix = originScope?.slugMode === 'source-root' && originScope.scope ? `${originScope.scope}/` : null;
+    return prefix && o.startsWith(prefix) ? o.slice(prefix.length) : o;
+  };
+  const matches = renameHolds.filter(row => {
+    const p = prov.get(row.meta.rename_from.pageId);
+    const oids = new Set([row.meta.blob_oid, p?.blob_oid, p?.disk_blob_oid].filter((x): x is string => typeof x === 'string' && x.length > 0));
+    const hashes = new Set([row.meta.working_hash, p?.raw_sha256].filter((x): x is string => typeof x === 'string' && x.length > 0));
+    if (!((winnerOid && oids.has(winnerOid)) || (winnerHash && hashes.has(winnerHash)))) return false;
+    const destPresent = working ? readBytes(row.path) !== null : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(row.path)]).has(gitPathOf(row.path));
+    if (destPresent) return false;
+    const originRel = pathRel(row.meta.rename_from.sourcePath);
+    const originBytes = working ? readBytes(originRel) : null;
+    const originOid = originBytes ? gitBlobOid(originBytes, format) : working ? null : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(originRel)]).get(gitPathOf(originRel))?.oid ?? null;
+    const originReturned = (originOid !== null && oids.has(originOid)) || (originBytes !== null && hashes.has(sha256(originBytes)));
+    return !originReturned;
+  });
+  if (!matches.length) return undefined;
+  const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  const sameName = matches.filter(row => baseName(row.path) === baseName(winner.path));
+  const pool = sameName.length ? sameName : matches;
+  const chosen = pool.find(row => !state.claimed.has(row.meta.rename_from.pageId)) ?? pool[0]!;
+  state.claimed.add(chosen.meta.rename_from.pageId);
+  return chosen.meta.rename_from;
 }
 
 export type LegacyIdentity = { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null; fm_id: string | null };

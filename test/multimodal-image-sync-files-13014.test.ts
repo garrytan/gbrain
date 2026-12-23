@@ -15,7 +15,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -24,6 +24,7 @@ import { importImageFile } from '../src/core/import-file.ts';
 import { embedStaleImages } from '../src/core/embed-stale-images.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
 import { prepareManagedSyncImage } from '../src/core/persistence/sync-image.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -3263,6 +3264,97 @@ for (const backend of testBackends()) {
         expect(mdHold2?.code).toBe('frontmatter_slug_conflict');
         expect(mdHold2?.meta.rename_from).toBeUndefined();
         expect(await engine.getPage(`notes/id-old-${tag}`, { sourceId: srcMd })).toBeNull();
+      }), 240_000);
+
+    test('plain filesystem mv re-moves of a held restricted photo in working-tree mode stay held and hidden across chains, twins, DB edits, dry-run, and move-back', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+
+        for (const firstMove of ['plain', 'git-mv', 'committed'] as const) {
+          const a = `partners/alice-example/fs-rmv-${firstMove}-${tag}.png`;
+          const b = `family/fs-rmv-${firstMove}-${tag}.png`;
+          const c = `public/fs-rmv-${firstMove}-${tag}.png`;
+          const d = `public/fs-rmv-${firstMove}-chain-${tag}.png`;
+          const { sourceId, root } = await setupManagedSource({ [a]: pngWithTag(`fs-rmv-${firstMove}-${tag}`), 'README.md': '# Seed\n' });
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+            [sourceId],
+          );
+          expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+          const origPage = await engine.getPage(a, { sourceId });
+          expect(origPage).not.toBeNull();
+
+          await engine.setConfig('sync.include_working_tree', 'true');
+          await engine.setConfig('sync.write_through', 'false');
+          try {
+            mkdirSync(join(root, 'family'), { recursive: true });
+            mkdirSync(join(root, 'public'), { recursive: true });
+            if (firstMove === 'plain') {
+              renameSync(join(root, a), join(root, b));
+            } else {
+              git(root, 'mv', a, b);
+              if (firstMove === 'committed') commit(root, `commit first move ${firstMove}`);
+            }
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds.map(h => h.path)).toEqual([b]);
+
+            // Plain filesystem mv (untracked) to public/: must stay held and hidden, and dryRun must see renameFrom.
+            renameSync(join(root, b), join(root, c));
+            const dry = await discoverManagedSync(engine, { sourceId, noPull: true, dryRun: true });
+            const dryC = dry.entries.find(e => e.path === c);
+            expect(dryC?.renameFrom?.slug ?? dryC?.renameHeld?.slug).toBe(a);
+
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect(await engine.getPage(c, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            const holdsC = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+            const holdC = holdsC.find(h => h.path === c);
+            expect(holdC).toMatchObject({
+              path: c,
+              code: 'page_write_failed',
+              meta: { rename_from: { slug: a }, write_failure: { origin: 'image_rename_folder_access' } },
+            });
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+            expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: c }, true))).toEqual([]);
+
+            // A follow-up sync must NOT soft-delete page a or publish c.
+            expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            expect(await engine.getPage(c, { sourceId, includeDeleted: true })).toBeNull();
+
+            // Third plain filesystem mv c -> d + twin copy d -> d2: both must stay held and hidden.
+            const d2 = `public/fs-rmv-${firstMove}-twin-${tag}.png`;
+            renameSync(join(root, c), join(root, d));
+            copyFileSync(join(root, d), join(root, d2));
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect(await engine.getPage(d, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await engine.getPage(d2, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+            rmSync(join(root, d2));
+
+            // DB edit on origin page while held, then plain mv d -> e: must become rename_held and stay hidden.
+            const e = `public/fs-rmv-${firstMove}-edited-${tag}.png`;
+            await callOp('add_tag', sourceId, { slug: a, tag: 'reviewed' }, false);
+            renameSync(join(root, d), join(root, e));
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect(await engine.getPage(e, { sourceId, includeDeleted: true })).toBeNull();
+            const holdE = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === e);
+            expect(holdE).toMatchObject({ path: e, code: 'rename_held', meta: { rename_from: { slug: a } } });
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+
+            // Move back to original path a: clears hold and keeps original page identity & protection.
+            renameSync(join(root, e), join(root, a));
+            expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+            const afterBack = await engine.getPage(a, { sourceId });
+            expect(afterBack?.id).toBe(origPage!.id);
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+          } finally {
+            await engine.setConfig('sync.include_working_tree', 'false');
+            await engine.setConfig('sync.write_through', 'true');
+          }
+        }
       }), 240_000);
   });
 }

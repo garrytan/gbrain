@@ -290,7 +290,7 @@ export interface ShadowLevel {
   /** Re-screen-due hold paths (Git-root paths): a hold-only round's candidates. */
   rescreenDue: string[];
   /** Held renames (#5988), by the held destination's Git path: the destination still owes its page the move, and the origin's deletion waits for the hold. */
-  heldRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string } }>;
+  heldRenames: Array<{ path: string; rename: { sourcePath: string; slug: string; pageId: number; revision: string }; gone?: true; blobOids?: string[]; workingHash?: string | null }>;
   /** Holds on paths outside the level's domain (no file at L, no page, or no longer eligible): the stamp releases them, as discovery did (#6278 B7). */
   releasableHolds: string[];
   /**
@@ -1004,7 +1004,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     if (!colonRefused.size) cache.domain = domainCache(levelD, treeKey);
   }
   return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers,
-    heldRenames: holds.flatMap(hold => hold.meta.rename_from ? [{ path: toGit(hold.path), rename: hold.meta.rename_from }] : []),
+    heldRenames: heldRenameLevels(holds, { toGit, originGit: r => gitPathOf(pageOrigin(r.sourcePath, r.slug)), levelAt: p => levelOf(p, probes.get(p)), shaAt: p => probes.get(p)?.rawSha256 ?? null, originOids: p => { const i = byOrigin.get(p); return i === undefined ? [] : pages.oids(i, null); } }),
     releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
@@ -1012,6 +1012,21 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     ...(confirm ? { confirm: narrow ? { ...confirm, narrow: narrow === 'taken' && !reuse ? 'classified' : narrow } : confirm } : {}), ...(reuse ? { reused } : {}), ...(treeReuse ? { treeReuse } : {}), pack: pack?.identity ?? null,
     selection: { exclude: [...exclude].sort(), includeHidden: [...includeHidden].sort(), strategy, srcSubpath: scope || null, mode },
     rescreenDue: holds.filter(hold => holdRescreenDue(hold, retry.has(hold.path))).map(hold => toGit(hold.path)), workingCache: hashed?.cache ?? null };
+}
+
+function heldRenameLevels(holds: GitHoldRecord[], input: { toGit: (path: string) => string; originGit: (rename: { sourcePath: string; slug: string }) => string;
+  levelAt: (gitPath: string) => string | null; shaAt: (gitPath: string) => string | null; originOids: (gitPath: string) => string[] }): ShadowLevel['heldRenames'] {
+  return holds.flatMap(hold => {
+    const rename = hold.meta.rename_from;
+    if (!rename) return [];
+    const gitPath = input.toGit(hold.path), originGitPath = input.originGit(rename);
+    const blobOids = [...new Set([...(hold.meta.blob_oid ? [hold.meta.blob_oid] : []), ...input.originOids(originGitPath)])];
+    const workingHash = hold.meta.working_hash ?? null;
+    const originLevel = input.levelAt(originGitPath);
+    const originReturned = originLevel !== null && (blobOids.includes(originLevel) || (workingHash !== null && input.shaAt(originGitPath) === workingHash));
+    const gone = input.levelAt(gitPath) === null && !originReturned;
+    return [{ path: gitPath, rename, ...(gone ? { gone: true as const } : {}), ...(blobOids.length ? { blobOids } : {}), ...(workingHash ? { workingHash } : {}) }];
+  });
 }
 
 /** A recorded page origin as the level names it: a source-root page's legacy Git-root spelling loses its scope (#5610). */

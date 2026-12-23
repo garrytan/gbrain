@@ -189,6 +189,20 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
   }
 }
 
+function heldRenameByContent(heldRenames: ShadowLevel['heldRenames'], winnerPath: string, blobOid: string | null | undefined,
+  workingHash: string | null | undefined, claimed: Set<number>): { sourcePath: string; slug: string; pageId: number; revision: string } | undefined {
+  if (!blobOid && !workingHash) return undefined;
+  const matches = heldRenames.filter(row => row.gone === true
+    && ((blobOid != null && row.blobOids?.includes(blobOid) === true) || (workingHash != null && row.workingHash === workingHash)));
+  if (!matches.length) return undefined;
+  const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  const sameName = matches.filter(row => baseName(row.path) === baseName(winnerPath));
+  const pool = sameName.length ? sameName : matches;
+  const chosen = pool.find(row => !claimed.has(row.rename.pageId)) ?? pool[0]!;
+  claimed.add(chosen.rename.pageId);
+  return chosen.rename;
+}
+
 /**
  * The round's candidates as batch entries, with the identities discovery resolves (`discoverManagedSync`): a live page
  * at the origin is the import's page; a new origin takes the slug its path names, and the page holding that slug is
@@ -274,7 +288,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
-  const renamed = new Set<string>();
+  const renamed = new Set<string>(), claimedHeld = new Set<number>();
   let renames: Promise<Map<string, { from: string; identityHead?: string }> | null> | null = null;
   const downgrades: DowngradedRename[] = [];
   // #6729, as discovery confirms them: the commit range's renames, then (working mode) the dirty tree's, whose target side
@@ -328,7 +342,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     // A held destination renamed again (a Git rename of the held path) carries the held identity on.
     const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
     const heldFrom = (from: string | undefined) => from === undefined ? undefined : heldAt(from) ?? level.heldRenames.find(row => gitPathOfOrigin(row.rename.sourcePath) === from || syncOriginPath(row.rename.sourcePath) === from)?.rename;
-    const held = heldAt(winner.path) ?? (level.heldRenames.length ? heldFrom((await gitRenames())?.get(winner.path)?.from) : undefined);
+    const held = heldAt(winner.path) ?? (level.heldRenames.length ? heldFrom((await gitRenames())?.get(winner.path)?.from) ?? heldRenameByContent(level.heldRenames, winner.path, winner.state.level, winner.state.levelSha256, claimedHeld) : undefined);
     const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
       "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
     if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
@@ -629,8 +643,10 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
       if (readmitted.has(again)) { mismatch.push(entry); continue; }
       readmitted.add(again);
     }
+    if ((r.action === 'delete' || r.cls === 'delete_drift') && heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) {
+      S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue;
+    }
     if (r.action === 'delete') {
-      if (heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) { S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue; }
       if (admission !== 'normal') { S.set(settledKey(entry.path, entry.state.level), 'paused_deletes'); counts.pausedDeletes++; continue; }
       deletes.push(entry);
     } else if (r.action === 'import' || r.action === 'reparse' || (!remote && (r.cls === 'drift' || r.cls === 'dirty'))) imports.push(entry);
