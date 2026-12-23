@@ -1338,20 +1338,21 @@ export function rememberBackup(b: BackupStillOn): void {
   try {
     mkdirSync(rememberedDir(), { recursive: true });
     const note = noteFor(b.source_id, b.folder);
-    writeFileSync(`${rememberedDir()}/${note.name}`, note.text);
+    const file = `${rememberedDir()}/${note.name}`;
+    if (rememberedFiles().some(r => r.file === file)) return;
+    if (existsSync(file)) dropGenerated(file, body => body === note.text);
+    writeFileSync(file, note.text);
   } catch (err) { console.error(`[gbrain] Doctor won't show this later, because it could not be saved: ${(err as Error).message}`); }
 }
 
-/** Only notes whose name and bytes are exactly what `rememberBackup` writes: any other file here is the user's. */
+/** Notes named after the source and folder inside them. Any other file here is the user's. */
 function rememberedFiles(): { file: string; source_id: string; folder: string }[] {
   if (!existsSync(rememberedDir())) return [];
   return readdirSync(rememberedDir()).sort().flatMap((f) => {
     const file = `${rememberedDir()}/${f}`;
     try {
-      const text = readFileSync(file, 'utf-8');
-      const { source_id, folder } = JSON.parse(text) as { source_id: string; folder: string };
-      const note = noteFor(source_id, folder);
-      return note.name === f && note.text === text ? [{ file, source_id, folder }] : [];
+      const { source_id, folder } = JSON.parse(readFileSync(file, 'utf-8')) as { source_id: string; folder: string };
+      return noteFor(source_id, folder).name === f ? [{ file, source_id, folder }] : [];
     } catch { return []; } // silent-read-ok: a half-written note names no folder
   });
 }
@@ -1360,7 +1361,10 @@ export const rememberedBackups = (): { source_id: string; folder: string }[] => 
 
 /** Hardening a folder again makes its backup wanted, so doctor stops asking about it. */
 function forgetBackup(folder: string): void {
-  for (const r of rememberedFiles()) if (canonicalComparePath(r.folder) === canonicalComparePath(folder)) rmSync(r.file, { force: true });
+  for (const r of rememberedFiles()) {
+    if (canonicalComparePath(r.folder) !== canonicalComparePath(folder)) continue;
+    try { dropGenerated(r.file, body => body === noteFor(r.source_id, r.folder).text); } catch (err) { console.error(`[gbrain] Doctor may still ask about ${folder}, because ${r.file} could not be removed: ${(err as Error).message}`); }
+  }
 }
 
 /**

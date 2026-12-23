@@ -8,6 +8,8 @@
 
 ### Known limits
 - `gbrain sources harden` still replaces a pull script or crontab line that you changed, and removing a source still removes a crontab line that you changed.
+- Removing a source still deletes its pull script if the branch is all you changed in it. A macOS job that you changed so it no longer names that script stays, but the script goes.
+- `gbrain sources harden` still writes through a `post-commit` hook that is a link to a missing file.
 - After you turn backup off with the commands, a hook of your own that gbrain had saved as `post-commit.bak` stays under that name. Move it back if you want it.
 
 <!-- behavior-change: source_removal_says_backup_on_13111 -->

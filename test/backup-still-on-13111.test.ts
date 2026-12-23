@@ -358,11 +358,21 @@ describe('#13111 backup that stays on', () => {
       '0123456789abcdef01234567.json': JSON.stringify({ folder, note: 'mine' }),
       '0123456789abcdef01234568.json': JSON.stringify({ source_id: 'wiki-13111', folder }),
       '0123456789abcdef01234569.json': 'null',
-      [own!]: JSON.stringify({ source_id: 'wiki-13111', folder, note: 'added by me' }),
     };
-    for (const [name, text] of Object.entries(mine)) writeFileSync(join(dir, name), text);
+    const annotated = JSON.stringify({ source_id: 'wiki-13111', folder, note: 'added by me' });
+    const files = () => Object.fromEntries(readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name), 'utf-8')]));
+    for (const [name, text] of Object.entries({ ...mine, [own!]: annotated })) writeFileSync(join(dir, name), text);
+    expect((await doctor(engine))?.status).toBe('warn');
+    await captureRun(() => runSources(engine, ['unharden', 'wiki-13111']));
+    expect(files()).toEqual({ ...mine, [own!]: annotated });
     await hardenLocal(folder, 'wiki-13111');
-    for (const [name, text] of Object.entries(mine)) expect({ name, text: existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf-8') : null }).toEqual({ name, text });
+    expect(await doctor(engine)).toBeUndefined();
+    expect(files()).toEqual({ ...mine, [`${own}.removed`]: annotated });
+
+    writeFileSync(join(dir, own!), 'not a note');
+    await captureRun(() => runSources(engine, ['unharden', 'wiki-13111']));
+    expect((await doctor(engine))?.status).toBe('warn');
+    expect(files()[`${own}.removed-2`]).toBe('not a note');
   }), T);
 
   test('bootstrap uninstall still turns off a workspace whose brain folder was hardened too', () => withDurabilityEnv('uninstall', async () => {
