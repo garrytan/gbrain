@@ -62,7 +62,7 @@ function allSaid(part: unknown, found: { text: string[]; attachments: string[] }
       try { allSaid(JSON.parse(value), found); } catch { /* not for reading */ }
     } else if (typeof value === 'string') { if (value && SAID.test(name)) found.text.push(value); }
     else {
-      if (MEDIA[name] && value) found.attachments.push(MEDIA[name]);
+      if (Object.hasOwn(MEDIA, name) && value) found.attachments.push(MEDIA[name]!);
       allSaid(value, found);
     }
   }

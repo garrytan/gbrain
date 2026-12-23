@@ -252,6 +252,7 @@ describe('what a message says', () => {
     expect(says({ buttonsMessage: { contentText: 'Coming?', footerText: 'Lunch', buttons: [{ buttonId: 'b1', buttonText: { displayText: 'Yes' }, type: 1 }], imageMessage: image } })).toEqual({ text: 'Coming?\nLunch\nYes\nPicture', attachments: ['photo'] });
     expect(says({ templateMessage: { hydratedTemplate: { documentMessage: { fileName: 'plan.pdf' }, hydratedContentText: 'Your plan', hydratedFooterText: 'Bye' } } })).toEqual({ text: 'plan.pdf\nYour plan\nBye', attachments: ['document'] });
     expect(says({ listMessage: { title: 'Menu', description: 'Pick', buttonText: 'Open', sections: [{ title: 'Pizza', rows: [{ title: 'Large', description: 'for two', rowId: 'r1' }] }] } })!.text).toBe('Menu\nPick\nOpen\nPizza\nLarge\nfor two');
+    expect(says({ interactiveMessage: { body: { text: 'Hi' }, nativeFlowMessage: { buttons: [{ name: 'x', buttonParamsJson: '{"toString":{"a":1},"display_text":"Go"}' }] } } })).toEqual({ text: 'Hi\nGo', attachments: [] });
     expect(says({ productMessage: { product: { title: 'Bike', description: 'Red' }, body: 'Still there?' } })).toEqual({ text: 'Bike\nRed\nStill there?', attachments: ['something GBrain can\'t show yet (product)'] });
     expect(says({ contactMessage: { displayName: 'Eve', vcard: 'BEGIN:VCARD\nFN:Eve\nTEL;type=CELL;waid=15550002222:+1 555 000 2222\nitem1.EMAIL:eve@example.com\nEND:VCARD' } })!.attachments).toEqual(['contact: Eve (+1 555 000 2222, eve@example.com)']);
   });

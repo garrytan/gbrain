@@ -197,8 +197,10 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
         queue.set('unreadable', JSON.stringify({ since: before?.since ?? Date.now(), n: (before?.n ?? 0) + 1 }));
         continue;
       }
+      // A line about the group itself, such as a new member, says nothing about decrypting.
+      if (!wire.message) continue;
       queue.set('unreadable', null);
-      if (!kept && wire.message) received += queue.receive(await toMessages(wire, directory, baileys, Date.now()));
+      if (!kept) received += queue.receive(await toMessages(wire, directory, baileys, Date.now()));
     }
   };
   const giveUpUnread = async () => {
