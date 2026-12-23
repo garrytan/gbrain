@@ -112,7 +112,8 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
         let answer: Record<string, unknown>;
         asking = true;
         try { answer = await client.ask(poll.question); } finally { asking = false; clearInterval(beat); }
-        await send({ action: 'answer', ...answer });
+        // An answer still waiting for room when the signal comes is not sent: the stop goes first.
+        try { await send({ action: 'answer', ...answer }, interrupt.signal); } catch (error) { if (!interrupted) throw error; }
       }
       if (!poll.done) continue;
       if (!interrupted && client.onFailure && (poll.done.failure || poll.done.exit_code)) process.stderr.write(`${client.onFailure}\n`);
