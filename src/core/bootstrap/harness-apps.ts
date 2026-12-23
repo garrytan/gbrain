@@ -24,7 +24,7 @@ export interface OtherApps {
 /** The record as one app was connected: a later run for another app can name another server, source or skills choice. */
 export function recordFor(record: HarnessReceipt, app: App): HarnessReceipt {
   const own = record.apps?.[app];
-  return own ? { ...record, source_pinned: undefined, skills_policy: undefined, ...own } : record;
+  return own ? { ...record, source_pinned: undefined, source_named: undefined, skills_policy: undefined, ...own } : record;
 }
 
 const mintedIds = (record: HarnessReceipt): string[] => [...new Set([
@@ -51,8 +51,8 @@ export function splitRecord(record: HarnessReceipt | null, harness: App | 'all',
     // A record from before one token per app names one token for all of them.
     const token = record.harness_tokens ? record.harness_tokens[app] : mcp.some(t => t.host === app) ? record.token : undefined;
     if (token) tokens[app] = { ...(token.id ? { id: token.id } : {}), minted: token.minted, name: token.name };
-    const { url, source_id, source_pinned, skills_policy } = recordFor(record, app);
-    apps[app] = { url, source_id, ...(source_pinned === false ? { source_pinned } : {}), ...(skills_policy ? { skills_policy } : {}) };
+    const { url, source_id, source_pinned, source_named, skills_policy } = recordFor(record, app);
+    apps[app] = { url, source_id, ...(source_named === undefined ? {} : { source_named }), ...(source_pinned === false ? { source_pinned } : {}), ...(skills_policy ? { skills_policy } : {}) };
   }
   const current = new Set(Object.values(tokens).flatMap(t => t.id ? [t.id] : []));
   const enrolled = new Set(skills.filter(entry => !entry.status.startsWith('left')).map(entry => entry.token_id));
