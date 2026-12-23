@@ -55,12 +55,16 @@ const context = (engine: BrainEngine): OperationContext => ({ engine, config: { 
 const file = (root: string) => join(root, `${ALICE}.md`);
 const write = (root: string) => { mkdirSync(dirname(file(root)), { recursive: true }); writeFileSync(file(root), PAGE); };
 
+const commitAll = (root: string) => {
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'content']]) execFileSync('git', args, { cwd: root });
+};
+
 const managed = (databaseUrl: string | undefined, run: (brain: Brain) => Promise<void>) => managedBrain(async ({ engine, ctx, root }) => {
   await performSync(engine, { sourceId: 'default', noPull: true, noEmbed: true });
   await run({ engine, ctx, root });
 }, { databaseUrl, setup: ({ root }) => {
   write(root);
-  for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-qm', 'content']]) execFileSync('git', args, { cwd: root });
+  commitAll(root);
 } });
 
 async function unmanaged(databaseUrl: string | undefined, run: (brain: Brain) => Promise<void>): Promise<void> {
@@ -143,7 +147,7 @@ for (const backend of testBackends()) test(`${backend}, managed: a caller limite
   }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined, setup: ({ root }) => {
     mkdirSync(dirname(file(root)), { recursive: true });
     writeFileSync(file(root), PAGE.replace(TAKE_ROWS[1]!, `| 2 | ${hidden} | bet | brain | 73.4<br>% | 2026-01-02 | manual |`));
-    for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-qm', 'content']]) execFileSync('git', args, { cwd: root });
+    commitAll(root);
   } });
 }, 300_000);
 
