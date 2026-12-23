@@ -334,7 +334,8 @@ title, phone numbers and user-created contact groups:
 - Sync writes to and deletes only the pages it made. For an event that is a
   page under `calendar/` whose name ends in the event's own code; for a contact,
   a page that has the contact's ID and opens with the line `Contact: … [Source: Google
-  Contacts]`. If you remove that line, sync leaves the page alone.
+  Contacts]`. If you edit the role, the company or the opening lines, sync no
+  longer updates the page.
 - <a id="contact_page_owned"></a>`contact_page_owned`: when the path a new
   contact renders to already belongs to another contact, the contact is
   refused before anything is written, retried on the next sync and held after

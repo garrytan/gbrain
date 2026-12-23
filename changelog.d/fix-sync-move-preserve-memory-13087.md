@@ -14,8 +14,8 @@ important: data-loss
 - On an unmanaged brain, a calendar, contact or email page with a tag you added keeps updating. Before, it stopped after the first update with `file_database_drift`.
 - Text you purged stays out when the event or contact goes back to it. Before, it could come back once you had added a fact or a private label to the page.
 - A Google contact is refused, with both copies left alone, when its stored page and its file name different contacts.
-- A page of your own that carries a contact's or event's ID, or has the name a cancelled event would have, is left alone. If you edited a contact's page so much that sync can't tell it wrote it, for example by removing the contact line it opens with, sync leaves it alone too and gives a renamed contact a new page.
-- A new page for an item that already has another page, also a deleted one, starts with that page's private label or named readers. If its pages have different ones, or an access rule covers the old page and not the new one, the new page starts private.
+- A page of your own that carries a contact's or event's ID, or has the name a cancelled event would have, is left alone. **If you edited the role, the company or the opening lines of a contact's page, that page gets no more updates from sync.** It stays as you left it, and if the contact is renamed later, it gets a new page that is just as restricted.
+- A new page for an item that already has another page, also a deleted one, starts with that page's private label or named readers. If its pages have different ones, or an access rule covers the old page and not the new one, the new page starts private. It can then be more private than it needs to be, until you change it.
 - Changing a source's contacts directory applies to new contacts only; existing pages stay where they are.
 
 <!-- behavior-change: connector_pages_keep_names_13087 -->
