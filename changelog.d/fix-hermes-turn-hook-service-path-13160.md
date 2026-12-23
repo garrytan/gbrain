@@ -12,3 +12,6 @@ important: regression
 
 ### Changed
 - The Hermes hook no longer adds the active task. If `bun` was on Hermes's PATH, for example when you started Hermes from a terminal, the hook used to put your active task next to each turn; that stops when you run setup again, until a later release brings it back. ([Hermes setup](docs/mcp/HERMES.md))
+
+### Known limits
+- Upgrading doesn't change a hook that is already installed: run `gbrain setup hermes --instructions-only` once in every Hermes home. `gbrain doctor` can't see a Hermes home that was copied by hand or set up with another `GBRAIN_HOME`, so it gives no warning about an old hook there.
