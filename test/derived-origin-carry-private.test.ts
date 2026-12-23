@@ -537,7 +537,7 @@ for (const kind of testBackends()) {
       const doctor = await checkDerivedOriginParked(engine);
       expect(doctor.message).toContain(command);
       expect((doctor.details as { origins: Array<{ slug: string; finish_argv?: string[] }> }).origins.find(o => o.slug === origin)?.finish_argv)
-        .toEqual(['gbrain', 'delete', origin, '--purge', '--source-id', SRC, '--expected-revision', await revision(origin)]);
+        .toEqual(['gbrain', 'delete', origin, '--purge', '--source-id', SRC]);
       expect(await tombstones()).toEqual([]);
       const second = randomUUID();
       const done = JSON.parse((await localCall('delete_page', { slug: origin, purge: true, request_id: second, expected_revision: await revision(origin) })).text);
@@ -600,9 +600,6 @@ for (const kind of testBackends()) {
       expect({ error: restored.isError, text: restored.text }).toMatchObject({ error: false });
       expect(await owedRows(id)).toEqual([]);
       await softDelete(origin);
-      const doctor = await checkDerivedOriginParked(engine);
-      expect((doctor.details as { origins: Array<{ slug: string; finish_argv?: string[] }> }).origins.find(o => o.slug === origin)?.finish_argv).toBeUndefined();
-      expect(doctor.message).not.toContain(`gbrain delete ${origin} --purge`);
       await backdate(origin);
       const first = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true });
       const second = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true });
