@@ -24,6 +24,7 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { parseFactsFence, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
+import { handleToolCall } from '../src/mcp/server.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
@@ -143,6 +144,33 @@ for (const backend of testBackends()) {
       expect(await factRows(engine)).toEqual(before);
       await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
       expect(await factRows(engine)).toEqual(before);
+    }, { setup, databaseUrl }), 180_000);
+
+    // #13216: a restore writes the page as well, so one that is refused must leave the file as the forget left it.
+    for (const when of ['before', 'after'] as const) test(`a restore of a group whose fact was forgotten ${when} the preview leaves the page's file as it is`, () => managedBrain(async ({ engine, ctx, root }) => {
+      await seed(engine, ctx);
+      await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
+      await settleManagedGitEffects(engine);
+      const forget = async () => {
+        await handleToolCall(engine, 'forget', { id: String((await byClaim(engine, SERIES[0].claim)).id), reason: 'the user asked' });
+        await settleManagedGitEffects(engine);
+      };
+      const since = new Date(Date.now() - 86_400_000).toISOString();
+      const repair = async (expected?: string) => (await repairRunner(engine, { apply: expected !== undefined, noEmbed: true, logger: { info() {}, warn() {}, error() {} } }))
+        .run('generations', await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default', generations: { kind: 'consolidation', mode: 'restore', since },
+          ...(expected ? { expect: expected } : {}) });
+      const merged = readFileSync(file(root), 'utf8');
+      if (when === 'before') await forget();
+      const preview = await repair();
+      if (when === 'after') await forget();
+      const rows = await factRows(engine), page = readFileSync(file(root), 'utf8'), commit = git(root, 'rev-parse', 'HEAD');
+      expect(page).not.toBe(merged);
+      expect((await repair(preview.preview_hash)).outcomes ?? {}).not.toHaveProperty('restored');
+      await settleManagedGitEffects(engine);
+      expect(readFileSync(file(root), 'utf8')).toBe(page);
+      expect(git(root, 'rev-parse', 'HEAD')).toBe(commit);
+      expect(git(root, 'status', '--porcelain', '--', `${slug}.md`).trim()).toBe('');
+      expect(await factRows(engine)).toEqual(rows);
     }, { setup, databaseUrl }), 180_000);
 
     test('a fenced fact whose fence is on another page stays open in its file and in the database', () => managedBrain(async ({ engine, ctx, root }) => {
