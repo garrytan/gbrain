@@ -18,7 +18,7 @@ import { allStoredHere, discard } from './cover.ts';
 import { checkDestination, isInside, resolveReal, type DestinationRules } from './destination.ts';
 import { aroundValue, DocumentError, readDocument, renderValue, type CredentialDocument } from './document.ts';
 import {
-  confirmation, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type Notice,
+  confirmation, localOrigin, openVersion, prepareStore, previewHash, recordKeyFile, requireRecoveryKey, sealDocument, type GivenKey, type Notice,
 } from './entries.ts';
 import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEnvelope, sealedDigest } from './envelope.ts';
 import { custodyError, invalid, isCustodyError } from './errors.ts';
@@ -29,12 +29,13 @@ import { isAsWritten, isThere, othersText, recordReadable, withRestoreRecord, wr
 import { requireOwnerOnly } from './owner-only.ts';
 import { grantsOf, readPolicy } from './policy.ts';
 import { requireNoReadable } from './readable.ts';
+import { changedFiles, liveText, type Reserved, type Unusable } from './seal.ts';
 import { shellPath } from './shown.ts';
 import { holdStops, ignoreStops, noticeStops, throwIfStopped } from './stop.ts';
 import { neverReadable, openMatchKeys } from './recognition.ts';
 import {
   currentPath, damagedVersions, homeStamp, openStore, publishNewStore, readState, requireRoom, storeStatus, storedFiles, versionPath, whyUnprotected,
-  keptOut, oldStores, stagedLeft, strayFiles, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
+  keptOut, MAX_STORED_BYTES, MAX_STORED_VERSIONS, oldStores, stagedLeft, strayFiles, usageOf, withStore, withStoreLock, type OldStore, type Session, type UnprotectedReason,
 } from './state.ts';
 import { BUNDLE_ID, CREDENTIAL_ID, FILE_TYPES, isText, VERSION_ID, type CredentialType, type CustodyState, type Origin, type Receipt, type VersionRecord } from './types.ts';
 import { requireUnnamed } from './unnamed.ts';
@@ -60,10 +61,15 @@ export const isUnverified = (origin: Origin): boolean => origin.status === 'unve
 export interface BuiltBundle {
   body: BundleBody; bytes: Buffer; sha256: string; versions: Record<string, string>;
   omitted: BundleBody['omitted']; excluded: BundleBody['excluded']; unverified: string[];
+  /** Credentials whose newest bytes are in this backup and not stored here. */
+  live: string[]; unusable: Unusable[];
 }
 
-/** Packs every stored version that is intact and not deliberately left out. Needs no recovery key. */
-export async function buildBundle(session: Session, signIns: number): Promise<BuiltBundle> {
+/**
+ * Packs every stored version that is intact and not deliberately left out. A native file that changed since goes in as an
+ * extra version, so a backup holds the newest bytes also while they can't be stored here. Needs no recovery key.
+ */
+export async function buildBundle(session: Session, signIns: number, reserved: Reserved, withLive = true): Promise<BuiltBundle> {
   const { dirs, state } = session;
   const entries: BundleEntry[] = [];
   const versions: Record<string, string> = {};
@@ -84,6 +90,16 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   // Someone may count on a file that no record names, and it is not in this backup.
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') omitted.push({ id: isText(CREDENTIAL_ID, stray.id) ? stray.id : 'unnamed-file', version_id: null, reason: stray.reason });
   for (const { only } of await stagedLeft(dirs)) for (const _ of only) omitted.push({ id: 'unnamed-file', version_id: null, reason: 'unknown_copy' });
+  const { newer, unusable } = await changedFiles(session, reserved(state)), live: string[] = [];
+  for (const { id } of unusable) omitted.push({ id, version_id: null, reason: 'native_file_unusable' });
+  const usage = usageOf(state);
+  for (const found of newer) {
+    const { id, current } = found.entry, room = usage.bytes + found.bytes.length <= MAX_STORED_BYTES && usage.versions < MAX_STORED_VERSIONS;
+    if (!withLive || !room) { omitted.push({ id, version_id: null, reason: 'newest_does_not_fit' }); continue; }
+    const document = liveText(found);
+    entries.push({ id, version_id: document.meta!.version_id, role: 'live', from: localOrigin(now()), type: current.type, path: document.descriptor.path, value_b64: found.bytes.toString('base64'), ...aroundValue(document.text) });
+    usage.bytes += found.bytes.length; usage.versions++; live.push(id);
+  }
   entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
   const body: BundleBody = {
     version: 1, bundle_id: newId('cb'), recovery_id: state.recovery.recovery_id, created_at: now(), origin_id: state.origin_id,
@@ -91,9 +107,10 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
   };
   const bytes = await sealEnvelope('bundle', Buffer.from(JSON.stringify(body), 'utf8'), session.authKey, [state.recovery.recipient]);
   if (bytes.length > bundleLimit) {
+    if (live.length > 0) return buildBundle(session, signIns, reserved, false);
     throw custodyError('custody_store_full', 'The finished backup is larger than restore accepts, so it was not written or uploaded. The last good backup still counts.', { detail: { limit: 'bundle_bytes', size: bytes.length, maximum: bundleLimit } });
   }
-  return { body, bytes, sha256: sealedDigest(bytes), versions, omitted, excluded, unverified: [...new Set(state.unverified.map(record => record.id))] };
+  return { body, bytes, sha256: sealedDigest(bytes), versions, omitted, excluded, unverified: [...new Set(state.unverified.map(record => record.id))], live, unusable };
 }
 
 /** Kept bundles that could not be opened here. A home without a store has only the folder. */
@@ -182,7 +199,7 @@ export async function receiptHolds(target: StoreTarget | null, receipt: Receipt)
 
 export interface BackupResult {
   bundle_id: string; bundle_sha256: string; recovery_id: string; entries: number; destination: string; state: 'exported' | 'uploaded'; object: string | null;
-  verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; blocked: string[]; pending_bundles: string[]; old_stores: OldStore[];
+  verified: boolean; partial: boolean; omitted: BuiltBundle['omitted']; excluded: BuiltBundle['excluded']; /** Their newest bytes are in this backup and not stored here. */ blocked: string[]; unusable: Unusable[]; pending_bundles: string[]; old_stores: OldStore[];
   all_protected: boolean; not_protected: Array<{ id: string; reason: string }>; discoverable: boolean; note: string | null;
 }
 
@@ -190,13 +207,14 @@ export interface BackupResult {
 const inventory = (state: CustodyState): string => JSON.stringify([state.recovery.recovery_id, ...[...state.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...state.unverified].map(record => [record.id, record.version_id, record.sealed_sha256, record.excluded]).sort()]);
 
 /** Only backups in `storage` count. Every summary and the strict check use this one list. */
-export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: string | null): Array<{ id: string; reason: UnprotectedReason }> => {
+export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: string | null, changed: ReadonlySet<string>): Array<{ id: string; reason: UnprotectedReason }> => {
   const damaged = damagedVersions(dirs, state);
   const rows = [...state.credentials.flatMap(entry => [entry.current, ...entry.previous.filter(record => !entry.current.excluded || damaged.has(record.version_id))]), ...state.unverified].flatMap(record => {
     const reason = whyUnprotected(state, record, storage, damaged);
     return reason && reason !== 'excluded' ? [{ id: record.id, reason }] : [];
   });
   rows.push(...strayFiles(dirs, state).filter(stray => stray.reason === 'unknown_copy').map(stray => ({ id: stray.id, reason: 'custody_unknown_copy' as const })));
+  rows.push(...[...changed].map(id => ({ id, reason: 'custody_native_changed' as const })));
   return rows.filter((row, index) => rows.findIndex(other => other.id === row.id) === index);
 };
 
@@ -204,10 +222,10 @@ export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: st
  * One complete backup. The lock is held for the snapshot and for the record, never during a transfer. When something was
  * added or changed meanwhile it starts again, up to three times, and then says what is not covered.
  */
-export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget }, signIns: number): Promise<BackupResult> {
+export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget }, signIns: number, reserved: Reserved): Promise<BackupResult> {
   for (let attempt = 1; ; attempt++) {
     const { built, snapshot } = await withStore(dirs, async session => {
-      const bundle = await buildBundle(session, signIns);
+      const bundle = await buildBundle(session, signIns, reserved);
       if ('out' in to) {
         const out = checkDestination(to.out, 'backup', { ...to.rules, keyFiles: session.state.recovery.known_key_files.map(file => file.path) });
         if (out.existing) throw custodyError('custody_destination_exists', 'A file already exists where the backup would go.');
@@ -247,10 +265,10 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
     }
     if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
     const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, version_id: null, reason: 'changed_during_backup' })))];
-    const open = notProtected(dirs, recorded.state, 'target' in to ? countedPlace(to.target) : to.storage);
+    const open = notProtected(dirs, recorded.state, 'target' in to ? countedPlace(to.target) : to.storage, new Set([...built.live, ...built.unusable.map(item => item.id), ...built.omitted.filter(item => item.reason === 'newest_does_not_fit').map(item => item.id)]));
     return {
       bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
-      verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: [], pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
+      verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: built.live, unusable: built.unusable, pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
       all_protected: open.length === 0, not_protected: discoverable || !('target' in to) || !to.target.remote ? open : open.map(row => row.reason === 'custody_backup_location_unknown' ? { id: row.id, reason: 'custody_backup_not_discoverable' } : row), discoverable, note: 'target' in to ? to.target.note ?? null : null,
     };
   }

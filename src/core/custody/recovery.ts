@@ -13,6 +13,7 @@ import { filesHolding } from './keys.ts';
 import { leftovers, withTemporary, type Leftover } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { readableLeft } from './readable.ts';
+import { whatIsBehind, type Reserved } from './seal.ts';
 import { damagedVersions, keyFilesPresent, oldStores, readState, strayFiles, whyUnprotected, withStore, type OldStore } from './state.ts';
 import { shellPath } from './shown.ts';
 import type { CustodyState } from './types.ts';
@@ -85,10 +86,10 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
 export interface ProtectionCheck { ok: boolean; unprotected: Array<{ id: string; reason: string }>; excluded: Array<{ id: string; reason: string }>; pending_bundles: string[]; drafts: string[]; unfinished_change: boolean; readable_pending: string | null; leftovers: Leftover[]; old_stores: OldStore[] }
 
 /** Downloads every backup it relies on again. Covers credentials only, and never says that a machine is safe to retire. */
-export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | null): Promise<ProtectionCheck> {
-  const state = readState(dirs);
+export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | null, reserved: Reserved): Promise<ProtectionCheck> {
+  const state = readState(dirs), { behind } = await whatIsBehind(dirs, state, reserved(state));
   const before = essentials(dirs, state);
-  const unprotected: Array<{ id: string; reason: string }> = notProtected(dirs, state, countedPlace(target));
+  const unprotected: Array<{ id: string; reason: string }> = notProtected(dirs, state, countedPlace(target), behind);
   const checked = new Map<string, boolean>();
   for (const entry of state.credentials) {
     if (unprotected.some(row => row.id === entry.id) || entry.current.excluded) continue;
@@ -101,7 +102,7 @@ export async function checkProtected(dirs: CustodyDirs, target: StoreTarget | nu
   const left = await leftovers(dirs, true), readable = readableLeft(dirs)?.folder ?? null;
   const after = readState(dirs);
   // A download takes time, and so does waiting for another command: a change, damage or a key file that came meanwhile counts too.
-  if (essentials(dirs, after) !== before) throw custodyError('custody_not_protected', 'The store or a recovery key file changed during the check, so nothing is known about it.', { next: 'Run the check again when no other custody command is running.', reason: 'changed_during_check' });
+  if (essentials(dirs, after) !== before || [...(await whatIsBehind(dirs, after, reserved(after))).behind].join() !== [...behind].join()) throw custodyError('custody_not_protected', 'The store, a native file or a recovery key file changed during the check, so nothing is known about it.', { next: 'Run the check again when no other custody command is running.', reason: 'changed_during_check' });
   const old = oldStores(dirs);
   const pending = keptBundles(dirs).map(item => item.bundle_id);
   const drafts = state.drafts.map(draft => draft.draft_id);

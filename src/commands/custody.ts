@@ -31,16 +31,18 @@ import { leftovers, othersText, sayAnswered, settleOutputs, writeOutput } from '
 import { requireOwnerOnly } from '../core/custody/owner-only.ts';
 import { forgetElsewhere, leftoverNotice, readableLeft, readableNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
-import { configuredDestination, configuredTarget, destinationRules, inSourceFolder, knownSources, refuseKeyInGbrain, reservedPlaces, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
+import { configuredDestination, configuredTarget, destinationRules, inSourceFolder, knownSources, refuseKeyInGbrain, reservedIfKnown, reservedPlaces, storageConfigured, type OpenEngine } from '../core/custody/places.ts';
 import { actionsOf, grantText, readPolicy } from '../core/custody/policy.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
 import { resolveStored } from '../core/custody/resolver.ts';
+import { blockedNotice, unusableNotice, type SealReport } from '../core/custody/seal.ts';
 import { startOver } from '../core/custody/start-over.ts';
 import { allOldStores, custodyDirs, isFolder, readState, storeStatus, switchPath, withStore, withStoreLock } from '../core/custody/state.ts';
 import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
+import { countSignIns, sealAll, sealAndUpload, type Upkeep } from '../core/custody/upkeep.ts';
 import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
 
 export interface CustodyDeps {
@@ -75,12 +77,13 @@ Set up
 Store and use
   gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
     (--from-file <path> | --stdin) [--remote <name>] [--source <path>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
-    --source is the file that programs read. gbrain never changes it.
+    --source is the file that programs read. gbrain never changes it, and stores its new bytes when it changes.
   gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode]
   gbrain custody remove (<name> [--version <id>] | --pending <bundle_id> | --old-set <name>) [--accept-loss] [--apply --expect <hash>]
   gbrain custody remove --leftover-notices  stop naming what a killed command left
 
 Back up and restore
+  gbrain custody reload  store the files that programs read again, when they changed
   gbrain custody backup [--out <file> | --to-storage]
   gbrain custody backup --list
   gbrain custody restore (<file> | <copied .gbrain folder> | --from-storage <object>) <KEY> [--bundle-sha256 <hash>] [--only a,b]
@@ -112,6 +115,7 @@ export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; p
   put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', source: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
   get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'leftover-notices': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
+  reload: { options: {}, positionals: [0, 0] },
   backup: { options: { out: 'value', 'to-storage': 'flag', list: 'flag' }, positionals: [0, 0] },
   restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
   accept: { options: { ...KEY, ...PREVIEW, previous: 'flag', version: 'value', 'bundle-sha256': 'value', fingerprint: 'value', 'owner-checked': 'flag', 'allow-existing-grant': 'flag' }, positionals: [1, 1000] },
@@ -201,10 +205,6 @@ async function givenKey(parsed: Parsed, deps: CustodyDeps): Promise<GivenKey | n
 
 const keyRequired = (): never => { throw custodyError('custody_recovery_key_required', 'This command needs the recovery key.'); };
 
-async function signIns(): Promise<number> {
-  try { return (await (await import('../core/creds/vault.ts')).openVault().list()).length; } catch { return 0; }
-}
-
 type Result = Record<string, unknown> & { ok: boolean; notices?: Notice[] };
 interface Reply { result: Result; text: string[]; exit?: number }
 
@@ -212,8 +212,7 @@ interface Reply { result: Result; text: string[]; exit?: number }
 async function autoUpload(run: Run): Promise<Notice[]> {
   const dirs = custodyDirs();
   if (stopAsked() || !readState(dirs).auto_backup) return [];
-  let target: StoreTarget | null;
-  try { target = await run.target(); if (!target) return []; const done = await backupStore(dirs, { target }, await signIns()); return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
+  try { const how = await upkeepOf(run); if (!how.target) return []; const done = await backupStore(dirs, { target: how.target }, how.signIns, how.reserved); return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
   catch (error) { return [{ code: 'custody_backup_failed', message: `The change is saved here, but the backup did not complete (${isCustodyError(error) ? error.custodyCode : 'custody_storage_error'}).` }]; }
 }
 
@@ -248,6 +247,18 @@ async function brainFolders({ deps }: Pick<Run, 'deps'>): Promise<{ known: strin
   return known ? { known, notices: [] } : { known: [], notices: [{ code: 'custody_sources_unknown', message: 'gbrain could not read the list of brain folders just now, so it did not check whether a native file is inside one.' }] };
 }
 
+const upkeepOf = async (run: Run, target?: StoreTarget | null): Promise<Upkeep> => {
+  const dirs = custodyDirs(), { known } = await brainFolders(run);
+  return { dirs, target: target === undefined ? await run.target() : target, reserved: state => reservedIfKnown(dirs, state, known), signIns: await countSignIns() };
+};
+/** What was stored, and what the owner still has to do for the rest. */
+const sealNotices = (report: SealReport, storage: string | null): Notice[] => [
+  ...(report.blocked.some(item => item.reason === 'older_version_unprotected') ? [blockedNotice(readState(custodyDirs()), report.blocked.filter(item => item.reason === 'older_version_unprotected').map(item => item.id), storage)] : []),
+  ...(report.blocked.some(item => item.reason === 'store_full') ? [{ code: 'custody_store_full', message: `The new bytes of these would pass a limit of the store: ${report.blocked.filter(item => item.reason === 'store_full').map(item => item.id).join(', ')}. Preview gbrain custody remove for a credential that the owner no longer needs, then run gbrain custody reload.` }] : []),
+  ...report.unusable.map(unusableNotice),
+];
+const saysSealed = ({ sealed }: SealReport): string[] => sealed.length ? [`Stored the new bytes of ${sealed.join(', ')}. The version before stays as the older one.`] : [];
+
 /** Prints what the owner can paste into the policy file. gbrain never writes that file. */
 async function printGrant(grant: string | null, principal: string | null): Promise<Reply> {
   if (grant === null || principal === null) throw invalid('--grant and --principal go together.', { detail: { field: grant === null ? 'grant' : 'principal' } });
@@ -281,7 +292,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (id !== undefined) throw invalid('--require-protected checks every credential, so it takes no name.', { detail: { field: 'require-protected' } });
       const left = storeStatus(dirs) === 'absent' ? await leftovers(dirs, true) : [];
       if (left.length > 0) throw custodyError('custody_not_protected', 'A command was stopped before this gbrain home had an encrypted credential store, so nothing is protected.', { detail: { ...scope, ok: false, leftovers: left } });
-      const check = await checkProtected(dirs, await run.target().catch(() => null));
+      const { known } = await brainFolders(run), check = await checkProtected(dirs, await run.target().catch(() => null), state => reservedIfKnown(dirs, state, known));
       if (!check.ok) throw custodyError('custody_not_protected', 'At least one credential is not protected. This checks credentials only, and not memory.', { detail: { ...scope, ...check, ok: false } });
       return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
     }
@@ -476,8 +487,21 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const target = out === null ? await run.target() : null;
     if (out === null && !target) throw noStorage();
     const dirs = custodyDirs();
-    const done = await backupStore(dirs, out !== null ? { out: resolve(out), rules: await rulesFor(run, false), storage: await storageOf(run) } : { target: target! }, await signIns());
-    return backupReply(done);
+    if (out === null) { const { sealed, done } = await sealAndUpload(await upkeepOf(run, target)); return backupReply(done, sealed, countedPlace(target)); }
+    const to = { out: resolve(out), rules: await rulesFor(run, false), storage: await storageOf(run) };
+    if (checkDestination(to.out, 'backup', { ...to.rules, keyFiles: readState(dirs).recovery.known_key_files.map(file => file.path) }).existing) throw custodyError('custody_destination_exists', 'A file already exists where the backup would go.');
+    const how = await upkeepOf(run, await run.target().catch(() => null)), sealed = await sealAll(how, false);
+    return backupReply(await backupStore(dirs, to, how.signIns, how.reserved), sealed, to.storage);
+  },
+
+  async reload(run) {
+    const how = await upkeepOf(run, await run.target().catch(() => null)), { auto_backup } = readState(how.dirs), storage = countedPlace(how.target);
+    const report = await sealAll(how, auto_backup && how.target !== null);
+    const uploaded = report.sealed.length > 0 ? await autoUpload(run) : [], notices = [...sealNotices(report, storage), ...uploaded];
+    const result = { ...report, notices };
+    if (report.unusable.length > 0) throw custodyError('custody_descriptor_invalid', `gbrain could not read the native file of ${report.unusable.map(item => item.id).join(', ')}, so what is stored may be older.`, { changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });
+    if (report.blocked.length > 0) throw custodyError('custody_unprotected_loss', 'The newest bytes of a file could not be stored yet.', { reason: 'seal_blocked', changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });
+    return { result: { ok: true, ...result }, text: [...(report.sealed.length > 0 ? saysSealed(report) : ['Every native file is stored as it is.']), ...say(notices)] };
   },
 
   async restore(run) {
@@ -582,15 +606,15 @@ const shown = (text: string): string => text.split('\n').map(visible).join('\n')
 const applyHint = (command: string, hash: string): string[] => ['Nothing was changed. To apply it:', `  gbrain custody ${command} --apply --expect ${hash}`];
 const noStorage = (): Error => invalid('No storage is set up in the gbrain configuration.', { next: 'Use gbrain custody backup --out <file>, then move that file off this machine.', detail: { field: 'storage' } });
 
-function backupReply(done: BackupResult): Reply {
-  const result: Result = { ok: true, ...done };
+function backupReply(done: BackupResult, sealed: SealReport, storage: string | null): Reply {
+  const notices = sealNotices(sealed, storage), result: Result = { ok: true, ...done, sealed: sealed.sealed, notices };
   if (!done.discoverable && done.state === 'exported' && done.object) throw custodyError('custody_backup_unverified', 'The backup was uploaded and reads back exactly, but listing the storage does not find it.', { changed: 'partial', next: 'Save the object name shown here with the recovery key. Then let this storage login list objects, and back up again once.', detail: { ...done, ok: false } });
   if (done.old_stores.length > 0) throw custodyError('custody_backup_incomplete', 'The backup is good, but a store that was moved aside is not part of it.', { changed: 'partial', next: 'Run gbrain custody doctor. It names the folder, how to bring back what is in it, and how to remove it.', detail: { ...done, ok: false } });
-  if (done.omitted.length > 0 || done.pending_bundles.length > 0) throw custodyError('custody_backup_incomplete', done.omitted.length > 0 ? 'The backup is good, but something was left out.' : 'The backup is good, but a kept backup that could not be opened here is not part of it.', { changed: 'partial', detail: { ...done, ok: false } });
+  if (done.omitted.length > 0 || done.pending_bundles.length > 0) throw custodyError('custody_backup_incomplete', done.omitted.length > 0 ? `The backup is good, but something was left out: ${done.omitted.map(item => `${item.id} (${item.reason})`).join(', ')}.` : 'The backup is good, but a kept backup that could not be opened here is not part of it.', { changed: 'partial', ...(done.unusable.length > 0 ? { next: done.unusable.map(item => unusableNotice(item).message).join(' ') } : {}), detail: { ...done, ok: false } });
   return {
     result,
-    text: [`Backed up ${done.entries} stored version${done.entries === 1 ? '' : 's'} as ${done.bundle_id} to ${done.object ?? done.destination.replace(/^file:/, '')}.`, `SHA-256: ${done.bundle_sha256}`, `Save that hash with the recovery key ${done.recovery_id}. It proves later that a restored copy is this one.`, ...rows('left out on purpose', done.excluded.map(item => `${item.id} (${item.reason})`)),
-      ...(done.all_protected ? ['Every credential is protected.'] : [`Not protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.note ? [`! ${done.note}`] : done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.'],
+    text: [...saysSealed(sealed), `Backed up ${done.entries} stored version${done.entries === 1 ? '' : 's'} as ${done.bundle_id} to ${done.object ?? done.destination.replace(/^file:/, '')}.`, `SHA-256: ${done.bundle_sha256}`, `Save that hash with the recovery key ${done.recovery_id}. It proves later that a restored copy is this one.`, ...rows('left out on purpose', done.excluded.map(item => `${item.id} (${item.reason})`)),
+      ...(done.all_protected ? ['Every credential is protected.'] : [`Not protected yet: ${done.not_protected.map(item => `${item.id} (${item.reason})`).join(', ')}`]), ...(done.note ? [`! ${done.note}`] : done.state === 'exported' ? ['Move this file off the machine. gbrain cannot see where it goes, so it never counts it as protection.'] : []), 'This worked as a backup of credentials. It does not mean that this machine can be destroyed.', ...say(notices)],
   };
 }
 

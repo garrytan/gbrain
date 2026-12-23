@@ -6,8 +6,10 @@
  * CUSTODY_TEST_FAIL one at which the disk fails.
  */
 import { renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { runCustody } from '../../src/commands/custody.ts';
 import { __setChangeStepForTest } from '../../src/core/custody/change.ts';
+import { __trustFoldersAboveForTest } from '../../src/core/custody/native.ts';
 import { __setUnnamedForTest } from '../../src/core/custody/unnamed.ts';
 import { folderStorage } from './custody-home.ts';
 
@@ -16,6 +18,8 @@ if (words[0] === 'named' || words[0] === 'bare') __setUnnamedForTest(false, word
 const { CUSTODY_TEST_THEIRS: theirs, CUSTODY_TEST_FAIL: fail } = process.env;
 const [at, ...args] = words;
 const steps: string[] = [];
+// The home of a test is in the system's temporary folder, which everybody may write to.
+__trustFoldersAboveForTest(dirname(process.env.HOME!));
 __setChangeStepForTest(step => {
   steps.push(step);
   if (step === fail) throw Object.assign(new Error('stub'), { code: 'EIO' });

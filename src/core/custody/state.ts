@@ -504,7 +504,7 @@ export const keptOut = (state: CustodyState, id: string, path: string | null): b
 export const stopsBackup = (state: CustodyState, id: string, path: string | null): string[] =>
   state.credentials.filter(({ current }) => !current.excluded && shares(current, id, path)).map(entry => entry.id);
 
-export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'custody_unknown_copy' | 'excluded';
+export type UnprotectedReason = 'custody_not_backed_up' | 'custody_backup_location_unknown' | 'custody_backup_not_discoverable' | 'custody_restore_unproven' | 'custody_recovery_unconfirmed' | 'custody_unverified' | 'custody_entry_damaged' | 'custody_unknown_copy' | 'custody_native_changed' | 'excluded';
 
 export const keyFilesPresent = (state: CustodyState): string[] =>
   state.recovery.known_key_files.filter(file => file.recovery_id === state.recovery.recovery_id && existsSync(file.path)).map(file => file.path);
