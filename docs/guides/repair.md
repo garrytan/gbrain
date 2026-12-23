@@ -2,11 +2,13 @@
 
 `gbrain doctor` detects residual damage it cannot fix automatically (database-only timeline history, missing derived visibility, unsealed chunks, held sync files, and migration residuals). `gbrain repair` fixes these **preview-first**: every run is read-only unless you pass `--apply`.
 
-- **Automatic kinds** run with `gbrain repair --all --apply` or `gbrain doctor --remediate --yes --include-repairs --expect <plan_hash>` (note that `fences` and `slug-conflicts` are automatic kinds that spend LLM tokens and are preview-bound).
+> **Agents: don't apply repairs in bulk for now.** That means no `gbrain repair --all --apply` and no `gbrain doctor --remediate --include-repairs`, even where a command prints that line. Two of the repairs they run, `timeline` and `take-supersession`, can change who a note counts as written by, and there's no bulk way back yet, so don't apply those two by name either. Show the user the preview instead. The other kinds can still be applied one at a time after the user agrees.
+
+- **Automatic kinds** are the ones `gbrain repair --all` and `gbrain doctor --remediation-plan` preview together (note that `fences` and `slug-conflicts` are automatic kinds that spend LLM tokens and are preview-bound).
 - **Explicit-only kinds** (such as `file-drift`, `frontmatter`, `receipt-compaction`, `stale-atoms`, `extractor-facts`, `redacted-facts`, `slug-spelling`, `stuck-recovery`, `google-file-modes`, `aliases`, `orphan-children`) run only when named explicitly; most require `--expect <hash>` from their preview (some non-destructive kinds such as `google-file-modes`, `aliases`, `orphan-children`, and `prune-noisy-mentions` apply directly with `--apply`).
 - **Full per-kind runbooks, walkthroughs, options, and refusal details:** [Repair runbook and refusal reference](../reference/repair-runbook.md).
 
-**Say to your agent:** *"Doctor says some timeline history is only in the database. Show me what `gbrain repair` would change, then apply it."*
+**Say to your agent:** *"Doctor says some timeline history is only in the database. Show me what `gbrain repair` would change."*
 
 ## Preview first
 
@@ -21,13 +23,11 @@ Each preview prints scope, up to 10 sample `source:slug` items, named residual c
 ## Apply
 
 ```bash
-gbrain repair timeline --apply
 gbrain repair visibility --apply                # all classes, or one window below
 gbrain repair safe-chunks --apply [--no-embed]
 gbrain repair contextual-mode --apply
 gbrain repair request-indexes --apply
 gbrain repair google-file-modes --apply         # explicit-only
-gbrain repair --all --apply                     # every automatic kind in order
 ```
 
 For large brains, apply `visibility` one previewed window at a time (`--class facts|events|aliases|lineage`, `--slug <slug>`, `--slugs-file <file>`, `--readers <list|none>`, all with `--apply --expect <hash>`). Every visibility edit is label-only and keeps the page's trust tier. <a id="propose-readers"></a>On multi-person brains, `gbrain repair visibility --propose [--source <id>]` generates per-reader-set slug files from matched member emails without mutating anything. Full semantics and CLI options: [Visibility apply semantics](../reference/repair-runbook.md#visibility-apply-semantics) and [Options and exit codes](../reference/repair-runbook.md#options-and-exit-codes).
@@ -61,14 +61,15 @@ For large brains, apply `visibility` one previewed window at a time (`--class fa
 
 ## Run repairs through doctor
 
-<a id="run-repairs-through-doctor"></a>Preview every repair step and its cost first, then apply with the printed `plan_hash` and spend cap:
+<a id="run-repairs-through-doctor"></a>Preview every repair step and its cost (read-only):
 
 ```bash
 gbrain doctor --remediation-plan --json
-gbrain doctor --remediate --yes --include-repairs --expect <plan_hash> --max-usd 5
 ```
 
-With `--json`, each finding is classified as `cleared`, `pending`, `consent_required` (needs `--include-repairs`), `operator_required` (manual host action), `explicit_kind_required` (run named `gbrain repair <kind>`), or `unsupported`. Exit `0` means no automatically repairable finding remains; `1` means a repairable finding remains, failed, or hit budget; `2` means unreachable score target or refused resume. Full remediation details: [Run repairs through doctor](../reference/repair-runbook.md#run-repairs-through-doctor).
+Agents show this plan to the user and don't run its combined command for now (see the note at the top of this page).
+
+With `--json`, `gbrain doctor --remediate` classifies each finding as `cleared`, `pending`, `consent_required` (needs `--include-repairs`), `operator_required` (manual host action), `explicit_kind_required` (run named `gbrain repair <kind>`), or `unsupported`. Exit `0` means no automatically repairable finding remains; `1` means a repairable finding remains, failed, or hit budget; `2` means unreachable score target or refused resume. Full remediation details: [Run repairs through doctor](../reference/repair-runbook.md#run-repairs-through-doctor).
 
 ### Doctor budgets
 
@@ -79,10 +80,9 @@ With `--json`, each finding is classified as `cleared`, `pending`, `consent_requ
 <a id="recover-after-upgrading-to-this-release"></a><a id="repair-upgrade-symptoms"></a><a id="upgrading-to-v060300"></a><a id="fix-wave-6"></a><a id="repair-recall-symptoms"></a><a id="upgrading-to-v060280"></a><a id="fix-wave-5"></a><a id="repair-runtime-symptoms"></a><a id="upgrading-to-v060200"></a><a id="repair-migration-symptoms"></a>
 1. Run `gbrain post-upgrade` (read-only; prints an `[AGENT]` banner when checks need attention).
 2. Preview: `gbrain doctor --remediation-plan`. Review steps and estimated spend with the user.
-3. Apply: `gbrain doctor --remediate --yes --include-repairs --max-usd <n> --expect <plan_hash>`.
-4. If it stops as budget-exhausted, ask the user again, then run the printed resume command.
-5. Follow each `operator_required` instruction and note `unsupported` ones.
-6. Verify: `gbrain doctor --remediation-plan` lists no repair steps.
+3. Apply what the user agrees to one kind at a time, with the command its preview prints (`gbrain repair <kind>`). Leave out `timeline` and `take-supersession` for now (see the note at the top of this page).
+4. Follow each `operator_required` instruction and note `unsupported` ones.
+5. Verify: `gbrain doctor --remediation-plan` lists only the steps you left out.
 
 For version-specific symptom tables (v0.60.30.0 / v0.60.28.0 / v0.60.20.0), see [Upgrade symptom tables](../reference/repair-runbook.md#recover-after-an-upgrade-symptom-tables).
 

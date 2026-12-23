@@ -70,42 +70,32 @@ action-specific intent plus reviewed state precondition described in
 `--confirm-quiesced` substitutes for that decision. Remote credentials remain
 ineligible for local writer administration.
 
-### Autonomous path (v0.36.4.0) — when you want to reach a target score
+### Remediation plan — when the user wants to reach a target score
 
-If the user asks "get my brain to 90/100" or "fix what's broken", preview first
-and ask before applying anything:
+If the user asks "get my brain to 90/100" or "fix what's broken", show them the
+read-only plan and run no repair from it:
 
 ```bash
 gbrain doctor --remediation-plan --json              # preview: job steps + repair steps
-# Show the user the repair steps (each "requires user agreement") and the cost.
-# Only after the user agrees (plan_hash from the preview binds the approval):
-gbrain doctor --remediate --yes --include-repairs --expect <plan_hash> --target-score 90 --max-usd 5
 ```
 
-`--remediation-plan` prints a dependency-ordered list of job steps (sync before
-extract, embed after consolidate, etc.) with per-step `est_seconds` and
-`est_usd_cost`, and, independent of the score target, the PROTECTED repair steps
-for every `gbrain repair` kind with pending items. Each step carries the exact
-command that applies it, and the plan ends with one combined command.
-`--remediate` runs the repair steps only with `--include-repairs` (the user's
-agreement; without it they are listed as skipped), then walks the job plan,
-submitting each step as a Minion job and re-checking score between steps.
-`--max-usd N` is a cumulative cost cap across the run and every `--resume`: a
-paid step that would exceed it is not started, free steps still run, and the run
-stops with a resume command that keeps the cap and the agreement.
+Some of these repairs can change who a note counts as written by, and there's no bulk
+way back yet. So don't run the commands the plan prints for its repair steps or
+its combined command, even though they are listed as ready to apply.
 
-When the target score is unreachable for the brain (empty brain with no entity
-pages → `graph_coverage` caps at 70; unconfigured embedding key → caps at 60),
-job steps stop with a list of what's missing rather than looping; included repair
-steps still run. `--json` classifies each finding `cleared`, `pending`,
-`consent_required`, `operator_required` (follow its instruction) or
-`unsupported` (report it; nothing clears it yet). After an upgrade, follow the
-recipe in `docs/guides/repair.md#recover-after-upgrading-to-this-release`.
+The plan is a dependency-ordered list of job steps (sync before extract, embed
+after consolidate, etc.) with per-step `est_seconds` and `est_usd_cost`, and,
+independent of the score target, the repair steps for every `gbrain repair` kind
+with pending items. Tell the user what each step would change, what it costs and
+which score is reachable (an empty brain with no entity pages caps
+`graph_coverage` at 70; an unconfigured embedding key caps the score at 60).
+Then work on the dimensions by hand, as described below. After an upgrade, read
+`docs/guides/repair.md#recover-after-upgrading-to-this-release`.
 
 Use the per-dimension walk below (Phase 2 onward) when:
 - The user explicitly asks for a dimension-by-dimension audit
-- You're investigating why score is stuck below `--remediate`'s ceiling
-- A specific dimension needs manual judgment that the auto path skips
+- You're investigating why the score stays below its target
+- The plan names a dimension you can improve by hand, or one that needs manual judgment
 
 ### Manual path
 
@@ -548,8 +538,8 @@ This creates an audit trail for brain health over time.
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
 
-- `gbrain doctor --remediate` steps marked "requires user agreement" (PROTECTED repairs, paid steps): show the plan and cost, and run with `--yes --include-repairs --expect <plan_hash> --max-usd <n>` (the hash from `--remediation-plan --json`) only after the user agrees; `preview_changed` means the plan moved, so preview and ask again. A step that would exceed the cap is not started.
-- A finding classified `operator_required`: follow its instruction or relay it to the brain host's operator. `consent_required`: ask the user.
+- Steps marked "requires user agreement" in `gbrain doctor --remediation-plan --json`: show them to the user with their cost and don't run them. Some of these repairs can change who a note counts as written by, and there's no bulk way back yet.
+- A finding classified `operator_required`: follow its instruction or relay it to the brain host's operator. `consent_required`: show it to the user; it is one of the repairs above.
 - A writer-coordination refusal (`writer_coordinator_required`, `writer_not_quiesced`, `recovery_required`): inspect `gbrain sources writer status` and hand the blocked recovery to the operator; never claim a checkout or delete a lock.
 - Doctor warns `persistence_terminal_failures`: run its `fix.command` (an active blocker: a recovery record or a sync checkpoint blocker; or an unresolved gbrain-defect class to report with the receipt ids). For the rest of the pile, `gbrain sources writer failures <source> --group-by category` (read-only) groups receipts with a fix and drill-down per group; historical rows need nothing. Never cancel or edit receipts to clear the count. Runbook: [terminal write failures](https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#terminal-write-failures).
 - `gbrain dream` stops on a budget (exit 11): run the printed `resume_command` within the agreed budget.
