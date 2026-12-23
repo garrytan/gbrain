@@ -9,8 +9,11 @@
 import { Database } from 'bun:sqlite';
 import {
   buildBoundedFts5Query,
+  chanceMatches,
   evaluateLibraryRelevance,
   type InconclusiveSearch,
+  MAX_CHANCE_MATCHES,
+  MIN_PASSAGES_FOR_CHANCE,
   POOR_OCR_SQL,
   UNDATED_SQL,
 } from '../core/libraries/coverage.ts';
@@ -54,6 +57,8 @@ export interface RawFtsHitRow {
   object_sha256: string;
   bm25_rank: number;
   relevance?: ReturnType<typeof evaluateLibraryRelevance>;
+  /** The question's words may stand together here by chance, so the passage is offered instead of quoted. */
+  by_chance?: true;
 }
 
 /** First bytes the child writes, once it can search. The parent's search deadline starts here, not at spawn. */
@@ -70,6 +75,26 @@ export interface SearchChildResult {
 
 /** Sorts after any time of day, so an `until` date includes timestamps on that day. */
 const endOfDay = (until: string): string => `${until.slice(0, 10)}~`;
+
+/**
+ * How many passages would hold the same words of the question by chance, per hit. Undefined when the question or the
+ * library is too small to tell. The index counts the words, so they are split and stemmed the way the search does it.
+ */
+function chanceByDoc(db: Database, terms: readonly string[], docIds: readonly number[]): Map<number, number> | undefined {
+  const passages = (db.query('SELECT COUNT(*) AS n FROM documents').get() as { n: number }).n;
+  if (passages < MIN_PASSAGES_FOR_CHANCE || terms.length < 2 || docIds.length === 0) return undefined;
+  const count = db.query('SELECT COUNT(*) AS n FROM documents_fts WHERE documents_fts MATCH ?');
+  const holds = db.query('SELECT rowid AS id FROM documents_fts WHERE documents_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))');
+  const ids = JSON.stringify(docIds);
+  const words = terms.map((t) => {
+    const match = `"${t.replace(/"/g, '""')}"`;
+    return {
+      share: (count.get(match) as { n: number }).n / passages,
+      docs: new Set((holds.all(match, ids) as Array<{ id: number }>).map((r) => r.id)),
+    };
+  });
+  return new Map(docIds.map((id) => [id, chanceMatches(passages, words.map((w) => ({ share: w.share, found: w.docs.has(id) })))]));
+}
 
 export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildResult {
   const db = new Database(req.snapshotDbPath, { readonly: true });
@@ -128,6 +153,11 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
           : {}),
         body: h.body.length > 512 ? h.body.slice(0, 512) : h.body,
       }));
+      if (querySignals && !req.explicitScope && querySignals.quotedPhrases.length === 0) {
+        const passed = hits.filter((h) => h.relevance?.passed);
+        const chance = chanceByDoc(db, querySignals.meaningfulTerms, passed.map((h) => h.doc_id));
+        for (const h of passed) if ((chance?.get(h.doc_id) ?? 0) > MAX_CHANCE_MATCHES) h.by_chance = true;
+      }
     }
 
     let inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }> = [];

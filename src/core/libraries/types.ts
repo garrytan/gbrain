@@ -232,6 +232,8 @@ export interface LibraryEvidenceBundle {
   coverage: LibraryCoverageNotice[];
   pins: LibraryPinToken[];
   degraded?: Array<{ library_slug: string; reason: string; message: string }>;
+  /** Libraries whose only matches may be chance. The caller hears of them in a notice, never in the evidence. */
+  maybe_related?: string[];
 }
 
 export interface LibraryAdapterDetectInput {

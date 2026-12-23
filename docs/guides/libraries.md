@@ -76,6 +76,17 @@ gbrain library cite "cit:v1:sf-newspapers-1906:..."
   body (bounded by `recall`'s inline budget).
 - Every excerpt is wrapped in an untrusted quotation fence (`gbrain-library-quote`).
 
+## When a library speaks up on its own
+
+`query`, `search` and `recall` look in every library you may read, also when nobody names one. In a big
+archive the words of an everyday question meet on some page by chance: "Who is coming to dinner on Friday?"
+finds one in any newspaper. So from 200 passages on, a page is quoted unasked only when its words meet far
+less often than that by chance, as with "Caruso Carmen opera". When only chance matches are left, the answer
+quotes nothing, and the agent gets one `library_maybe_related` notice per session that names the library.
+
+Name the library (`libraries: ["<slug>"]`, or `--libraries '["<slug>"]'` on the CLI) when a question is about
+it: that always shows the best passages. A phrase in quotation marks does too.
+
 ## Coverage & Freshness Semantics
 
 Library search distinguishes four honest data states from runtime failures. A default search reports a

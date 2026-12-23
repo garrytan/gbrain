@@ -280,6 +280,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
 
   const allItems: LibraryEvidenceItem[] = [];
   const allCoverage: LibraryCoverageNotice[] = [];
+  const maybeRelated = new Set<string>();
   const degraded: Array<{ library_slug: string; reason: string; message: string }> = [];
 
   await Promise.all(input.libraries.map(async (lib) => {
@@ -453,6 +454,10 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
           { explicitScope: input.explicitScope || libPins.length > 0 },
         );
         if (!rel.passed) continue;
+        if (hit.by_chance) {
+          maybeRelated.add(lib.library_slug);
+          continue;
+        }
 
         libItems.push(hitToEvidenceItem(hit, lib, catState.active_snapshot_id, rel.normalizedScore));
       }
@@ -469,6 +474,7 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
         explicitScope: input.explicitScope || libPins.length > 0,
       });
 
+      if (libItems.length > 0) maybeRelated.delete(lib.library_slug);
       allItems.push(...libItems);
       allCoverage.push(...covNotices);
     } finally {
@@ -480,11 +486,13 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
   let finalItems = allItems;
   let finalCoverage = allCoverage;
   let finalDegraded = degraded;
+  let finalMaybeRelated = [...maybeRelated].sort();
   if (input.recheckAuthorizedSlugs) {
     const stillAllowed = await input.recheckAuthorizedSlugs();
     finalItems = allItems.filter((it) => stillAllowed.has(it.library_slug));
     finalCoverage = allCoverage.filter((c) => stillAllowed.has(c.library_slug));
     finalDegraded = degraded.filter((d) => stillAllowed.has(d.library_slug));
+    finalMaybeRelated = finalMaybeRelated.filter((slug) => stillAllowed.has(slug));
   }
 
   // Group items by adapter-driven evidence_group_label (D2)
@@ -526,5 +534,6 @@ export async function searchAuthorizedLibraries(input: SearchLibrariesInput): Pr
     coverage: sanitizedCoverage,
     pins,
     ...(sanitizedDegraded.length > 0 ? { degraded: sanitizedDegraded } : {}),
+    ...(finalMaybeRelated.length > 0 ? { maybe_related: finalMaybeRelated } : {}),
   };
 }

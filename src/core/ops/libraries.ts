@@ -9,6 +9,7 @@
  */
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
+import type { Notice } from '../agent-output.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { LIBRARIES_ATTACHED_KEY, readLibraryCredentialLive, readWholeBrainSourceIds } from '../engine-sql/libraries.ts';
@@ -338,7 +339,24 @@ export async function maybeSearchAttachedLibraries(
     }
     if (!explicitScope) delete bundle.degraded;
   }
-  return hasVisibleLibraryEvidence(bundle) ? bundle : null;
+  const { maybe_related: maybeRelated, ...evidence } = bundle;
+  if (maybeRelated) ctx.emitNotice?.(libraryMaybeRelatedNotice(maybeRelated, queryText));
+  return hasVisibleLibraryEvidence(evidence) ? evidence : null;
+}
+
+/** One notice per session: later questions about the library need `libraries` too, which is why it says so. */
+function libraryMaybeRelatedNotice(slugs: readonly string[], query: string): Notice {
+  const names = slugs.map((s) => `"${s}"`).join(', ');
+  return {
+    code: 'library_maybe_related', kind: 'info', dedupe_key: slugs.join('|'),
+    why: `Reference ${slugs.length > 1 ? 'libraries' : 'library'} ${names} ${slugs.length > 1 ? 'have' : 'has'} passages with some of these words, probably by chance, so none are shown. When a question is about that archive, now or later in this session, pass libraries: [${names}].`,
+    fix: {
+      argv: ['gbrain', 'query', query, '--libraries', JSON.stringify(slugs)],
+      mcp: { tool: 'query', arguments: { query, libraries: [...slugs] } },
+      consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'Only if the question is about that archive: searches it by name and shows the best passages.',
+    },
+  };
 }
 
 /**

@@ -176,6 +176,26 @@ export function evaluateLibraryRelevance(
   return { passed: false, normalizedScore, matchedTerms: matched };
 }
 
+/** Below this many passages, a question's words rarely meet by chance, and too few passages count the words. */
+export const MIN_PASSAGES_FOR_CHANCE = 200;
+/** A passage is quoted unasked when fewer than one in ten questions like it would find such a passage by chance. */
+export const MAX_CHANCE_MATCHES = 0.1;
+
+/**
+ * How many passages of a library would hold these words of the question if words fell independently, times the ways to
+ * pick that many words from the question. In a big archive "coming", "dinner" and "Friday" meet on some page anyway;
+ * "caruso", "carmen" and "opera" don't. A word in at least half the passages, such as the newspaper's name, says nothing.
+ */
+export function chanceMatches(passages: number, words: ReadonlyArray<{ share: number; found: boolean }>): number {
+  const telling = words.filter((w) => w.share < 0.5);
+  const found = telling.filter((w) => w.found);
+  if (found.length === 0) return passages;
+  let expected = passages;
+  for (const w of found) expected *= w.share;
+  for (let i = 0; i < found.length; i++) expected *= (telling.length - i) / (i + 1);
+  return expected;
+}
+
 function isoDatePrefix(raw: string | undefined | null): string | null {
   if (!raw) return null;
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim());
