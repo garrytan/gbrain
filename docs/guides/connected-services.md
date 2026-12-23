@@ -6,7 +6,7 @@ Connect a service such as an issue tracker once, then choose which of your agent
 
 > **Not switched on yet.** In this version `gbrain services login` refuses, because GBrain can't encrypt what it saves yet. This page describes how it works once a release switches it on.
 >
-> You can accept that risk for your own computer or server: run `gbrain services allow-unencrypted` there, in a terminal. It asks you once. There is no `--yes`, and an agent or a remote connection can't answer for you. Anyone who can read your account's files, a disk snapshot or a backup of them can then use the services you connect. `gbrain services allow-unencrypted --off` takes it back: GBrain saves nothing new and names the logins that are still there.
+> You can accept that risk for your own computer or server: run `gbrain services allow-unencrypted` there, in a terminal. It asks you once. There is no `--yes`, and an agent isn't asked. A page that signs you in as the owner can ask you the same (see [below](#from-a-page)); an agent's MCP access can't answer there. Anyone who can read your account's files, a disk snapshot or a backup of them can then use the services you connect. `gbrain services allow-unencrypted --off` takes it back: GBrain saves nothing new and names the logins that are still there.
 
 ## Connect a service
 
@@ -36,6 +36,24 @@ gbrain services serve --client codex
 ```
 
 Every tool gets the service's name in front, for example `tracker__list_issues`. To switch agents, add one more rule and the same command with the other name. The login stays where it is.
+
+## From a page
+
+A web page that signs you in as the owner of `gbrain serve --http` can do all of this too. Its calls are under `/admin/api/v1/services`, with the same session, CSRF check and error format as `/admin/api/v1/connections`. An MCP token can't use them, not even one with admin rights.
+
+| Call | What it does |
+|---|---|
+| `GET /services` | Services, saved logins, rules with `last_used_at` (counted from the first time the page asked), the agents GBrain knows, and whether you still have to accept saving without encryption |
+| `PUT /service-logins/unencrypted` | `{"allowed": true, "sentence": …}` with the sentence from `GET /services`, as you saw it; `{"allowed": false}` takes it back |
+| `POST /services/<service>` | Approves an address: `{"url": …}`. `DELETE` removes the service and its rules |
+| `POST …/accounts/<account>/login/start` | `{"redirect_uri": …, "scope": …}` returns `authorization_url` and `state`. The service sends you back to `redirect_uri`, which has to be HTTPS or on this computer. If the service refuses that address as an app, the call fails with `service_app_refused`; some services only refuse it on their own sign-in page |
+| `POST …/accounts/<account>/login/finish` | `{"state", "code", "iss"}` as they arrived. Works once, in the same session, within ten minutes. Until it succeeds, the login before it stays |
+| `POST …/accounts/<account>/key` | Saves `{"key": …}` instead of a login |
+| `GET …/accounts/<account>/tools` | Signs in and lists the tools. It fails with `service_login_expired` (sign in again), `service_not_connected` (never signed in) or `service_unavailable` (no answer) |
+| `PUT …/accounts/<account>/agents/<agent>` | `{"access": "read"}` allows the tools the service marks as reading at that moment; `{"tools": […]}` names them. `DELETE` removes the rule |
+| `POST …/accounts/<account>/logout` | Deletes the login; `ended_at_service` says whether the service confirmed it |
+
+GBrain can't see who taps on the page. The page has to make sure it's you, and keep the admin token where no agent can read it.
 
 ## Take access away
 

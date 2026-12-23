@@ -788,6 +788,7 @@
     "serve_status_only",
     "serve_unhealthy_exit",
     "service_address_refused",
+    "service_app_refused",
     "service_brain_unclear",
     "service_grants_invalid",
     "service_login_expired",
