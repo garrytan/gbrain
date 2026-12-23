@@ -2806,7 +2806,6 @@
     "search.crag_think",
     "search.cross_modal.both_mode_image_weight",
     "search.cross_modal.both_mode_text_weight",
-    "search.cross_modal.llm_intent",
     "search.demote_generated",
     "search.diverse_pool_depth",
     "search.entity_anchoring",

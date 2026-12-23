@@ -16,6 +16,7 @@
  *     Real PGLite brain; console.warn and console.error captured and restored in finally. The zero-row fallback
  *     line must not carry the search text either: the query is a canary (QUERYCANARY) that never reaches stderr.
  */
+import { seedImageChunk } from '../helpers/image-chunk.ts';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -139,6 +140,7 @@ describe('search arm warnings print the failure class only (PGLite)', () => {
     });
 
     test('image-side failure names provider_error, not the driver message or code', async () => {
+      await seedImageChunk(engine);
       engine.searchVector = async () => { throw driverError(); };
       await search({ crossModal: 'image' });
       expectClassOnly(lineFor('image-side embed failed'), 'provider_error');

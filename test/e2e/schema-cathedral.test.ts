@@ -149,7 +149,6 @@ describe('v0.39 T21 — cache pack isolation in knobsHash', () => {
       image_query_image_refinement_weight: 0.6,
       unified_multimodal: false,
       unified_multimodal_only: false,
-      cross_modal_llm_intent: false,
     };
     const hashA = knobsHash(k as never, { schemaPack: 'pack-a', schemaPackVersion: '1.0' });
     const hashB = knobsHash(k as never, { schemaPack: 'pack-b', schemaPackVersion: '1.0' });

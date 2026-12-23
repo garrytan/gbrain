@@ -222,7 +222,6 @@ export async function buildLmeCallPlan(input: LmeCallPlanInput): Promise<CallPla
   const { opts, questions, pins, knobs, synopsis, readerConfig } = input;
   if (input.decide) throw new CallPlanRefusal('--call-plan cannot bound the decide lane (--decide or an inherited GBRAIN_DECIDE_SLOTS): its TypeSafe request shape is not inventoried; plan the run without decide slots');
   if (opts.viaOp.op) throw new CallPlanRefusal('--call-plan cannot bound --via-operation: the operation\'s own expansion, embed and rerank calls are not inventoried');
-  if (!opts.keywordOnly && knobs.cross_modal_llm_intent) throw new CallPlanRefusal('--call-plan cannot bound search.cross_modal.llm_intent=true (an LLM intent tie-break per ambiguous question); plan with it off');
   const root = (() => {
     try { return git(import.meta.dir, ['rev-parse', '--show-toplevel']).toString().trim(); } catch { throw new CallPlanRefusal('--call-plan needs gbrain running from a git checkout (GSTACK_EVAL_HEAD binds the plan to a commit)'); }
   })();

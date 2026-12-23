@@ -44,7 +44,6 @@ import { isRelationalQuery } from '../relational-plan.ts';
 import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
 import { stampEvidence } from '../evidence.ts';
-import { applyTemporalDateBoost, resolveTemporalList } from '../temporal-date-boost.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -54,15 +53,14 @@ import { RERANK_POOL_TAIL_CAP_RATIO } from '../supersession-chain.ts';
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
   req: HybridRequest,
-  { vectorArms, keywordResults, titleResults, subqueryKeywordArms, relationalList, temporalBase = [], effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts }: {
+  { vectorArms, keywordResults, titleResults, subqueryKeywordArms, relationalList, effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts }: {
     vectorArms: VectorArm[]; keywordResults: SearchResult[]; titleResults: SearchResult[];
-    subqueryKeywordArms?: SubqueryLexicalArm[]; relationalList: SearchResult[]; temporalBase?: SearchResult[];
+    subqueryKeywordArms?: SubqueryLexicalArm[]; relationalList: SearchResult[];
     effectiveModality: ModalityMode; queryEmbedding: Float32Array | null; imageQueryEmbedding: Float32Array | null;
     unifiedDone: boolean; postFusionOpts: PostFusionOpts;
   },
 ) {
   const { engine, query, opts, resolvedMode, resolvedCol, intentWeights, ctBoost, degraded } = req;
-  const temporalList = await resolveTemporalList(req, temporalBase, effectiveModality, queryEmbedding, unifiedDone ? 'embedding_multimodal' : resolvedCol);
   // Merge all result lists via RRF (includes normalization + boost)
   // Skip boost for detail=high (temporal/event queries want natural ranking)
   //
@@ -162,7 +160,6 @@ export async function fuseArms(
     keywordFusionList,
     titleFusionList,
     relationalList,
-    temporalList: effectiveModality !== 'image' ? temporalList : [],
     includeRelational: effectiveModality !== 'image',
     relationalQuery,
     onKeywordArmConfidence: (d) => { keywordArmConfidence = d; },
@@ -178,7 +175,6 @@ export async function fuseArms(
       for (const a of subqueryKeywordFusionArms ?? []) trace.observe(`arm:keyword:${a.subqueryId}`, a.list);
       if (titleFusionList.length > 0) trace.observe('arm:title', titleFusionList);
       if (effectiveModality !== 'image' && relationalList.length > 0) trace.observe('arm:relational', relationalList);
-      if (effectiveModality !== 'image' && temporalList.length > 0) trace.observe('arm:temporal_date', temporalList);
     } else {
       for (const entry of allLists) trace.observe(`arm:${entry.arm ?? 'list'}`, entry.list);
     }
@@ -190,7 +186,6 @@ export async function fuseArms(
         ...(subqueryKeywordFusionArms ? subqueryKeywordFusionArms.flatMap((a) => a.list) : keywordFusionList),
         ...titleFusionList,
         ...(effectiveModality !== 'image' ? relationalList : []),
-        ...(effectiveModality !== 'image' ? temporalList : []),
       ]
     : allLists.flatMap((l) => l.list);
 
@@ -210,7 +205,6 @@ export async function fuseArms(
       keywordFusionList,
       titleFusionList,
       relationalList,
-      temporalList: effectiveModality !== 'image' ? temporalList : [],
       subqueryKeywordArms: subqueryKeywordFusionArms,
       includeRelational: effectiveModality !== 'image',
       relationalQuery,
@@ -975,6 +969,7 @@ export async function rerankAndPin(
   const reranked = rerankerOpts.enabled && !egressDenied && effectiveTopNIn > 0
     ? await applyReranker(query, rerankInput, {
         ...(rerankerOpts as any),
+        dateHeader: Boolean(req.searchOpts.afterDate || req.searchOpts.beforeDate),
         topNIn: effectiveTopNIn,
         ...(deferredTopNOut !== null ? { topNOut: null } : {}),
         ...(s1?.effective === 'on' ? { timeoutMs: Math.max(1, Math.min(rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms, req.decide!.budget.remaining())) } : {}),
@@ -1020,11 +1015,7 @@ export async function rerankAndPin(
     : ordered;
   const identityLookups = await identityPending;
   recordFullQueryAliasHits(req, identityLookups.alias);
-  const prioritized = prioritize(req, rerankPinned);
-  const temporalOrdered = didRerank && effectiveModality !== 'image'
-    ? applyTemporalDateBoost(prioritized, query, { reranked: true })
-    : prioritized;
-  return { rerankPinned: temporalOrdered, relationalRerankPin, rerankGate, identityLookups };
+  return { rerankPinned: prioritize(req, rerankPinned), relationalRerankPin, rerankGate, identityLookups };
 }
 
 /** Alias hop + exact-lookup tier, evidence stamp, adaptive return, autocut and the relational evidence slot. */

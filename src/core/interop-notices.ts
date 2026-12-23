@@ -42,6 +42,7 @@ export const DEGRADED_STAGE_GUIDANCE: Readonly<Record<RecallStage, StageGuidance
   expansion_partial: { why: 'some query-expansion variants could not be embedded', fix: 'doctor' },
   rescore_skipped: { why: 'the rescoring pass was skipped', fix: 'doctor' },
   vector_arm_failed: { why: 'the vector retrieval arm failed', fix: 'doctor' },
+  image_search_unavailable: { why: 'this brain cannot search pictures (no model that embeds images is configured, or no image is embedded), so the page text was searched instead', fix: null },
   keyword_arm_failed: { why: 'the keyword retrieval arm failed', fix: 'doctor' },
   supersede_check_failed: { why: 'the check for pages a newer page replaced failed, so results may include outdated pages that are neither flagged superseded nor ranked below their replacement; if currency matters, repeat the call', fix: 'doctor' },
   supersede_chain_truncated: { why: 'the supersession graph exceeded the bounded hop or visited-node limit, so multi-hop promotion stopped fail-closed and results may not include deeper replacement pages', fix: null },

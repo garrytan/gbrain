@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { seedImageChunk } from './helpers/image-chunk.ts';
 import { hybridSearch } from '../src/core/search/hybrid.ts';
 
 let engine: PGLiteEngine;
@@ -77,6 +78,7 @@ describe('multimodal-only install: no-embedding early-return is multimodal-aware
       }), { status: 200 });
     };
 
+    await seedImageChunk(engine);
     const results = await hybridSearch(engine, 'a photo of a red bicycle', {
       limit: 5,
       crossModal: 'image',

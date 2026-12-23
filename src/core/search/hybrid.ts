@@ -30,10 +30,8 @@ import { applyAliasHop, isExcludedIdentity, type IdentityTierOpts } from './alia
 export { applyAliasHop, isExcludedIdentity, type IdentityTierOpts };
 import { dedupResults, segmentRegions } from './dedup.ts';
 import { accumulateRrf, type RrfEntry } from './rrf-page-fusion.ts';
-import { isAmbiguousModalityQuery } from './query-intent.ts';
 import { isLiteralQueryOperators, literalQueryOperators, parseQueryOperatorsSafe, type ParsedQueryOperators } from './query-operators.ts';
 import { isTitlePhraseMatch, titleNameVariants } from './title-match.ts';
-import { applyTemporalDateBoostInPlace } from './temporal-date-boost.ts';
 import { applyGraphSignals, graphSignalPageIds } from './graph-signals.ts';
 import { applyAliasResolvedBoost, readAliasCanonicals } from './hybrid/alias-resolved.ts';
 import { textArmsNonEmpty, type VectorArm, type FusionListEntry } from './fusion-lists.ts';
@@ -42,7 +40,7 @@ import { enforceTokenBudget } from './token-budget.ts';
 import { semanticResultCacheAvailable } from './query-cache.ts';
 import { normalizePaging, resolveHybridRequest } from './hybrid/request.ts';
 import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, serveSemanticCacheHit } from './hybrid/cache-stages.ts';
-import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
+import { buildPostFusionOpts, joinVectorSide, resolveModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
 import { searchVectorFallback, searchWithoutEmbeddings } from './hybrid/keyword-only.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
 import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
@@ -665,8 +663,6 @@ export async function runPostFusionStages(
     }
   }
 
-  if (opts.query) applyTemporalDateBoostInPlace(results, opts.query, undefined, floorThreshold);
-
   // v0.40.4 — graph-signals stage (4th post-fusion stage). Runs AFTER
   // backlink/salience/recency so it stacks on top of metadata boosts;
   // shares the same floor-threshold so a weak hub gets the same
@@ -1124,7 +1120,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
   if ((req.searchOpts.beforeDate || req.searchOpts.afterDate) && (!req.resolvedMode.supersession_promote || lacksRawSql(engine))) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
-  const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
+  const modality = await timer.stage('setup', () => resolveModality(req));
 
   const { isAvailable } = await import('../ai/gateway.ts');
   const providerProbe = resolvedCol.embeddingModel || undefined;
@@ -1136,18 +1132,9 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // this guard a multimodal-only install would fall to keyword-only here and
   // never run the image/unified vector path. Null when no configured model can embed images.
   const multimodalProviderProbe = (await import('../ai/multimodal-model.ts')).multimodalEmbeddingModel();
-  // The LLM intent tie-break (below) can escalate a regex-'text' query to
-  // 'image'/'both'; account for that possibility so an ambiguous query on a
-  // multimodal-only install still reaches the multimodal branch.
-  const mayEscalateToMultimodal =
-    earlyModality === 'text' &&
-    resolvedMode.cross_modal_llm_intent &&
-    isAmbiguousModalityQuery(req.query);
   const willTryMultimodal =
     (resolvedMode.unified_multimodal === true ||
-      earlyModality === 'image' ||
-      earlyModality === 'both' ||
-      mayEscalateToMultimodal) &&
+      modality !== 'text') &&
     !opts?._embeddingOptedOut &&
     multimodalProviderProbe !== null &&
     isAvailable('embedding', multimodalProviderProbe);
@@ -1156,27 +1143,27 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // availability is irrelevant — skip the keyword-only short-circuit.
   const keywordOnly = opts?.decide?.keywordOnly || (!opts?.queryEmbedFn && (opts?._embeddingOptedOut || !isAvailable('embedding', providerProbe)) && !willTryMultimodal);
   const mmProbe = multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3';
-  const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
-    ? await resolveModalityAndQueries(req) : undefined;
+  const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && modality !== 'image'
+    ? await resolveModalityAndQueries(req, modality) : undefined;
   const vecGuard = withVectorCutoffGuard(engine, Boolean(req.searchOpts.beforeDate || req.searchOpts.afterDate));
-  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality, vecGuard.engine === engine ? undefined : vecGuard.engine);
-  const { lexical, relationalList: rawRelationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
+  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, modality, preModality, vecGuard.engine === engine ? undefined : vecGuard.engine);
+  const { lexical, relationalList: rawRelationalList } = await runLexicalAndRelational(req, modality, vectorSide, preModality?.queries);
   const relationalList = await filterRowsByDateBounds(engine, rawRelationalList, req.searchOpts);
   const postFusionOpts = { ...buildPostFusionOpts(req), ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}) };
   if (!vectorSide) {
-    return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe, temporalBase));
+    return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe));
   }
 
   const { effectiveModality, vectorArms, queryEmbedding, imageQueryEmbedding, unifiedDone } = await joinVectorSide(req, vectorSide);
   vecGuard.rethrowFatal();
   if (queryEmbedding) opts?.onQueryEmbedding?.(queryEmbedding);
   if (vectorArms.length === 0) {
-    return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts, temporalBase));
+    return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts));
   }
 
   const { fused, relaxedDropped, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, keywordArmConfidence, metadataBoostGate, subqueryCandidates } = await timer.stage('fuse', () => fuseArms(req, {
     vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults,
-    subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList, temporalBase,
+    subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList,
     effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts,
   }));
   const dedupOpts = await timer.stage('post_fusion', () => expandStructuralNeighbors(req, fused));

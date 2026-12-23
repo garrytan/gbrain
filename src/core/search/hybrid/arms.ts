@@ -13,8 +13,6 @@ import type { SearchOpts, SearchResult } from '../../types.ts';
 import { type VectorArm, pushVectorList } from '../fusion-lists.ts';
 import { DEFAULT_MAX_SUBQUERY_ARMS, runSubqueryLexicalArms, subqueryIdForIndex, type SubqueryLexicalArm } from '../subquery-rrf.ts';
 import { buildRelationalArm } from '../relational-recall.ts';
-import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../temporal-date-boost.ts';
-import { isAmbiguousModalityQuery } from '../query-intent.ts';
 import { isDbAccessFailure } from '../../pg-access-classify.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
@@ -38,18 +36,17 @@ export interface LexicalArms {
 }
 
 /**
- * The modality the lexical arms and the keyword-only gate read: the per-call
- * override, else the regex suggestion. Pure regex via classifyQuery, so it is
- * cheap. An inferred image/both modality on a brain with no image embeddings
- * is text: the image arm has nothing to search and would only fail open (and
- * 'image' would drop the keyword arm). Later stages read the same suggestion.
+ * What the caller asked to search (`crossModal`): text unless it says image or
+ * both. A brain that cannot answer an image search (no model that embeds
+ * images, or no embedded image) searches its text instead and says so, so the
+ * keyword arm and expansion still run.
  */
-export async function resolveEarlyModality(req: HybridRequest): Promise<ModalityMode> {
-  const { engine, opts, suggestions } = req;
-  if (!(opts?.crossModal && opts.crossModal !== 'auto') && (suggestions.suggestedModality ?? 'text') !== 'text' && !await brainHasImageVectors(engine)) suggestions.suggestedModality = 'text';
-  return (opts?.crossModal && opts.crossModal !== 'auto')
-    ? opts.crossModal
-    : (suggestions.suggestedModality ?? 'text');
+export async function resolveModality(req: HybridRequest): Promise<ModalityMode> {
+  const asked = req.opts?.crossModal;
+  if (asked !== 'image' && asked !== 'both') return 'text';
+  if ((await import('../../ai/multimodal-model.ts')).multimodalEmbeddingModel() !== null && await brainHasImageVectors(req.engine)) return asked;
+  pushDegraded(req.degraded, 'image_search_unavailable');
+  return 'text';
 }
 
 /** Keyword + title FTS arms, fetched concurrently (fail-open per arm, rethrow when both hit a dead database). */
@@ -276,34 +273,9 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
   return filterExcludedRows(relationalList, req.operators);
 }
 
-/** Modality routing (with the opt-in LLM tie-break) and query expansion. */
-export async function resolveModalityAndQueries(req: HybridRequest) {
-  const { query, opts, resolvedMode, suggestions, degraded } = req;
-  const explicitModality =
-    opts?.crossModal && opts.crossModal !== 'auto' ? opts.crossModal : undefined;
-  let regexModality = explicitModality ?? suggestions.suggestedModality ?? 'text';
-  // LLM tie-break fires ONLY when:
-  //   - no explicit per-call override
-  //   - regex returned 'text' (not confident image/both)
-  //   - operator opted in via search.cross_modal.llm_intent
-  //   - isAmbiguousModalityQuery says the query is genuinely ambiguous
-  if (
-    explicitModality === undefined &&
-    regexModality === 'text' &&
-    resolvedMode.cross_modal_llm_intent &&
-    isAmbiguousModalityQuery(query) &&
-    (await import('../../ai/multimodal-model.ts')).multimodalEmbeddingModel() !== null
-  ) {
-    try {
-      const { classifyModalityWithLLM } = await import('../llm-intent.ts');
-      regexModality = await classifyModalityWithLLM(query, 'text');
-    } catch {
-      // Fail-open: regex result stands.
-    }
-  }
-  // The tie-break may still pick image/both; a brain with no image embeddings has nothing for that arm.
-  if (explicitModality === undefined && regexModality !== 'text' && !await brainHasImageVectors(req.engine)) regexModality = 'text';
-  const effectiveModality = regexModality;
+/** Query expansion for the resolved modality. */
+export async function resolveModalityAndQueries(req: HybridRequest, effectiveModality: ModalityMode) {
+  const { query, opts, resolvedMode, degraded } = req;
   const unifiedRouting = resolvedMode.unified_multimodal === true;
 
   // Determine query variants (optionally with expansion)
@@ -352,6 +324,7 @@ export interface VectorSide {
 export function startVectorSide(
   req: HybridRequest,
   multimodalProviderProbe: string,
+  effectiveModality: ModalityMode,
   preResolvedModality?: Awaited<ReturnType<typeof resolveModalityAndQueries>>,
   engineOverride?: HybridRequest['engine'],
 ): VectorSide {
@@ -365,7 +338,7 @@ export function startVectorSide(
     searchOpts: { ...req.searchOpts, onVectorPoolMeta: vectorPoolMetaSink(req, degraded) },
   };
   const work = withUrgentSearchConnections(async () => {
-    const modality = preResolvedModality ?? await resolveModalityAndQueries(side);
+    const modality = preResolvedModality ?? await resolveModalityAndQueries(side, effectiveModality);
     return { ...modality, ...await runVectorArms(side, { ...modality, multimodalProviderProbe }) };
   });
   return { work, timer, req: side };
@@ -380,14 +353,8 @@ export async function runLexicalAndRelational(
 ) {
   try {
     const lexical = await req.timer.stage('lexical', () => withUrgentSearchConnections(() => runLexicalArms(req, earlyModality, expandedQueries)));
-    const parsedCalendar = parseQueryCalendarDate(req.query);
-    const [relationalList, temporalBase] = await Promise.all([
-      req.timer.stage('relational', () => withUrgentSearchConnections(() => buildRelationalList(req))),
-      parsedCalendar
-        ? withUrgentSearchConnections(() => fetchTemporalDateRescue(req, parsedCalendar, { earlyModality }))
-        : Promise.resolve([] as SearchResult[]),
-    ]);
-    return { lexical, relationalList, temporalBase };
+    const relationalList = await req.timer.stage('relational', () => withUrgentSearchConnections(() => buildRelationalList(req)));
+    return { lexical, relationalList };
   } catch (err) {
     if (vectorSide) await Promise.allSettled([vectorSide.work]);
     throw err;

@@ -122,13 +122,15 @@ const PARAM_DESCRIPTION_HARD_CAP = 200;
  * library_list 280 & library_cite 430 (GBLIB-289767, approved autoplan-jkfcro-20261221013659 D2): read-only reference library
  * discovery and exact cit:v1 verification join starter (37, 35 stdio) while core stays at 25 pure memory tools (<= 16,500 /
  * 18,000); measured at 255 and 408; all existing served core/starter char, token, byte, and instruction ceilings hold unchanged.
+ * search 1420 -> 1530 & query 1700 -> 1650: search reads no dates out of the question any more, so `since` and `until`
+ * join `search` on starter and core and say when to drop them; paid for by shorter query, list_pages and source_ids text.
  */
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
   get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
   library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 840, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1420,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1650, recall: 840, remember: 1080, request_tools: 530, resolve_slugs: 410, search: 1530,
   submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
 };
 
@@ -309,8 +311,8 @@ describe('minimum guidance (DX-14)', () => {
 
   test('starter search and query keep the params agents need to scope and page a call (GBRA-156)', () => {
     const listed = (name: string) => Object.keys(buildToolDefs(filterOpsForSurface(operations, 'starter').filter(o => o.name === name))[0].inputSchema.properties);
-    expect(listed('search')).toEqual(expect.arrayContaining(['query', 'limit', 'offset', 'match', 'cursor', 'source_id', 'types', 'return_unit']));
-    expect(listed('query')).toEqual(expect.arrayContaining(['query', 'limit', 'offset', 'source_id', 'types', 'since', 'until', 'return_unit', 'expand']));
+    expect(listed('search')).toEqual(expect.arrayContaining(['query', 'limit', 'offset', 'match', 'cursor', 'source_id', 'types', 'since', 'until', 'return_unit']));
+    expect(listed('query')).toEqual(expect.arrayContaining(['query', 'limit', 'offset', 'source_id', 'types', 'since', 'until', 'cross_modal', 'return_unit', 'expand']));
     // where and min_trust were full-surface-only before GBRA-156 too: callable on starter, schema via request_tools {tools}.
     for (const name of ['search', 'query']) {
       expect(listed(name)).not.toContain('where');

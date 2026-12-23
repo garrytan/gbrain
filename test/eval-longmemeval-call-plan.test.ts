@@ -234,7 +234,6 @@ describe('eval longmemeval --call-plan', () => {
     } finally {
       enableDecideEvalOverride(false);
     }
-    expect(await refusal(['--search-pin', 'search.cross_modal.llm_intent=true'])).toContain('llm_intent');
     configureGateway({ ...GATEWAY, expansion_model: 'openai:gpt-5.6' });
     try {
       expect(await refusal(['--expansion'])).toContain('cannot bound expansion on openai:gpt-5.6');

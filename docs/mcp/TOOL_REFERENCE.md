@@ -388,7 +388,7 @@ List pages with optional filters. For 'what's recent / what did I touch this wee
 | `slug_prefix` | string | starter (callable) | Literal slug prefix, e.g. 'deals/'. |
 | `where` | object | starter (callable) | Frontmatter equality, e.g. {status: "active"}; a list matches any. |
 | `source_id` | string | starter | Scope listing to a single source. Defaults to OperationContext.sourceId / federated scope. Pass '__all__' to span every source for trusted local callers; for remote callers '__all__' spans only your granted sources. |
-| `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
+| `source_ids` | string[] | starter (callable) | Only these sources. |
 
 ## `list_write_requests`
 
@@ -510,7 +510,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `budget_tokens` | number | starter | MEMORY_VERBS v1: server-side token budget (char/4 estimate). Facts pack first, then results. Response adds budget_tokens, budget_used, dropped_count. |
 | `budget_policy` | string (`facts_first`, `query_first`) | full only | Optional packing order. facts_first (default) packs facts first, then page results. query_first packs the ranked page prefix before facts only with a nonblank query and positive finite budget; a positive budget below one token keeps neither arm. Without a nonblank query and an active budget, packing stays facts_first. Neither policy skips oversized items or truncates. Supplying this option adds budget_packing accounting. Keep fact-focused/entity-filtered questions on facts_first. |
 | `source_id` | string | starter | Optional concrete source id for both facts and page results. Narrows the caller’s authorized scope, including an explicit default; a denied, missing, or archived source fails rather than widening. Omit to preserve the existing context/grant scope. |
-| `source_ids` | string[] | starter (callable) | Narrow to these sources (omit for all). |
+| `source_ids` | string[] | starter (callable) | Only these sources. |
 | `since` | string | starter | ISO 8601 datetime, duration shorthand (e.g. "8 hours ago", "2d") or a relative phrase ("6 weeks ago", "a month ago", "last month", "the past 2 years"; months and years step the calendar). Filters the FACTS arm only, on event time (valid_from): a fact with no event date is left out (the full surface's `include_undated: true` adds undated facts saved inside the window); composes with `entity` and `session_id`. An unparseable value is rejected (invalid_params). |
 | `include_undated` | boolean | full only | With since: also facts with no event date saved inside the window. |
 | `session_id` | string | starter | Source session id (e.g. topic-A). Returns facts captured in that session. |
@@ -612,8 +612,8 @@ On a large Postgres brain a broad keyword statement can hit the keyword time lim
 | `token_budget` | number | full only | Token budget for delivered evidence when return_unit is not 'chunk' (default search.return_budget_default = 6000; auto: search.return_budget_conversation = 24000). Ignored in chunk mode. |
 | `salience` | string (`off`, `on`, `strong`) | full only | Salience boost (emotional_weight + take_count, no time component): 'off' \| 'on' \| 'strong'. Omit and gbrain auto-detects from query text. Independent of `recency`. |
 | `recency` | string (`off`, `on`, `strong`) | full only | Recency boost (per-prefix age decay, no mattering signal): 'off' \| 'on' \| 'strong'. Omit and gbrain auto-detects. Independent of `salience`. Ignored on the keyword-only opt-out path. |
-| `since` | string | starter (callable) | On/after: YYYY-MM-DD or 7d/2w/1y. |
-| `until` | string | starter (callable) | On/before. |
+| `since` | string | starter | Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it. |
+| `until` | string | starter | Pages dated up to. |
 | `fields` | string (`lean`, `full`) | starter (callable) | lean (remote default) or full. |
 | `include_meta` | boolean | starter | Restore full `_meta.retrieval` diagnostics (`timings`, counts, `rows`, `delivery`, full `freshness`, zero-call `cost`) and `_meta.access` on remote MCP (does not enable `_meta.brain_hot_memory`). |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |

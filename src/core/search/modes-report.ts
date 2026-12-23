@@ -51,7 +51,6 @@ export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   image_query_image_refinement_weight: 'D13 searchByImage image branch RRF weight (0.6 default)',
   unified_multimodal: 'Phase 3 — route all queries through embedding_multimodal column',
   unified_multimodal_only: 'Phase 3 strict — bypass dual-column fallback when unified is on',
-  cross_modal_llm_intent: 'Commit 4 — Haiku tie-break for ambiguous modality classification',
   // v0.40.4 graph signals
   graph_signals: 'Selective graph signals: adjacency hub + cross-source hub + session diversification',
   // v0.40.3.0 contextual retrieval

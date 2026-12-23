@@ -53,7 +53,6 @@ import { brainHasImageVectors, forgetImageVectorPresence } from '../../src/core/
 import { factEntitySlugs } from '../../src/core/mentions/siblings.ts';
 import { filterHint, searchFilterHint } from '../../src/core/search/filter-hint.ts';
 import { resolveSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
-import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
 import { writeGitHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/persistence/sync-holds.ts';
@@ -1213,7 +1212,7 @@ for (const kind of testBackends()) {
       }
     });
 
-    test('Pass 1 red-team #4: timezone-less inclusive until under Asia/Tokyo keeps exact-boundary temporal rescue hits', async () => {
+    test('Pass 1 red-team #4: timezone-less inclusive until under Asia/Tokyo keeps a page dated exactly on the boundary', async () => {
       let tzEngine: BrainEngine = engine;
       let closeTz: (() => Promise<void>) | undefined;
       if (kind === 'postgres') {
@@ -1231,15 +1230,8 @@ for (const kind of testBackends()) {
           body: 'Tokyo boundaryr4token March 2025 event.',
           effectiveDate: '2025-03-31T15:00:00.000Z',
         });
-        const parsed = parseQueryCalendarDate('March 2025 boundaryr4token');
-        expect(parsed).not.toBeNull();
-        const rescued = await fetchTemporalDateRescue({
-          engine: tzEngine,
-          searchOpts: { beforeDate: '2025-04-01T00:00:00', beforeDateInclusive: true, limit: 10 },
-          operators: { hasExclusions: false, cleanQuery: 'March 2025 boundaryr4token', mustInclude: [], mustExclude: [], phrases: [], rawQuery: 'March 2025 boundaryr4token' },
-          limit: 10,
-        } as never, parsed);
-        expect(rescued.map(r => r.slug)).toContain('notes/tokyo-boundary-r4');
+        const hits = await tzEngine.searchKeyword('boundaryr4token', { beforeDate: '2025-04-01T00:00:00', beforeDateInclusive: true, limit: 10 });
+        expect(hits.map(r => r.slug)).toContain('notes/tokyo-boundary-r4');
       } finally {
         await tzEngine.executeRaw(`SET TIME ZONE 'UTC'`);
         await closeTz?.();

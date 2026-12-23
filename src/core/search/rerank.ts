@@ -8,7 +8,6 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { warnOncePerProcess } from '../utils.ts';
 import { formatChunkHeader } from './chunk-header.ts';
 import { formatSupersessionHeader } from './supersession-chain.ts';
-import { parseQueryCalendarDate } from './temporal-date-boost.ts';
 
 /** #4648: the two audited success-shaped pass-through causes. */
 export type RerankPassThroughReason = 'empty_result_set' | 'malformed_shape';
@@ -23,6 +22,8 @@ export interface RerankerOpts {
   model?: string;
   /** Per-call timeout in ms (default 5000 — propagates to gateway.rerank). */
   timeoutMs?: number;
+  /** Put each page's own date and title in front of its text (the caller asked for a date range). */
+  dateHeader?: boolean;
   /**
    * #4648: fired when the provider answered SUCCESSFULLY but with an
    * empty/malformed result set for a non-empty document batch, so the
@@ -147,10 +148,9 @@ export async function applyReranker(
   // small physical batch never 500s on an oversized code/hex-heavy chunk.
   // Token-aware, not just char-capped, because hex-dense pages tokenize at
   // ~1 char/token. See capRerankDoc for what this costs hosted providers.
-  const includeTemporalHeader = parseQueryCalendarDate(query) !== null;
   const documents = head.map(r => {
     let body = r.chunk_text || r.title || '';
-    if (includeTemporalHeader) {
+    if (opts.dateHeader) {
       const header = formatChunkHeader(r);
       if (header && !body.startsWith(header) && !body.startsWith('[observed ')) {
         body = `${header}\n${body}`;

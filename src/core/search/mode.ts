@@ -29,6 +29,7 @@ import { CR_MODES, type CRMode } from '../types.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { privateFactSources, privateReadableSources, currentCallerAccess } from './private-visibility.ts';
 import { loadConfigSnapshot, type BulkConfigReader } from '../config-snapshot.ts';
+import { RETIRED_CONFIG_KEYS, noticeRetiredConfig } from '../retired-config.ts';
 import { pickDecideConfig } from '../ai/decide/config.ts';
 import { getRecipe } from '../ai/recipes/index.ts';
 import { engineRerankerModel } from '../ai/engine-gateway.ts';
@@ -275,13 +276,6 @@ export interface ModeBundle {
    */
   unified_multimodal_only: boolean;
   /**
-   * Commit 4: opt-in LLM tie-break for ambiguous modality classification.
-   * Default false. When true, queries where regex returns 'text' but the
-   * ambiguity heuristic fires get a Haiku call to refine the classification.
-   * Fires for <1% of queries when on; ~$0.0001 per escalation.
-   */
-  cross_modal_llm_intent: boolean;
-  /**
    * v0.40.4 — gate for the graph-signals stage (4th post-fusion stage).
    * Default: off for conservative, on for balanced + tokenmax. When on,
    * applyGraphSignals fires inside runPostFusionStages with three sub-
@@ -524,7 +518,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     image_query_image_refinement_weight: 0.6,
     unified_multimodal: false,
     unified_multimodal_only: false,
-    cross_modal_llm_intent: false,
     // v0.40.4 — graph signals OFF for conservative (cost-sensitive tier,
     // matches the "minimize per-query overhead" posture). Signal still
     // useful for power users via per-call SearchOpts.graph_signals = true.
@@ -595,7 +588,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     image_query_image_refinement_weight: 0.6,
     unified_multimodal: false,
     unified_multimodal_only: false,
-    cross_modal_llm_intent: false,
     // v0.40.4 — graph signals ON for balanced. Adjacency + cross-source
     // signals exploit the link graph the brain already has; session
     // diversification stops same-session weak chunks from competing
@@ -676,7 +668,6 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     image_query_image_refinement_weight: 0.6,
     unified_multimodal: false,
     unified_multimodal_only: false,
-    cross_modal_llm_intent: false,
     // v0.40.4 — graph signals ON for tokenmax (power-user tier). Same
     // rationale as balanced. The score-distribution probe collects data
     // for T-todo-2 magnitude calibration wave.
@@ -761,7 +752,6 @@ export interface SearchKeyOverrides {
   image_query_image_refinement_weight?: number;
   unified_multimodal?: boolean;
   unified_multimodal_only?: boolean;
-  cross_modal_llm_intent?: boolean;
   // v0.40.4 — graph_signals override (boolean).
   graph_signals?: boolean;
   // v0.40.3.0 contextual retrieval. CRMode override + soft kill switch.
@@ -832,7 +822,6 @@ export interface SearchPerCallOpts {
   image_query_image_refinement_weight?: number;
   unified_multimodal?: boolean;
   unified_multimodal_only?: boolean;
-  cross_modal_llm_intent?: boolean;
   // v0.40.4 — graph_signals per-call override (boolean).
   graph_signals?: boolean;
   // v0.40.3.0 contextual retrieval per-call overrides.
@@ -955,7 +944,6 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     image_query_image_refinement_weight: pick('image_query_image_refinement_weight'),
     unified_multimodal: pick('unified_multimodal'),
     unified_multimodal_only: pick('unified_multimodal_only'),
-    cross_modal_llm_intent: pick('cross_modal_llm_intent'),
     // v0.40.4
     graph_signals: pick('graph_signals'),
     // v0.40.3.0 contextual retrieval — resolved via the same pick chain.
@@ -1031,7 +1019,7 @@ export function attributeKnob<K extends keyof ModeBundle>(
  * reorder or add a knob without bumping a constant — a hash collision would
  * mean stale cache rows silently reading the wrong shape.
  */
-export const KNOBS_HASH_VERSION = 35;
+export const KNOBS_HASH_VERSION = 36;
 
 /**
  * v0.36 (D8 / CDX-2) — second-arg context for the cache key. The
@@ -1179,7 +1167,6 @@ export function knobsHash(
     `iqi=${knobs.image_query_image_refinement_weight.toFixed(2)}`,
     `um=${knobs.unified_multimodal ? 1 : 0}`,
     `umo=${knobs.unified_multimodal_only ? 1 : 0}`,
-    `lli=${knobs.cross_modal_llm_intent ? 1 : 0}`,
     // v=3 column + provider additions (D8 / CDX-2): cross-column +
     // cross-provider cache isolation. A query against `embedding_voyage`
     // must never be served from a row that ran against `embedding`.
@@ -1529,10 +1516,6 @@ export function loadOverridesFromConfig(
   if (umo !== undefined) {
     out.unified_multimodal_only = umo === '1' || umo.toLowerCase() === 'true';
   }
-  const lli = get('search.cross_modal.llm_intent');
-  if (lli !== undefined) {
-    out.cross_modal_llm_intent = lli === '1' || lli.toLowerCase() === 'true';
-  }
   // v0.40.3.0 contextual retrieval. tier override + soft kill switch.
   const cr = get('search.contextual_retrieval');
   if (cr !== undefined && (CR_MODES as readonly string[]).includes(cr.trim().toLowerCase())) {
@@ -1675,7 +1658,6 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   image_query_image_refinement_weight: 'search.image_query.image_refinement_weight',
   unified_multimodal: 'search.unified_multimodal',
   unified_multimodal_only: 'search.unified_multimodal_only',
-  cross_modal_llm_intent: 'search.cross_modal.llm_intent',
   graph_signals: 'search.graph_signals',
   // Per-mode default lives in the bundle; these let power users override at
   // the per-key level without flipping the global mode.
@@ -1751,6 +1733,10 @@ export async function loadSearchModeConfig(
       return undefined;
     }
   };
+
+  for (const key of Object.keys(RETIRED_CONFIG_KEYS)) {
+    if (await safeGet(key) !== undefined) noticeRetiredConfig(key);
+  }
 
   const [mode, sourceBoosts, aliasTokenHop, ...overrideValues] = await Promise.all([
     safeGet(SEARCH_MODE_KEY),

@@ -19,7 +19,6 @@ import { knobsHash, resolveSearchMode } from '../../src/core/search/mode.ts';
 import { gradeRetrievalConfidence } from '../../src/core/search/crag.ts';
 import { scoresFollowRank } from '../../src/core/search/score-contract.ts';
 import { applyRankPriors } from '../../src/core/search/rank-priors.ts';
-import { applyTemporalDateBoost } from '../../src/core/search/temporal-date-boost.ts';
 import { applyAutocut } from '../../src/core/search/autocut.ts';
 import { candidateItem } from '../../src/core/search/decide-retrieval.ts';
 import { assembleRerankPool } from '../../src/core/search/hybrid/rank.ts';
@@ -348,13 +347,10 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
     // C3 rank-priors
     const priors = applyRankPriors(reranked, 'zebra-cascade-99 remediation in maple-scheduler');
     expect(priors[0]!.slug).toBe('notes/ev-conf-b');
-    // C4 temporal-date-boost
-    const temporal = applyTemporalDateBoost(priors, 'zebra-cascade-99 remediation in maple-scheduler', { reranked: true });
-    expect(temporal[0]!.slug).toBe('notes/ev-conf-b');
-    // C5 autocut
-    const cut = applyAutocut(temporal, (r) => r.rerank_score ?? r.score, { enabled: true, jumpRatio: 0.2, minKeep: 1, minTopScore: 0.35 });
+    // C4 autocut
+    const cut = applyAutocut(priors, (r) => r.rerank_score ?? r.score, { enabled: true, jumpRatio: 0.2, minKeep: 1, minTopScore: 0.35 });
     expect(cut.kept[0]!.slug).toBe('notes/ev-conf-b');
-    // C6 decide-retrieval S3 candidateItem carries ancestor symptom context
+    // C5 decide-retrieval S3 candidateItem carries ancestor symptom context
     expect(candidateItem(promoted).text).toContain('zebra-cascade-99');
     expect(RELAXED_TITLE_RRF_WEIGHT).toBeLessThanOrEqual(0.05);
   });

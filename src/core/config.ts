@@ -1375,7 +1375,6 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.image_query.image_refinement_weight',
   'search.unified_multimodal',
   'search.unified_multimodal_only',
-  'search.cross_modal.llm_intent',
   'search.graph_signals',
   'libraries.allowed_prefixes',
   'libraries.cache_max_bytes',

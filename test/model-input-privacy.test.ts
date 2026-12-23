@@ -72,7 +72,6 @@ const CALLERS: Record<string, string> = {
   'src/core/facts/relink-model.ts': NO_PAGE,
   'src/core/facts/slot-tagging.ts': NO_PAGE,
   'src/core/people/synthesize.ts': NO_PAGE,
-  'src/core/search/llm-intent.ts': NO_PAGE,
   'src/core/calibration/voice-gate.ts': NO_PAGE,
   'src/core/cycle/calibration-profile.ts': NO_PAGE,
   'src/core/cycle/edge-contradictions.ts': NO_PAGE,

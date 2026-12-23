@@ -69,7 +69,14 @@ export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record
   find_experts: { params: { source_ids: V5_SOURCE_IDS_DESC } },
   get_timeline: { params: { source_ids: V5_SOURCE_IDS_DESC } },
   query: {
+    description: 'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. expand: one LLM call (expansion recovers synonyms; rarely helps). Still top-K; return_unit: sections or conversations. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume \'crazy\' means impressive (often difficult or emotionally charged). Needs an embedding key (else keyword-only); expansion needs a chat key. Fact rows: use follow_up. fields: "full" adds diagnostics.',
     params: {
+      limit: 'Default 10/25/50 by search mode.',
+      offset: 'Rows to skip.',
+      expand: 'Default off; one LLM call, rarely helps.',
+      since: 'On/after: YYYY-MM-DD or 7d/2w/1y.',
+      until: 'On/before.',
+      cross_modal: 'Default auto.',
       autocut: 'Default on (never empty); false: full top-K for breadth.',
       query: 'Question or topic (required unless image).',
       types: "Page types, e.g. ['person'].",

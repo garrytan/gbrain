@@ -49,18 +49,7 @@ export type QueryIntent = 'entity' | 'temporal' | 'event' | 'concept' | 'general
 export type SalienceMode = 'off' | 'on' | 'strong';
 export type RecencyMode = 'off' | 'on' | 'strong';
 
-/**
- * v0.36 cross-modal wave: modality axis (D6).
- *
- * - 'text' (default): existing text-embedding path, no behavior change
- * - 'image': route through the multimodal model + embedding_image column
- *   (visually-similar matching + image OCR text)
- * - 'both': run text + image searches in parallel and merge via
- *   weighted RRF (recall-leaning when the query is ambiguous)
- *
- * Parallel axis to intent/detail/salience/recency. Returned by
- * classifyQuery from one regex pass over the query.
- */
+/** What a search looks in: the page text, the pictures, or both. Set by the caller's `cross_modal`; text by default. */
 export type ModalityMode = 'text' | 'image' | 'both';
 
 export interface QuerySuggestions {
@@ -71,8 +60,6 @@ export interface QuerySuggestions {
   suggestedSalience: SalienceMode;
   /** v0.29.1 — per-prefix age-decay boost. */
   suggestedRecency: RecencyMode;
-  /** v0.36 — cross-modal routing axis. Defaults to 'text' when nothing matches. */
-  suggestedModality: ModalityMode;
 }
 
 // ─────────────────────────────────────────────────────────
@@ -198,79 +185,6 @@ const SALIENCE_ON_PATTERNS = [
   /\b(update|status|progress)\s+(on|with|from)\b/i,
   /\bwhat\s+matters\b/i,
   /\bwhat'?s\s+important\b/i,
-];
-
-// v0.36 cross-modal wave — modality-axis patterns (D6).
-//
-// CROSS_MODAL_PATTERNS fires the 'image' modality when the query explicitly
-// names visual artifacts ("show me photos", "find images of", "screenshot of",
-// "what does X look like", "diagram of"). Module-scope const so regexes
-// compile once at module load (D15).
-//
-// Conservative on purpose — false positives cost "one cheaper image search
-// where text might have worked." False negatives cost nothing (the legacy
-// text path still runs). The LLM-intent escalation in Commit 4 catches
-// genuinely ambiguous phrasings.
-//
-// CJK note: the English patterns are unreachable for Chinese and Japanese
-// queries, because JavaScript's `\b` is an ASCII word boundary.
-// A Han or Kana character is not a `\w` character, so no boundary ever exists
-// beside it — /\b照片\b/ cannot match the string "照片". CJK queries therefore
-// always fell through to 'text' and never reached the embedding_image column,
-// however many image chunks the brain holds.
-//
-// The CJK bank anchors on structure instead of word boundaries: the possessive
-// 的 / の, a picture measure word (张/幅/组), or an action verb next to the
-// visual noun. Conservatism matches the English bank on purpose — a bare
-// visual noun ("截图", like a bare "screenshot") stays 'text', because 'image'
-// modality is exclusive (D9 skips keyword search), so a false positive drops
-// text results rather than merely adding an image search.
-const CJK_VISUAL_NOUNS =
-  '照片|相片|图片|圖片|图像|圖像|截图|截圖|截屏|画面|畫面|影像|图表|圖表|' +
-  '写真|画像|イラスト|スクショ|スクリーンショット';
-
-const CJK_VISUAL_VERBS =
-  '找|搜|搜索|查找|翻出|给我|給我|看看|显示|顯示|展示';
-
-const CROSS_MODAL_PATTERNS_CJK: RegExp[] = [
-  // "蓝色羽绒服的照片" / "小花笑的图片" / "那张截图" / "猫の写真"
-  new RegExp(`(的|の|[张張幅组組])\\s*(${CJK_VISUAL_NOUNS})`),
-  // verb-initial (zh): "找一下蓝色羽绒服照片"
-  new RegExp(`(${CJK_VISUAL_VERBS})[^\\n]{0,20}?(${CJK_VISUAL_NOUNS})`),
-  // verb-final (ja): "写真を見せて" / "画像を探して"
-  new RegExp(`(${CJK_VISUAL_NOUNS})\\s*(を|が|は)?\\s*(見せ|見たい|探し|見つけ)`),
-  // "X 长什么样" — the CJK form of "what does X look like"
-  /长(得)?(什么|甚么|啥)样|長(得)?(什麼|甚麼)樣/,
-];
-
-const CROSS_MODAL_PATTERNS: RegExp[] = [
-  /\b(show|find|get|pull)\s+(me\s+)?(the\s+)?(photos?|images?|pictures?|pics?|screenshots?)\b/i,
-  /\b(photos?|images?|pictures?|pics?|screenshots?)\s+(of|from|at|with|showing|featuring)\b/i,
-  /\bwhat\s+does\s+[\w\s']{1,40}?\s+look\s+like\b/i,
-  /\b(whiteboard|diagram|slide|screenshot|infographic|chart)s?\s+(of|from|about|showing)\b/i,
-  /\bdiagram\s+(of|for|showing)\b/i,
-  /\bvisual(s|ly)?\s+(of|from|about|showing|representation)\b/i,
-  ...CROSS_MODAL_PATTERNS_CJK,
-];
-
-// v0.36 cross-modal wave (Commit 4 prep): visual nouns that combined with
-// ambiguous-pronoun phrasings ("any pics from last week's offsite?") trigger
-// the optional LLM intent escalation. Subset of cross-modal patterns plus
-// looser noun-form matches.
-const AMBIGUOUS_MODALITY_NOUNS: RegExp[] = [
-  /\b(photo|image|picture|pic|screenshot|diagram|whiteboard|slide|chart)s?\b/i,
-  /\blook(s|ed)?\s+like\b/i,
-  /\bvisual(s|ly)?\b/i,
-];
-
-// Pronoun + filler markers that signal "the user is referencing something
-// they can't quite name" — combined with AMBIGUOUS_MODALITY_NOUNS, triggers
-// the LLM tie-break in Commit 4.
-const AMBIGUOUS_REFERENCE_MARKERS: RegExp[] = [
-  // Match all the visual nouns (pic/pics, picture/pictures, photo/photos, image/images,
-  // screenshot/screenshots, diagram/diagrams, whiteboard/whiteboards, slide/slides, chart/charts).
-  /\b(any|some|that|those|these|the)\s+(pic|pics|picture|pictures|photo|photos|image|images|screenshot|screenshots|diagram|diagrams|whiteboard|whiteboards|slide|slides|chart|charts)\b/i,
-  /\bfrom\s+(last|this|the)\s+(week|month|year|offsite|meeting|hackathon|deck)\b/i,
 ];
 
 // ─────────────────────────────────────────────────────────
@@ -545,40 +459,7 @@ export function classifyQuery(
     suggestedSalience = 'off';
   }
 
-  // v0.36 cross-modal — modality axis. Independent of intent/detail/salience/recency.
-  // Conservative default 'text'; only flips to 'image' on explicit cross-modal regex match.
-  // 'both' is reserved for explicit per-call opts (LLM-intent escalation in Commit 4
-  // can also produce 'both' via tie-break).
-  const suggestedModality: ModalityMode = matches(CROSS_MODAL_PATTERNS, query) ? 'image' : 'text';
-
-  return { intent, suggestedDetail, suggestedSalience, suggestedRecency, suggestedModality };
-}
-
-/**
- * v0.36 — heuristic gate for the optional LLM intent escalation (Commit 4).
- *
- * Fires when the query contains a visual noun ("any pics", "the diagram",
- * "what does it look like") combined with an ambiguous reference marker
- * ("from last week's offsite"). These are the phrasings the conservative
- * regex misses but a Haiku tie-break catches.
- *
- * Returns false for unambiguous text queries (no LLM call burned). Returns
- * false for queries the regex ALREADY caught (no need to tie-break a
- * confident classification). Returns true only for the narrow band where
- * the LLM call earns its $0.0001 cost.
- *
- * Pure function. No LLM call. No DB access. Used by hybridSearch's
- * escalation branch only when `search.cross_modal.llm_intent: true`.
- */
-export function isAmbiguousModalityQuery(query: string): boolean {
-  // Already-confident classification → no LLM needed.
-  if (matches(CROSS_MODAL_PATTERNS, query)) return false;
-
-  const hasVisualNoun = matches(AMBIGUOUS_MODALITY_NOUNS, query);
-  if (!hasVisualNoun) return false;
-
-  const hasReferenceMarker = matches(AMBIGUOUS_REFERENCE_MARKERS, query);
-  return hasReferenceMarker;
+  return { intent, suggestedDetail, suggestedSalience, suggestedRecency };
 }
 
 // ─────────────────────────────────────────────────────────

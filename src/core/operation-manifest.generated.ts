@@ -657,7 +657,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "updated_after_slug": {
         "type": "string",
-        "description": "Last row's slug (with updated_after)."
+        "description": "Last row's slug."
       },
       "sort": {
         "type": "string",
@@ -694,7 +694,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all).",
+        "description": "Only these sources.",
         "fullSurfaceOnly": true
       }
     },
@@ -1537,7 +1537,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "search",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: \"keyword\" pages every keyword match and takes OR across quoted names or codes (\"A\" OR \"B\" OR …): one call lists every page matching any. Name lists: entity names. Concepts/landscape or people/companies/projects by topic: `query`; lists: list_pages; personal: get_recent_salience. return_unit: sections or conversations. fields: \"full\" adds diagnostics.",
+    "description": "Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: \"keyword\" pages every keyword match and takes OR across quoted names or codes (\"A\" OR \"B\" OR …): one call lists every page matching any. Name lists: entity names. Concepts/landscape or people/companies/projects by topic: `query`; lists: list_pages; personal: get_recent_salience. return_unit: sections or chats. fields: \"full\" adds diagnostics.",
     "params": {
       "query": {
         "type": "string",
@@ -1558,7 +1558,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "hybrid",
           "keyword"
         ],
-        "description": "keyword: every match, paged."
+        "description": "keyword: all matches."
       },
       "cursor": {
         "type": "string",
@@ -1578,7 +1578,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       },
       "types": {
         "type": "array",
@@ -1642,13 +1642,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "since": {
         "type": "string",
-        "description": "On/after: YYYY-MM-DD or 7d/2w/1y.",
-        "fullSurfaceOnly": true
+        "description": "Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it."
       },
       "until": {
         "type": "string",
-        "description": "On/before.",
-        "fullSurfaceOnly": true
+        "description": "Pages dated up to."
       },
       "fields": {
         "type": "string",
@@ -1714,12 +1712,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "query",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. expand: one LLM call (expansion recovers synonyms; rarely helps). Still top-K; return_unit: sections or conversations. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). Needs an embedding key (else keyword-only); expansion needs a chat key. Fact rows: use follow_up. fields: \"full\" adds diagnostics.",
+    "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call for synonyms, needs a chat key. Still top-K; return_unit: sections or chats. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics.",
     "params": {
       "query": {
         "type": "string",
         "required": false,
-        "description": "Question or topic (or image)."
+        "description": "Question or topic."
       },
       "image": {
         "type": "string",
@@ -1733,7 +1731,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "limit": {
         "type": "number",
-        "description": "Default 10/25/50 by search mode."
+        "description": "Default 10/25/50 by mode."
       },
       "offset": {
         "type": "number",
@@ -1781,7 +1779,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expand": {
         "type": "boolean",
-        "description": "Default off; one LLM call, rarely helps."
+        "description": "Default off; rarely helps."
       },
       "detail": {
         "type": "string",
@@ -1844,11 +1842,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "since": {
         "type": "string",
-        "description": "On/after: YYYY-MM-DD or 7d/2w/1y."
+        "description": "Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it."
       },
       "until": {
         "type": "string",
-        "description": "On/before."
+        "description": "Pages dated up to."
       },
       "source_id": {
         "type": "string",
@@ -1859,7 +1857,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       },
       "cross_modal": {
         "type": "string",
@@ -1869,7 +1867,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "both",
           "auto"
         ],
-        "description": "Default auto."
+        "description": "image: photos or screenshots. Default text."
       },
       "embedding_column": {
         "type": "string",
@@ -2815,7 +2813,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       }
     },
     "scope": "read",
@@ -7582,7 +7580,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       }
     },
     "cliHints": {
@@ -7919,7 +7917,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all).",
+        "description": "Only these sources.",
         "fullSurfaceOnly": true
       },
       "since": {
@@ -8775,7 +8773,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit for all)."
+        "description": "Only these sources."
       }
     },
     "cliHints": {

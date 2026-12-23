@@ -22,7 +22,7 @@ import { invalidParam } from './op-fix.ts';
 export const SOURCE_IDS_PARAM = {
   type: 'array' as const,
   items: { type: 'string' as const },
-  description: 'Narrow to these sources (omit for all).',
+  description: 'Only these sources.',
 };
 
 /** `source_ids` as distinct, trimmed source ids; undefined when absent. */

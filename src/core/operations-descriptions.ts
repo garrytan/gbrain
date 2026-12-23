@@ -58,11 +58,11 @@ export function buildQueryDescription(c: CallableToolPredicate = ALL_CALLABLE): 
     ? ' Personal: ' + personal.join(', ') + '; transcripts: `gbrain transcripts recent`.'
     : ' Transcripts: `gbrain transcripts recent`.';
   return (
-    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. expand: one LLM call (expansion recovers synonyms; rarely helps). Still top-K; return_unit: sections or conversations.' +
+    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (expansion recovers synonyms). Still top-K; return_unit: sections or chats.' +
     (c('list_pages') ? ' Lists: list_pages.' : '') +
     (c('search') ? ' Exact tokens: `search` is cheaper.' : '') +
     personalClause +
-    " Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). Needs an embedding key (else keyword-only); expansion needs a chat key. Fact rows: use follow_up. fields: \"full\" adds diagnostics."
+    " Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics."
   );
 }
 
@@ -75,7 +75,7 @@ export function buildSearchDescription(c: CallableToolPredicate = ALL_CALLABLE):
     'Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: "keyword" pages every keyword match and takes OR across quoted names or codes ("A" OR "B" OR …): one call lists every page matching any.' +
     (c('entity') ? ' Name lists: entity names.' : '') +
     (redirects.length ? ` ${redirects.join('; ')}.` : '') +
-    ' return_unit: sections or conversations. fields: "full" adds diagnostics.'
+    ' return_unit: sections or chats. fields: "full" adds diagnostics.'
   );
 }
 
@@ -84,7 +84,7 @@ export const QUERY_DESCRIPTION = buildQueryDescription();
 export const SEARCH_DESCRIPTION = buildSearchDescription();
 
 /** `search`'s `match` param (Cat 40 Hard F2). */
-export const SEARCH_MATCH_DESCRIPTION = 'keyword: every match, paged.';
+export const SEARCH_MATCH_DESCRIPTION = 'keyword: all matches.';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // v0.32.6 — contradiction probe MCP surface (M3)

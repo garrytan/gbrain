@@ -678,6 +678,12 @@ function finishExplainTarget(
   const { fix: _fix, ...wire } = diag;
   return wire as ExplainTargetDiagnosis;
 }
+/**
+ * The date range is the caller's to say: search never reads one out of the
+ * question. Both cut on the page's own date, so the text says when not to use them.
+ */
+const SINCE_PARAM = { type: 'string' as const, description: 'Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it.' };
+const UNTIL_PARAM = { type: 'string' as const, description: 'Pages dated up to.' };
 const RECENCY_PARAM = { type: 'string' as const, enum: ['off', 'on', 'strong'], description: "Boost recent pages.", fullSurfaceOnly: true };
 
 const SNIPPET_CHARS_PARAM = { type: 'number' as const, description: 'Chars per row (0 = full).', fullSurfaceOnly: true };
@@ -719,9 +725,9 @@ const search: Operation = {
   outputRedaction: 'retrieval',
   description: SEARCH_DESCRIPTION,
   params: {
-    query: { type: 'string', required: true, description: 'Exact tokens or names.' },
+    query: { type: 'string', required: true, description: 'Tokens or names.' },
     limit: { type: 'number', description: 'Default 20.' },
-    offset: { type: 'number', description: 'Rows to skip.' },
+    offset: { type: 'number', description: 'Skip rows.' },
     match: { type: 'string', enum: ['hybrid', 'keyword'], description: SEARCH_MATCH_DESCRIPTION },
     cursor: { type: 'string', description: 'From next.' },
     mode: { type: 'string', description: 'Local callers only.', fullSurfaceOnly: true },
@@ -744,8 +750,8 @@ const search: Operation = {
     // search.intent_patterns config is the per-brain fix.
     salience: SALIENCE_PARAM,
     recency: RECENCY_PARAM,
-    since: { type: 'string', description: 'On/after: YYYY-MM-DD or 7d/2w/1y.', fullSurfaceOnly: true },
-    until: { type: 'string', description: 'On/before.', fullSurfaceOnly: true },
+    since: SINCE_PARAM,
+    until: UNTIL_PARAM,
     fields: FIELDS_PARAM,
     include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
@@ -923,7 +929,7 @@ const query: Operation = {
     // validator at src/cli.ts honors `cliHints.altRequired` and admits the
     // image-only invocation. MCP / programmatic callers must still pass
     // `query` OR `image` (handler refuses if both are absent).
-    query: { type: 'string', required: false, description: 'Question or topic (or image).' },
+    query: { type: 'string', required: false, description: 'Question or topic.' },
     /** v0.27.1: image-similarity search. Path resolved on the CLI side
      *  before the op fires (the op receives raw bytes neither side; the
      *  CLI loads the file, base64-encodes, and passes through `image`). */
@@ -945,8 +951,8 @@ const query: Operation = {
     // param) below now resolves the SAME mode-derived searchLimit as the
     // text path (was a hard `|| 20` regardless of mode, the last search arm
     // in this op that didn't honor conservative/balanced/tokenmax).
-    limit: { type: 'number', description: 'Default 10/25/50 by search mode.' },
-    offset: { type: 'number', description: 'Rows to skip.' },
+    limit: { type: 'number', description: 'Default 10/25/50 by mode.' },
+    offset: { type: 'number', description: 'Skip rows.' },
     // #3985: multi-type filter (plumbing shipped v0.33; exposed here).
     types: { type: 'array', items: { type: 'string' }, description: TYPES_PARAM_DESCRIPTION },
     where: WHERE_PARAM,
@@ -955,7 +961,7 @@ const query: Operation = {
     return_unit: RETURN_UNIT_PARAM,
     return_window: RETURN_WINDOW_PARAM,
     token_budget: { type: 'number', description: 'Evidence token cap.', fullSurfaceOnly: true },
-    expand: { type: 'boolean', description: 'Default off; one LLM call, rarely helps.' },
+    expand: { type: 'boolean', description: 'Default off; rarely helps.' },
     detail: { type: 'string', description: 'low (compiled truth), medium (default) or high (all chunks).', fullSurfaceOnly: true },
     fields: FIELDS_PARAM,
     mode: { type: 'string', description: 'Local callers only.', fullSurfaceOnly: true },
@@ -968,11 +974,11 @@ const query: Operation = {
     // v0.29.1 — orthogonal recency + salience axes. YOU (the agent) decide.
     salience: SALIENCE_PARAM,
     recency: RECENCY_PARAM,
-    since: { type: 'string', description: 'On/after: YYYY-MM-DD or 7d/2w/1y.' },
-    until: { type: 'string', description: 'On/before.' },
+    since: SINCE_PARAM,
+    until: UNTIL_PARAM,
     source_id: { type: 'string', description: SOURCE_ID_PARAM_DESCRIPTION },
     source_ids: SOURCE_IDS_PARAM,
-    cross_modal: { type: 'string', enum: ['text', 'image', 'both', 'auto'], description: 'Default auto.' },
+    cross_modal: { type: 'string', enum: ['text', 'image', 'both', 'auto'], description: 'image: photos or screenshots. Default text.' },
     embedding_column: { type: 'string', description: 'Registered embedding column.', fullSurfaceOnly: true },
     adaptive_return: { type: 'boolean', description: 'true for one answer (fewer rows, never empty); omit for breadth.', fullSurfaceOnly: true },
     ...LIBRARY_QUERY_PARAMS,
