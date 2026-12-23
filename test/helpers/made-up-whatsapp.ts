@@ -124,6 +124,8 @@ export class MadeUpWhatsApp {
   /** Messages the server still holds: sent again at every new connection until the client says it has them. */
   readonly held = new Map<string, Node>();
   readonly groups = new Map<string, { subject: string; people: Array<{ lid: string; pn: string }> }>();
+  /** Answers a request to create a group; null leaves it without an answer. */
+  createGroup: (name: string, people: string[]) => Node[] | null = (name, people) => this.newGroup(name, people);
   linkedJid: string | null = null;
   connections = 0;
   /** Called for each stanza before it is answered. */
@@ -383,6 +385,11 @@ export class MadeUpWhatsApp {
         for (const held of this.held.values()) connection.node({ ...held, attrs: { ...held.attrs, offline: '1' } });
         connection.node({ tag: 'ib', attrs: { from: 's.whatsapp.net' }, content: [{ tag: 'offline', attrs: { count: String(this.held.size) } }] });
         return;
+      case 'w:g2 set': {
+        const answer = this.createGroup(first!.attrs.subject!, (first!.content as Node[]).map(p => p.attrs.jid!));
+        if (answer) reply(answer);
+        return;
+      }
       case 'w:g2 get': {
         const group = this.groups.get(node.attrs.to!);
         reply(group ? [{ tag: 'group', attrs: { id: node.attrs.to!.split('@')[0]!, subject: group.subject, creation: now(), s_t: now(), addressing_mode: 'lid' }, content: group.people.map(p => ({ tag: 'participant', attrs: { jid: p.lid, phone_number: p.pn } })) }] : [{ tag: 'error', attrs: { code: '404', text: 'item-not-found' } }]);
@@ -413,6 +420,14 @@ export class MadeUpWhatsApp {
       case 'w:sync:app:state set': reply([{ tag: 'sync', attrs: {}, content: [] }]); return;
       default: reply();
     }
+  }
+
+  /** Creates a group as WhatsApp does; whoever is in `kept` can't be added. */
+  newGroup(name: string, people: string[], kept: readonly string[] = []): Node[] {
+    const id = `12036399900000000${this.groups.size}`;
+    const members = [this.owner, ...people.map(jid => this.person(jid)!)];
+    this.groups.set(`${id}@g.us`, { subject: name, people: members.filter(p => !kept.includes(p.pn)) });
+    return [{ tag: 'group', attrs: { id, subject: name, creation: now(), s_t: now(), addressing_mode: 'lid' }, content: members.map(p => ({ tag: 'participant', attrs: { jid: p.lid, phone_number: p.pn, ...(kept.includes(p.pn) ? { error: '403' } : {}) } })) }];
   }
 
   /** Puts a message on the server; it goes out now when the client is there. */

@@ -473,6 +473,66 @@ run('WhatsApp collector', () => {
     expect(t.server.frames.filter(f => f.tag === 'message' && f.attrs.category !== 'peer').length).toBe(3);
   }, 60_000);
 
+  const group = async (t: Awaited<ReturnType<typeof setUp>>, name: string, members: string[], id: string, times = { take: 3000, result: 8000, look: 20 }) => {
+    const said: string[] = [];
+    const exit = await runMessages(['group', 'whatsapp', '--name', name, ...members.flatMap(m => ['--member', m]), '--id', id, '--json'], { root: t.root, print: line => said.push(line), times });
+    return { exit, ...JSON.parse(said[0]!) as { state: string; message: string | null; chat: string | null } };
+  };
+  const created = (t: Awaited<ReturnType<typeof setUp>>) => t.server.frames.filter(f => f.attrs.xmlns === 'w:g2' && f.attrs.type === 'set');
+
+  test('creates the group the owner asked for once, with nobody else, and writes nothing in it', async () => {
+    const t = await setUp();
+    await t.linked();
+    const made = await group(t, 'Bike trip', ['+15550001111', '+1 555 000 2222', '15550001111'], 'g1');
+    expect(made).toEqual({ exit: 0, id: 'g1', group: 'Bike trip', members: ['+15550001111', '+15550002222'], chat: '120363999000000000@g.us', state: 'sent', message: null, at: expect.any(String), delivered_at: null, read_at: null } as never);
+    expect(t.server.groups.get(made.chat!)).toEqual({ subject: 'Bike trip', people: [t.owner, t.dana, t.eve] });
+    // The same again, in another order, is the same group; anything else under this ID is refused.
+    expect(await group(t, 'Bike trip', ['+15550002222', '+15550001111'], 'g1')).toEqual(made);
+    expect(await group(t, 'Bike trip', ['+15550001111'], 'g1')).toMatchObject({ exit: 1, state: 'failed' });
+    expect(await group(t, 'Other', ['+15550001111', '+15550002222'], 'g1')).toMatchObject({ exit: 1, state: 'failed' });
+    expect(await send(t, '+15550001111', 'Bike trip', 'g1')).toMatchObject({ exit: 1, state: 'failed' });
+    expect(created(t).length).toBe(1);
+    expect(await send(t, made.chat!, 'Saturday?', 'a1')).toMatchObject({ exit: 0 });
+    expect([t.dana.inbox, t.eve.inbox]).toEqual([['Saturday?'], ['Saturday?']]);
+    expect(noticed(t.server.frames.filter(f => !created(t).includes(f)), wireIds(t))).toEqual([]);
+  }, 60_000);
+
+  test('says who could not be added, and creates nothing when somebody has no account or WhatsApp refuses', async () => {
+    const t = await setUp();
+    await t.linked();
+    expect(await group(t, 'Nobody', ['+15550001111', '+15550003333'], 'g1')).toMatchObject({ exit: 1, state: 'failed', chat: null, message: expect.stringContaining('no group was created') });
+    expect(created(t)).toEqual([]);
+    t.server.createGroup = () => [{ tag: 'error', attrs: { code: '406', text: 'not-acceptable' } }];
+    expect(await group(t, 'Refused', ['+15550001111'], 'g2')).toMatchObject({ exit: 1, state: 'failed', chat: null, message: expect.stringContaining('406') });
+    // An error of its own server says nothing about whether the group exists.
+    t.server.createGroup = () => [{ tag: 'error', attrs: { code: '500', text: 'internal-server-error' } }];
+    expect(await group(t, 'Broken', ['+15550001111'], 'g2b')).toMatchObject({ exit: 3, state: 'unknown' });
+    t.server.createGroup = (name, people) => t.server.newGroup(name, people, [t.eve.pn]);
+    expect(await group(t, 'Without Eve', ['+15550001111', '+15550002222'], 'g3')).toMatchObject({ exit: 0, state: 'sent', chat: expect.stringContaining('@g.us'), message: expect.stringContaining('+15550002222') });
+    expect(t.server.groups.size).toBe(1);
+  }, 60_000);
+
+  test('a group WhatsApp does not confirm stays unknown and is never tried again, also after a restart', async () => {
+    const t = await setUp();
+    await t.linked();
+    // It exists, but the connection breaks before the answer.
+    t.server.createGroup = (name, people) => { t.server.newGroup(name, people); t.server.drop(); return null; };
+    const { connections } = t.server;
+    expect(await group(t, 'Bike trip', ['+15550001111'], 'g1')).toMatchObject({ exit: 3, state: 'unknown', chat: null });
+    await until('the connection', () => t.server.connections > connections && t.server.loggedIn);
+    expect(await group(t, 'Bike trip', ['+15550001111'], 'g1')).toMatchObject({ exit: 3, state: 'unknown' });
+    // The server ends in the middle of it.
+    t.server.createGroup = () => null;
+    const asked = group(t, 'Second', ['+15550001111'], 'g2');
+    await until('the request', () => created(t).length === 2);
+    await t.restart();
+    expect(await asked).toMatchObject({ exit: 3, state: 'unknown' });
+    await until('the connection', () => t.server.loggedIn);
+    expect(await group(t, 'Second', ['+15550001111'], 'g2')).toMatchObject({ exit: 3, state: 'unknown' });
+    await Bun.sleep(500);
+    expect(created(t).length).toBe(2);
+  }, 60_000);
+
   test('a bot’s answer, which comes unencrypted, is on disk before WhatsApp hears that it arrived', async () => {
     const t = await setUp({ dieAt: 'before receive' });
     await t.linked();

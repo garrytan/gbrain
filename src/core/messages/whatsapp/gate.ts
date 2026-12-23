@@ -1,6 +1,6 @@
 /**
- * What the collector may send to WhatsApp: only what a linked device needs to receive messages, and the messages the
- * owner sends with `gbrain messages send` (../outbox.ts). Everything else a person could notice (any other message, a reaction, typing, "online", a read or played receipt, a call, a changed profile, group or
+ * What the collector may send to WhatsApp: only what a linked device needs to receive messages, the messages the owner
+ * sends with `gbrain messages send`, and the group he creates with `gbrain messages group` (../outbox.ts). Everything else a person could notice (any other message, a reaction, typing, "online", a read or played receipt, a call, a changed profile, group or
  * setting) is refused before it reaches the connection. The list says what is allowed; anything else is refused.
  */
 export interface Frame { tag: string; attrs: Record<string, string | undefined>; content?: unknown }
@@ -30,8 +30,19 @@ const RECEIPTS: ReadonlySet<string | undefined> = new Set([undefined, 'inactive'
 
 /** Whether the owner's message with this ID goes to this chat. */
 type Sends = (id: string, to: string) => boolean;
+/** A group the owner has asked for, with the IDs of its members. */
+export interface NewGroup { name: string; members: readonly string[] }
 
-function allowed(frame: Frame, own: readonly (string | null | undefined)[], sends: Sends): boolean {
+/** Whether this request creates exactly this group and does nothing else. */
+function creates(frame: Frame, group: NewGroup | null): boolean {
+  const [part, ...more] = children(frame);
+  if (!group || frame.attrs.to !== '@g.us' || more.length || part?.tag !== 'create' || part.attrs.subject !== group.name) return false;
+  const people = children(part);
+  return people.length === group.members.length && people.every(({ tag, attrs, content }) => tag === 'participant' && !content && group.members.includes(attrs.jid ?? ''))
+    && new Set(people.map(({ attrs }) => attrs.jid)).size === group.members.length;
+}
+
+function allowed(frame: Frame, own: readonly (string | null | undefined)[], sends: Sends, group: NewGroup | null): boolean {
   const { tag, attrs } = frame;
   switch (tag) {
     case 'ack':
@@ -47,14 +58,15 @@ function allowed(frame: Frame, own: readonly (string | null | undefined)[], send
     case 'iq':
       if (attrs.type === 'result') return true;
       if (attrs.type === 'get') return READS.has(attrs.xmlns ?? '');
+      if (attrs.type === 'set' && attrs.xmlns === 'w:g2') return creates(frame, group);
       return attrs.type === 'set' && !!attrs.xmlns && Object.hasOwn(SETS, attrs.xmlns) && SETS[attrs.xmlns]!(frame);
     default: return false;
   }
 }
 
-/** An error when `frame` may not be sent, else null. `own` are the owner's own IDs; `sends` knows his messages. */
-export function refuseFrame(frame: Frame, own: readonly (string | null | undefined)[], sends: Sends = () => false): Error | null {
-  if (allowed(frame, own, sends)) return null;
+/** An error when `frame` may not be sent, else null. `own` are the owner's own IDs; `sends` knows his messages, `group` is the one he is creating now. */
+export function refuseFrame(frame: Frame, own: readonly (string | null | undefined)[], sends: Sends = () => false, group: NewGroup | null = null): Error | null {
+  if (allowed(frame, own, sends, group)) return null;
   const what = [frame.tag, frame.attrs.type, frame.attrs.xmlns].filter(Boolean).join(' ');
   return new Error(`GBrain sends nothing to WhatsApp by itself, so it did not send "${what}".`);
 }

@@ -1,54 +1,69 @@
 /**
- * Messages the owner sends through gbrain. An app allows one connection at a time and the collector holds it, so
- * `gbrain messages send` puts the text here and the collector sends it.
+ * Messages the owner sends through gbrain, and groups he creates with it. An app allows one connection at a time and the
+ * collector holds it, so `gbrain messages send` puts the text here and the collector sends it.
  *
- * No text goes out twice: each has the caller's own ID, the row says `sending` on disk before anything leaves, and one
- * whose sending was cut off stays `unknown` for the owner to look at. Nothing goes out late either: what the collector
- * doesn't take in time is withdrawn.
+ * No text goes out twice and no group is created twice: each has the caller's own ID, the row says `sending` on disk
+ * before anything leaves, and one that was cut off stays `unknown` for the owner to look at. Nothing goes out late
+ * either: what the collector doesn't take in time is withdrawn.
  */
 import { randomBytes } from 'node:crypto';
 import type { MessageQueue } from './queue.ts';
 
 export type SendState = 'waiting' | 'sending' | 'sent' | 'failed' | 'unknown';
-/** `to` is the chat as the app itself names it, once the message is on its way. */
-export interface Outgoing { id: string; chat: string; to: string; text: string; state: SendState; message: string | null; wireId: string; at: number; deliveredAt: number | null; readAt: number | null }
+/** `to` is the chat as the app itself names it, once the message is on its way. A new group has `members`, its name in `text`, and in `to` its ID once it exists. */
+export interface Outgoing { id: string; chat: string; to: string; text: string; members: string[] | null; state: SendState; message: string | null; wireId: string; at: number; deliveredAt: number | null; readAt: number | null }
 
-/** A message another program sent before gbrain took over; without `wireId` when it never learned WhatsApp's ID. */
-export interface Earlier { id: string; chat: string; text: string; state: 'sent' | 'failed' | 'unknown'; message: string | null; wireId: string | null; at: number }
+/** A message another program sent, or a group it created, before gbrain took over; without `wireId` when it never learned WhatsApp's ID. */
+export interface Earlier { id: string; chat: string; text: string; members: string[] | null; state: 'sent' | 'failed' | 'unknown'; message: string | null; wireId: string | null; at: number }
 
+/** Stands in for the chat of a group that doesn't exist yet. */
+export const NEW_GROUP = 'new group';
 const newWireId = () => `3EB0${randomBytes(9).toString('hex').toUpperCase()}`;
 const SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, sent_to TEXT,
-  delivered_at INTEGER, read_at INTEGER)`;
-const FIELDS = 'id,chat,coalesce(sent_to,chat) AS "to",text,state,message,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
+  delivered_at INTEGER, read_at INTEGER, members TEXT)`;
+const FIELDS = 'id,chat,coalesce(sent_to,chat) AS "to",text,members,state,message,wire_id AS wireId,at,delivered_at AS deliveredAt,read_at AS readAt';
 /** How long a message may wait for the collector. */
 export const TAKE_WITHIN_MS = 60_000;
 
+type Row = Omit<Outgoing, 'members'> & { members: string | null };
+const outgoing = (row: Row | null): Outgoing | null => row && { ...row, members: row.members === null ? null : JSON.parse(row.members) as string[] };
+/** The same people in the same form, however they were named. */
+const people = (members: readonly string[] | null): string | null => members && JSON.stringify([...new Set(members)].sort());
+
 export class Outbox {
-  constructor(private readonly queue: MessageQueue) { queue.db.exec(SCHEMA); }
+  constructor(private readonly queue: MessageQueue) {
+    queue.db.exec(SCHEMA);
+    // A queue from before groups could be created.
+    const isNew = () => !!queue.db.query("SELECT 1 FROM pragma_table_info('outbox') WHERE name='members'").get();
+    if (!isNew()) queue.tx(() => { if (!isNew()) queue.db.exec('ALTER TABLE outbox ADD COLUMN members TEXT'); });
+  }
 
   get(id: string): Outgoing | null {
-    return this.queue.db.query<Outgoing, [string]>(`SELECT ${FIELDS} FROM outbox WHERE id=?`).get(id);
+    return outgoing(this.queue.db.query<Row, [string]>(`SELECT ${FIELDS} FROM outbox WHERE id=?`).get(id));
   }
 
   /** Puts a message in; an ID that was used before gives what became of it. */
-  add(id: string, chat: string, text: string, now: number = Date.now()): Outgoing {
-    this.queue.db.query("INSERT INTO outbox(id,chat,text,state,wire_id,at) VALUES(?,?,?,'waiting',?,?) ON CONFLICT(id) DO NOTHING")
-      .run(id, chat, text, newWireId(), now);
+  add(id: string, chat: string, text: string, now: number = Date.now(), members: readonly string[] | null = null): Outgoing {
+    this.queue.db.query("INSERT INTO outbox(id,chat,text,state,wire_id,at,members) VALUES(?,?,?,'waiting',?,?,?) ON CONFLICT(id) DO NOTHING")
+      .run(id, chat, text, newWireId(), now, people(members));
     const row = this.get(id)!;
-    if (row.chat !== chat || row.text !== text) throw new Error(`The ID "${id}" belongs to another message already, so nothing was sent.`);
+    if (row.chat !== chat || row.text !== text || people(row.members) !== people(members)) throw new Error(`The ID "${id}" belongs to another message or group already, so nothing was ${members ? 'created' : 'sent'}.`);
     return row;
   }
 
+  /** Puts a new group in, by the same rules. */
+  addGroup(id: string, name: string, members: readonly string[], now?: number): Outgoing { return this.add(id, NEW_GROUP, name, now, members); }
+
   /** Takes over what another program sent, so that none of its IDs sends again here. */
   takeOver(rows: readonly Earlier[]): void {
-    const add = this.queue.db.query('INSERT INTO outbox(id,chat,text,state,message,wire_id,at,sent_to) VALUES(?1,?2,?3,?4,?5,?6,?7,?2)');
-    for (const row of rows) add.run(row.id, row.chat, row.text, row.state, row.message, row.wireId ?? newWireId(), row.at);
+    const add = this.queue.db.query('INSERT INTO outbox(id,chat,text,state,message,wire_id,at,sent_to,members) VALUES(?,?,?,?,?,?,?,?,?)');
+    for (const row of rows) add.run(row.id, row.members ? NEW_GROUP : row.chat, row.text, row.state, row.message, row.wireId ?? newWireId(), row.at, row.chat, people(row.members));
   }
 
   /** Takes the next message for sending; from here on it counts as possibly sent. */
   take(now: number = Date.now()): Outgoing | null {
     return this.queue.tx(() => {
-      const next = this.queue.db.query<Outgoing, [number]>(`SELECT ${FIELDS} FROM outbox WHERE state='waiting' AND at>? ORDER BY at,rowid LIMIT 1`).get(now - TAKE_WITHIN_MS);
+      const next = outgoing(this.queue.db.query<Row, [number]>(`SELECT ${FIELDS} FROM outbox WHERE state='waiting' AND at>? ORDER BY at,rowid LIMIT 1`).get(now - TAKE_WITHIN_MS));
       if (next) this.settle(next.id, 'sending', null);
       return next;
     });
@@ -74,7 +89,7 @@ export class Outbox {
 
   /** After a start: whatever was being sent then may or may not have gone out. */
   cutOff(): void {
-    this.queue.db.query("UPDATE outbox SET state='unknown', message='GBrain stopped while it was sending this. Look at the chat before you send it again.' WHERE state='sending'").run();
+    this.queue.db.query("UPDATE outbox SET state='unknown', message=CASE WHEN members IS NULL THEN 'GBrain stopped while it was sending this. Look at the chat before you send it again.' ELSE 'GBrain stopped while it was creating this group. Look in WhatsApp before you try again.' END WHERE state='sending'").run();
   }
 
   /** The other side's phone says it has the message, or that it was read; in a group the first one to say so counts. */
@@ -84,6 +99,6 @@ export class Outbox {
 
   /** The message that went out, or may have, under this ID of the app. */
   leftAs(wireId: string): Outgoing | null {
-    return this.queue.db.query<Outgoing, [string]>(`SELECT ${FIELDS} FROM outbox WHERE wire_id=? AND state IN ('sending','sent','unknown')`).get(wireId);
+    return outgoing(this.queue.db.query<Row, [string]>(`SELECT ${FIELDS} FROM outbox WHERE wire_id=? AND members IS NULL AND state IN ('sending','sent','unknown')`).get(wireId));
   }
 }

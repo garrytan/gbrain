@@ -8,7 +8,7 @@ import { Outbox, type Outgoing } from '../outbox.ts';
 import { finishRun, startRun } from '../status.ts';
 import type { PairingProblem } from '../pairing.ts';
 import { makeDirectory } from './directory.ts';
-import { refuseFrame, type Frame } from './gate.ts';
+import { refuseFrame, type Frame, type NewGroup } from './gate.ts';
 import { accountOf, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
 import { isGroup, isIgnoredChat, readArrival, toMessages, type Arrival, type BaileysRead, type MessageKey, type Stanza, type WireMessage } from './read.ts';
 
@@ -23,7 +23,8 @@ interface Socket {
   signalRepository: SignalRepository;
   requestPairingCode(phone: string): Promise<string>;
   groupMetadata(id: string): Promise<{ subject?: string; participants?: Array<{ id: string; lid?: string; phoneNumber?: string }> }>;
-  onWhatsApp(phone: string): Promise<Array<{ jid: string; exists: boolean }> | undefined>;
+  groupCreate(name: string, members: readonly string[]): Promise<unknown>;
+  onWhatsApp(...phones: string[]): Promise<Array<{ jid: string; exists: boolean }> | undefined>;
   relayMessage(chat: string, message: Record<string, unknown>, options: { messageId: string; awaitServerAck: boolean }): Promise<unknown>;
   logout(): Promise<void>;
   end(error?: Error): Promise<void>;
@@ -248,11 +249,44 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
     else if (!left.has(wireId)) outbox.settle(id, 'failed', `Nothing was sent: ${failure || 'the message did not go out.'}`);
     else outbox.settle(id, 'unknown', 'WhatsApp has not confirmed it. Look at the chat before you send it again.');
   }
+  /** The group being created: the request that left for it, and WhatsApp's answer. */
+  let creating: (NewGroup & { request?: string; answer?: Stanza }) | null = null;
+  /** Creates one group the owner asked for. Without WhatsApp's answer nobody knows whether it exists, so it isn't tried again. */
+  async function createGroup(current: Socket, { id, text: name, members }: Outgoing): Promise<void> {
+    let failure = '';
+    const wanted: NewGroup & { request?: string; answer?: Stanza } = { name, members: [] };
+    try {
+      const found = (await current.onWhatsApp(...members!) ?? []).filter(person => person.exists).map(person => person.jid);
+      if (new Set(found).size !== members!.length) { outbox.settle(id, 'failed', 'Not every phone number has a WhatsApp account, so no group was created.'); return; }
+      wanted.members = found;
+      creating = wanted;
+      await current.groupCreate(name, found);
+    } catch (error) { failure = error instanceof Error ? error.message : String(error); } finally { creating = null; }
+    const parts = Array.isArray(wanted.answer?.content) ? wanted.answer.content as Stanza[] : [];
+    const group = parts.find(part => part.tag === 'group');
+    const refused = parts.find(part => part.tag === 'error');
+    if (group?.attrs.id) {
+      const chat = `${group.attrs.id.split('@')[0]}@g.us`;
+      const inside = new Set<string>();
+      for (const { tag, attrs } of Array.isArray(group.content) ? group.content as Stanza[] : []) {
+        if (tag !== 'participant' || attrs.error) continue;
+        for (const person of [attrs.jid, attrs.phone_number]) if (person) inside.add(await directory.known(baileys.jidNormalizedUser(person)));
+      }
+      const missing = wanted.members.filter(person => !inside.has(person)).map(person => `+${accountOf(person)}`);
+      queue.tx(() => {
+        outbox.goesTo(id, chat);
+        outbox.settle(id, 'sent', missing.length ? `The group exists, but WhatsApp did not add ${missing.join(', ')}. Invite them from your phone.` : null);
+        directory.rename(chat, name, true);
+      });
+    } else if (refused && Number(refused.attrs.code) < 500) outbox.settle(id, 'failed', `WhatsApp refused to create the group (${refused.attrs.code}).`);
+    else if (!wanted.request) outbox.settle(id, 'failed', `No group was created: ${failure || 'the request did not go out.'}`);
+    else outbox.settle(id, 'unknown', 'WhatsApp has not confirmed the group. Look in WhatsApp before you try again.');
+  }
   let sending: Promise<void> | null = null;
   const sendWaiting = () => {
     if (sending || !open || !linked || foreign() || unlinking || stopping.signal.aborted) return;
     const next = outbox.take();
-    if (next) sending = send(socket!, next).catch(abort).finally(() => { sending = null; });
+    if (next) sending = (next.members ? createGroup : send)(socket!, next).catch(abort).finally(() => { sending = null; });
   };
 
   /** One connection, from connecting until it closes; gives WhatsApp's reason. */
@@ -267,7 +301,9 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
         return { extendedTextMessage: { text: row.text } };
       },
       ...(version ? { version } : {}), ...options.connection, makeSignalRepository: keepingRepository, beforeReceipt, refuseFrame: (frame: Frame) => {
-        const refused = refuseFrame(frame, own(), (id, to) => { const row = outbox.leftAs(id); return !!row && queue.resolve(baileys.jidNormalizedUser(to)) === queue.resolve(baileys.jidNormalizedUser(row.to)); });
+        const refused = refuseFrame(frame, own(), (id, to) => { const row = outbox.leftAs(id); return !!row && queue.resolve(baileys.jidNormalizedUser(to)) === queue.resolve(baileys.jidNormalizedUser(row.to)); }, creating?.request ? null : creating);
+        // The only request that creates something: from here on the group may exist, and no second one leaves.
+        if (!refused && creating && frame.tag === 'iq' && frame.attrs.type === 'set' && frame.attrs.xmlns === 'w:g2') creating.request = frame.attrs.id;
         if (!refused && frame.tag === 'message' && frame.attrs.id) left.add(frame.attrs.id);
         if (frame.tag === 'ack' && frame.attrs.class === 'message' && frame.attrs.error) try { givenUp(frame.attrs); } catch (error) { abort(error); }
         return refused;
@@ -279,6 +315,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
     return new Promise(resolve => {
       current.ws.on('frame', frame => {
         if (frame instanceof Uint8Array) return;
+        if (frame.tag === 'iq' && creating?.request && frame.attrs.id === creating.request) creating.answer = frame;
         if (frame.tag === 'ack' && frame.attrs.class === 'message') answers.set(frame.attrs.id!, frame.attrs.error ?? null);
         if (frame.tag === 'receipt' && [undefined, 'inactive', 'read', 'played'].includes(frame.attrs.type) && !isOwn(frame.attrs.participant ?? frame.attrs.from!)) {
           const list = Array.isArray(frame.content) ? (frame.content as Stanza[])[0]?.content : null;

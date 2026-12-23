@@ -6,7 +6,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { JsonLines } from '../json-lines.ts';
-import { Outbox, type Earlier } from '../outbox.ts';
+import { NEW_GROUP, Outbox, type Earlier } from '../outbox.ts';
 import { holdLock, messagesDir, openQueue, type MessageQueue } from '../queue.ts';
 import { makeDirectory } from './directory.ts';
 import { accountOf, linkedTo, WhatsAppLogin, type BaileysLogin, type Creds } from './login.ts';
@@ -17,7 +17,7 @@ export interface BaileysFolder extends BaileysLogin {
 }
 const TYPES = ['pre-key', 'session', 'sender-key', 'sender-key-memory', 'app-state-sync-key', 'app-state-sync-version', 'lid-mapping', 'device-list', 'tctoken', 'identity-key', 'message-secret'];
 
-type Sent = { jid: string; text?: unknown; at: string; state: string; id?: string };
+type Sent = { jid?: unknown; text?: unknown; name?: unknown; members?: unknown; at: string; state: string; id?: string };
 const NOT_CONFIRMED = 'The program before gbrain sent this without a confirmation from WhatsApp. Look at the chat before you send it again.';
 const ENDS: Record<string, Pick<Earlier, 'state' | 'message'>> = {
   sending: { state: 'unknown', message: NOT_CONFIRMED }, submitted: { state: 'unknown', message: NOT_CONFIRMED },
@@ -27,13 +27,23 @@ const ENDS: Record<string, Pick<Earlier, 'state' | 'message'>> = {
   read: { state: 'sent', message: 'Sent and read, before gbrain took over.' },
 };
 
-/** What the other program sent, by the ID each message was sent under. A group it created is no message and stays out. */
+const GROUP_ENDS: typeof ENDS = {
+  creating: { state: 'unknown', message: 'The program before gbrain began to create this group. Look in WhatsApp before you try again.' },
+  created: { state: 'sent', message: null },
+};
+
+/** What the other program sent and which groups it created, by the ID it used for each. */
 export function readSent(path: string): Earlier[] {
-  return Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, Sent>).flatMap(([id, row]) => {
-    if (row.text === undefined && ['creating', 'created'].includes(row.state)) return [];
-    const at = Date.parse(row.at);
-    if (typeof row.text !== 'string' || typeof row.jid !== 'string' || !Object.hasOwn(ENDS, row.state) || Number.isNaN(at)) throw new Error(`The record of sent messages has an entry gbrain can't read ("${id}"), so nothing was moved.`);
-    return [{ id, chat: row.jid, text: row.text, wireId: row.id ?? null, at, ...ENDS[row.state]! }];
+  const text = (value: unknown): value is string => typeof value === 'string';
+  return Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, Sent>).map(([id, row]) => {
+    const base = { id, wireId: row.id ?? null, at: Date.parse(row.at) };
+    if (!Number.isNaN(base.at)) {
+      if (text(row.text) && text(row.jid) && Object.hasOwn(ENDS, row.state)) return { ...base, chat: row.jid, text: row.text, members: null, ...ENDS[row.state]! };
+      if (row.text === undefined && Object.hasOwn(GROUP_ENDS, row.state) && text(row.name) && Array.isArray(row.members) && row.members.every(text) && (text(row.jid) || row.state === 'creating')) {
+        return { ...base, chat: text(row.jid) ? row.jid : NEW_GROUP, text: row.name, members: row.members, ...GROUP_ENDS[row.state]! };
+      }
+    }
+    throw new Error(`The record of sent messages has an entry gbrain can't read ("${id}"), so nothing was moved.`);
   });
 }
 

@@ -34,6 +34,20 @@ describe('what may be sent to WhatsApp', () => {
     for (const [tag, attrs, content] of refused) expect([tag, attrs, sent(tag, attrs, content)]).toEqual([tag, attrs, false]);
   });
 
+  test('creating exactly the group he asked for, and no other request about groups', () => {
+    const [dana, eve] = ['15550001111@s.whatsapp.net', '15550002222@s.whatsapp.net'];
+    const person = (jid: string, over = {}) => ({ tag: 'participant', attrs: { jid }, ...over });
+    const frame = (parts: unknown, attrs: Frame['attrs'] = {}) => ({ tag: 'iq', attrs: { type: 'set', xmlns: 'w:g2', to: '@g.us', id: '1', ...attrs }, content: parts });
+    const create = (people: unknown, subject = 'Trip', tag = 'create') => ({ tag, attrs: { subject, key: 'k' }, content: people });
+    const passes = (f: Frame, wanted: { name: string; members: string[] } | null = { name: 'Trip', members: [dana, eve] }) => refuseFrame(f, own, () => false, wanted) === null;
+    const right = [person(dana), person(eve)];
+    expect(passes(frame([create(right)]))).toBe(true);
+    expect(passes(frame([create(right)]), null)).toBe(false);
+    for (const wrong of [frame([create([person(dana)])]), frame([create([person(dana), person(dana)])]), frame([create([...right, person('15550003333@s.whatsapp.net')])]), frame([create(right, 'Other')]), frame([create(right), create(right)]),
+      frame([create(right), { tag: 'leave', attrs: {} }]), frame([create(right, 'Trip', 'subject')]), frame([create(right)], { to: '120363000000000001@g.us' }), frame([create([person(dana), { ...person(eve), tag: 'add' }])]),
+      frame([create([person(dana), person(eve, { content: [{ tag: 'x', attrs: {} }] })])]), frame(undefined)]) expect([JSON.stringify(wrong), passes(wrong as Frame)]).toEqual([JSON.stringify(wrong), false]);
+  });
+
   test('a message of the owner’s, by its ID and only to whom he sends it, and no other', () => {
     const dana = '15550001111@s.whatsapp.net';
     const mine = (frame: Frame) => refuseFrame(frame, own, (id, to) => id === '3EB0MINE' && to === dana) === null;
@@ -355,15 +369,30 @@ describe('the outbox', () => {
     try {
       const outbox = new Outbox(queue);
       const states = ['sending', 'submitted', 'error', 'sent', 'delivered', 'read'];
-      outbox.takeOver(record({ ...Object.fromEntries(states.map(state => [state, row(state, state === 'sending' ? { id: undefined } : {})])), group: { name: 'Lunch', members: [], at: '2026-12-23T18:00:00.000Z', state: 'created', jid: 'g' } }));
+      outbox.takeOver(record({ ...Object.fromEntries(states.map(state => [state, row(state, state === 'sending' ? { id: undefined } : {})])), made: { name: 'Lunch', members: ['b', 'a'], at: '2026-12-23T18:00:00.000Z', state: 'created', jid: 'g' }, begun: { name: 'Trip', members: ['a'], at: '2026-12-23T18:00:00.000Z', state: 'creating' } }));
       expect(states.map(id => outbox.get(id)!.state)).toEqual(['unknown', 'unknown', 'failed', 'sent', 'sent', 'sent']);
-      expect(outbox.get('group')).toBeNull();
+      expect(outbox.addGroup('made', 'Lunch', ['a', 'b'])).toMatchObject({ state: 'sent', to: 'g', message: null });
+      expect(outbox.addGroup('begun', 'Trip', ['a'])).toMatchObject({ state: 'unknown' });
+      expect(() => outbox.addGroup('begun', 'Trip', ['a', 'b'])).toThrow('another message or group');
       expect(outbox.take(0)).toBeNull();
       expect(outbox.add('read', 'chat', 'text read')).toMatchObject({ state: 'sent', wireId: '3EB0read', to: 'chat', at: Date.parse('2026-12-23T18:00:00.000Z') });
       expect(() => outbox.add('read', 'chat', 'other text')).toThrow('another message');
       expect(outbox.leftAs('3EB0submitted')!.id).toBe('submitted');
-      for (const bad of [row('new-state'), row('toString'), row('sent', { text: 1 }), row('sent', { at: 'yesterday' }), row('sent', { jid: undefined }), row('sent', { text: undefined, name: 'Lunch' })]) expect(() => record({ bad })).toThrow('"bad"');
+      for (const bad of [row('new-state'), row('toString'), row('sent', { text: 1 }), row('sent', { at: 'yesterday' }), row('sent', { jid: undefined }), row('sent', { text: undefined, name: 'Lunch' }), row('created', { text: undefined, name: 'Lunch', members: ['a'], jid: undefined }), row('creating', { text: undefined, name: 'Lunch' })]) expect(() => record({ bad })).toThrow('"bad"');
     } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a queue from before groups could be created keeps its messages and takes groups', () => {
+    const queue = new MessageQueue('whatsapp', ':memory:');
+    try {
+      queue.db.exec(`CREATE TABLE outbox (id TEXT PRIMARY KEY, chat TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, wire_id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, sent_to TEXT, delivered_at INTEGER, read_at INTEGER);
+        INSERT INTO outbox VALUES ('a','chat','one','sent',NULL,'3EB0A',5,'chat',6,NULL)`);
+      const outbox = new Outbox(queue);
+      expect(outbox.get('a')).toEqual({ id: 'a', chat: 'chat', to: 'chat', text: 'one', members: null, state: 'sent', message: null, wireId: '3EB0A', at: 5, deliveredAt: 6, readAt: null });
+      expect(new Outbox(queue).addGroup('g', 'Trip', ['b', 'a', 'b'])).toMatchObject({ members: ['a', 'b'], state: 'waiting' });
+      outbox.take();
+      expect(outbox.leftAs(outbox.get('g')!.wireId)).toBeNull();
+    } finally { queue.close(); }
   });
 
   test('nothing asked for under one link goes out under the next', () => {

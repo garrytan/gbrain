@@ -37,6 +37,18 @@ gbrain messages show whatsapp --id approval-17 --json
 - `show` also says when the message was delivered and read.
 - The command works only on the server itself. No MCP tool and no web address can send.
 
+`gbrain messages group` creates one group with the people you name, and writes nothing in it:
+
+```bash
+gbrain messages group whatsapp --name "Bike trip" --member +15550001111 --member +15550002222 --id approval-18 --json
+```
+
+- `chat` in the result is the group's chat ID, for `send --to`.
+- The same `--id` never creates a second group. If WhatsApp doesn't confirm it, the result stays `unknown` (exit code 3):
+  look in WhatsApp before you try again under a new ID.
+- If one of the numbers has no WhatsApp account, no group is created. If WhatsApp doesn't let somebody be added, the group
+  exists without them and `message` names them.
+
 ## When something stops
 
 `GET /admin/api/v1/message-connections` shows each app as `working`, `failing`, `needs_you` or `off`, with a reason.
@@ -69,5 +81,5 @@ All need an admin session; the POSTs also need the CSRF token and an `Idempotenc
 ## Moving from another Baileys program
 
 `scripts/move-whatsapp.ts` takes over the login of another program, the messages it wrote down and its record of what it
-sent (`--sent`), without a new link. An ID that program used doesn't send again.
+sent and which groups it created (`--sent`), without a new link. An ID that program used doesn't send or create again.
 Stop that program for good first: two programs on one login lose messages.
