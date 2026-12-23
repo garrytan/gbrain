@@ -119,10 +119,23 @@ function withFrontmatter(text: string, { sourcePath, infers }: KeptImport): stri
   return bom + (infers && inferred ? content : `---\n---\n${text.slice(bom.length)}`);
 }
 
+/**
+ * The tags of a page its file does not hold because an import could not add them: `text`, the file or its start, has a `tags:`
+ * entry that cannot be extended in place. A tag missing from an entry that can be extended is the owner's own edit.
+ */
+export function tagsFileCannotTake(text: string, tags: string[]): string[] {
+  const head = FRONTMATTER.exec(text);
+  if (head?.index !== 0) return [];
+  const read = (content: string) => { const page = parseMarkdown(content.replace(/^\uFEFF/, ''), 'note.md'); return { ...page, timeline: page.timeline ?? '' }; };
+  const file = read(head[0]), missing = tags.filter(tag => !file.tags.includes(tag));
+  const edited = missing.length ? addTags(head[0], missing) : head[0];
+  return edited !== null && digest(fields(read(edited))) === digest(fields({ ...file, tags: [...file.tags, ...missing] })) ? [] : missing;
+}
+
 const FRONTMATTER = /^(\uFEFF?---[ \t]*(\r?\n))([\s\S]*?)(^---[ \t]*(?:\r?\n|$))/m;
 const TAG_LINE = /^tags[ \t]*:.*$/m;
 
-/** `text` with `tags` added to its frontmatter's `tags:` entry, in the form the file writes it, or as a new line; null when that entry is neither a plain list nor plain words. */
+/** `text` with `tags` added to its frontmatter's `tags:` entry, in the form the file writes it, or as a new line; null when that entry is not empty, a plain list or plain words. */
 function addTags(text: string, tags: string[]): string | null {
   const items = tags.map(tag => /^[A-Za-z][\w/-]*$/.test(tag) && !/^(?:true|false|null|yes|no|on|off|y|n)$/i.test(tag) ? tag : JSON.stringify(tag));
   const head = FRONTMATTER.exec(text);
@@ -137,8 +150,10 @@ function addTags(text: string, tags: string[]): string | null {
     const held = flow[2]!.trimEnd();
     return put(`${flow[1]}${[held, ...items].filter(Boolean).join(', ')}${flow[2]!.slice(held.length)}${flow[3]}`, line[0].length);
   }
-  const words = /^(tags[ \t]*:[ \t]+[A-Za-z][\w/ ,-]*?)([ \t]*(?:[ \t]#.*)?\r?)$/.exec(line[0]);
-  if (words) return put(`${words[1]}, ${items.join(', ')}${words[2]}`, line[0].length);
+  const empty = /^(tags[ \t]*:)(?:[ \t]+(?:~|null))?([ \t]*(?:[ \t]#.*)?\r?)$/i.exec(line[0]);
   const list = /^tags[ \t]*:[ \t]*(?:#.*)?\r?\n(?:([ \t]*)-[ \t]+.*(?:\r?\n|$))+/.exec(block.slice(line.index));
-  return list ? put(`${list[0]}${items.map(item => `${list[1]}- ${item}${eol}`).join('')}`, list[0].length) : null;
+  if (list) return put(`${list[0]}${items.map(item => `${list[1]}- ${item}${eol}`).join('')}`, list[0].length);
+  if (empty) return put(`${empty[1]} [${items.join(', ')}]${empty[2]}`, line[0].length);
+  const words = /^(tags[ \t]*:[ \t]+[A-Za-z][\w/ ,-]*?)([ \t]*(?:[ \t]#.*)?\r?)$/.exec(line[0]);
+  return words ? put(`${words[1]}, ${items.join(', ')}${words[2]}`, line[0].length) : null;
 }

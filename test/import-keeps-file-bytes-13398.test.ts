@@ -5,12 +5,12 @@
  * Fails when: an import changes a byte the page did not add (a YAML comment, key order, `02134`, `1.10`, a date, a byte
  * order mark, line endings, indentation, trailing spaces, a `## Timeline` heading), replaces a file it changes nothing in,
  * drops what only the database holds, re-renders a note it cannot add that to, publishes a version that was only on disk
- * while the import was prepared, or hands gbrain's own commit a secret that
+ * while the import was prepared, locks a page because its `tags:` entry cannot be extended, or hands gbrain's own commit a secret that
  * only the raw file shows. PGLite always; Postgres too when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
@@ -212,6 +212,52 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     for (const slug of ['notes/plain', 'notes/windows', 'people/alice-example']) {
       await operations.find(op => op.name === 'add_timeline_entry')!.handler({ ...v.ctx, sourceId: S }, { slug, date: '2026-05-04', summary: 'Checked with the owner' });
       expect(v.read(`${slug}.md`)).toContain('Checked with the owner');
+    }
+  }), 180_000);
+
+  const header = (tags: string) => `---\ntitle: Alice of Acme\ntype: person\nzip: 02134\n${tags}---\n\n# Alice Example\n\nWorks at acme-example.\n`;
+  const filled: Array<[string, string, string]> = [['nothing', 'tags:\n', 'tags: [team]\n'], ['only a comment', 'tags: # none yet\n', 'tags: [team] # none yet\n'], ['null', 'tags: null\n', 'tags: [team]\n'], ['~', 'tags: ~\n', 'tags: [team]\n'], ['no entry', '', 'tags: [team]\n']];
+  const unreadable: Array<[string, string]> = [['words in quotes', 'tags: "a, b"\n'], ['an anchor', 'tags: &t [a]\n'], ['a number', 'tags: 12\n'], ['a map', 'tags: {a: 1}\n'], ['a list over several lines', 'tags: [\n  a,\n  b\n]\n'], ['folded text', 'tags: >\n  a\n'], ['a key in quotes', '"tags": [a]\n']];
+  for (const git of [false, true]) test(`a page whose file has a tags entry gbrain cannot extend can still be written and deleted (${git ? 'Git checkout' : 'plain folder'})`, () => {
+    const edits = [...filled.map(([name, tags, after]) => [name, header(tags), header(after)] as const), ...unreadable.map(([name, tags]) => [name, header(tags), header(tags)] as const)];
+    const call = async (v: Vault, name: string, params: Record<string, unknown>) => (await operations.find(op => op.name === name)!.handler({ ...v.ctx, sourceId: S }, params)) as Record<string, unknown>;
+    const revision = async (v: Vault, slug: string) => (await v.engine.readPageSnapshot(slug, { sourceId: S }))!.revision;
+    return vault(url, Object.fromEntries(edits.map((_, i) => [`p/n${i}.md`, header('tags: [team]\n')])), async v => {
+      if (git) await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
+      await v.sync();
+      for (const [i, [, text]] of edits.entries()) v.write(`p/n${i}.md`, text);
+      if (git) inGit(v.dir, 'commit', '-qam', 'edit');
+      expect(await v.sync()).toMatchObject({ status: 'synced' });
+      for (const [i, [name, , after]] of edits.entries()) {
+        const slug = `p/n${i}`;
+        expect([name, v.read(`${slug}.md`)]).toEqual([name, after]);
+        expect([name, await v.engine.getTags(slug, { sourceId: S })]).toEqual([name, expect.arrayContaining(['team'])]);
+        await call(v, 'add_timeline_entry', { slug, date: '2026-05-04', summary: 'Checked with the owner' });
+        expect([name, v.read(`${slug}.md`)]).toEqual([name, expect.stringContaining('Checked with the owner')]);
+      }
+      for (const [i, [name]] of unreadable.entries()) {
+        const slug = `p/n${filled.length + i}`, path = join(v.dir, `${slug}.md`);
+        for (const remove of [false, true]) {
+          v.write(`${slug}.md`, header(unreadable[i]![1]).replace('Works at', remove ? 'Left' : 'Worked at'));
+          await importFile(v.engine, path);
+          expect([name, v.read(`${slug}.md`)]).toEqual([name, expect.stringContaining(unreadable[i]![1])]);
+          if (remove) await call(v, 'delete_page', { slug, expected_revision: await revision(v, slug) });
+          else await call(v, 'put_page', { slug, content: '---\ntitle: New\ntype: person\n---\n\nNew text.\n', expected_revision: await revision(v, slug) });
+          expect([name, remove ? existsSync(path) : v.read(`${slug}.md`)]).toEqual([name, remove ? false : expect.stringContaining('New text.')]);
+        }
+      }
+    }, git);
+  }, 300_000);
+
+  test('a page write still refuses over an edit of the owner that was not imported yet', () => vault(url, { 'p/list.md': header('tags: [team, advisor]\n'), 'p/odd.md': header('tags: &t [team]\n') }, async v => {
+    await v.sync();
+    await databaseTag(v.engine, 'p/odd', 'database-only');
+    const edits: Array<[string, string, string]> = [['a tag removed from a list', 'p/list', header('tags: [team]\n')], ['a tag added to a list', 'p/list', header('tags: [team, advisor, new]\n')],
+      ['a tag added to an entry that cannot be extended', 'p/odd', header('tags: &t [team, new]\n')], ['text beside such an entry', 'p/odd', header('tags: &t [team]\n').replace('Works', 'Worked')], ['a title beside such an entry', 'p/odd', header('tags: &t [team]\n').replace('of Acme', 'of Example')]];
+    for (const [name, slug, text] of edits) {
+      v.write(`${slug}.md`, text);
+      const refused = await operations.find(op => op.name === 'add_timeline_entry')!.handler({ ...v.ctx, sourceId: S }, { slug, date: '2026-05-04', summary: 'Checked' }).then(() => 'written', (error: { code?: string }) => error.code);
+      expect([name, refused, v.read(`${slug}.md`)]).toEqual([name, 'source_changed', text]);
     }
   }), 180_000);
 
