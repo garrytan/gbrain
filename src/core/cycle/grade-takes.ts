@@ -623,9 +623,9 @@ const MOVED_DURING_GRADING = 'the judged take moved or changed during grading; i
 
 /**
  * Writes the verdict to the take that was judged, and throws when another take has its number by now or its claim, kind or
- * holder changed while it was judged (#13283): a grade is final.
+ * holder changed while it was judged (#13283): a grade is final. `onRefusing` is called when the page refuses every such write.
  */
-async function gradeJudgedTake(engine: BrainEngine, managed: boolean, take: Take, resolution: TakeResolution, evidenceSig: string): Promise<void> {
+async function gradeJudgedTake(engine: BrainEngine, managed: boolean, take: Take, resolution: TakeResolution, evidenceSig: string, onRefusing: () => void): Promise<void> {
   const judged = [take.id, take.page_id, take.row_num, take.claim, take.kind, take.holder];
   if (!managed) {
     await maintenanceTransaction(engine, async tx => {
@@ -643,10 +643,12 @@ async function gradeJudgedTake(engine: BrainEngine, managed: boolean, take: Take
   // Read after the snapshot: the resolution publishes against this exact revision, so a take that changes later is refused there.
   if (!page || !(await engine.executeRaw('SELECT 1 FROM takes WHERE id=$1 AND page_id=$2 AND row_num=$3 AND claim=$4 AND kind=$5 AND holder=$6 AND active', judged)).length) throw new Error(MOVED_DURING_GRADING);
   // The judged take must also be the row this revision's fence holds.
-  const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
+  const table = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`) : undefined;
+  const fenced = table?.takes.find(t => t.rowNum === take.row_num);
   if (!snapshot || snapshot.page.id !== take.page_id || !fenced || fenceTakeIdentity(fenced) !== takeRowIdentity(take)) {
     throw new Error('the judged page changed during grading; it is graded again next run');
   }
+  if (table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0 || fenced.resolvedAt || fenced.resolvedQuality) onRefusing();
   await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
     dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
     slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
@@ -737,6 +739,16 @@ function verdictToResolution(verdict: JudgeVerdict, resolvedByLabel: string): Ta
  * mid-write instead of letting it bank completed verdicts.
  */
 const GRADE_TAKES_PHASE_DEADLINE_MS = 30 * 60 * 1000;
+
+/**
+ * The write of a verdict failed: drop the cached verdict so the next run grades the take again instead of skipping
+ * it as already applied. Where the next run would be refused too, keep the paid verdict for `gbrain takes grades`
+ * instead of buying it again every run (#13031).
+ */
+async function releaseUnappliedVerdict(engine: BrainEngine, refused: boolean, key: [takeId: number, promptVersion: string, judgeModelId: string, evidenceSignature: string]): Promise<void> {
+  await engine.executeRaw(`${refused ? 'UPDATE take_grade_cache SET applied=false' : 'DELETE FROM take_grade_cache'}
+    WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`, key);
+}
 
 class GradeTakesPhase extends BaseCyclePhase {
   readonly name = 'grade_takes' as CyclePhase;
@@ -1081,8 +1093,10 @@ class GradeTakesPhase extends BaseCyclePhase {
 
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
+        // A note, a row gbrain can't read or a grade already on the page refuses every write until someone changes it.
+        let refuses = false;
         try {
-          await gradeJudgedTake(engine, managed, take, resolution, recordedSig);
+          await gradeJudgedTake(engine, managed, take, resolution, recordedSig, () => { refuses = true; });
           result.auto_applied += 1;
 
           if (opts.writeGstackLearnings === true) {
@@ -1092,11 +1106,8 @@ class GradeTakesPhase extends BaseCyclePhase {
           rethrowCapabilityRefusal(err);
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Managed, or a take that moved or changed while it was judged: drop the cached verdict so the next run
-          // grades the take again instead of skipping it as already applied.
-          if (managed || msg === MOVED_DURING_GRADING || msg.includes('TAKE_ROW_NOT_FOUND')) await engine.executeRaw(`DELETE FROM take_grade_cache
-            WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
-          [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
+          // Managed, or a take that moved or changed while it was judged.
+          if (managed || msg === MOVED_DURING_GRADING || msg.includes('TAKE_ROW_NOT_FOUND')) await releaseUnappliedVerdict(engine, refuses, [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }
       }
 
