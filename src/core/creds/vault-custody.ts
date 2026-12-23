@@ -53,12 +53,12 @@ export async function openSealed(vaultPath: string, file: SealedVaultFile): Prom
  * one that was started over, while this file couldn't be changed. Then the file's key is stored there too and locked with
  * the machine key in use now. A problem in the store doesn't stop the save; doctor names it.
  */
-export async function sealInUse(vaultPath: string, seal: VaultSeal): Promise<VaultSeal> {
+export async function sealInUse(vaultPath: string, seal: VaultSeal, assertHeld: () => void): Promise<VaultSeal> {
   try {
     const { custodyDirs, readState } = await custody();
     const { credentials, machine_key } = readState(custodyDirs(dirname(vaultPath)));
     if (credentials.some(entry => entry.id === SAVED_KEYS_ID) && machine_key.id === seal.machine_key.id && machine_key.path === seal.machine_key.path) return seal;
-    const now = await ensureStoredKey(vaultPath, seal.key);
+    const now = await ensureStoredKey(vaultPath, seal.key, assertHeld);
     return now.key.equals(seal.key) ? now : seal;
   } catch { return seal; } // silent-read-ok: savedKeysProblem says so
 }
@@ -74,10 +74,11 @@ async function recoveryConfirmed(vaultPath: string): Promise<boolean> {
 }
 
 /** The stored key, made first when there is none, and read back from the store before anything depends on it. */
-async function ensureStoredKey(vaultPath: string, key: Buffer): Promise<VaultSeal> {
+async function ensureStoredKey(vaultPath: string, key: Buffer, assertHeld: () => void): Promise<VaultSeal> {
   const before = await storedKey(vaultPath);
   if (before) return before.seal;
   const { custodyDirs, putCredential, isCustodyError } = await custody();
+  assertHeld();
   atomicWriteFileSync(unbackedMark(vaultPath), '', { mode: 0o600 });
   try {
     await putCredential(custodyDirs(dirname(vaultPath)), {
@@ -133,10 +134,10 @@ function mayBeEncrypted(vaultPath: string): boolean {
 }
 
 /** For a save into a file that isn't encrypted: how to encrypt it, or null to write it as it is. An existing file is never made unusable by a problem in the store; doctor names it instead. */
-export async function sealForSave(vaultPath: string, existing: boolean): Promise<VaultSeal | null> {
+export async function sealForSave(vaultPath: string, existing: boolean, assertHeld: () => void): Promise<VaultSeal | null> {
   try {
     if (existsSync(readableMark(vaultPath)) || !await recoveryConfirmed(vaultPath)) return null;
-    return await ensureStoredKey(vaultPath, newVaultKey());
+    return await ensureStoredKey(vaultPath, newVaultKey(), assertHeld);
   } catch (error) {
     if (existing) return null;
     throw error;
@@ -186,9 +187,10 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, ass
   const file = parseSealedVault(raw);
   if (file) {
     const open = await openSealed(vaultPath, file);
-    const seal = await ensureStoredKey(vaultPath, open.key);
+    const seal = await ensureStoredKey(vaultPath, open.key, assertHeld);
     if (vaultKeyId(seal.key) !== file.key_id) throw unavailable('the store of encrypted credentials holds the key of another file');
     if (open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal), assertHeld);
+    assertHeld();
     removeStoppedWrites(vaultPath);
     if (when === 'asked') rmSync(readableMark(vaultPath), { force: true }); // left by a decrypt that was stopped
     return 'already_encrypted';
@@ -199,14 +201,16 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, ass
     throw new CredentialError('creds_internal', ' (this file isn\'t a credential vault, so it was left as it is)');
   }
   if (!await recoveryConfirmed(vaultPath)) throw new CredentialError('vault_recovery_unconfirmed');
+  assertHeld();
   rmSync(readableMark(vaultPath), { force: true });
   if (blank) return 'nothing_saved';
-  const seal = await ensureStoredKey(vaultPath, newVaultKey());
+  const seal = await ensureStoredKey(vaultPath, newVaultKey(), assertHeld);
   replaceFile(vaultPath, sealVault(raw, seal), assertHeld);
   if (!await storedKey(vaultPath)) {
     replaceFile(vaultPath, raw, assertHeld);
     throw unavailable('its key was removed at the same moment, so the file was left readable');
   }
+  assertHeld();
   removeStoppedWrites(vaultPath);
   return 'encrypted';
 }
@@ -237,8 +241,11 @@ export async function decryptVaultFile(vaultPath: string, assertHeld: () => void
   assertSecretFileUncommitted(vaultPath);
   assertHeld();
   removeStoppedWrites(vaultPath);
-  atomicWriteFileSync(readableMark(vaultPath), JSON.stringify({ since: new Date().toISOString(), until: 'gbrain creds encrypt' }) + '\n', { mode: 0o600 });
-  replaceFile(vaultPath, text, assertHeld);
+  atomicWriteFileSync(readableMark(vaultPath), JSON.stringify({ since: new Date().toISOString(), until: 'gbrain creds encrypt' }) + '\n', { mode: 0o600, afterStagingFlush: assertHeld });
+  try { replaceFile(vaultPath, text, assertHeld); } catch (error) {
+    if (mayBeEncrypted(vaultPath)) rmSync(readableMark(vaultPath), { force: true });
+    throw error;
+  }
   return 'decrypted';
 }
 

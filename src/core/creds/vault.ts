@@ -743,12 +743,13 @@ export class FileVaultBackend implements GrantVault {
     const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape) };
     const text = JSON.stringify(out, null, 2) + '\n';
     const old = existsSync(this.path) ? readFileSync(this.path, 'utf-8') : '';
+    assertHeld(); // before the checks below: they compare that file with what this change read
     if (isRemoteSignIn(old)) throw new CredentialError('creds_internal', ' (this file holds the sign-in to a remote brain, not saved keys, so nothing was written over it)');
     let seal = this.seals.get(shape);
-    if (seal) seal = await sealInUse(this.path, seal);
+    if (seal) seal = await sealInUse(this.path, seal, assertHeld);
     else {
       if (parseSealedVault(old)) throw new CredentialError('creds_internal', ' (refusing to write an encrypted file without its encryption)');
-      seal = await sealForSave(this.path, old.trim() !== '') ?? undefined;
+      seal = await sealForSave(this.path, old.trim() !== '', assertHeld) ?? undefined;
     }
     const next = seal ? sealVault(text, seal) : text;
     const allowed = Object.values(shape.credentials).flatMap(e => e.meta.use_allowed_at ? [[e.id, e.meta.use_allowed_at]] : []);

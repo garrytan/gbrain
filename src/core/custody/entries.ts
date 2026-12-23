@@ -362,7 +362,7 @@ function planRemove(state: CustodyState, id: string, version: string | null, acc
 
 export const previewRemove = (dirs: CustodyDirs, id: string, version: string | null, acceptLoss: boolean, storage: string | null): RemovePlan => planRemove(readState(dirs), requireId(id), version, acceptLoss, storage).plan;
 
-export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; storage: string | null; heldElsewhere: HeldElsewhere }): Promise<string[]> {
+export async function removeCredential(dirs: CustodyDirs, id: string, version: string | null, options: { acceptLoss: boolean; expect: string; storage: string | null; heldElsewhere: HeldElsewhere; assertStillAllowed?: () => void }): Promise<string[]> {
   requireId(id);
   const before = readState(dirs);
   const first = planRemove(before, id, version, options.acceptLoss, options.storage);
@@ -375,6 +375,7 @@ export async function removeCredential(dirs: CustodyDirs, id: string, version: s
     const gone = new Set(records.map(record => record.version_id));
     const planned = [...storedFiles(dirs, session.state)].filter(file => gone.has(file.record.version_id))
       .map(file => ({ target: file.path, bytes: null, old: recordedDigest(file.record, file.path) })).filter(file => file.old !== null);
+    options.assertStillAllowed?.();
     applyChange(dirs, 'remove', {
       ...session.state,
       credentials: session.state.credentials.filter(entry => !gone.has(entry.current.version_id)).map(entry => ({ ...entry, previous: entry.previous.filter(record => !gone.has(record.version_id)) })),
