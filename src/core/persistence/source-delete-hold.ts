@@ -46,7 +46,7 @@ const comparableSql = (row: string) => `CASE WHEN ${row}.compiled_truth IS NULL 
  * The recorded origin of `row`'s text. An edit of a page over 1 MiB changes no column the trust trigger watches, so such a
  * row keeps the origin of an earlier text: it counts only when it names the request that wrote this revision.
  */
-const originSql = (row: string, requestId: string) => `(CASE WHEN ${row}.compiled_truth IS NOT NULL OR ${row}.write_origin->>'request_id' = ${row}.${requestId}::text THEN ${row}.write_origin END)`;
+const originSql = (row: string, requestId: string) => `(CASE WHEN ${row}.body_storage <> 'segmented' OR ${row}.write_origin->>'request_id' = ${row}.${requestId}::text THEN ${row}.write_origin END)`;
 /**
  * Who wrote the text of `row` (a page or a saved version), 'owner', 'system' or 'unknown': by its write channel, else by the
  * journaled request `requestId`. A transcript importer saves its pages as page edits, so its own mark comes first: on the
