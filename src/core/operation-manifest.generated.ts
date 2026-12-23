@@ -272,7 +272,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "After a claim_similar refusal: ids the user agreed to end too."
+        "description": "After a claim_similar refusal: ids the user agreed to end too.",
+        "fullSurfaceOnly": true
       },
       "semantic_review": {
         "type": "boolean",

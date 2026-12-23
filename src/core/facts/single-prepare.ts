@@ -182,6 +182,8 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   const marks = claimMarks(input.fact);
   const exact = matches.find(match => textOnly ? sameClaimText(match.fact, input.fact) : claimMarks(match.fact) === marks);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
+  // "is 5" beside a saved "is -5" is another fact, not a newer version of it or of a close one, so the save ends nothing.
+  if (matches.length && opts.dropOnly !== true) return { status: 'inserted', candidate: null };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
       input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
@@ -207,9 +209,8 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
       const top = scored[0]!;
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
-      // A fact that differs only in its marks ("-5" beside "5") is another fact, not an older version (#13216).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
-        if (!matches.some(match => Number(match.id) === top.candidate.id) && cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
+        if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
           return { status: 'superseded', candidate: top.candidate };
         }
       } else {

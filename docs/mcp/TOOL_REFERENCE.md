@@ -240,7 +240,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | `fact_id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | starter | Optional reason, written to the fact's audit trail. Default: "forgotten". |
-| `also` | string[] | starter | After a claim_similar refusal: ids the user agreed to end too. |
+| `also` | string[] | full only | After a claim_similar refusal: ids the user agreed to end too. |
 | `semantic_review` | boolean | full only | false: skip overnight rewording review. |
 
 ## `get_agent_job`

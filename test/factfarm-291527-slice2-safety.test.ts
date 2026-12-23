@@ -4,7 +4,8 @@
  * - `learned_undo` is refused while the withdrawal would end another active fact, also one saved while the undo runs.
  * - `learned` shows the copies of one fact as one item, leaves out a claim a newer one has ended, and keeping the item
  *   settles all of them.
- * - AS-BEFORE cases pin what did not change for facts that differ only in a sign, a comparison or path capitals.
+ * - AS-BEFORE cases pin facts that differ only in a sign, a comparison or path capitals. Since #13216 the first two kinds are
+ *   saved and recalled as two facts, and a forget or a purge that would reach both stops.
  *
  * PGLite here; Postgres through test/e2e/factfarm-291527-slice2-safety-postgres.test.ts. Synthetic names only.
  */
@@ -456,30 +457,40 @@ for (const backend of testBackends()) {
       expect(await listed()).toBe(1);
     });
 
-    // Facts that differ only in a sign, a comparison or path capitals share a fact fingerprint. These cases pass on the
-    // commit this change started from too: saving, recalling, purging, forgetting, repairing and linking them did not change.
-    test('AS-BEFORE-1: saving a look-alike is reported as a duplicate, and purging the page that states it keeps the first fact', async () => {
+    // Facts that differ only in a sign, a comparison or path capitals share a fact fingerprint. AS-BEFORE-3 and the repair
+    // in AS-BEFORE-2 pass on the commit #6333 started from too; #13216 changed how the others are saved, recalled and removed.
+    test('AS-BEFORE-1: a fact that differs in its sign is saved beside the first, and purging the page that states it never removes the first', async () => {
       const fence = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Clock drift was 5ms | fact | 1.0 | world | medium | | | manual | |\n';
       await importFromContent(engine, BOB, `---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on design.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n${fence}<!--- gbrain:facts:end -->\n`, { noEmbed: true, sourceId: SRC });
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
       await seedConversationPage('conversations/drift', 'Clock drift was -5ms');
       const row = { entity_slug: BOB, fact: 'Clock drift was -5ms', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE };
-      expect((await publishConv(SRC, 'conversations/drift', [row], { scope: 'full' })).duplicates_skipped).toBe(1);
-      expect((await rememberFor('Clock drift was -5ms', BOB)).status).toBe('duplicate');
+      expect((await publishConv(SRC, 'conversations/drift', [row], { scope: 'full' })).duplicates_skipped).toBe(0);
+      expect((await recallActive(BOB)).facts.map(f => f.fact).sort()).toEqual(['Clock drift was -5ms', 'Clock drift was 5ms']);
 
-      expect((await call('delete_page', { slug: 'conversations/drift', force: true, purge: true })).isError).toBe(false);
+      const purge = () => call('delete_page', { slug: 'conversations/drift', force: true, purge: true });
+      const [kept] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact = 'Clock drift was 5ms'");
+      const refused = await purge();
+      expect([refused.isError, refused.text.includes(`purge_similar: purging conversations/drift would also remove fact #${kept!.id} `)]).toEqual([true, true]);
+      expect(await tombstoneCount()).toBe(0);
       await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
       expect((await call('get_page', { slug: BOB })).text).toContain('Clock drift was 5ms');
-      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was 5ms']);
+      expect((await recallActive(BOB)).facts.map(f => f.fact).sort()).toEqual(['Clock drift was -5ms', 'Clock drift was 5ms']);
+
+      // In other words first, as the refusal says; then the purge removes only the page's own fact.
+      expect((await rememberFor('Clock drift was plus 5ms', BOB, { replaces: String(kept!.id) })).status).toBe('superseded');
+      expect((await purge()).isError).toBe(false);
+      await runExtractFacts(engine, { sourceId: SRC, slugs: [BOB] });
+      expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was plus 5ms']);
     });
 
-    test('AS-BEFORE-2: recall shows two stored look-alikes as one; repair offers one of them and says that it differs, and since #13216 a forget ends both only when told to', async () => {
+    test('AS-BEFORE-2: recall shows both facts since #13216; repair offers one of them and says that it differs, and since #13216 a forget ends both only when told to', async () => {
       const seed = async () => {
         await engine.executeRaw('DELETE FROM facts');
         return (await engine.insertFacts(['Clock drift was -5ms', 'Clock drift was 5ms'].map((fact, i) => ({ entity_slug: ALICE, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: ALICE, row_num: i + 1 })), { source_id: SRC })).ids;
       };
       let ids = await seed();
-      expect((await recallActive(ALICE)).facts).toHaveLength(1);
+      expect((await recallActive(ALICE)).facts).toHaveLength(2);
       expect((await findDuplicateFacts(engine, [SRC])).map(g => [g.class, g.retire.length, g.different])).toEqual([['same_entity', 1, [Number(ids[1])]]]);
       const refused = await call('forget', { id: String(ids[0]) });
       expect([refused.isError, refused.text.includes('claim_similar')]).toEqual([true, true]);
@@ -502,7 +513,7 @@ for (const backend of testBackends()) {
       expect(await engine.executeRaw('SELECT fact FROM facts WHERE expired_at IS NULL')).toEqual([]);
     });
 
-    test('AS-BEFORE-4: a look-alike that is a duplicate never redirects the save to another fact by similarity', async () => {
+    test('AS-BEFORE-4: a look-alike never redirects the save to another fact by similarity', async () => {
       const model = 'openai:text-embedding-3-large';
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${model}@1536`]: 0.90 }));
       const vec = (cos: number) => { const v = new Float32Array(1536); v[0] = cos; v[1] = Math.sqrt(Math.max(0, 1 - cos * cos)); return v; };
@@ -510,7 +521,7 @@ for (const backend of testBackends()) {
         await engine.insertFact({ fact, kind: 'fact', entity_slug: ALICE, visibility: 'world', source: 'user-manual', embedding: vec(cos), embedding_model: model }, { source_id: SRC });
       }
       const decision = await decideSingleFact(engine, SRC, { fact: 'Temp dropped to 5 C', kind: 'fact', visibility: 'world', entity_slug: ALICE }, vec(0.99), model, 'user-manual');
-      expect([decision.status, decision.candidate?.fact]).toEqual(['duplicate', 'Temp dropped to -5 C']);
+      expect([decision.status, decision.candidate?.fact]).toEqual(['inserted', undefined]);
     });
 
     /** The stored write request `learned_undo` makes for one fact. */

@@ -626,6 +626,11 @@ The tombstone fingerprint of a short claim is guessable: anyone who already
 knows the claim can confirm it was purged. It never reveals what an unknown
 claim said.
 
+A page purge stops with `purge_similar`, and changes nothing, when another page
+holds a fact about the same entity that differs from one of its facts only in a
+sign, such as "is 5 degrees" beside "is -5 degrees". It names that fact; to keep
+it, save it in other words first, as above.
+
 `gbrain delete <slug> --purge` purges a whole page the same way: facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
 write intents, attached file records and blobs, and the page row with its

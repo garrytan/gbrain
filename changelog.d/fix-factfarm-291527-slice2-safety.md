@@ -10,5 +10,5 @@ important: data-loss
 - `learned` no longer lists the same fact several times, or lists a claim that a newer one has already ended. Keeping a listed fact also settles its copies.
 
 ### Known limits
-- Facts whose text differs only in capitals or punctuation are still one fact when they are saved, recalled, repaired, forgotten or purged. Saving `5ms` after `-5ms` is reported as a duplicate, as before.
+- Facts whose text differs only in capitals or punctuation are still one fact when they are repaired, forgotten or purged. Saving and recalling keep `5ms` and `-5ms` apart (#13216).
 - When two pages state the same fact, GBrain still stores it under only one of them. If that page is deleted or purged, the fact goes with it. This release does not change that.
