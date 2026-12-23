@@ -146,6 +146,8 @@ export interface ProviderClientRecord {
   created_at: string;
   account?: string;
   mode?: ClientMode;
+  /** Set on a "Web application" client: Google sends its sign-ins only to the page's address, so the command line can't use it for one. */
+  application?: 'web';
 }
 
 export interface CredentialVault {
