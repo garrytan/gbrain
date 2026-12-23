@@ -12,6 +12,7 @@ import {
 
 type Mark = Record<string, unknown>;
 const isText = (value: unknown): boolean => typeof value === 'string';
+const isEmpty = (mark: Mark): boolean => JSON.stringify(mark) === '{}';
 const isLock = (text: string): boolean => /^(?:gbrain )?\d+$/.test(text);
 const json = (own: (mark: Mark) => boolean) => (text: string): boolean => {
   const mark = JSON.parse(text) as Mark | null;
@@ -23,8 +24,8 @@ const versioned = (own: (mark: Mark) => boolean) => json(mark => mark.version ==
 const marks = (): ReadonlyArray<readonly [suffix: string, isOwn: (text: string) => boolean]> => [
   [CORPUS_PROGRESS_LOCK_SUFFIX, isLock],
   [SESSION_SOURCE_LOCK_SUFFIX, isLock],
-  ['.ingested', json(mark => isText(mark.ingested_at) || Object.keys(mark).length === 0)],
-  ['.in-progress', json(mark => isText(mark.claimed_at))],
+  ['.ingested', json(mark => isText(mark.ingested_at) || isEmpty(mark))],
+  ['.in-progress', json(mark => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned(mark => Array.isArray(mark.turns))],
   [CORPUS_FAILURE_SUFFIX, versioned(mark => isText(mark.last_code))],
   [HARVEST_RECEIPT_SUFFIX, json(mark => isText(mark.session_id) && Array.isArray(mark.links))],
