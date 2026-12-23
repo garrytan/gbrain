@@ -27,7 +27,8 @@ export async function carryPurgesOfMoves(engine: BrainEngine, sourceId: string, 
   const pairs = moves.flatMap(({ from, to, slug }) => {
     const newSlug = resolveSlugForPath(to);
     // The page of the old path, the one a hold named, and any other page recorded there that no file of its own keeps.
-    const old = new Set([slugs.get(from), slug, ...(recorded.get(from) ?? []).filter(name => liveness(name, from) !== 'live')]);
+    const old = new Set([slugs.get(from), slug]);
+    for (const name of recorded.get(from) ?? []) if (!old.has(name) && liveness(name, from) !== 'live') old.add(name);
     return newSlug ? [...old].filter((name): name is string => !!name && name !== newSlug).map(name => [name, newSlug] as const) : [];
   });
   if (pairs.length) await maintenanceTransaction(engine, tx => carryPurgeRecords(tx, sourceId, pairs));
@@ -44,8 +45,12 @@ export async function carryPurgesBeforeFullSync(engine: BrainEngine, input: { so
   if (from && delta?.status === 'ok') {
     const confirm = (base: string, target: string | null, manifest: Parameters<typeof confirmRenameIdentities>[4]) =>
       confirmRenameIdentities(engine, gitRoot, base, target, manifest, { sourceId, sourcePathOf: pathOf, holdUnreadable: true });
-    const tree = await buildLosslessWorkingTreeManifest(gitRoot);
-    const merged = mergeSyncManifests(await confirm(from, to, delta.manifest), await confirm('HEAD', null, tree.manifest));
+    const committed = await confirm(from, to, delta.manifest);
+    const tree = await buildLosslessWorkingTreeManifest(gitRoot).catch((error: unknown) => {
+      serr(`[sync] the uncommitted changes can't be read (${error instanceof Error ? error.message.split('\n')[1] || error.message : String(error)}), so this full sync can't tell which files were moved without a commit.`);
+      return null;
+    });
+    const merged = tree ? mergeSyncManifests(committed, await confirm('HEAD', null, tree.manifest)) : committed;
     known.push(...merged.renamed.map(move => ({ from: pathOf(move.from), to: pathOf(move.to) })).filter(move => !move.to.startsWith('../')));
   }
   await carryPurgesOfMoves(engine, sourceId, [...known, ...input.owed], slugLivenessOf(gitRoot, from ?? undefined, pathOf));
