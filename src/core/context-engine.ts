@@ -17,6 +17,7 @@ import type { OpenclawBoundaryTail } from './context/corpus-segments.ts';
 import type { BrainEngine } from './engine.ts';
 import { readFileSync, existsSync, lstatSync, statSync } from 'fs';
 import { join } from 'path';
+import { createLibraryPromptGate } from '../libraries/openclaw-library-gate.ts';
 import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { CORE_FETCH_TIMEOUT_MS, normalizeAvailableTools, openClawCoreLane, type OpenClawCoreLane, type OpenClawCoreLogger } from './context/openclaw-core.ts';
@@ -950,7 +951,7 @@ async function rung3SegmentHold(fullPath: string, name: string): Promise<string 
   if (!segs.corpusFileAwaitsExtraction(fullPath, name)) return 'already_ingested';
   const failing = segs.readCorpusFailure(fullPath);
   if (!failing) return null;
-  return failing.count >= segs.CORPUS_WINDOW_FAILURE_CAP ? 'corpus_window_dead_lettered' : 'corpus_window_backoff';
+  return segs.corpusFailureStopped(failing) ? 'corpus_window_dead_lettered' : 'corpus_window_backoff';
 }
 
 /**
@@ -958,12 +959,12 @@ async function rung3SegmentHold(fullPath: string, name: string): Promise<string 
  * frontier window, the record the sweep's cap reads, so every later compact
  * leaves the segment to the sweep (rung3SegmentHold).
  */
-async function rung3Counted<T>(engine: BrainEngine, fullPath: string, name: string, incarnation: string | null, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+async function rung3Counted<T>(engine: BrainEngine, fullPath: string, name: string, incarnation: string | null, signal: AbortSignal, run: () => Promise<T>): Promise<{ value: T; refused?: object }> {
   const windows = await import('./context/corpus-windows.ts');
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const key = (await windows.corpusFrontierKey(fullPath, name)) ?? 'unreadable@0';
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  return (await windows.extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run)).value;
+  return windows.extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run);
 }
 
 /** Rung 3, #6785: the owner-readiness preflight; true when a claimed, not activated worktree holds the source. */
@@ -999,9 +1000,11 @@ export function createGBrainContextEngine(ctx: {
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
   boundedMemory?: AssembleTurnParams['boundedMemory'];
+  removeLostLibraryText?: AssembleTurnParams['removeLostLibraryText'];
   logger?: OpenClawCoreLogger;
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
+  const removeLostLibraryText = ctx.removeLostLibraryText ?? createLibraryPromptGate();
   const initialFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
   const activeFoldStore = (cfg: ReturnType<typeof resolveContextFoldingConfig>) => ctx.foldStore ?? getSharedFoldStore(cfg);
   // Warm the Postgres connection ahead of the first salient turn (no-op for
@@ -1209,7 +1212,8 @@ export function createGBrainContextEngine(ctx: {
         // its egress task line from that text. Re-scan with highEntropy and REFUSE the relay on
         // any hit, logged content-free (fail-closed; the next compaction window re-evaluates).
         const scan = await import('./secret-scan.ts');
-        const [hit] = scan.redactFindings(rendered.text, { highEntropy: true }).redactions;
+        const { withheldText } = await import('./libraries/session-mark.ts');
+        const [hit] = [rendered.text, ...windowTurns.flatMap(withheldText)].flatMap((text) => scan.redactFindings(text, { highEntropy: true }).redactions);
         if (hit) {
           await hb.writeHeartbeat(hb.relayRefusalHeartbeat(hit), { trim: false });
           throw new Error('entropy_hit'); // caught below — receipt+relay skipped, checkpoint unaffected
@@ -1304,9 +1308,9 @@ export function createGBrainContextEngine(ctx: {
       // the in-flight extraction must stop too, not run on abandoned.
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => { if (deadlineHit()) abort.abort(); }, 250);
-      let r: Awaited<ReturnType<typeof runFactsPipeline>>;
+      let r: Awaited<ReturnType<typeof runFactsPipeline>>, refused: object | undefined;
       try {
-        r = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
+        ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
           engine: pg,
           sourceId,
           sessionId,
@@ -1315,7 +1319,7 @@ export function createGBrainContextEngine(ctx: {
           mode: 'inline',
           remote: false,
           abortSignal: abort.signal,
-        }));
+        })));
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
@@ -1325,6 +1329,8 @@ export function createGBrainContextEngine(ctx: {
       if (abort.signal.aborted) return { status: 'banked', reason: 'aborted' };
       // #6786: no servable model is not an outcome; the segment stays pending for the sweep.
       if (r.skipped_reason === 'chat_unavailable') return { status: 'banked', reason: 'extract_skipped_chat_unavailable' };
+      // #13277: a page refused its facts; the segment waits for a retry, never marked as read.
+      if (refused) return { status: 'banked', reason: 'facts_refused' };
       const verified: Array<{ slug: string; title: string }> = [];
       for (const slug of r.entity_slugs) {
         try {
@@ -1401,6 +1407,7 @@ export function createGBrainContextEngine(ctx: {
         tailCoordinator: ctx.tailCoordinator,
         turnMemory,
         ...(effectiveBoundedMemory ? { boundedMemory: effectiveBoundedMemory } : {}),
+        removeLostLibraryText,
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync, readFileSync }) ?? undefined; const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: effSrc }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,

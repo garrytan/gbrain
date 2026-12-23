@@ -68,8 +68,10 @@ import {
   bankCompactSegment,
   bankWritebackTurn,
   decideCorpusMode,
+  redactCorpusText,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
+  corpusRetentionDays,
   CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_SUFFIX,
   CORPUS_PROGRESS_LOCK_SUFFIX,
   HARVEST_RECEIPT_SUFFIX,
@@ -149,8 +151,6 @@ export const WRITEBACK_STOP_DEADLINE_MS = 2000;
 /** Newest-tail read for locating the last user turn — one turn never needs
  * the 2MB user-prompt window, and this lane pays the parse EVERY Stop. */
 export const WRITEBACK_TRANSCRIPT_TAIL_BYTES = 128 * 1024;
-/** Default corpus retention when `dream.synthesize.corpus_retention_days` is unset [G15]. */
-export const CORPUS_RETENTION_DAYS_DEFAULT = 30;
 /**
  * Sweep sidecar suffixes — DUPLICATED from sweep.ts on purpose: hook.ts is
  * engine-free by construction (module header D5), and sweep.ts eagerly imports
@@ -1421,7 +1421,7 @@ async function hookCompact(io: HookIo): Promise<number> {
       if (!conf.ok) { outcome = 'degraded'; reason = `transcript_${conf.reason}`; return; }
       transcriptPath = conf.path;
       try {
-        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES });
+        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true });
         allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
         turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
@@ -1711,14 +1711,6 @@ const contextSource = (io: HookIo, cfg: GBrainConfig | null, rawSessionId: unkno
   return contextSourceId(sid !== 'unknown' ? () => sessionCorpus(io, cfg, sid, cwd) : null, cwd);
 };
 
-function corpusRetentionDays(cfg: GBrainConfig | null): number {
-  // Key is plan-defined [G15] but not yet in the GBrainConfig type (config.ts
-  // is another lane's file) — read tolerantly.
-  const synth = cfg?.dream?.synthesize as Record<string, unknown> | undefined;
-  const v = synth?.corpus_retention_days;
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : CORPUS_RETENTION_DAYS_DEFAULT;
-}
-
 /** #4618: record the session's seat sidecar; returns heartbeat reason codes. Never throws. */
 /** #8016: drop a parser_drift status file this lane (or a pre-#8016 record naming none) wrote; best effort. */
 async function clearDriftStatus(harness: string): Promise<void> {
@@ -1816,7 +1808,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       // "conversations", and synthesize mints duplicate idea pages.
       segmentMode = 'self_transcript';
     } else {
-      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed });
+      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
       if (sessionId === 'unknown') {
         // Stdin payload carried no session_id (observed on codex): adopt the
         // transcript's own id so successive such sessions don't collapse onto
@@ -1881,7 +1873,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             // the moment the integration is on, the corpus scan runs with the
             // same highEntropy posture as the tool-calls JSON below — the
             // local-only default keeps the cheaper vendor-prefix-only scan.
-            const redacted = scan.redactFindings(text, memorableAllowed ? { highEntropy: true } : {});
+            const redacted = redactCorpusText(scan, corpusTurns, memorableAllowed ? { highEntropy: true } : {});
             text = redacted.text;
             // COUNT only — the findings themselves never land in telemetry [S3#7].
             redactionsN = redacted.redactions.length;
