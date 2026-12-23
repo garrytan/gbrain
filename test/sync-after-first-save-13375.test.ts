@@ -22,7 +22,9 @@ import { join, resolve } from 'node:path';
 import { checkClaimedFolderSync } from '../src/commands/doctor/checks/claimed-folder-sync.ts';
 import { runSetPath } from '../src/commands/sources-set-path.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { deleteConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { deletePageByRelPath, type GoogleSyncDeps, type GoogleSyncSummary } from '../src/core/google/sweep-shared.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
@@ -33,7 +35,7 @@ import { tryAcquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-tombstones.ts';
+import { keepingDeletions, SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { loadActivationPendingSourceIds } from '../src/core/sync-policy.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -493,6 +495,70 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     await sync(b);
     expect(await engine.getPage('people/carol-example', { sourceId: 'default' })).toBeNull();
     expect((await purgeAfter73Hours(engine)).slugs).toEqual([]);
+  }), TIMEOUT);
+
+  test('a connector keeps what it deletes under a claim no record explains, and deletes as before under a recorded one', () => brain({ git: true }, async b => {
+    const { engine, home } = b;
+    const dir = join(home, 'widgets'); mkdirSync(dir);
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('widgets', 'widgets', $1)", [dir]);
+    // Older versions let a save claim a connector's folder.
+    for (const number of [1, 2]) await put(engine, `gh/acme-example/widgets/${number}`, page(`Widget ${number}`, `Saved text ${number}.`), 'widgets');
+    await engine.executeRaw(`UPDATE sources SET config=$1::text::jsonb WHERE id='widgets'`,
+      [JSON.stringify({ kind: 'github', gh_token_env: 'GH_TOKEN', gh_scope: 'repos', gh_repos: 'acme-example/widgets' })]);
+    await claimByPerson(engine, dir, 'widgets');
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    await disposePersistenceConsumer(engine);
+    const gone = (number: number) => withEnv({ GH_TOKEN: 'test-token' }, () => performSync(engine, { sourceId: 'widgets', noEmbed: true, noExtract: true,
+      githubItem: { repo: 'acme-example/widgets', number, kind: 'issue', deleted: true } }));
+    expect((await gone(1)).deleted).toBe(1);
+    expect(await engine.getPage('gh/acme-example/widgets/1', { sourceId: 'widgets' })).toBeNull();
+    const kept = await purgeAfter73Hours(engine);
+    expect(kept.slugs).toEqual([]);
+    expect(kept.blocked.map(row => [row.slug, row.code])).toEqual([['gh/acme-example/widgets/1', 'sync_delete_unreviewed']]);
+    await engine.restorePage('gh/acme-example/widgets/1', { sourceId: 'widgets' });
+    expect(await text(engine, 'gh/acme-example/widgets/1', 'widgets')).toContain('Saved text 1.');
+
+    await engine.setConfig(CLAIM_ORIGINS_KEY, JSON.stringify({ [(await getWorktreeBinding(engine, 'widgets'))!.source_incarnation]: 'save' }));
+    expect((await gone(2)).deleted).toBe(1);
+    expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id='widgets' ORDER BY slug")).toEqual([{ slug: 'gh/acme-example/widgets/1' }]);
+  }), TIMEOUT);
+
+  test('every other connector delete keeps its pages the same way', () => brain({ git: true }, async b => {
+    const { engine, home } = b;
+    const slugs = ['calendar/event-one', 'meetings/meeting-one', 'contacts/contact-one'];
+    for (const slug of slugs) {
+      await put(engine, slug, page(slug, 'Saved text.'));
+      await engine.executeRaw('UPDATE pages SET source_path=$1 WHERE slug=$2', [`${slug}.md`, slug]);
+    }
+    const ctx = { engine, sourceId: 'default', managed: null, summary: { factsRetired: 0, deleted: 0 }, label: 'Meetings', tag: 'meetings', record: 'database', dir: null } as unknown as ConnectorPublishCtx;
+    await keepingDeletions(true, async () => {
+      await deletePageByRelPath({ engine, sourceId: 'default', managed: null, cfg: { dir: home } } as unknown as GoogleSyncDeps, 'calendar/event-one.md', { deleted: 0 } as GoogleSyncSummary);
+      await deleteConnectorPage(ctx, 'meetings/meeting-one.md', 'remove', 'gone');
+      await deleteConnectorPage(ctx, 'contacts/contact-one.md', 'remove', 'gone', { soft: true });
+    });
+    const kept = await purgeAfter73Hours(engine);
+    expect(kept.slugs).toEqual([]);
+    expect(kept.blocked.map(row => row.slug).sort()).toEqual([...slugs].sort());
+
+    // A new connector delete joins this rule or fails here.
+    for (const file of ['github-source.ts', 'google/google-source.ts', 'google/sweep-shared.ts']) {
+      const lines = readFileSync(join(import.meta.dir, '../src/core', file), 'utf8').split('\n').filter(line => line.includes('.deletePages('));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(line).toContain('if (!await keepDeletedPages(');
+    }
+  }), TIMEOUT);
+
+  test('a claimed folder that cannot be read does not stop another source', () => brain({ git: true }, async b => {
+    const { engine, dir, home } = b;
+    await sync(b);
+    const other = join(home, 'volume', 'other'); mkdirSync(other, { recursive: true });
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('other', 'other', $1)", [other]);
+    await put(engine, 'saved', page('Saved', 'Saved text.'), 'other');
+    await disposePersistenceConsumer(engine);
+    rmSync(join(home, 'volume'), { recursive: true }); writeFileSync(join(home, 'volume'), 'a file');
+    writeFileSync(join(dir, 'people', 'alice-example.md'), page('alice Example', 'Edited by hand.')); commit(b);
+    await sync(b);
+    expect(await text(engine, 'people/alice-example')).toContain('Edited by hand.');
   }), TIMEOUT);
 
   test('a release reviewed before a person claimed the folder does not undo that claim', () => brain({ git: true }, async b => {

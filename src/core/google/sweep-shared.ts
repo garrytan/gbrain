@@ -23,6 +23,7 @@ import { isPrivatePage } from '../search/private-visibility.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
+import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import type { ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
@@ -360,7 +361,8 @@ export async function deletePageByRelPath(
     return;
   }
   if (rows.length > 0) {
-    await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
+    const slugs = rows.map((r) => r.slug);
+    if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
     summary.deleted += rows.length;
   }
   // Same containment guard as the write path: a hostile/corrupt DB path

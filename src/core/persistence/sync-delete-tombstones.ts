@@ -18,6 +18,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { maintenanceTransaction } from './attribution.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
 
@@ -27,6 +28,16 @@ export const keepingDeletions = <T>(keep: boolean, fn: () => Promise<T>): Promis
 /** Records the soft deletes of `slugs` this transaction made, inside `keepingDeletions(true, …)`; nothing otherwise. */
 export async function recordKeptDeletions(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
   if (keeping.getStore() && slugs.length) await recordSyncDeleteTombstone(tx, { source_id: sourceId, slug: slugs }, {});
+}
+/**
+ * For a connector (GitHub, Google, API), whose classic sync removes a page for good when its item is gone upstream:
+ * inside `keepingDeletions(true, …)`, soft-deletes and records the pages instead and returns true; false otherwise, and
+ * the caller deletes.
+ */
+export async function keepDeletedPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<boolean> {
+  if (!keeping.getStore()) return false;
+  await maintenanceTransaction(engine, async tx => recordKeptDeletions(tx, sourceId, await tx.softDeletePages(slugs, { sourceId })));
+  return true;
 }
 
 /**

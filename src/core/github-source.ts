@@ -55,6 +55,7 @@ import { assertInlineBody } from './page-body/page-shape.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
 import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
+import { keepDeletedPages } from './persistence/sync-delete-tombstones.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -1042,7 +1043,7 @@ async function deleteStalePages(
   const batchSize = 500;
   for (let i = 0; i < plan.staleSlugs.length; i += batchSize) {
     const batch = plan.staleSlugs.slice(i, i + batchSize);
-    await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
+    if (!await keepDeletedPages(deps.engine, deps.sourceId, batch)) await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
     for (const slug of batch) {
@@ -1422,7 +1423,7 @@ async function refreshSingleItem(
       return;
     }
     if (rows.length > 0) {
-      await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
+      if (!await keepDeletedPages(deps.engine, deps.sourceId, [slug])) await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
       summary.deleted += rows.length;
     }
     rmSync(filePath, { force: true });

@@ -27,6 +27,11 @@ const FOLDER_WAIT_MS = 10_000;
 type ClaimedFolder = WorktreeBinding & { local_path: string };
 class ClaimedMeanwhile extends Error {}
 
+/** A claimed path that can't be resolved (its drive is unreadable, a file stands in the way) must not stop another source's sync. */
+function claimedRoot(path: string): string {
+  try { return canonicalFilesystemPath(path); } catch { return resolve(path); }
+}
+
 /**
  * `folders`: every folder a save claimed that a classic sync of `path` touches: the source's own, and any that contains
  * `path` or lies inside it. None when the source's own claim still refuses, so the legacy filesystem guard refuses the
@@ -38,7 +43,7 @@ async function claimedFolders(engine: BrainEngine, sourceId: string, path: strin
   const folders = new Map<string, ClaimedFolder>();
   const touched = (await classicSyncClaims(engine)).filter(({ sourceId: id, binding }) => {
     if (id === sourceId) return true;
-    const root = binding?.local_path && canonicalFilesystemPath(binding.local_path);
+    const root = binding?.local_path && claimedRoot(binding.local_path);
     return !!root && (containsPath(root, target) || containsPath(target, root));
   });
   const inferred = touched.some(claim => claim.inferred);
