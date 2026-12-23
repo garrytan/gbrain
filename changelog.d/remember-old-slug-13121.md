@@ -7,6 +7,9 @@
 - `recall` also finds a page's facts saved under its old names, also when you ask a question.
 - Someone who may not read a renamed page isn't told its new name.
 
+### Known limit
+- If someone else's page had the old name and was deleted for good before you upgrade, gbrain has no record of it. A new fact saved under that name then goes to the renamed page. The reply names the page, so you can `forget` the fact and save it under the right one.
+
 Contributed by @DaCal90 and @Masashi-Ono0611.
 
 <!-- behavior-change: remember_follows_renamed_slug_13121 -->
