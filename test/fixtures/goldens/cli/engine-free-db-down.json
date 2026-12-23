@@ -212,7 +212,7 @@
         "                                  --no-seat clears it; --seat off records none).",
         "  repo                            Create the dedicated PRIVATE GitHub repo (or adopt",
         "                                  an EMPTY private repo you created under your own",
-        "                                  account), verify the privacy bit via the API, push.",
+        "                                  account) and push. Warns once if it is public.",
         "  verify [--json]                 The whole install contract (round-trip, graph floor,",
         "                                  magic moment, scans, hooks smoke). Exit 0 or not done.",
         "  attach [--harness H]            Machine two: adopt a cloned agent workspace.",
