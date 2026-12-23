@@ -3,6 +3,7 @@
  * Runs under a temp GBRAIN_HOME so nothing touches ~/.gbrain.
  */
 
+import { withholdInput } from '../src/core/libraries/session-mark.ts';
 import { describe, test, expect } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -828,6 +829,21 @@ describe('redactedToolCallsJson — the one artifact that leaves the machine', (
     expect(out).not.toContain('Ab3xK9mQ2pR7sT1vW4yZ8bC5dE6f');
     expect((out.match(/REDACTED/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(out).not.toContain('/pre-span/should-not-appear');
+  });
+});
+
+describe('redactedToolCallsJson with a withheld input', () => {
+  test('the scan reads it', async () => {
+    const calls = (left: boolean) => {
+      const last = { name: 'Login', input: { password: 'q7Rk2ZpX9vLm4TnB8sWc' } };
+      return [{ name: 'Bash', input: { command: './try q7Rk2ZpX9vLm4TnB8sWc' } }, left ? withholdInput(last) : last];
+    };
+    for (const left of [true, false]) {
+      const out = await redactedToolCallsJson(calls(left), [0, 1], 0);
+      expect(out).toContain('./try <REDACTED:');
+      expect(out).not.toContain('q7Rk2ZpX9vLm4TnB8sWc');
+    }
+    expect(await redactedToolCallsJson(calls(true), [0, 1], 0)).toContain('{"name":"Login","input":{}}');
   });
 });
 
