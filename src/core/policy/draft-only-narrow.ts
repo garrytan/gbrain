@@ -46,7 +46,7 @@ const CAP_EXCEEDED_DIAGNOSTICS = new Set([
   'scan_cap_exceeded',
   'active_rules_truncated',
 ]);
-const GENERIC_SEND_TERMS = new Set([
+const CORE_GENERIC_SEND_TERMS = new Set([
   'always', 'never', 'only', 'draft', 'drafts', 'send', 'sending', 'sent', 'auto', 'autosend', 'automatically',
   'approve', 'approval', 'approved', 'confirm', 'confirmation', 'review', 'before',
   'without', 'hold', 'off', 'ask', 'asking', 'check', 'checking', 'wait', 'outbound', 'external', 'externally',
@@ -54,6 +54,19 @@ const GENERIC_SEND_TERMS = new Set([
   'rule', 'policy', 'require', 'required', 'permission', 'deny', 'block', 'prepare', 'owner', 'first',
   'anything', 'anyone', 'someone', 'dont', 'please', 'make', 'sure', 'out',
 ]);
+export const GENERIC_SEND_TERMS: ReadonlySet<string> = new Set([
+  ...CORE_GENERIC_SEND_TERMS,
+  'save', 'show', 'see', 'read', 'look', 'let', 'know', 'give', 'tell', 'write', 'compose', 'create', 'preview', 'version', 'copy', 'text',
+  'explicit', 'explicitly', 'direct', 'directly', 'immediately', 'manual', 'manually', 'personally', 'silently', 'actually', 'really',
+  'any', 'anybody', 'everyone', 'everybody', 'everything', 'nothing', 'nobody', 'people', 'them', 'they', 'myself', 'yourself',
+  'ever', 'once', 'then', 'than', 'rather', 'until', 'unless', 'must', 'need', 'cannot', 'cant', 'wont', 'behalf', 'okay', 'consent', 'sign', 'signoff',
+]);
+/**
+ * From one of these on, a claim says what the send waits for, not which send it is about ("... without Alice's sign-off"),
+ * up to a word that names the send again ("... without approval when discussing Acme").
+ */
+const LEADING_SEND_CONDITION = /^\s*(?:without|unless|until)\b(?:(?!\b(?:when|whenever|if|for|to|about|regarding|concerning)\b)[^,])*/;
+const SEND_CONDITION = /\b(?:without|unless|until)\b(?:(?!\b(?:when|whenever|if|for|to|about|regarding|concerning)\b).)*/gs;
 
 export interface DraftOnlyNarrowHit {
   narrowed: true;
@@ -145,11 +158,12 @@ function buildSendContextText(req: PolicyHookRequest, m: MappedCall): { text: st
 export function matchesSingleTargetSendRule(text: string, item: ActiveScopedRuleItem): boolean {
   if ((item.action_class !== 'send' && item.action_class !== '*') || item.entity_slug || item.project_id) return false;
   if (item.action_class === '*' && !hasExplicitSendSignalInClaim(item.claim)) return false;
-  const specificClaimStems = [...extractSalientStems(item.claim)].filter((t) => !GENERIC_SEND_TERMS.has(t));
-  if (specificClaimStems.length !== 1) return false;
-  const target = specificClaimStems[0]!;
+  const claimStems = [...extractSalientStems(item.claim)];
   const textStems = extractSalientStems(text);
-  return textStems.has(target);
+  return [GENERIC_SEND_TERMS, CORE_GENERIC_SEND_TERMS].some((generic) => {
+    const specific = claimStems.filter((t) => !generic.has(t));
+    return specific.length === 1 && textStems.has(specific[0]!);
+  });
 }
 
 function stemSendToken(t: string): string {
@@ -184,14 +198,12 @@ function hasExplicitSendSignalInClaim(claim: string): boolean {
 
 export function isBlanketSendRule(item: ActiveScopedRuleItem): boolean {
   if ((item.action_class !== 'send' && item.action_class !== '*') || item.entity_slug || item.project_id) return false;
-  const rawTokens = item.claim
-    .toLowerCase()
-    .replace(/['\u2019]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3);
-  if (rawTokens.length === 0) return false;
+  const tokens = (text: string) => text.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  const claim = item.claim.toLowerCase().replace(/['\u2019]/g, '');
+  if (tokens(claim).length === 0) return false;
   if (item.action_class === '*' && !hasExplicitSendSignalInClaim(item.claim)) return false;
-  const specificTokens = rawTokens.filter((t) => !tokenIsGenericSend(t));
+  const about = claim.split(/[.;]\s/).map((clause) => clause.replace(LEADING_SEND_CONDITION, '').replace(SEND_CONDITION, '')).join(' ');
+  const specificTokens = tokens(about).filter((t) => !tokenIsGenericSend(t));
   return specificTokens.length === 0;
 }
 
