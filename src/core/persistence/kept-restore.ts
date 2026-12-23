@@ -12,7 +12,7 @@ import { declarePersistenceProtocol } from './protocol.ts';
 export const KEPT_RESTORE_INTENT = 'managed_maintenance_restore_kept_page';
 
 /** The write owner's half on a managed brain: the copy's rows go in under the page's lock, with the request's receipt. */
-export function prepareKeptRestore(row: WriteRequest): PreparedMutation {
+export async function prepareKeptRestore(row: WriteRequest): Promise<PreparedMutation> {
   return { observedRevision: null, apply: async tx => {
     const back = await putKeptPageBack(tx, Number(row.intent!.kept_id), row.slug);
     return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, page_id: back.page_id };
