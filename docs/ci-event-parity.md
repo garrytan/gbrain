@@ -114,8 +114,9 @@ that skips the job blocks the pull request, even when an earlier run passed. So
 no workflow with a required check, `contributor-gate` included, starts on an
 edit or a label (`test/scripts/ci-text-edit-events.test.ts`). After a pull
 request moves to `master` from another base branch, push (or close and reopen
-it) to start them. `contributor-gate` reads the pull request's labels when it
-runs, so re-run it after adding `allow-large-doc-deletion`.
+it) to start them. `contributor-gate` alone runs for every base branch, so its
+result is there before such a move. It reads the pull request's labels when it
+runs, so re-run it after adding or removing `allow-large-doc-deletion`.
 
 ## macOS runners
 

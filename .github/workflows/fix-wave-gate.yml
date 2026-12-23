@@ -1,6 +1,6 @@
 name: Fix-wave gate
 
-# The one small check every PR into master needs, on one runner. `contributor-gate`
+# The one small check every PR needs, on one runner. `contributor-gate`
 # runs all three even when one fails, names each failure, and fails with it:
 # - Outside contributions land only through an independent internal implementation
 #   on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"): the head
@@ -8,8 +8,8 @@ name: Fix-wave gate
 #   override can bypass it.
 # - A Rust PR must not undo master (docs/TESTING.md#rust-master-preservation).
 # - CHANGELOG.md must not move away or lose a large share of its lines unless the
-#   PR carries the `allow-large-doc-deletion` label. Adding it starts nothing;
-#   the job reads the labels when it runs, so re-run it after adding one.
+#   PR carries the `allow-large-doc-deletion` label. Adding or removing it
+#   starts nothing; the job reads the labels when it runs, so re-run it then.
 #
 # pull_request_target runs this file and the checked-out scripts from the
 # default branch, so a PR that edits either cannot change its own result. The PR's
@@ -19,7 +19,10 @@ name: Fix-wave gate
 
 on:
   pull_request_target:
-    branches: [master]
+    # No `branches` filter: moving a PR to master from another base branch starts
+    # nothing, so its result has to be there already. Without one, a job the PR
+    # itself names `contributor-gate` would be the only result.
+    #
     # Never `edited` or `labeled`: GitHub counts a required check only from its
     # workflow's newest run, so a run that skips `contributor-gate` blocks the
     # pull request (docs/ci-event-parity.md#description-edits).
@@ -149,7 +152,7 @@ jobs:
           report "$CHANGELOG" "CHANGELOG.md deletion or move"
 
   welcome-comment:
-    if: github.event.action == 'opened'
+    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

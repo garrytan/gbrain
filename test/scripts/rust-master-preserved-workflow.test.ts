@@ -7,7 +7,7 @@ const WORKFLOWS = join(import.meta.dir, '../../.github/workflows');
 const gateText = readFileSync(join(WORKFLOWS, 'fix-wave-gate.yml'), 'utf8');
 type Step = { id?: string; name?: string; if?: string; uses?: string; with?: Record<string, unknown>; run?: string; env?: Record<string, string>; 'timeout-minutes'?: number; 'continue-on-error'?: boolean };
 const gate = load(gateText) as {
-  on: Record<string, { branches: string[]; types: string[]; paths?: string[] }>;
+  on: Record<string, { branches?: string[]; types: string[]; paths?: string[] }>;
   jobs: Record<string, { 'runs-on': string; 'timeout-minutes': number; permissions: Record<string, string>; 'continue-on-error'?: boolean; steps: Step[] }>;
 };
 const job = gate.jobs['contributor-gate']!;
@@ -20,9 +20,10 @@ test('the Rust check runs only inside contributor-gate', () => {
   }
 });
 
-test('contributor-gate runs master\'s copy of the workflow on every master PR, with no path filter', () => {
+test('contributor-gate runs master\'s copy of the workflow on every PR, with no path filter', () => {
   expect(Object.keys(gate.on)).toEqual(['pull_request_target']);
-  expect(gate.on.pull_request_target!.branches).toEqual(['master']);
+  // Every base branch, so a PR moved to master already has its result (test/scripts/fix-wave-gate.test.ts).
+  expect(gate.on.pull_request_target!.branches).toBeUndefined();
   expect(gate.on.pull_request_target!.paths).toBeUndefined();
   expect(gate.on.pull_request_target!.types).toEqual(expect.arrayContaining(['opened', 'synchronize', 'reopened']));
   expect(job['runs-on']).toBe('ubuntu-latest');

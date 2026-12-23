@@ -1377,8 +1377,8 @@ the older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 
 ### Fix-wave gate
 
-`.github/workflows/fix-wave-gate.yml` (job `contributor-gate`) fails every PR into
-master unless its head repository is `garrytan/gbrain` with a matching positive
+`.github/workflows/fix-wave-gate.yml` (job `contributor-gate`) fails every PR
+unless its head repository is `garrytan/gbrain` with a matching positive
 integer repository id to the `garrytan/gbrain` base repository and
 `head.repo.fork !== true`. Only maintainers can push to `garrytan/gbrain`, so
 GBRA thread PRs (`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever
@@ -1404,7 +1404,9 @@ comment job. Missing, null, empty, or ambiguous head/base repository metadata
 (such as a deleted fork, missing repository id, spoofed name, or `fork: true`)
 fails closed. The check runs on `opened`, `reopened` and `synchronize`; a title or
 description edit or a new base branch starts nothing
-([CI event parity](ci-event-parity.md#description-edits)).
+([CI event parity](ci-event-parity.md#description-edits)). It runs for every base
+branch, so an outside PR opened against another branch has already failed when it
+moves to `master`.
 
 **No label or override bypass.** No label, human allowlist override, docs/typo
 exception, trusted-outside-author exception, or bot/agent exception can clear
