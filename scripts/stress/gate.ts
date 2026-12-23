@@ -324,7 +324,7 @@ export function matchExemption(f: StressFailure, exemptions: Exemption[], today:
 
 // ── Report ────────────────────────────────────────────────────────────────────
 
-interface Manifest { sha: string; bun: string; run_id: string; artifact: string; files: Array<{ file: string; status: string; firstIteration: number; iterations: Array<{ index: number }>; reason?: string }>; failures: StressFailure[]; setup_ms: number; run_ms: number }
+interface Manifest { sha: string; bun: string; run_id: string; artifact: string; files: Array<{ file: string; status: string; firstIteration: number; iterations: Array<{ index: number }>; reason?: string; replaced?: boolean }>; failures: StressFailure[]; setup_ms: number; run_ms: number }
 
 export function loadManifests(dir: string): Manifest[] {
   const out: Manifest[] = [];
@@ -338,7 +338,7 @@ export function loadManifests(dir: string): Manifest[] {
 export function missingWork(plan: Plan, manifests: Manifest[]): string[] {
   const done = new Set<string>();
   for (const m of manifests) for (const f of m.files) {
-    if (f.status === 'not-stressed') { for (const s of plan.shards) for (const i of s.items) if (i.file === f.file) for (let k = i.first; k < i.first + i.count; k++) done.add(`${f.file}#${k}`); continue; }
+    if (f.status === 'not-stressed') { for (const s of plan.shards) for (const i of s.items) if (i.file === f.file && (!f.replaced || i.first === f.firstIteration)) for (let k = i.first; k < i.first + i.count; k++) done.add(`${f.file}#${k}`); continue; }
     for (const it of f.iterations) done.add(`${f.file}#${it.index}`);
   }
   const missing: string[] = [];

@@ -388,6 +388,16 @@ describe('report', () => {
     expect(report.summary).toContain('### Incomplete');
   });
 
+  test('a replacement on one shard does not cover the iterations another shard never ran', () => {
+    const base = gatePlan(['test/a.test.ts']);
+    const item = base.shards[0]!.items[0]!;
+    const plan = { ...base, shards: [{ ...base.shards[0]!, items: [{ ...item, first: 1, count: 5 }] }, { ...base.shards[0]!, index: 2, items: [{ ...item, first: 6, count: 5 }] }] };
+    const skipped = (first: number, replaced?: boolean) => ({ ...manifest([], []), files: [{ file: 'test/a.test.ts', status: 'not-stressed', firstIteration: first, iterations: [], reason: 'nothing ran', replaced }] });
+    expect(missingWork(plan, [skipped(1, true)])).toEqual(['test/a.test.ts iterations 6-10 (shard 2)']);
+    expect(missingWork(plan, [skipped(1, true), skipped(6, true)])).toEqual([]);
+    expect(missingWork(plan, [skipped(1)])).toEqual([]);
+  });
+
   test('p95 queue and completion come from the shard jobs only', () => {
     const t = (name: string, c: number, s: number, e: number) => ({ name, created_at: new Date(c * 60_000).toISOString(), started_at: new Date(s * 60_000).toISOString(), completed_at: new Date(e * 60_000).toISOString() });
     const timings = shardTimings([t('stress-changed-tests / Stress shard 1', 0, 1, 11), t('stress-changed-tests / Stress shard 2', 0, 3, 23), t('test (1)', 0, 0, 99), { ...t('race-hunt / Race hunt shard ${{ matrix.shard }}', 0, 0, 0), conclusion: 'skipped' }]);

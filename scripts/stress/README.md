@@ -72,7 +72,8 @@ A file that only a helper sample picked may also be switched off here: every
 test is recorded as skipped and the file reads a `GBRAIN_TEST_*` or
 `GBRAIN_REAL_*` variable that is not set. The run then reports `nothing ran`
 for it, not a pass, and stresses the next importer of the same helper in its
-place. If nothing runs in any replacement either, the run fails. A changed test
+place. When the file's iterations are split over shards, each shard needs its
+own replacement. If nothing runs in any replacement either, the run fails. A changed test
 file, a helper's own test and an importer of a narrow helper get no
 replacement: nothing running there is a failure.
 

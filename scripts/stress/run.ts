@@ -344,7 +344,7 @@ function executedIdentities(dir: string): string[] {
 
 export interface FileResult {
   file: string; profile: Profile['name']; env: Profile['env']; arm: string; status: 'pass' | 'fail' | 'not-stressed';
-  reason?: string; switchedOff?: boolean; seedBase: number; firstIteration: number; iterations: IterationResult[]; reproduce: string;
+  reason?: string; switchedOff?: boolean; /** Another file ran these iterations instead, so this receipt covers no other shard's. */ replaced?: boolean; seedBase: number; firstIteration: number; iterations: IterationResult[]; reproduce: string;
 }
 
 /** Workflows whose dedicated jobs provide prerequisites (agent binaries, native targets) the stress shards lack. */
@@ -469,6 +469,7 @@ async function stressItem(ctx: RunContext, file: string, profile: Profile, first
     results.push(next);
     if (next.status === 'not-stressed') continue;
     chosen.reason = `${why}; stressed ${spare} in its place`;
+    chosen.replaced = true;
     return results;
   }
   chosen.reason = `${why}; nothing ran in ${results.length - 1} replacement(s) either`;

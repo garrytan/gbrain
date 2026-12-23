@@ -91,6 +91,7 @@ describe('test:stress runner', () => {
       expect(r.code, r.out).toBe(0);
       expect(statuses(r)).toEqual([['test/off.test.ts', 'not-stressed', 1], ['test/off2.test.ts', 'not-stressed', 1], ['test/runs.test.ts', 'pass', 2]]);
       expect(r.manifest.files[0].reason).toBe('nothing ran: every test is switched off here (GBRAIN_TEST_FIXTURE_SWITCH not set); stressed test/runs.test.ts in its place');
+      expect(r.manifest.files[0].replaced).toBe(true);
       expect(r.out).toContain('1 passed, 0 failed, 2 not stressed');
     });
 
