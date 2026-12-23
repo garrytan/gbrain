@@ -88,6 +88,27 @@ describe('moving to the encrypted file and back', () => {
     expect(back.out).not.toContain(KEY);
   });
 
+  test('a file that 0.60.875.0 wrote keeps everything saved about its 18 entries, through encryption and later saves', async () => {
+    const m = machine();
+    mkdirSync(m.gbrain, { recursive: true, mode: 0o700 });
+    const old = readFileSync(join(import.meta.dir, 'fixtures', 'credentials-0.60.875.json'), 'utf8');
+    writeFileSync(file(m), old, { mode: 0o600 });
+    const entries: Array<{ id: string; meta: Record<string, unknown> }> = Object.values(JSON.parse(old).credentials);
+    expect(entries.filter(entry => ['url', 'username', 'title', 'saved_as'].every(field => typeof entry.meta[field] === 'string'))).toHaveLength(18);
+    const now = async () => Promise.all(entries.map(entry => vault(m).get(entry.id)));
+    await confirmed(m);
+    expect(encrypted(m)).toBe(true);
+    expect(await now()).toEqual(entries as never);
+    expect((await creds(m, 'decrypt')).exit).toBe(0);
+    expect(raw(m)).toBe(old);
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+    await vault(m).put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: at } });
+    expect(await now()).toEqual(entries as never);
+    expect(await vault(m).delete('exa:default')).toBe(true);
+    expect((await creds(m, 'decrypt')).exit).toBe(0);
+    expect(JSON.parse(raw(m)).credentials).toEqual(JSON.parse(old).credentials);
+  });
+
   test('stays unencrypted after decrypt until the owner asks again, also when a key is confirmed or saved', async () => {
     const m = withOldFile();
     const key = await confirmed(m);
