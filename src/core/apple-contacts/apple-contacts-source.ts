@@ -75,6 +75,8 @@ export interface AppleContactsState extends Record<string, unknown> {
   facts_at?: string;
   /** Contacts whose person page is owed until facts is first set: those an earlier gbrain left, and those that changed since; kept through runs that stop. */
   deferred?: string[];
+  /** Contacts an earlier gbrain had listed for the owner, kept until facts is first set: one settled since may have facts on no page yet. */
+  waited?: string[];
   /** The last complete read of every contact: when it ended and how long it took. */
   full_read?: FullRead;
   item_holds?: unknown;
@@ -203,6 +205,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const reviewsKey = () => JSON.stringify([...reviews.values()].map(r => [r.contact_id, r.slug, r.candidates.map(c => [c.source_id, c.slug]), r.decided ?? null]).sort());
   let savedReviews = reviewsKey();
   const recheck = !!opts.full || !state.cursor;
+  if (!state.facts && reviews.size) state.waited = [...new Set([...state.waited ?? [], ...reviews.keys()])].sort();
   const owed = new Set(state.deferred ?? []);
   const touched = new Set<string>();
   /** Contacts the helper reported deleted whose deletion waits for the end of the run (the delete floor), kept in the database. */
@@ -436,15 +439,14 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
 
     if (contacts && !blocked && !signal?.aborted) {
       const { applied, appliedAt, ambiguous } = await reconcilePersonFacts(engine, sourceId, {
-        contacts, countryCode, contactsDir: cfg.contactsDir, applied: state.facts, appliedAt: state.facts_at, owed: changedSinceUpgrade(), recheck, log, held: new Set(holds.holds.heldKeys().map(k => k.slice(appleContactHoldKey('').length))),
+        contacts, countryCode, contactsDir: cfg.contactsDir, applied: state.facts, appliedAt: state.facts_at, owed: changedSinceUpgrade(), waited: new Set(state.waited), recheck, log, held: new Set(holds.holds.heldKeys().map(k => k.slice(appleContactHoldKey('').length))),
         failed: (slug, error) => {
           if (stopsRun(error)) throw error;
           summary.failedFiles++;
           log('[apple-contacts] ' + sourceId + ': the facts on ' + slug + ' were not updated: ' + (error instanceof Error ? error.message : String(error)));
         },
       });
-      Object.assign(state, { facts: applied, facts_at: appliedAt });
-      delete state.deferred;
+      Object.assign(state, { facts: applied, facts_at: appliedAt, deferred: undefined, waited: undefined });
       // A second person page with the contact's email or phone came later: the owner decides, and its facts stay until then.
       for (const id of ambiguous) {
         const page = reviews.has(id) ? null : await storedContact(engine, sourceId, id);

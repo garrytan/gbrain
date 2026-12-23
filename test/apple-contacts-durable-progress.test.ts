@@ -780,7 +780,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     "UPDATE op_checkpoints SET completed_keys=completed_keys #- $2::text[] WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? $1 AND completed_keys #> $2::text[] IS NOT NULL RETURNING op", [contact, ['0', 'state', ...path]])).length;
   /** The source's saved state and pages as gbrain wrote them before #13336: no applied facts, a holder row. */
   const asBefore = async (sourceId: string, contact: string, holders: Record<string, string> | null) => {
-    expect(await dropState(contact, 'facts')).toBe(1);
+    for (const key of ['facts', 'facts_at']) expect(await dropState(contact, key)).toBe(1);
     if (holders) await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('apple-contacts-person-facts',$1,$2::text::jsonb)`, [sourceId, JSON.stringify([holders])]);
   };
   const factRows = (sourceId: string) => engine.executeRaw('SELECT id,fact,expired_at,valid_until,superseded_by FROM facts WHERE source=$1 ORDER BY id', [`apple-contacts:${sourceId}`]);
@@ -837,6 +837,139 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     await run();
     expect(await activeOn(`people/${old}-example`)).toEqual([FACTS[0]!, FACTS[1]!, 'Contacts group: Reef Club', FACTS[2]!]);
     expect(await activeOn(`people/${late}-example`)).toEqual(FACTS);
+  }, 60_000);
+
+  for (const how of ['ends', 'stops first'] as const) test(`a contact an earlier gbrain listed for the owner gets its facts when it is settled before the first run after an upgrade (the run ${how})`, async () => {
+    const name = `zelda-${how[0]}`;
+    for (const source of ['default', 'people-b']) await person(name, `${name}@example.invalid`, source);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+    await asBefore(id, `c-${name}`, null);
+    await engine.softDeletePage(`people/${name}-example`, { sourceId: 'people-b' });
+    if (how === 'stops first') {
+      stub.full = false;
+      await expect(run({}, dying(async () => (await readSyncStatus(engine, id)).identity_reviews === undefined))).rejects.toThrow('synthetic stop');
+      expect(await factsOf(id)).toEqual([]);
+      stub.full = true;
+    }
+    await run();
+    expect(await activeOn(`people/${name}-example`)).toEqual(FACTS);
+  }, 60_000);
+
+  test('a contact settled before the first run after an upgrade gets its facts on the next run when its page changes during that one', async () => {
+    const slug = 'people/zadie-example';
+    for (const source of ['default', 'people-b']) await person('zadie', 'zadie@example.invalid', source);
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-zadie', worker('zadie'));
+    await run();
+    await asBefore(id, 'c-zadie', null);
+    await engine.softDeletePage(slug, { sourceId: 'people-b' });
+    let skipped = 0;
+    await run({}, new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'readPageSnapshot') return typeof value === 'function' ? value.bind(target) : value;
+      return async (at: string, opts: never) => at === slug && !skipped++ ? null : target.readPageSnapshot(at, opts);
+    } }));
+    expect(skipped).toBe(1);
+    expect(await factsOf(id)).toEqual([]);
+    await run();
+    expect(await activeOn(slug)).toEqual(FACTS);
+  }, 60_000);
+
+  test('a contact an earlier gbrain lists between two unfinished runs after an upgrade gets its facts once it is settled', async () => {
+    const both = async (name: string) => { for (const source of ['default', 'people-b']) await person(name, `${name}@example.invalid`, source); };
+    await both('zephyr');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-zephyr', worker('zephyr'));
+    await run();
+    await asBefore(id, 'c-zephyr', null);
+    stub.full = false;
+    await run();
+    await both('zandra');
+    stub.upsert('c-zandra', worker('zandra'));
+    await run();
+    // As that gbrain leaves it: listed for the owner, with nothing owed.
+    expect(await dropState('c-zandra', 'deferred')).toBe(1);
+    await engine.softDeletePage('people/zandra-example', { sourceId: 'people-b' });
+    stub.full = true;
+    await run();
+    expect(await activeOn('people/zandra-example')).toEqual(FACTS);
+  }, 60_000);
+
+  test('what the owner replaced stays replaced when a contact that waited is settled before the first run after an upgrade', async () => {
+    const slug = 'people/zinnia-example';
+    await person('zinnia', 'zinnia@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-zinnia', worker('zinnia'));
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Job title: Baker', entity: slug, source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId(slug, FACTS[2]!) });
+    await person('zinnia', 'zinnia@example.invalid', 'people-b');
+    await run();
+    expect((await readSyncStatus(engine, id)).identity_reviews?.map(r => r.needs_human)).toEqual([true]);
+    await asBefore(id, 'c-zinnia', { [`default\t${slug}`]: 'c-zinnia' });
+    await engine.softDeletePage(slug, { sourceId: 'people-b' });
+    await run();
+    expect(await activeOn(slug)).toEqual([FACTS[0]!, FACTS[1]!, 'Job title: Baker'].sort());
+  }, 60_000);
+
+  for (const how of ['the next run', '--full'] as const) test(`facts an earlier gbrain took off before the upgrade come back with ${how}, and what the owner replaced does not`, async () => {
+    const full = how === '--full', name = full ? 'zeke' : 'zola', slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Job title: Baker', entity: slug, source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId(slug, FACTS[2]!) });
+    const left = await activeOn(slug);
+    // That gbrain took a waiting contact's facts off its page.
+    if (!full) {
+      await person(name, `${name}@example.invalid`, 'people-b');
+      await run();
+      expect((await readSyncStatus(engine, id)).identity_reviews?.map(r => r.needs_human)).toEqual([true]);
+    }
+    await syncPersonFacts(engine, id, { source_id: 'default', slug }, [], () => {});
+    expect(await factsOf(id)).toEqual([]);
+    await asBefore(id, `c-${name}`, null);
+    if (full) await run(); else await engine.softDeletePage(slug, { sourceId: 'people-b' });
+    await run({ full });
+    expect(await activeOn(slug)).toEqual(left);
+    await run({ full: true });
+    expect(await activeOn(slug)).toEqual(left);
+  }, 60_000);
+
+  const saved: Array<[full: boolean, taken: boolean, copy: string, where: 'the person' | 'no entity' | 'no page or entity']> = [
+    [false, true, '', 'the person'], [false, true, '.', 'the person'], [false, false, '.', 'the person'], [true, true, '', 'the person'], [true, true, '.', 'the person'],
+    [false, true, '', 'no entity'], [false, false, '', 'no entity'], [true, true, '', 'no entity'], [true, false, '', 'no entity'], [true, true, '', 'no page or entity'], [true, false, '', 'no page or entity'],
+  ];
+  for (const [i, [full, taken, copy, where]] of saved.entries()) test(`a company the owner saved ("${FACTS[0]}${copy}", for ${where}${taken ? ', after an earlier gbrain took it off' : ''}) and replaced stays replaced with ${full ? '--full' : 'the next run'}`, async () => {
+    const name = `zubin-${i}`, slug = `people/${name}-example`, company = `Company: Orchard Example ${i}`;
+    const said = { source_id: 'default', provenance: 'user: said on the phone', infer_entity: false };
+    const second = () => person(name, `${name}@example.invalid`, 'people-b');
+    let id = 0;
+    const save = async () => {
+      ({ id } = await operationsByName.remember!.handler(ctxOf(), { ...said, fact: company + copy, ...(where === 'the person' ? { entity: slug } : {}) }) as { id: number });
+      if (where === 'no page or entity') await engine.executeRaw('UPDATE facts SET source_markdown_slug=NULL,row_num=NULL WHERE id=$1', [id]);
+      expect(await engine.executeRaw('SELECT entity_slug,source_markdown_slug FROM facts WHERE id=$1', [id])).toEqual([where === 'the person' ? { entity_slug: slug, source_markdown_slug: slug }
+        : { entity_slug: null, source_markdown_slug: where === 'no entity' ? 'memory/unattributed' : null }]);
+    };
+    await person(name, `${name}@example.invalid`);
+    if (!full && !taken) await second();
+    if (full && !taken) await save();
+    const source = await syncedSource(6);
+    stub.upsert(`c-${name}`, { ...worker(name), organization: `Orchard Example ${i}` });
+    await source.run();
+    if (taken && !full) { await second(); await source.run(); }
+    if (taken) await syncPersonFacts(engine, source.id, { source_id: 'default', slug }, [], () => {});
+    if (!full || taken) await save();
+    await asBefore(source.id, `c-${name}`, null);
+    if (full) await source.run();
+    await operationsByName.remember!.handler(ctxOf(), { ...said, entity: slug, fact: 'Company: Bakery Example', replaces: Number(id) });
+    if (!full) await engine.softDeletePage(slug, { sourceId: 'people-b' });
+    for (let round = 0; round < 2; round++) {
+      await source.run({ full });
+      expect(await activeOn(slug)).toEqual(['Company: Bakery Example', ...FACTS.slice(1)]);
+    }
   }, 60_000);
 
   for (const record of ['kept', 'none', 'holder'] as const) test(`a contact page the user deleted leaves the facts on the person page while the contact exists (record: ${record})`, async () => {

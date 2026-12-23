@@ -8,6 +8,7 @@ important: data-loss
 - A contact deleted in Contacts takes its facts off the person page even when the sync stopped halfway through. Rows an earlier version left behind for a deleted contact come off on the next complete run.
 - When one contact leaves a person page and another one matches it, the page gets the second contact's facts, whichever is read first.
 - A contact you match to one person after it waited for you now brings its Contacts groups to the person page along with its company and job title, on managed brains too.
+- A contact that waited for you under an earlier version, and that you settled just before upgrading, gets its facts on the first sync. `--full` also writes back facts an earlier version took off a page itself.
 - If the contacts or your country code setting can't be read, that run changes no person page. Before, an unreadable setting was taken as country code 1.
 - A contact fact you replaced, withdrew or purged isn't written again while the contact still says the same, also with `--full`, when the person page is renamed, or when the person stops matching the contact for a while.
 - A contact you linked to a person by hand no longer stops every Apple Contacts sync with an error when its email or phone matches two people, and it isn't listed as waiting for you (#13739, reported by @ReeceHarding).
