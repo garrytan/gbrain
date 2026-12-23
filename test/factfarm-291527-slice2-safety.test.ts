@@ -539,6 +539,17 @@ for (const backend of testBackends()) {
       expect((await recallActive(BOB)).facts.map(f => f.fact)).toEqual(['Clock drift was seen two times']);
     });
 
+    test('a private fact that was forgotten does not retire the shared one with the other sign when its conversation is read again', async () => {
+      const talk = 'conversations/drift-shared';
+      await seedConversationPage(talk, 'Clock drift was 5ms');
+      const spoken = [{ entity_slug: BOB, fact: 'Clock drift was 5ms', kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE }];
+      await publishConv(SRC, talk, spoken, { scope: 'full' });
+      const { id } = JSON.parse((await call('remember', { fact: 'Clock drift was -5ms', entity: BOB, visibility: 'private', provenance: 'chat' })).text);
+      expect((await call('forget', { id: String(id) })).isError).toBe(false);
+      await publishConv(SRC, talk, [...spoken, { ...spoken[0]!, fact: 'Bob fixed the clock' }], { scope: 'full' });
+      expect((await activeFactsFor(BOB)).map(f => f.fact).sort()).toEqual(['Bob fixed the clock', 'Clock drift was 5ms']);
+    });
+
     test('a forgotten fact on a deleted page does not stop the purge of its opposite', async () => {
       const row = (fact: string, slug: string) => ({ entity_slug: BOB, fact, kind: 'fact' as const, visibility: 'world' as const, source: CONV_SOURCE, source_markdown_slug: slug, row_num: 1 });
       await seedConversationPage('conversations/one', 'Clock drift was -5ms');

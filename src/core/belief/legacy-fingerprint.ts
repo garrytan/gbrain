@@ -5,6 +5,12 @@ import { factFingerprintV2Sql } from '../facts/withdrawal-schema.ts';
 /** Whether a belief event is of one of the purged claims (`claimKey` strings); one whose text is gone matches by its fingerprint alone. */
 export const purgedClaimSql = (keys: string): string => `(claim_fp = ANY(ARRAY(SELECT left(claim_key, 64) FROM unnest(${keys}::text[]) AS claim_key)) AND (COALESCE(value->>'fact', value->>'claim') IS NULL OR ${claimKeysMatchSql("COALESCE(value->>'fact', value->>'claim')", keys, 'claim_fp')}))`;
 
+/** SQL: the purge's redaction of purged keys (engine-sql/belief-purge-ledger.ts redactPurgedBeliefKeys). Built here, beside purgedClaimSql, because its placeholders are numbered by hand. */
+export const REDACT_PURGED_KEYS_SQL = `UPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true
+    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND ${purgedClaimSql('$2')})
+        OR page_lifetime = ANY($3::uuid[]))
+      AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id`;
+
 export const legacySubjectKeysSql = (claims: string): string => `SELECT DISTINCT e.subject_key FROM unnest(${claims}) AS c
   CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(c) AS fp, ${factFingerprintV2Sql('c')} AS v2) x
   JOIN belief_events e ON e.source_id = $1 AND e.claim_fp = x.v2

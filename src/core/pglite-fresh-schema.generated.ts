@@ -589,7 +589,7 @@ AS \$function\$
 CREATE OR REPLACE FUNCTION public.gbrain_fact_marks(claim text)
  RETURNS text
  LANGUAGE sql
- IMMUTABLE STRICT COST 1000
+ IMMUTABLE STRICT
 AS \$function\$
       SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
         SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,

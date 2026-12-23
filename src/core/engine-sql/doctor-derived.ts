@@ -17,7 +17,6 @@
  * No member is left to refuse with `engine_capability_missing`.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
-import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 /**
  * The members of this file. Each replaced a statement a doctor check (or a repair it shares) ran through its
@@ -871,9 +870,9 @@ const ONTOLOGY_FACTS_SQL = `
     SELECT f.id, f.source_id, f.entity_slug, f.dimension, f.source, f.source_markdown_slug AS page, f.row_num,
            to_char(f.expired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expired_at,
            (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
-             AND (w.subject='*' OR w.subject=f.entity_slug) AND ${ledgerMarksSql('w', 'f.fact')} AND w.fact_hash=fp.fp)
+             AND (w.subject='*' OR w.subject=f.entity_slug) AND (w.marks = '*' OR w.marks = gbrain_fact_marks(f.fact)) AND w.fact_hash=fp.fp)
             OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
-             AND (w.subject='*' OR w.subject=f.entity_slug) AND ${ledgerMarksSql('w', 'f.fact')} AND w.fact_hash=fp.fp_v1)) AS withdrawn,
+             AND (w.subject='*' OR w.subject=f.entity_slug) AND (w.marks = '*' OR w.marks = gbrain_fact_marks(f.fact)) AND w.fact_hash=fp.fp_v1)) AS withdrawn,
            f.consolidated_into IS NOT NULL AS consolidated,
            EXISTS (SELECT 1 FROM facts d WHERE d.source_id=f.source_id AND d.entity_slug=f.entity_slug
   AND d.dimension=f.dimension AND d.value_hash=f.value_hash AND d.source_markdown_slug=f.source
