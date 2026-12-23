@@ -5,3 +5,4 @@
 - When a changed test helper has many importers, the stress check samples ten of them. If nothing runs in a sampled file because its test switch is off, the check now says `nothing ran` and stresses the next importer instead. It never counts such a file as a pass, and it still fails when a changed test file runs nothing.
 - The test that installs the packed Postgres driver now runs in CI. It sat behind a switch that no job set, so it had never run there.
 - More tests that often made people rerun CI no longer depend on how fast the machine is: the Rust engine's private-read tests on macOS, the keyword-search timeout test on Postgres, and the hook tests that check what a hook delivers.
+- The doctor output tests no longer read the machine's own `CLAUDE_CONFIG_DIR`, so they pass on a computer where Claude Code sets it.

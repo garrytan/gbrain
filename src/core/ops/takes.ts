@@ -316,7 +316,7 @@ export const THINK_REMOTE_MODELS_KEY = 'think.remote_models';
  */
 async function remoteThinkModel(engine: OperationContext['engine'], requested: string | undefined): Promise<{ model?: string; ignored?: 'not_allowed' | 'unusable' }> {
   if (!requested) return {};
-  const [{ resolveModel }, { normalizeModelId }, { probeChatModel, isAvailable }] = await Promise.all([
+  const [{ chatKeyStopped, resolveModel }, { normalizeModelId }, { probeChatModel, isAvailable }] = await Promise.all([
     import('../model-config.ts'), import('../model-id.ts'), import('../ai/gateway.ts'),
   ]);
   const resolve = async (cliFlag?: string) => normalizeModelId(await resolveModel(engine, { cliFlag, configKey: 'models.think', tier: 'deep', fallback: 'opus' }));
@@ -324,7 +324,8 @@ async function remoteThinkModel(engine: OperationContext['engine'], requested: s
   if (wanted === host) return {};
   const allowed = await Promise.all((listed ?? '').split(',').map(m => m.trim()).filter(Boolean).map(m => resolve(m)));
   if (!allowed.includes(wanted)) return { ignored: 'not_allowed' };
-  return probeChatModel(wanted).ok && isAvailable('chat', wanted) ? { model: wanted } : { ignored: 'unusable' };
+  // A model whose saved key the owner stopped stays the one asked for, so its answer isn't bought from the host's other provider.
+  return chatKeyStopped(wanted) || (probeChatModel(wanted).ok && isAvailable('chat', wanted)) ? { model: wanted } : { ignored: 'unusable' };
 }
 
 const think: Operation = {
@@ -448,7 +449,7 @@ const think: Operation = {
     const { recordThinkAnswer, feedbackMetaFields } = await import('../feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'think', result));
     const evidence = result.taint_refs && [...result.taint_refs, ...(result.room_extra ?? [])];
-    delete result.feedback_evidence; delete result.taint_refs; delete result.room_extra;
+    delete result.feedback_evidence; delete result.taint_refs; delete result.room_extra; delete result.quotes_hidden;
     const { persist: _persist, persist_base: _persistBase, ...visible } = result;
     // GBRA-498: a think answer going into a room is marked at the strictest class of everything it was built from.
     return keepRoomEvidence({
