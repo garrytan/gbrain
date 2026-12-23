@@ -561,6 +561,12 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+/** Refuses a request_id that was used for another write. delete_page leaves `force` out of a purge; an earlier version's request has it. */
+function assertPriorIntent(prior: WriteRequest, sourceId: string, operation: string, callerIntent: Record<string, unknown>, purging: boolean): void {
+  const digest = (intent: Record<string, unknown>) => intentDigest({ operation, sourceId, slug: prior.slug, callerIntent: intent });
+  assertReplayIntent(prior, purging && prior.digest === digest({ ...callerIntent, force: true }) ? prior.digest : digest(callerIntent));
+}
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -675,9 +681,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (prior) {
     await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
     await authorizeStoredRequest(ctx.engine, prior);
-    const digest = (intent: Record<string, unknown>) => intentDigest({ operation: input.operation, sourceId, slug: prior.slug, callerIntent: intent });
-    // delete_page leaves `force` out of a purge; an earlier version's request has it.
-    assertReplayIntent(prior, purging && prior.digest === digest({ ...callerIntent, force: true }) ? prior.digest : digest(callerIntent));
+    assertPriorIntent(prior, sourceId, input.operation, callerIntent, purging);
     return { prior };
   }
   // E: a write on an existing page addresses the exact stored row (legacy-slug-put.ts storedWriteSlug), so a page stored under another spelling changes in place, never a composed twin.

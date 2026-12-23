@@ -196,6 +196,7 @@ for (const kind of testBackends()) {
         engine = brain.engine;
         const pageIn = async (id: string) => (await copy.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2', [id, PAGE]))[0]!.id;
         await recordDerivationInputs(copy, { table: 'pages', id: await pageIn('gum'), sourceId: 'gum' }, [{ table: 'pages', id: await pageIn('fir') }]);
+        await importFromContent(copy, 'notes/unrelated', '# Unrelated\n\nA page of its own.\n', { noEmbed: true, sourceId: 'gum' });
         const [{ db }] = await copy.executeRaw<{ db: string }>('SELECT current_database() AS db') as [{ db: string }], url = new URL(process.env.DATABASE_URL!);
         Object.assign(url, { pathname: `/${db}`, username: role, password: 'scoped' });
         await copy.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'scoped' NOSUPERUSER NOBYPASSRLS`);
@@ -211,6 +212,20 @@ for (const kind of testBackends()) {
           const made = async () => (await runExport(scoped, ['--dir', join(root, randomUUID()), '--source', 'gum']))!.made_from_closed_sources ?? 0;
           expect(await made()).toBe(0);
           await close(copy, 'fir');
+          expect(await made()).toBe(1);
+          // Without a policy on a table that says what stands on a page, nothing tells which page to leave out.
+          for (const table of ['facts', 'takes', 'timeline_entries', 'slug_rename_history']) {
+            await copy.executeRaw(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
+            await copy.executeRaw(`DROP POLICY ${role}_open ON ${table}`);
+            expect({ table, made: await made() }).toEqual({ table, made: 2 });
+            await copy.executeRaw(`CREATE POLICY ${role}_open ON ${table} FOR ALL TO ${role} USING (true) WITH CHECK (true)`);
+          }
+          // A policy that leaves out some edges or renames tells as little.
+          for (const table of ['derivation_inputs', 'slug_rename_history']) {
+            await copy.executeRaw(`ALTER POLICY ${role}_open ON ${table} USING (source_id <> 'gum')`);
+            expect({ table, made: await made() }).toEqual({ table, made: 2 });
+            await copy.executeRaw(`ALTER POLICY ${role}_open ON ${table} USING (true)`);
+          }
           expect(await made()).toBe(1);
           await openAt(copy, 'fir');
           for (const rights of ['no policy', 'no grant']) {

@@ -35,6 +35,7 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
     let batches = 0, largestBatch = 0, ledgerReads = 0, normalizations = 0;
     let executeRawQueries = 0, rawQueries = 0, transactions = 0, stagingPayloadBytes = 0, stagingManifestBytes = 0;
     const real = engine.executeRaw, raw = engine.getRawData, transaction = engine.transaction, close = ExportStage.prototype.close;
+    const ledger = engine.listExportWithdrawals, ledgerBytes = engine.readExportWithdrawalLedgerBytes;
     try {
       await engine.executeRaw('DELETE FROM pages');
       await engine.executeRaw("DELETE FROM fact_withdrawals WHERE source_id='default'");
@@ -58,10 +59,13 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
         executeRawQueries++;
         const rows = await real.call(this, query, params, options);
         if (query.includes('ORDER BY p.id LIMIT 256')) { batches++; largestBatch = Math.max(largestBatch, rows.length); }
-        if (query.includes('SELECT visibility,fact_hash,withdrawn_at')) ledgerReads++;
         if (query.includes('AS lines(line,ord)')) normalizations++;
         return rows as never;
       };
+      // PostgresEngine runs these two reads on its own connection, not through executeRaw.
+      const own = backend === 'postgres' ? 1 : 0;
+      engine.listExportWithdrawals = async function (sourceId) { ledgerReads++; executeRawQueries += own; return ledger.call(this, sourceId); };
+      engine.readExportWithdrawalLedgerBytes = async function (sourceId) { executeRawQueries += own; return ledgerBytes.call(this, sourceId); };
       engine.getRawData = async function (...args) { rawQueries++; return raw.apply(this, args); };
       engine.transaction = async function (fn) { transactions++; return transaction.call(this, fn) as never; };
       ExportStage.prototype.close = function () {
@@ -90,7 +94,7 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
         totalSqlStatements: executeRawQueries + rawQueries + transactions * 2,
         batches, largestBatch, durationMs: Math.round(performance.now() - started), exportMs: Math.round(performance.now() - started - seededMs), peakRssKb: process.resourceUsage().maxRSS }));
     } finally {
-      engine.executeRaw = real; engine.getRawData = raw; engine.transaction = transaction; ExportStage.prototype.close = close;
+      engine.executeRaw = real; engine.getRawData = raw; engine.transaction = transaction; engine.listExportWithdrawals = ledger; engine.readExportWithdrawalLedgerBytes = ledgerBytes; ExportStage.prototype.close = close;
       rmSync(dir, { recursive: true, force: true });
     }
   }, 900000);

@@ -435,7 +435,7 @@ async function withhold(tx: BrainEngine, intent: PurgeMirrorIntent, run: ReplayR
   for (const { id } of rows) {
     // A withdrawal reaches every fact with the same words about the same person or thing.
     const commitMeta: { expiredIds?: number[] } = {};
-    for (const page of (await recordFactWithdrawal(tx, id, src, false, { publicationId: randomUUID(), semanticReview: false, saveVersions: false, commitMeta })).pages) pages.add(page.slug);
+    for (const page of (await recordFactWithdrawal(tx, id, src, false, { publicationId: randomUUID(), semanticReview: false, keepOldVersions: true, commitMeta })).pages) pages.add(page.slug);
     for (const also of commitMeta.expiredIds ?? []) hidden.add(also);
   }
   // A fact on a page is kept from other readers with its source (closed-sources.ts); one on no page by a mark of its own.

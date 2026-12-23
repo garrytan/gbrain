@@ -15,7 +15,7 @@ important: data-loss
 - The database keeps a source closed, also when an older version syncs the same Postgres brain. That sync finishes and loses nothing. An older version can't open the source.
 - **Update every machine that uses the brain before you restore a backup.** On a closed source, an older `gbrain doctor` and `gbrain access rule list` blame the folder-rule file. That file is fine, so don't change it. An older version also still shows what a job made from the closed source and saved in an open one. Run `gbrain beliefs open` with this version or a newer one.
 - While a source is closed, your own commands and jobs go on as before, and `gbrain export` leaves that source out.
-- What a job makes from a closed source is as closed as that source, also when it was saved in an open one, such as an answer from `gbrain think --save`. Everyone can read it again once you open the source.
+- What a job makes from a closed source is as closed as that source, also when it was saved in an open one, such as an answer from `gbrain think --save`. A fact, take or timeline entry made from it closes the whole page it's written on. Everyone can read it again once you open the source.
 - A purge command from before a restore no longer deletes a newer page or fact that has the old name or number. After a restore, purges are refused until the ones made after the backup are applied.
 - A damaged, shortened or missing purge record (`purge-events.jsonl`) is noticed and exits 19, and every purge it still has is applied. If a line is damaged or lost, or the file that counts the purges is missing, every source closes until you open it. `gbrain doctor` warns when that file is missing. Each line now has a checksum. If the record can't be written in full, the purge is refused and deletes nothing.
 - A purge deletes only linked rows its preview listed. If one was added or changed since, it deletes nothing, prints the new preview and exits 3.
@@ -39,4 +39,5 @@ important: data-loss
 - The search doesn't cover other sources, Git history, backups, files that aren't Markdown, files outside the page folder, logs or other machines.
 - The same statement saved about someone else is a separate fact and stays. The message gives its fact ID.
 - A backup from before a purge brings the text back. GBrain applies the purge again if the purge record is there, and says so when it isn't.
+- On PostgreSQL, `gbrain beliefs replay-purges` with an older copy of the purge record doesn't know purges made after that copy, even while the original database is still running. It ends with exit 0 and says up to which date it is complete. Text purged after that date is readable again. Use the newest `purge-events.jsonl` and `purge-events.last.json`. A fix is planned for December 24.
 - Restoring an archive into the Rust engine doesn't search for leftover text.

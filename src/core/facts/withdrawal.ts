@@ -8,6 +8,7 @@ import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -112,8 +113,8 @@ export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourc
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
   opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
-    /** false saves no version of the pages it changes: a version states the fact, and on a segmented page at its version limit it would push out the oldest one. */
-    saveVersions?: boolean;
+    /** Pushes out no saved version. A segmented page gets no new one: its history may lack revisions (belief/preimages.ts). */
+    keepOldVersions?: boolean;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
@@ -151,10 +152,10 @@ export async function recordFactWithdrawal(
     if (opts.commitMeta) opts.commitMeta.found = true;
     const ledger = affected.length ? await readLedgerSource(tx, sourceId) : null;
     // W1 (docs/designs/BELIEF_LEDGER.md section 10): the pre-withdrawal body stays readable at its revision.
-    if (opts.saveVersions !== false && ledger && coverageActive(ledger.coverage)) {
+    if (ledger && coverageActive(ledger.coverage)) {
       for (const page of affected) {
         const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });
-        if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);
+        if (preimage && !(opts.keepOldVersions && isSegmentedPage(preimage.page))) await createPageVersion(tx, page.slug, sourceId, preimage, { keepOld: opts.keepOldVersions });
       }
     }
     const batch = async (fn: () => Promise<WithdrawalCommit>) => opts.publication ? fn()
