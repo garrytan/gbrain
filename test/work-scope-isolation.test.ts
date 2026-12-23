@@ -16,6 +16,7 @@ import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import { mutateClientLifecycle } from '../src/core/grants/lifecycle.ts';
 import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../src/core/grants/service.ts';
 import { deliveryPath } from '../src/core/harness/delivery.ts';
+import { MIGRATIONS } from '../src/core/migrate.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
 import { isCallable } from '../src/core/ops/callable.ts';
@@ -727,6 +728,38 @@ for (const kind of testBackends()) {
       const rows = await engine.executeRaw<{ principal_id: string; state: string }>('SELECT principal_id, state FROM wake_subscriptions');
       expect(Object.fromEntries(rows.map(r => [r.principal_id, r.state]))).toEqual({ [client.clientId]: 'ended', [minted.id]: 'ended', [kept.clientId]: 'delivered' });
     });
+
+    test('the upgrade changes no existing client\'s takes holders: one with none stored still has none and reads only world takes', async () => {
+      const [page] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'people/alice-example'`);
+      await engine.addTakesBatch(['world', 'alice-example'].map((holder, i) => ({ page_id: page!.id, row_num: i + 1, claim: `${holder} says the ${MARK} lamp is lit`, kind: 'take' as const, holder, weight: 0.7 })));
+      const says = async (client: { clientId: string; clientSecret: string }) => {
+        const token = (await askToken(client, { grant_type: 'client_credentials' })).access_token!;
+        const listed = await mcp(token, 'tools/call', { name: 'takes_list', arguments: {} });
+        return ['world', 'alice-example'].filter(holder => listed.includes(`${holder} says the ${MARK} lamp is lit`));
+      };
+      const named = async () => await provider.registerClientManual(`client-${++n}`, ['client_credentials'], 'read', [], 'default', ['default'], undefined, undefined,
+        { scopes: ['read'], takesHolders: ['alice-example'] }) as { clientId: string; clientSecret: string };
+      const never = await register('read');
+      const dropped = await named();
+      await engine.executeRaw('UPDATE oauth_clients SET takes_holders = NULL WHERE client_id = $1', [dropped.clientId]);
+      const stored = () => engine.executeRaw('SELECT client_id, takes_holders, allowed_operations, grant_profile, grant_revision FROM oauth_clients ORDER BY client_id');
+      const before = await stored();
+
+      const { version } = MIGRATIONS.find(m => m.name === 'work_graph')!;
+      const tables = await engine.executeRaw<{ tablename: string }>(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'work\\_%'`);
+      expect(tables).toHaveLength(10);
+      await engine.executeRaw(`DROP TABLE ${tables.map(t => t.tablename).join(', ')} CASCADE`);
+      await engine.executeRaw(`UPDATE config SET value = $1 WHERE key = 'version'`, [String(version - 1)]);
+      await engine.initSchema();
+      expect(await engine.executeRaw(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'work\\_%'`)).toHaveLength(10);
+
+      expect(await stored()).toEqual(before);
+      for (const client of [never, dropped]) {
+        expect((await readClientGrant(engine, client.clientId)).takesHolders).toBeNull();
+        expect(await says(client)).toEqual(['world']);
+      }
+      expect(await says(await named())).toEqual(['alice-example']);
+    }, 120_000);
 
     test('a client without a work scope still narrows, refreshes and reaches memory as before', async () => {
       const client = await register('read write');
