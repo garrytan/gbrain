@@ -335,14 +335,17 @@ async function applyRename(
   if (!plan.company && holds?.existing.has(to)) {
     const heldRec = holds.existing.get(to)!;
     const heldOrigins = allHoldOrigins(heldRec);
-    if (heldOrigins.length > 0) {
+    const matchingHeld = heldOrigins.filter(o => o.sourcePath === from || (oldSlug !== undefined && o.slug === oldSlug));
+    const checkOrigins = heldRec.meta.reason === 'origin_unknown' ? heldOrigins : matchingHeld;
+    if (checkOrigins.length > 0) {
       const live = await liveHoldOrigins(engine, sidForRename, heldRec);
-      if (live.length === 0) {
+      const liveMatch = live.filter(o => checkOrigins.some(c => c.pageId === o.pageId));
+      if (liveMatch.length === 0) {
         heldOriginDeleted = true;
         skipHeldRename = true;
       } else if (oldSlug !== undefined) {
         const atOld = await engine.getPage(oldSlug, { sourceId: sidForRename });
-        if (!atOld || !live.some(o => o.pageId === Number(atOld.id))) skipHeldRename = true;
+        if (!atOld || !liveMatch.some(o => o.pageId === Number(atOld.id))) skipHeldRename = true;
       }
     }
   }
