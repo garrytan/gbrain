@@ -550,6 +550,38 @@ test('#13326: --undo-wave keeps the grade of a deleted page until the page is re
   });
 });
 
+test('calibration --undo-wave leaves both grades alone when another page takes a graded page\'s name meanwhile, and undoes both on the next run', async () => {
+  const [moved, taker] = ['Shafts on the page that moves', 'Bolts on the page that takes its name'];
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/undo-moved', takesPage('Undo moved', moved));
+    await putPage(engine, sourceId, 'notes/undo-taker', takesPage('Undo taker', taker));
+  }, async (engine, sourceId, root) => {
+    await onlyGradesOf(engine, sourceId);
+    expect(await gradeManaged(engine, sourceId, moved, 'w3-undo-moved')).toMatchObject({ applied: 1, quality: 'correct' });
+    expect(await gradeManaged(engine, sourceId, taker, 'w3-undo-taker')).toMatchObject({ applied: 1, quality: 'correct' });
+    const readPageSnapshot = engine.readPageSnapshot;
+    let swapped = false;
+    engine.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
+      if (!swapped && slug === 'notes/undo-moved') {
+        swapped = true;
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        for (const [from, to] of [['notes/undo-moved', 'notes/undo-moved-away'], ['notes/undo-taker', 'notes/undo-moved']] as const) {
+          await engine.executeRaw("UPDATE pages SET slug=$3, source_path=replace(source_path, $2 || '.md', $3 || '.md') WHERE source_id=$1 AND slug=$2", [sourceId, from, to]);
+          renameSync(join(root, `${from}.md`), join(root, `${to}.md`));
+        }
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+      return readPageSnapshot.call(this, slug, opts);
+    };
+    const first = await undo(engine).finally(() => { engine.readPageSnapshot = readPageSnapshot; });
+    expect(first).toMatchObject({ resolutions_reverted: 0, resolutions_kept: 2 });
+    expect(first.warnings[0]).toContain('another page has its name now');
+    for (const claim of [moved, taker]) expect(await verdictsOf(engine, claim)).toContainEqual({ applied: true, q: 'correct' });
+    expect(await undo(engine)).toMatchObject({ resolutions_reverted: 2, resolutions_kept: 0, warnings: [] });
+    for (const claim of [moved, taker]) expect((await verdictsOf(engine, claim)).every(v => !v.applied && v.q === null)).toBe(true);
+  });
+});
+
 test('a remote caller cannot undo a grade with undo_wave', async () => {
   const claim = 'Axles keep their grade from remote callers';
   await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/undo-remote', takesPage('Undo remote', claim)); }, async (engine, sourceId) => {

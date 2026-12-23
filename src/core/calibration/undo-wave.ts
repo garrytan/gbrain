@@ -228,8 +228,8 @@ export async function undoWave(
  * same transaction marks the take's verdicts as not applied. A page that refuses the write keeps the grade in both places.
  */
 async function undoManagedGrades(engine: BrainEngine, takeIds: number[], wave: string, resolvedBy: string) {
-  const takes = await engine.executeRaw<{ id: number; row_num: number; slug: string; source_id: string; verdicts: number }>(
-    `SELECT t.id::int AS id, t.row_num, p.slug, p.source_id,
+  const takes = await engine.executeRaw<{ id: number; page_id: number; row_num: number; slug: string; source_id: string; verdicts: number }>(
+    `SELECT t.id::int AS id, t.page_id::int AS page_id, t.row_num, p.slug, p.source_id,
             (SELECT COUNT(*)::int FROM take_grade_cache g WHERE g.take_id = t.id AND g.wave_version = $3 AND g.applied) AS verdicts
        FROM takes t JOIN pages p ON p.id = t.page_id
       WHERE t.id = ANY($1::bigint[]) AND t.resolved_by = $2 ORDER BY t.id`,
@@ -241,6 +241,7 @@ async function undoManagedGrades(engine: BrainEngine, takeIds: number[], wave: s
     try {
       const page = await engine.readPageSnapshot(take.slug, { sourceId: take.source_id });
       if (!page) throw new Error('the page is deleted');
+      if (page.page.id !== take.page_id) throw new Error('its page was renamed and another page has its name now');
       await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: take.source_id,
         dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
         slug: take.slug, source_id: take.source_id, expected_revision: page.revision, row_num: take.row_num,
