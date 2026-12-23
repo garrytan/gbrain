@@ -408,24 +408,20 @@ export function isRepoTopLevel(path: string): boolean {
 }
 
 /**
- * Whether the address an `insteadOf` rule produced still names the repository of `original`: the same path over SSH, or over
- * an https address `parseRemoteUrl` accepts once the account is taken out. A rule that leads to another repository, to plain
- * http or to an internal https host doesn't count.
+ * Whether the address an `insteadOf` rule produced still names the repository of `original`: the same path on the same host,
+ * over https with or without an account, or over SSH, where the host may also be `ssh.<host>` or an alias of the user's SSH
+ * config (`github-work`, `github.com-work`). A rule that leads to another repository, another host or plain http doesn't count.
  */
 function isRewriteOfSameRepo(rewritten: string, original: string): boolean {
   const repoPath = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
-  const wanted = repoPath(new URL(original).pathname);
-  const scp = rewritten.includes('://') ? null : /^(?:[^@/:\s]+@)?[^@/:\s]+:(.+)$/.exec(rewritten);
-  if (scp) return repoPath(scp[1]!) === wanted;
+  const { host, hostname, pathname } = new URL(original);
+  const sameSshHost = (name: string) => name === hostname || name === `ssh.${hostname}` || name.startsWith(`${hostname}-`) || !/[.:]/.test(name);
+  const scp = rewritten.includes('://') ? null : /^(?:[^@/:\s]+@)?([^@/:\s]+):(.+)$/.exec(rewritten);
+  if (scp) return sameSshHost(scp[1]!) && repoPath(scp[2]!) === repoPath(pathname);
   try {
     const url = new URL(rewritten);
-    if (url.protocol === 'https:') {
-      url.username = url.password = '';
-      parseRemoteUrl(url.href);
-    } else if (url.protocol !== 'ssh:') {
-      return false;
-    }
-    return repoPath(url.pathname) === wanted;
+    const sameHost = url.protocol === 'https:' ? url.host === host : url.protocol === 'ssh:' && sameSshHost(url.hostname);
+    return sameHost && repoPath(url.pathname) === repoPath(pathname);
   } catch {
     return false;
   }

@@ -422,7 +422,7 @@ export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config
       `  git -C ${at} status\n${startOver.trim()}`;
   }
   if (state === 'url-drift' && recordedOriginUrl(path) === remoteUrl) {
-    return `Source "${id}": a url.<base>.insteadOf rule in your Git settings sends ${remoteUrl} to another repository or to an address gbrain doesn't use, ` +
+    return `Source "${id}": a url.<base>.insteadOf rule in your Git settings sends ${remoteUrl} to another repository, another host or an address gbrain doesn't use, ` +
       `so gbrain doesn't sync the clone at ${path}. The clone is kept as it is. Correct the rule and run ${again}.`;
   }
   if (state === 'url-drift') {
@@ -434,7 +434,7 @@ export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config
   return `Source "${id}": the clone at ${path} has no origin, so gbrain doesn't sync it. The clone is kept as it is. Add it again:\n` +
     `  git -C ${at} remote add origin ${url}\n` +
     `  git -C ${at} fetch origin\n` +
-    `  git -C ${at} branch ${shellQuote(`--set-upstream-to=origin/${detectDefaultBranch(path)}`)}\n` +
+    `  git -C ${at} branch -u ${shellQuote(`origin/${detectDefaultBranch(path)}`)}\n` +
     `and run ${again}.${startOver}`;
 }
 
