@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,6 +12,31 @@ const host = process.env.GBRAIN_TEST_OPENCLAW_BIN;
 const root = resolve(import.meta.dir, '..');
 
 describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
+  test('loads the committed slim bundle from plugins.load.paths, as docs/mcp/OPENCLAW.md sets it up', async () => {
+    const slim = join(root, 'plugins', 'gbrain-context-engine');
+    const id = JSON.parse(readFileSync(join(slim, 'openclaw.plugin.json'), 'utf8')).id as string;
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-openclaw-slim-'));
+    try {
+      const configPath = join(dir, 'openclaw.json');
+      writeFileSync(configPath, JSON.stringify({
+        plugins: { allow: [id], load: { paths: [slim] }, entries: { [id]: { enabled: true } }, slots: { contextEngine: id, memory: 'none' } },
+        gateway: { mode: 'local' }, update: { checkOnStart: false }, models: { catalogRefresh: { enabled: false } },
+      }));
+      const child = Bun.spawn([host!, 'plugins', 'inspect', id, '--runtime', '--json'], {
+        cwd: dir, stdout: 'pipe', stderr: 'pipe', timeout: 45_000, killSignal: 'SIGKILL',
+        env: { PATH: process.env.PATH ?? '', HOME: dir, TMPDIR: dir, GBRAIN_HOME: dir, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: join(dir, '.openclaw') },
+      });
+      const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect(code, stderr).toBe(0);
+      const inspection = JSON.parse(stdout);
+      expect(inspection.plugin).toMatchObject({ id, status: 'loaded', imported: true, activated: true, source: join(realpathSync(slim), 'index.js') });
+      expect(inspection.plugin.contextEngineIds).toEqual(['gbrain-context', id]);
+      expect(inspection.diagnostics.filter((diagnostic: { level: string }) => diagnostic.level === 'error')).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test('loads the shipped plugin and injects the correct workspace into new conversations after restart', async () => {
     const databaseUrl = process.env.GBRAIN_TEST_OPENCLAW_DATABASE_URL;
     if (!databaseUrl) throw new Error('GBRAIN_TEST_OPENCLAW_DATABASE_URL must point to an isolated test Postgres');
