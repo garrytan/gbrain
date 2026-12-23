@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { runExtractExplain } from '../src/commands/extract-explain.ts';
 import { runExtractStatus } from '../src/commands/extract-status.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
-import { BRIEF_EDIT_MAX_AGE_MS, turnBrief } from '../src/core/context/proactive-brief.ts';
+import { assembleBrief, BRIEF_EDIT_MAX_AGE_MS } from '../src/core/context/proactive-brief.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { listRecordedHaltReasons7d } from '../src/core/engine-sql/doctor-derived.ts';
 import { previewSingleValue } from '../src/core/link-single-value.ts';
@@ -237,13 +237,15 @@ for (const backend of testBackends()) describe(`[${backend}] a UTC day in a data
       expect((await previewSingleValue(engine)).groups).toHaveLength(0);
 
       const now = Date.now();
-      const brief = async (session: string) => (await turnBrief(engine, { sourceId: 'default', prompt: 'Draft a reply to people/alice-example', sessionId: session, clock: { now, stopAt: now + 10_000 } }))?.items.map(i => i.text) ?? null;
+      const brief = async () => (await assembleBrief(engine, {
+        trigger: 'lexicon', local: true, clock: { now, stopAt: now + 10_000 }, counterparties: [{ slug: 'people/alice-example', source_id: 'default', display: 'Alice', confidence: 1 }],
+      }))?.items.map(i => i.text) ?? null;
       const windowDay = new Date(now - BRIEF_EDIT_MAX_AGE_MS).toISOString().slice(0, 10);
       const dayBefore = new Date(now - BRIEF_EDIT_MAX_AGE_MS - DAY_MS).toISOString().slice(0, 10);
       await engine.addTimelineEntry('people/alice-example', { date: dayBefore, source: 'test', summary: 'Too old' } as never, { sourceId: 'default' });
-      expect(await brief(`${zone}-1`)).toBeNull();
+      expect(await brief()).toBeNull();
       await engine.addTimelineEntry('people/alice-example', { date: windowDay, source: 'test', summary: 'Just inside' } as never, { sourceId: 'default' });
-      expect(String(await brief(`${zone}-2`))).toContain('Just inside');
+      expect(String(await brief())).toContain('Just inside');
     });
     expect(new Date().toISOString().slice(0, 10)).toBe(today);
   }, 60_000);

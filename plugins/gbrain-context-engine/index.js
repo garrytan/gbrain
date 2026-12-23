@@ -9479,6 +9479,7 @@ var init_date_bounds = __esm(() => {
 // src/core/link-validity.ts
 var packSemantics, LIVENESS_EXEMPT_LINK_TYPES, livenessExemptSql, OFF_VALUES;
 var init_link_validity = __esm(() => {
+  init_fragment();
   init_private_visibility();
   packSemantics = new Map;
   LIVENESS_EXEMPT_LINK_TYPES = Object.freeze(["amends"]);
