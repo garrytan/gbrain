@@ -152,6 +152,8 @@ export interface ExtractConversationFactsResult extends RetryCounts {
   facts_inserted: number;
   /** #7438: extracted claims left out because they match a purge tombstone (the rest of the page still publishes). */
   facts_skipped_purged?: number;
+  /** Extracted claims left out because the same words were forgotten in this source. */
+  facts_skipped_withdrawn?: number;
   /** Entity values that reached the shipped deterministic fallback slug path; GBRA-574 `unbacked_keys` of them kept a name key with no page. */
   fallback_slugify_count: number; unbacked_keys?: number;
   /** Entity values kept raw after a best-effort resolution failure. */

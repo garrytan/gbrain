@@ -322,13 +322,15 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
     expect(existsSync(file)).toBe(false);
   });
 
-  test('past the un-ingested ceiling a chat_unavailable file is still deleted (the bound stands)', async () => {
-    const file = join(dir, 'aged-past-ceiling.txt');
-    writeFileSync(file, corpus(1));
-    age(file, 91);
-    await legacyUnavailable(file, { progress: true });
-    gcCorpusTurnFiles(dir, RETENTION);
-    expect(existsSync(file)).toBe(false);
+  test('past the un-ingested ceiling a chat_unavailable file nothing has read is still deleted (the bound stands), and one with progress stays (#13438)', async () => {
+    for (const progress of [false, true]) {
+      const file = join(dir, 'aged-past-ceiling.txt');
+      writeFileSync(file, corpus(1));
+      age(file, 91);
+      await legacyUnavailable(file, { progress });
+      gcCorpusTurnFiles(dir, RETENTION);
+      expect(existsSync(file)).toBe(progress);
+    }
     expect(existsSync(corpusSpoolDir(dir))).toBe(false);
   });
 });

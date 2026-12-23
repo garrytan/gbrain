@@ -273,8 +273,8 @@ async function enqueueManagedPartialOnCut(opts: {
 }
 
 /**
- * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit or
- * access rule can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
+ * writeDerivedFacts with the page held for the whole write and this run's page lock confirmed inside it: a page edit
+ * can't land between the checks and the rows, and a run that lost its lock can't overwrite its successor's work.
  */
 export function writeHeldPage<T>(state: Pick<WholePageRunState, 'engine' | 'sourceId' | 'lock'>, slug: string, fn: (db: BrainEngine) => Promise<T>): Promise<T> {
   return writeDerivedFacts(state.engine, state.sourceId, slug, async (db) => {
@@ -374,7 +374,7 @@ export async function runWholePageSegmentLoop(opts: {
           `[extract-conversation-facts] ${page.slug}: skipped ${txResult.published.duplicates_skipped} fact(s) an active fact of the source already states (#7043)\n`,
         );
       }
-      notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped);
+      notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped, txResult.published.withdrawn_skipped);
     }
     if (!txResult.saved) {
       periodicFlushDisabled = true;
