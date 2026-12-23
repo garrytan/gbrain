@@ -13,6 +13,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { edgePairHash, refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
+import { normalizeWeightForStorage, parseTakesFence } from '../takes-fence.ts';
 import { TRUST_TIERS } from '../trust/tier.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
@@ -23,6 +24,7 @@ const TEXT = 'Rebuilt from the page\'s text by the import that wrote the survivi
 const CURSOR = 'Progress of a background step over one version of the page\'s text; the step runs on the surviving page\'s own text.';
 const SPEND = 'What a background step already spent on the old row; the surviving page keeps its own count.';
 const LOG = 'A log of what happened to the old row; it has no foreign key, so the purge leaves it.';
+const SEARCH_LOG = 'A log of what past searches and answers returned under the old name.';
 
 /** Every table that names a page (a foreign key to `pages`, a page id or a page slug the purge deletes by), and what a move does with it. */
 export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why: string }>> = {
@@ -60,6 +62,9 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   open_loops: { rule: 'moves', why: 'Open loops found on the page; the purge deletes them by the page\'s slug.' },
   take_proposals: { rule: 'moves', why: 'Proposed takes and the owner\'s decisions; the purge deletes them by the page\'s slug.' },
   page_retrievals: { rule: 'moves', why: 'When the page was last read.' },
+  retrieval_feedback: { rule: 'moves', why: 'Ratings of the page and its links; the purge deletes them by the page\'s slug.' },
+  retrieval_weights: { rule: 'moves', why: 'What those ratings add up to.' },
+  people_promotion_receipts: { rule: 'moves', why: 'How to undo a person page made from chat facts; the purge clears it by the page\'s slug.' },
 
   content_chunks: { rule: 'rebuilt', why: TEXT },
   chunk_fts: { rule: 'rebuilt', why: TEXT },
@@ -71,6 +76,7 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   extract_atoms_page_state: { rule: 'rebuilt', why: CURSOR },
   chronicle_page_state: { rule: 'rebuilt', why: CURSOR },
   conversation_publication_clock: { rule: 'rebuilt', why: CURSOR },
+  mention_gazetteer_entries: { rule: 'rebuilt', why: TEXT },
 
   page_derivation_spend: { rule: 'stays', why: SPEND },
   page_embedding_budget: { rule: 'stays', why: SPEND },
@@ -81,6 +87,10 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   page_segment_derivation_purge_pages: { rule: 'stays', why: 'A purge in progress on the old row.' },
   persistence_requests: { rule: 'stays', why: LOG },
   access_read_log: { rule: 'stays', why: LOG },
+  retrieval_event_pages: { rule: 'stays', why: SEARCH_LOG },
+  retrieval_event_links: { rule: 'stays', why: SEARCH_LOG },
+  context_volunteer_events: { rule: 'stays', why: SEARCH_LOG },
+  eval_candidates: { rule: 'stays', why: SEARCH_LOG },
 };
 
 /** One column (or pair of columns) of a table whose rows follow the page. In every SQL text `$1` is the old id, `$2` the surviving id, `r` the row. */
@@ -105,6 +115,8 @@ interface RowMove {
    * it becomes raw data of the page.
    */
   otherwise?: { set: string } | 'stays' | 'raw_data';
+  /** Set for a row about a take that somebody made: a take with one is never treated as a mere copy of the page's text. */
+  byHand?: string;
   /** The table refuses UPDATE: the row is written again and the old one removed. */
   rewrite?: readonly string[];
 }
@@ -116,23 +128,24 @@ const AS_SLUG = { from: '(SELECT slug FROM pages WHERE id = $1::bigint)', to: '(
 const SAME_SOURCE = 'r.source_id = (SELECT source_id FROM pages WHERE id = $1::bigint)';
 /** A row's own page column once the move is done. */
 const moved = (column: string) => `CASE WHEN r.${column} = $1::bigint THEN $2::bigint ELSE r.${column} END`;
-const IN_OLD_TEXT = `(r.page_id = $1::bigint AND EXISTS (SELECT 1 FROM pages p WHERE p.id = $1::bigint
-  AND position(r.detail in COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '')) > 0))`;
 const KEY_WITH_ID = (column: string) => `${column} = ${column} || ' (' || id || ')'`;
 const PENDING_KEY = "CASE WHEN r.status = 'pending' THEN 0 ELSE r.id END";
 
 /** Rows that point at anything by table name and id, for the ids of one table (`pages` or `takes`). */
-const byName = (table: 'pages' | 'takes'): RowMove[] => [
-  { table: 'learning_items', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.kind'],
+const byName = (table: 'pages' | 'takes' | 'timeline_entries'): RowMove[] => [
+  { table: 'learning_items', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.kind'], byHand: "r.state NOT IN ('pending', 'expired')",
     first: "(r.state IN ('pending', 'expired'))", restated: "r.state IN ('pending', 'expired')", otherwise: 'stays', ignore: ['run_id', 'created_at', 'shown_at', 'decided_at', 'subject_slug', 'subject_source_id', 'prior_revision'] },
-  { table: 'trust_proposals', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.action', 'r.related_table', 'r.related_id', PENDING_KEY], otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
-  { table: 'trust_proposals', refs: ['related_id'], where: `r.related_table = '${table}'`, key: ['r.action', 'r.target_table', 'r.target_id', PENDING_KEY], otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
+  { table: 'trust_proposals', refs: ['target_id'], where: `r.target_table = '${table}'`, key: ['r.action', 'r.related_table', 'r.related_id', PENDING_KEY], byHand: 'true', otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
+  { table: 'trust_proposals', refs: ['related_id'], where: `r.related_table = '${table}'`, key: ['r.action', 'r.target_table', 'r.target_id', PENDING_KEY], byHand: 'true', otherwise: { set: "status = 'superseded'" }, ignore: [...WRITER, 'decided_at'] },
   { table: 'derivation_inputs', refs: ['derived_id'], value: AS_TEXT, where: `r.derived_table = '${table}'`, key: ['r.input_table', 'r.input_id'], restated: 'true' },
-  { table: 'derivation_inputs', refs: ['input_id'], value: AS_TEXT, where: `r.input_table = '${table}'`, key: ['r.derived_table', 'r.derived_id'], restated: 'true' },
+  { table: 'derivation_inputs', refs: ['input_id'], value: AS_TEXT, where: `r.input_table = '${table}'`, key: ['r.derived_table', 'r.derived_id'], byHand: 'true', restated: 'true' },
   { table: 'needs_rederive', refs: ['derived_id'], value: AS_TEXT, where: `r.derived_table = '${table}'`, key: [], first: 'r.marked_at', restated: 'true' },
   { table: 'write_gate_receipts', refs: ['target_id'], value: AS_TEXT, where: `r.target_table = '${table}'`, key: ['r.content_hash', 'r.detector_version'],
-    first: '(r.acknowledged_at IS NULL)', restated: 'true' },
+    first: '(r.acknowledged_at IS NULL)', byHand: 'r.acknowledged_at IS NOT NULL', restated: 'true' },
 ];
+/** Rows that point at one take or timeline entry, a pinned answer's evidence included. */
+const aboutItem = (table: 'takes' | 'timeline_entries', kind: 'take' | 'timeline'): RowMove[] => [
+  { table: 'question_evidence', refs: ['item_id'], where: `r.kind = '${kind}'`, byHand: 'true' }, ...byName(table)];
 
 const LINKS: RowMove = { table: 'links', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source'] };
 const TRANSITIONS: RowMove = { table: 'link_transitions', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source', 'r.kind', 'r.occurred_on', 'r.producer'] };
@@ -146,8 +159,8 @@ const PAGE_ROWS: readonly RowMove[] = [
   { table: 'link_edge_proposals', refs: ['from_page_id', 'a_to_page_id', 'b_to_page_id'], key: ['r.link_type', 'r.evidence_hash'],
     first: "(r.status IN ('proposed', 'stale', 'error'))", otherwise: { set: KEY_WITH_ID('evidence_hash') }, ignore: ['created_at', 'updated_at', 'cost_usd'] },
   { table: 'wanted_links', refs: ['origin_page_id'], key: ['r.producer', 'r.ref_kind', 'r.target_source_id', 'r.target_ref'], restated: 'true' },
-  { table: 'timeline_entries', refs: ['page_id'], key: ['r.date', 'md5(r.summary)', 'r.source'], first: `(r.event_page_id IS NULL), (r.detail = '' OR ${IN_OLD_TEXT})`,
-    restated: `(r.detail = '' OR ${IN_OLD_TEXT})`, otherwise: { set: KEY_WITH_ID('source') }, ignore: [...WRITER, 'event_page_id'] },
+  { table: 'timeline_entries', refs: ['page_id'], key: ['r.date', 'md5(r.summary)', 'r.source'], first: "(r.event_page_id IS NULL), (r.detail = '')",
+    restated: "(r.detail = '' OR r.source = 'markdown')", otherwise: { set: KEY_WITH_ID('source') }, ignore: [...WRITER, 'event_page_id'] },
   // An event page's one entry per day restates that page.
   { table: 'timeline_entries', refs: ['event_page_id'], where: 'r.event_page_id IS NOT NULL', key: ['r.date'], restated: 'true' },
   { table: 'tags', refs: ['page_id'], where: "NOT (r.page_id = $1::bigint AND r.tag_source IS NOT DISTINCT FROM 'frontmatter')", key: ['r.tag'],
@@ -171,18 +184,22 @@ const PAGE_ROWS: readonly RowMove[] = [
   { table: 'take_proposals', refs: ['page_slug'], value: AS_SLUG, where: SAME_SOURCE, key: ['r.content_hash', 'r.prompt_version', 'md5(r.claim_text)'],
     first: "(r.status = 'pending')", restated: "r.status = 'pending'", otherwise: { set: KEY_WITH_ID('content_hash') }, ignore: ['proposed_at', 'acted_at', 'proposal_run_id', 'wave_version'] },
   { table: 'page_retrievals', refs: ['page_id'], key: [], first: 'r.last_retrieved_at DESC', restated: 'true' },
+  { table: 'retrieval_feedback', refs: ['element_key'], value: AS_SLUG, where: `r.element_kind = 'page' AND ${SAME_SOURCE}`, key: ['r.event_id', 'r.signal'], first: 'r.applied_at DESC',
+    otherwise: 'raw_data', ignore: ['element_key', 'weight_before', 'weight_after', 'applied_at'] },
+  { table: 'retrieval_weights', refs: ['element_key'], value: AS_SLUG, where: `r.element_kind = 'page' AND ${SAME_SOURCE}`, key: [], first: 'r.updates DESC', restated: 'true' },
   ...byName('pages'),
 ];
 
 /** What hangs on one take, for a take that is folded into an equal one. */
 const TAKE_ROWS: readonly RowMove[] = [
-  { table: 'drift_decisions', refs: ['take_id'] },
+  { table: 'drift_decisions', refs: ['take_id'], byHand: 'true' },
   { table: 'take_nudge_log', refs: ['take_id'] },
-  { table: 'take_horizons', refs: ['take_id'], key: [], first: "(r.basis <> 'owner'), r.set_at DESC", restated: 'true' },
+  { table: 'take_horizons', refs: ['take_id'], key: [], first: "(r.basis <> 'owner'), r.set_at DESC", byHand: "r.basis = 'owner'", restated: 'true' },
   { table: 'take_domain_assignments', refs: ['take_id'], key: ['r.domain'], first: 'r.assigned_at DESC', restated: 'true' },
   { table: 'take_grade_cache', refs: ['take_id'], key: ['r.prompt_version', 'r.judge_model_id', 'r.evidence_signature'], first: '(NOT r.applied), r.graded_at DESC', restated: 'true' },
-  ...byName('takes'),
+  ...aboutItem('takes', 'take'),
 ];
+const TIMELINE_ROWS = aboutItem('timeline_entries', 'timeline');
 
 /** The tables among `tables` this brain has (a brain mid-upgrade can lack the newest ones). */
 async function presentTables(tx: Raw, tables: readonly string[]): Promise<Set<string>> {
@@ -190,18 +207,20 @@ async function presentTables(tx: Raw, tables: readonly string[]): Promise<Set<st
   return new Set(rows.map(row => row.name));
 }
 
+const isPresent = async (tx: Raw, table: string) => (await presentTables(tx, [table])).has(table);
+
 const quoted = (names: readonly string[]) => `ARRAY[${names.map(name => `'${name}'`).join(',')}]::text[]`;
 
 const ids = (move: RowMove) => move.value ?? { from: '$1::bigint', to: '$2::bigint' };
 const only = (move: RowMove) => (move.where ? ` AND (${move.where})` : '');
-/** The rows either page holds, as they stand after the move: `place` 1 keeps the key, `kept` is that row as JSON. */
+/** The rows either page holds, as they stand after the move: `place` 1 keeps the key, `kept` is that row as JSON. The same rows rank the same way each time. */
 function ranked(move: RowMove): string {
   const { from, to } = ids(move);
   const after = move.refs.map(ref => `CASE WHEN r.${ref} = ${from} THEN ${to} ELSE r.${ref} END`);
   const moving = move.refs.map(ref => `COALESCE(r.${ref} = ${from}, false)`).join(' OR ');
   return `SELECT r.ctid AS at, to_jsonb(r) AS whole, first_value(to_jsonb(r)) OVER w AS kept, COALESCE(${move.restated ?? 'false'}, false) AS restated, row_number() OVER w AS place
       FROM ${move.table} r WHERE (${move.refs.map(ref => `r.${ref} IN (${from}, ${to})`).join(' OR ')})${only(move)}
-    WINDOW w AS (PARTITION BY ${[...after, ...move.key!].join(', ')} ORDER BY ${move.first ? `${move.first}, ` : ''}(${moving}), r.ctid)`;
+    WINDOW w AS (PARTITION BY ${[...after, ...move.key!].join(', ')} ORDER BY ${move.first ? `${move.first}, ` : ''}(${moving}), (to_jsonb(r)->>'id')::bigint, r.ctid)`;
 }
 
 /** Moves one table's rows from id `from` to id `to`; a row that cannot have its key is settled first (file header). */
@@ -212,17 +231,20 @@ async function moveRows(tx: Raw, move: RowMove, from: number, to: number): Promi
   if (move.key) {
     const ignored = quoted(['id', ...move.refs, ...(move.ignore ?? [])]);
     const differs = `(rows.whole - ${ignored}) IS DISTINCT FROM (rows.kept - ${ignored}) AND NOT rows.restated`;
-    const lost = await tx.executeRaw<{ id: string | null; whole: Record<string, unknown>; differs: boolean }>(`WITH rows AS (${ranked(move)}), lost AS (
-        SELECT rows.at, rows.whole, ${differs} AS differs FROM rows WHERE rows.place > 1
-      ), gone AS (DELETE FROM ${move.table} d USING lost WHERE d.ctid = lost.at AND ${typeof move.otherwise === 'object' || move.otherwise === 'stays' ? 'NOT lost.differs' : 'true'})
-      SELECT whole->>'id' AS id, whole, differs FROM lost WHERE differs`, [from, to]);
-    const lostIds = lost.map(row => Number(row.id));
-    if (lost.length && typeof move.otherwise === 'object') {
-      await tx.executeRaw(`UPDATE ${move.table} SET ${move.otherwise.set} WHERE id = ANY($1::bigint[])`, [lostIds]);
-    } else if (move.otherwise === 'stays') staying = lostIds;
+    const stays = typeof move.otherwise === 'object' || move.otherwise === 'stays' ? 'NOT lost.differs' : 'true';
+    const lost = await tx.executeRaw<{ id: string | null; kept_id: string | null; whole: Record<string, unknown>; differs: boolean }>(`WITH rows AS (${ranked(move)}), lost AS (
+        SELECT rows.at, rows.whole, rows.kept, ${differs} AS differs FROM rows WHERE rows.place > 1
+      ), gone AS (DELETE FROM ${move.table} d USING lost WHERE d.ctid = lost.at AND ${stays})
+      SELECT whole->>'id' AS id, kept->>'id' AS kept_id, whole, differs FROM lost`, [from, to]);
+    const other = lost.filter(row => row.differs), otherIds = other.map(row => Number(row.id));
+    if (other.length && typeof move.otherwise === 'object') await tx.executeRaw(`UPDATE ${move.table} SET ${move.otherwise.set} WHERE id = ANY($1::bigint[])`, [otherIds]);
+    else if (move.otherwise === 'stays') staying = otherIds;
     else if (move.otherwise === 'raw_data') {
-      for (const row of lost) await tx.executeRaw('INSERT INTO raw_data (page_id, source, data) VALUES ($1, $2, $3::text::jsonb) ON CONFLICT (page_id, source) DO NOTHING',
-        [to, `${move.table} (${row.id})`, JSON.stringify(row.whole)]);
+      for (const row of other) await tx.executeRaw(`INSERT INTO raw_data (page_id, source, data) SELECT $2::bigint, $3 || CASE WHEN count(*) = 0 THEN '' ELSE ' ' || (count(*) + 1) END, $4::text::jsonb
+        FROM raw_data r WHERE r.page_id IN ($1::bigint, $2::bigint) AND starts_with(r.source, $3)`, [from, to, `${move.table} (${row.id ?? row.whole.event_id})`, JSON.stringify(row.whole)]);
+    }
+    if (move.table === 'timeline_entries') {
+      for (const row of lost) if (!row.differs) for (const about of TIMELINE_ROWS) if (await isPresent(tx, about.table)) await moveRows(tx, about, Number(row.id), Number(row.kept_id));
     }
   }
   if (move.rewrite) {
@@ -259,32 +281,67 @@ async function mergeStatedLinks(tx: Raw, from: number, to: number, transitions: 
 }
 
 interface TakeRow {
-  id: number; page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean; superseded_by: number | null;
-  /** What the take says besides its claim, kind and holder. */
+  id: number; page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean; superseded_by: number | null; resolved: boolean;
+  weight: number; since_date: string | null; until_date: string | null; source: string | null;
+  /** The whole take except its place and bookkeeping, with the claim that supersedes it and a date the owner set for it. */
   says: string;
-  /** The takes table in the page's own text has this row and it has no outcome, so the text brings it back. */
-  restated: boolean;
 }
 
-const TAKES_SQL = `SELECT r.id, r.page_id, r.row_num, r.claim, r.kind, r.holder, r.active, r.superseded_by,
-    r.resolved_at IS NULL AND position('| ' || r.row_num || ' | ' || CASE WHEN r.active THEN r.claim ELSE '~~' || r.claim || '~~' END || ' |' in COALESCE(p.compiled_truth, '') || E'\\n' || COALESCE(p.timeline, '')) > 0 AS restated,
-    (to_jsonb(r) - ${quoted(['id', 'page_id', 'row_num', 'embedding', 'embedding_model', 'embedded_at', 'embedded_text_hash', 'resolved_at', ...WRITER])})::text AS says
-  FROM takes r JOIN pages p ON p.id = r.page_id WHERE r.page_id IN ($1::bigint, $2::bigint) ORDER BY r.row_num, r.id`;
+const takesSql = (horizons: boolean) => `SELECT r.id, r.page_id, r.row_num, r.claim, r.kind, r.holder, r.active, r.superseded_by, r.weight, r.since_date, r.until_date, r.source,
+    (r.resolved_at IS NOT NULL OR r.resolved_quality IS NOT NULL OR r.resolved_outcome IS NOT NULL) AS resolved,
+    jsonb_build_array(to_jsonb(r) - ${quoted(['id', 'page_id', 'row_num', 'superseded_by', 'embedding', 'embedding_model', 'embedded_at', 'embedded_text_hash', ...WRITER])},
+      (SELECT s.claim FROM takes s WHERE s.page_id = r.page_id AND s.row_num = r.superseded_by),
+      ${horizons ? "(SELECT h.horizon_date::text FROM take_horizons h WHERE h.take_id = r.id AND h.basis = 'owner')" : 'NULL'})::text AS says
+  FROM takes r WHERE r.page_id IN ($1::bigint, $2::bigint) ORDER BY r.row_num, r.id`;
+
+/** The takes the text of either page states as they are stored, by id: the text brings them back. A large page's text is not read. */
+async function takesInText(tx: Raw, rows: readonly TakeRow[]): Promise<Set<number>> {
+  const found = new Set<number>();
+  for (const page of await tx.executeRaw<{ id: number; text: string }>(`SELECT id, COALESCE(compiled_truth, '') || E'\\n' || COALESCE(timeline, '') AS text FROM pages WHERE id = ANY($1::bigint[])`,
+    [[...new Set(rows.map(row => row.page_id))]])) {
+    const stated = new Map(parseTakesFence(page.text).takes.map(take => [take.rowNum, take]));
+    for (const row of rows) {
+      const take = row.page_id === Number(page.id) ? stated.get(row.row_num) : undefined;
+      if (take && take.claim === row.claim && take.kind === row.kind && take.holder === row.holder && take.active === row.active && Math.abs(normalizeWeightForStorage(take.weight).weight - Number(row.weight)) < 1e-4
+        && (take.sinceDate ?? null) === row.since_date && (take.untilDate ?? null) === row.until_date && (take.source ?? null) === row.source) found.add(row.id);
+    }
+  }
+  return found;
+}
 
 /**
- * Moves the page's takes. A take the surviving page also holds (same claim, kind and holder, and either nothing else
- * differs or one of the two only restates its page's text) stays one take, on the surviving page's row number and with
- * what hung on the other. Any other take whose row number is taken gets the next free number, and citations, decisions
- * and supersessions follow it. One stays with the old text: a take that only restates that text, that nothing refers to,
- * and whose row the surviving page's text gives to another take. In a file kept in place that edit replaces it too.
+ * Moves the page's takes. A take both pages hold stays one take, on the surviving page's row number and with what refers to
+ * either: when the two are equal, or when one is only a copy of its page's text (no outcome, and nothing refers to it).
+ * Any other take whose row number is taken gets the next free number, and citations, decisions and supersessions follow
+ * it. One stays behind: such a copy of the old text whose row the surviving page's text gives to another take, because an
+ * edit in place replaces it too.
  */
-async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet<string>): Promise<void> {
-  const rows = (await tx.executeRaw<TakeRow>(TAKES_SQL, [from, to])).map(row => ({ ...row, id: Number(row.id), page_id: Number(row.page_id), row_num: Number(row.row_num),
-    superseded_by: row.superseded_by == null ? null : Number(row.superseded_by) }));
+async function moveTakes(tx: Raw, from: number, to: number, fromSlug: string | null, present: ReadonlySet<string>): Promise<void> {
+  const rows = (await tx.executeRaw<TakeRow>(takesSql(present.has('take_horizons')), [from, to])).map(row => ({ ...row, id: Number(row.id), page_id: Number(row.page_id),
+    row_num: Number(row.row_num), superseded_by: row.superseded_by == null ? null : Number(row.superseded_by) }));
   const old = rows.filter(row => row.page_id === from), theirs = rows.filter(row => row.page_id === to);
   if (!old.length) return;
 
-  const same = (a: TakeRow, b: TakeRow) => a.claim === b.claim && a.kind === b.kind && a.holder === b.holder && (a.says === b.says || a.restated || b.restated);
+  // synthesis_evidence names a take by page and row number, so its rows step aside while the takes move.
+  const cited = present.has('synthesis_evidence') ? await tx.executeRaw<{ synthesis_page_id: number; take_page_id: number; take_row_num: number; citation_index: number; created_at: string }>(
+    `DELETE FROM synthesis_evidence e WHERE e.take_page_id IN ($1::bigint, $2::bigint) RETURNING e.synthesis_page_id, e.take_page_id, e.take_row_num, e.citation_index, e.created_at::text AS created_at`, [from, to]) : [];
+  const citing = (row: TakeRow) => cited.filter(c => Number(c.take_page_id) === row.page_id && Number(c.take_row_num) === row.row_num).map(c => Number(c.synthesis_page_id));
+  const fromSlugSql = '(SELECT COALESCE($2::text, slug) FROM pages WHERE id = $1::bigint)';
+  const accepted = present.has('take_proposals') ? new Set((await tx.executeRaw<{ n: number }>(
+    `SELECT r.promoted_row_num AS n FROM take_proposals r WHERE r.promoted_row_num IS NOT NULL AND r.page_slug = ${fromSlugSql} AND ${SAME_SOURCE}`, [from, fromSlug])).map(row => Number(row.n))) : new Set<number>();
+  const byHand = new Set<number>();
+  for (const move of TAKE_ROWS) {
+    if (!move.byHand || !present.has(move.table)) continue;
+    for (const row of await tx.executeRaw<{ id: string | number }>(`SELECT DISTINCT r.${move.refs[0]} AS id FROM ${move.table} r WHERE r.${move.refs[0]}::text = ANY($1::text[])${only(move)} AND (${move.byHand})`,
+      [rows.map(row => String(row.id))])) byHand.add(Number(row.id));
+  }
+  const inText = await takesInText(tx, rows);
+  const copy = (row: TakeRow) => inText.has(row.id) && !row.resolved && !byHand.has(row.id) && !citing(row).length && !(row.page_id === from && accepted.has(row.row_num))
+    && !rows.some(other => other.page_id === row.page_id && other.superseded_by === row.row_num);
+  const copies = new Set(rows.filter(copy).map(row => row.id));
+
+  const same = (a: TakeRow, b: TakeRow) => a.claim === b.claim && a.kind === b.kind && a.holder === b.holder
+    && (a.says === b.says ? !citing(a).some(page => citing(b).includes(page)) : copies.has(a.id) || copies.has(b.id));
   const pairs = new Map<number, TakeRow>(), paired = new Set<number>();
   for (const sameRow of [true, false]) {
     for (const row of old) {
@@ -293,21 +350,13 @@ async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet
       if (twin) { pairs.set(row.id, twin); paired.add(twin.id); }
     }
   }
-  // synthesis_evidence names a take by page and row number, so its rows step aside while the takes move.
-  const cited = present.has('synthesis_evidence') ? await tx.executeRaw(`DELETE FROM synthesis_evidence e WHERE e.take_page_id = $1::bigint OR (e.take_page_id = $2::bigint AND e.take_row_num = ANY($3::int[]))
-    RETURNING e.synthesis_page_id, e.take_page_id, e.take_row_num, e.citation_index, e.created_at::text AS created_at`,
-  [from, to, [...pairs.values()].map(twin => twin.row_num)]) : [];
-  const decided = present.has('drift_decisions') ? await tx.executeRaw<{ id: string | number }>('SELECT DISTINCT take_id AS id FROM drift_decisions WHERE take_id = ANY($1::bigint[])', [old.map(row => row.id)]) : [];
-  const usedRows = new Set([...cited.filter(row => Number(row.take_page_id) === from).map(row => Number(row.take_row_num)), ...old.map(row => row.superseded_by)]);
-  const usedIds = new Set(decided.map(row => Number(row.id)));
-
+  const replaced = new Set(theirs.filter(row => inText.has(row.id)).map(row => row.row_num));
   const taken = new Set(theirs.map(row => row.row_num));
-  const replaced = new Set(theirs.filter(row => row.restated).map(row => row.row_num));
-  const stays = (row: TakeRow) => row.restated && replaced.has(row.row_num) && !pairs.has(row.id) && !usedRows.has(row.row_num) && !usedIds.has(row.id);
   let next = Math.max(...rows.map(row => row.row_num)) + 1;
   const numbers = new Map<number, number>();
-  for (const row of old.filter(row => !stays(row))) {
+  for (const row of old) {
     const twin = pairs.get(row.id);
+    if (!twin && copies.has(row.id) && replaced.has(row.row_num)) continue;
     const number = twin ? twin.row_num : taken.has(row.row_num) ? next++ : row.row_num;
     taken.add(number);
     numbers.set(row.row_num, number);
@@ -317,7 +366,7 @@ async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet
   for (const row of old) {
     const twin = pairs.get(row.id);
     if (!twin) continue;
-    const keepOld = row.says === twin.says || row.restated === twin.restated ? row.id < twin.id : twin.restated;
+    const keepOld = row.says === twin.says ? row.id < twin.id : copies.has(twin.id) && !copies.has(row.id);
     const [kept, dropped] = keepOld ? [row, twin] : [twin, row];
     for (const move of TAKE_ROWS) if (present.has(move.table)) await moveRows(tx, move, dropped.id, kept.id);
     await tx.executeRaw('DELETE FROM takes WHERE id = $1::bigint', [dropped.id]);
@@ -332,17 +381,15 @@ async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet
     const citations = cited.map(row => Number(row.take_page_id) === from ? { ...row, take_row_num: numbers.get(Number(row.take_row_num)) } : row);
     await tx.executeRaw(`INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index, created_at)
       SELECT c.synthesis_page_id, $1::bigint, c.take_row_num, c.citation_index, c.created_at
-        FROM jsonb_to_recordset($2::text::jsonb) AS c(synthesis_page_id int, take_row_num int, citation_index int, created_at timestamptz)
-      ON CONFLICT DO NOTHING`, [to, JSON.stringify(citations)]);
+        FROM jsonb_to_recordset($2::text::jsonb) AS c(synthesis_page_id int, take_row_num int, citation_index int, created_at timestamptz)`, [to, JSON.stringify(citations)]);
   }
-  const renumbered = JSON.stringify([...numbers].map(([was, is]) => ({ was, is_now: is })));
   if (present.has('drift_decisions')) {
     await tx.executeRaw(`UPDATE drift_decisions d SET page_id = k.page_id, row_num = k.row_num FROM takes k WHERE k.id = d.take_id
       AND (d.page_id = $1::bigint OR k.page_id = $2::bigint) AND (d.page_id, d.row_num) IS DISTINCT FROM (k.page_id, k.row_num)`, [from, to]);
   }
-  if (present.has('take_proposals')) {
-    await tx.executeRaw(`UPDATE take_proposals r SET promoted_row_num = n.is_now FROM jsonb_to_recordset($2::text::jsonb) AS n(was int, is_now int)
-      WHERE r.promoted_row_num = n.was AND r.page_slug = ${AS_SLUG.from} AND ${SAME_SOURCE}`, [from, renumbered]);
+  if (accepted.size) {
+    await tx.executeRaw(`UPDATE take_proposals r SET promoted_row_num = n.is_now FROM jsonb_to_recordset($3::text::jsonb) AS n(was int, is_now int)
+      WHERE r.promoted_row_num = n.was AND r.page_slug = ${fromSlugSql} AND ${SAME_SOURCE}`, [from, fromSlug, JSON.stringify([...numbers].map(([was, is]) => ({ was, is_now: is })))]);
   }
 }
 
@@ -405,15 +452,38 @@ async function restampEdgeProposals(tx: Raw, ids: readonly number[]): Promise<vo
   }
 }
 
+/** Ratings of the page's links and the undo plan of a promoted person page name the page inside a longer value. */
+async function movePageNames(tx: Raw, from: number, to: number, present: ReadonlySet<string>): Promise<void> {
+  const names = `(SELECT o.source_id, o.slug AS was, n.slug AS is_now FROM pages o, pages n WHERE o.id = $1::bigint AND n.id = $2::bigint AND o.slug <> n.slug) p`;
+  for (const [table, key] of [['retrieval_feedback', 'o.event_id = r.event_id AND o.signal = r.signal AND '], ['retrieval_weights', '']] as const) {
+    if (!present.has(table)) continue;
+    for (const [holds, renamed] of [["starts_with(r.element_key, p.was || '|')", 'p.is_now || substr(r.element_key, length(p.was) + 1)'],
+      ["right(r.element_key, length(p.was) + 1) = '|' || p.was", 'left(r.element_key, length(r.element_key) - length(p.was)) || p.is_now']]) {
+      await tx.executeRaw(`UPDATE ${table} r SET element_key = ${renamed} FROM ${names} WHERE r.source_id = p.source_id AND r.element_kind = 'link' AND ${holds}
+        AND NOT EXISTS (SELECT 1 FROM ${table} o WHERE ${key}o.source_id = r.source_id AND o.element_kind = 'link' AND o.element_key = ${renamed})`, [from, to]);
+    }
+  }
+  if (!present.has('people_promotion_receipts')) return;
+  await tx.executeRaw(`UPDATE people_promotion_receipts r SET target_slug = CASE WHEN r.target_slug = p.was THEN p.is_now ELSE r.target_slug END,
+      plan = r.plan || CASE WHEN r.plan->>'target' = p.was THEN jsonb_build_object('target', p.is_now) ELSE '{}' END
+        || CASE WHEN jsonb_typeof(r.plan->'moves') = 'array' THEN jsonb_build_object('moves', (SELECT COALESCE(jsonb_agg(CASE WHEN m->>'page' = p.was THEN m || jsonb_build_object('page', p.is_now) ELSE m END ORDER BY n), '[]')
+          FROM jsonb_array_elements(r.plan->'moves') WITH ORDINALITY AS x(m, n))) ELSE '{}' END
+    FROM ${names} WHERE r.source_id = p.source_id AND (r.target_slug = p.was OR r.plan->'moves' @> jsonb_build_array(jsonb_build_object('page', p.was)))`, [from, to]);
+}
+
 /**
  * Moves every record of page `fromPageId` to `toPageId` (all tables `PAGE_MOVE_TABLES` marks `moves`, except the holds,
- * which carryHoldsToPage moves), inside the caller's transaction. Runs again safely.
+ * which carryHoldsToPage moves), inside the caller's transaction. Runs again safely. `fromSlug`: the slug the records of
+ * the old page are filed under, when its row has already been given another one. Refuses, so that nothing moves, when
+ * this login cannot see or carry every record: a record it leaves behind would go with the old page.
  */
-export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number): Promise<void> {
-  const present = await presentTables(tx, [...PAGE_ROWS, ...TAKE_ROWS].map(move => move.table).concat('takes', 'owner_only_marks'));
+export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number, fromSlug: string | null = null): Promise<void> {
+  const present = await presentTables(tx, [...PAGE_ROWS, ...TAKE_ROWS].map(move => move.table).concat('takes', 'page_versions', 'page_body_manifest', 'owner_only_marks', 'people_promotion_receipts'));
+  const [login] = await tx.executeRaw<{ hidden: string | null }>("SELECT string_agg(t.name, ', ') AS hidden FROM unnest($1::text[]) AS t(name) WHERE t.name <> 'owner_only_marks' AND row_security_active(t.name)", [[...present]]);
+  if (login?.hidden) throw new Error(`page ${fromPageId} was not moved: row-level security can hide records from this database login (${login.hidden}); run the command as the tables' owner or a role with BYPASSRLS`);
   const relationships = present.has('link_relationships');
   const standing = relationships ? await standingEdgeProposals(tx, fromPageId, toPageId) : [];
-  if (present.has('takes')) await moveTakes(tx, fromPageId, toPageId, present);
+  if (present.has('takes')) await moveTakes(tx, fromPageId, toPageId, fromSlug, present);
   await moveVersions(tx, fromPageId, toPageId);
   if (relationships) {
     await tx.executeRaw(`UPDATE link_relationships k SET recorded_at = LEAST(k.recorded_at, r.recorded_at), retired_at = LEAST(k.retired_at, r.retired_at) FROM link_relationships r
@@ -422,10 +492,14 @@ export async function movePageRows(tx: Raw, fromPageId: number, toPageId: number
   }
   await mergeStatedLinks(tx, fromPageId, toPageId, present.has('link_transitions'));
   for (const move of PAGE_ROWS) if (present.has(move.table)) await moveRows(tx, move, fromPageId, toPageId);
-  // Asked first: a login that may not read the marks gets an error from any statement that names their table.
-  if (present.has('owner_only_marks') && !(await tx.executeRaw<{ denied: boolean }>("SELECT gbrain_owner_only_marks_denied('r') OR gbrain_owner_only_marks_denied('a') AS denied"))[0]?.denied) {
-    await tx.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) SELECT 'pages', $2::bigint::text FROM owner_only_marks WHERE row_table = 'pages' AND row_id = $1::bigint::text
-      ON CONFLICT DO NOTHING`, [fromPageId, toPageId]);
+  await movePageNames(tx, fromPageId, toPageId, present);
+  if (present.has('owner_only_marks')) {
+    // Asked first: a login that may not read the marks gets an error from any statement that names their table.
+    const [marks] = await tx.executeRaw<{ unread: boolean; fixed: boolean }>(`SELECT gbrain_owner_only_marks_denied('r') AS unread, gbrain_owner_only_marks_denied('a') AS fixed`);
+    const [marked] = await tx.executeRaw<{ yes: boolean }>(marks?.unread ? 'SELECT gbrain_owner_only_lineage() AS yes' : "SELECT EXISTS (SELECT 1 FROM owner_only_marks WHERE row_table = 'pages' AND row_id = $1::bigint::text) AS yes",
+      marks?.unread ? [] : [fromPageId]);
+    if (marked?.yes && (marks?.unread || marks?.fixed)) throw new Error(`page ${fromPageId} was not moved: it can be marked for the owner only, and this database login may not carry the mark; grant it SELECT and INSERT on owner_only_marks`);
+    if (marked?.yes) await tx.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', $1::bigint::text) ON CONFLICT DO NOTHING", [toPageId]);
   }
   // Attachments are listed under their page's slug.
   await tx.executeRaw('UPDATE files SET page_slug = (SELECT slug FROM pages WHERE id = $1::bigint) WHERE page_id = $1::bigint AND page_slug IS DISTINCT FROM (SELECT slug FROM pages WHERE id = $1::bigint)', [toPageId]);

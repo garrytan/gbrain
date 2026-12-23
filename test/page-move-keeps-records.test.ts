@@ -16,6 +16,9 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { PAGE_MOVE_TABLES } from '../src/core/engine-sql/page-move.ts';
+import { SLUG_COLUMNS_EXEMPT, SLUG_COLUMNS_MOVED } from '../src/core/repair/slug-spelling.ts';
+import { movePageIdReferences } from '../src/core/page-state/rename-alias.ts';
+import { renderTakesFence, type ParsedTake } from '../src/core/takes-fence.ts';
 import { SLUG_STORES } from '../src/core/engine-sql/purge-slug-stores.ts';
 import { edgePairHash, refreshRelationships } from '../src/core/link-relationships.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -42,7 +45,7 @@ const SEEDS: Record<string, (ids: Ids) => [string, unknown[]]> = {
   link_edge_proposals: i => ["INSERT INTO link_edge_proposals (source_id, from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash, status, ending_to_page_id) VALUES ($4, $2, $1, $3, 'works_at', 'h1', 'rejected', $1)", [i.old, i.peer, i.other, i.source]],
   wanted_links: i => ["INSERT INTO wanted_links (origin_page_id, source_id, producer, ref_kind, target_source_id, target_ref, link_type, context, checked_at) VALUES ($1, $2, 'body', 'slug', $2, 'people/not-yet', 'mentions', '', now())", [i.old, i.source]],
   timeline_entries: i => ["INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2024-01-02', 'manual', 'Joined the board', 'told by phone')", [i.old]],
-  takes: i => ["INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, resolved_at, resolved_quality, resolved_outcome) VALUES ($1, 1, 'Ships in May', 'bet', 'alice-example', 0.7, now(), 'correct', true)", [i.old]],
+  takes: i => ["INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, resolved_at, resolved_quality, resolved_outcome) VALUES ($1, 1, 'Ships in May', 'bet', 'alice-example', 0.7, '2024-06-01', 'correct', true)", [i.old]],
   synthesis_evidence: i => ['INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES ($2, $1, 1, 3)', [i.old, i.peer]],
   drift_decisions: i => ["INSERT INTO drift_decisions (take_id, page_id, row_num, recommended_weight, reasoning) SELECT id, page_id, row_num, 0.4, 'new facts' FROM takes WHERE page_id = $1", [i.old]],
   tags: i => ["INSERT INTO tags (page_id, tag, tag_source) VALUES ($1, 'by-hand', 'added')", [i.old]],
@@ -67,8 +70,17 @@ const SEEDS: Record<string, (ids: Ids) => [string, unknown[]]> = {
   open_loops: i => ["INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, page_slug, status, detector) VALUES ($1, 'k1', 'commitment_owed_by_me', 'Send the deck', $2, 'open', 'manual')", [i.source, i.oldSlug]],
   take_proposals: i => ["INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, status, claim_text, kind, holder, weight, model_id, acted_by) VALUES ($1, $2, 'c', 'v', 'r', 'rejected', 'Raises in June', 'bet', 'alice-example', 0.5, 'm', 'owner')", [i.source, i.oldSlug]],
   page_retrievals: i => ["INSERT INTO page_retrievals (page_id, last_retrieved_at) VALUES ($1, '2024-05-01') ON CONFLICT (page_id) DO UPDATE SET last_retrieved_at = EXCLUDED.last_retrieved_at", [i.old]],
+  retrieval_feedback: i => [`WITH e AS (INSERT INTO retrieval_events (id, op) VALUES ('ev-' || $1, 'search') RETURNING id)
+    INSERT INTO retrieval_feedback (event_id, signal, element_kind, source_id, element_key, rating, weight_before, weight_after) SELECT id, 'explicit', k.kind, $1, k.key, 5, 0.5, 0.6 FROM e,
+      (VALUES ('page', $2::text), ('link', $2::text || '|advises|people/peer-example'), ('link', 'people/peer-example|advises|' || $2::text)) AS k(kind, key)`, [i.source, i.oldSlug]],
+  retrieval_weights: i => ["INSERT INTO retrieval_weights (source_id, element_kind, element_key, weight, updates) VALUES ($1, 'page', $2::text, 0.6, 1), ($1, 'link', $2::text || '|advises|people/peer-example', 0.7, 1)", [i.source, i.oldSlug]],
+  people_promotion_receipts: i => [`INSERT INTO people_promotion_receipts (id, source_id, source_incarnation, candidate_id, digest, mode, target_slug, state, step, plan)
+    VALUES ('r-' || $1::text, $1, 'x', 'c1', 'd', 'create', $2::text, 'committed', 'done', jsonb_build_object('target', $2::text, 'title', 'Kept', 'moves', jsonb_build_array(jsonb_build_object('id', (SELECT id FROM f), 'page', $2::text))))`
+    .replace('INSERT INTO people', `WITH f AS (INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, source) VALUES ($1, $2::text, $2::text, 'Knows the plan', 'test') RETURNING id) INSERT INTO people`), [i.source, i.oldSlug]],
   owner_only_marks: i => ["INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', $1::int::text)", [i.old]],
 };
+/** Tables besides SLUG_STORES whose rows a purge deletes or clears by the page's slug (feedback/store.ts, purge-name-stores.ts, people/purge.ts). */
+const PURGED_BY_SLUG = ['retrieval_event_pages', 'retrieval_event_links', 'retrieval_feedback', 'retrieval_weights', 'eval_candidates', 'context_volunteer_events', 'mention_gazetteer_entries', 'people_promotion_receipts'];
 /** Moved by their own functions, or covered by a test of their own below. */
 const SEEDED_ELSEWHERE = ['slug_aliases', 'slug_rename_history', 'page_aliases', 'page_body_manifest'];
 
@@ -101,6 +113,14 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     };
     return { ...ids, move, purge };
   }
+  const fence = (claims: string[]) => renderTakesFence(claims.map((claim, i): ParsedTake => ({ rowNum: i + 1, claim, kind: 'bet', holder: 'alice-example', weight: 0.4, active: true })));
+  const setText = (page: number, text: string) => run('UPDATE pages SET compiled_truth = $2 WHERE id = $1', [page, text]);
+  const addTake = async (page: number, row: number, claim: string, extra: Row = {}) => {
+    const set = Object.entries({ page_id: page, row_num: row, claim, kind: 'bet', holder: 'alice-example', weight: 0.4, ...extra });
+    return Number((await run(`INSERT INTO takes (${set.map(([k]) => k).join(', ')}) VALUES (${set.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`, set.map(([, v]) => v)))[0]!.id);
+  };
+  const claimsOn = async (page: number) => (await rows('SELECT row_num AS n, claim FROM takes WHERE page_id = $1 ORDER BY 1', [page])).map(r => `${r.n} ${r.claim}`);
+
   /** Raw data a move added for a row that could not have its key. */
   const added = async (page: number) => rows<{ source: string; data: Row }>("SELECT source, data FROM raw_data WHERE page_id = $1 AND source ~ '[(][0-9]+[)]$' ORDER BY source", [page]);
 
@@ -112,12 +132,14 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
         UNION
         SELECT c.table_name::text, c.column_name::text FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
          WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.table_name <> 'pages'
-           AND (c.column_name ~ '(^|_)page_ids?$' OR c.column_name = 'page_slug' OR c.column_name IN ('target_table', 'related_table', 'derived_table', 'input_table', 'row_table'))
+           AND (c.column_name ~ '(^|_)page_ids?$' OR c.column_name ~ '(^|_)slugs?$' OR c.column_name = 'element_key' OR c.column_name IN ('target_table', 'related_table', 'derived_table', 'input_table', 'row_table'))
       ) x ORDER BY 1, 2`);
   }
 
   test('every table that names a page is on the list, with what a move does to it', async () => {
-    const found = new Set([...(await pageColumns()).map(c => c.table), ...SLUG_STORES]);
+    // A slug that no purge deletes a row by and no rename follows is on the list of the slug spelling repair, with its reason.
+    const spelled = (table: string, column: string) => `${table}.${column}` in SLUG_COLUMNS_EXEMPT || SLUG_COLUMNS_MOVED.includes(`${table}.${column}`);
+    const found = new Set([...(await pageColumns()).filter(c => !spelled(c.table, c.column)).map(c => c.table), ...SLUG_STORES, ...PURGED_BY_SLUG]);
     expect([...found].filter(table => !(table in PAGE_MOVE_TABLES)).sort()).toEqual([]);
     const missing = await rows<{ t: string }>("SELECT t FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NULL", [Object.keys(PAGE_MOVE_TABLES)]);
     expect(missing.map(r => r.t).filter(t => t !== 'chunk_fts')).toEqual([]);
@@ -136,7 +158,7 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
 
     const left: string[] = [];
     for (const { table, column } of await pageColumns()) {
-      if (PAGE_MOVE_TABLES[table]?.rule !== 'moves' || table === 'owner_only_marks' || column.endsWith('_table') || column === 'page_slug' || column === 'page_ids') continue;
+      if (PAGE_MOVE_TABLES[table]?.rule !== 'moves' || table === 'owner_only_marks' || column.endsWith('_table') || column === 'element_key' || /slugs?$/.test(column) || column === 'page_ids') continue;
       if ((await rows(`SELECT 1 FROM ${table} WHERE ${column} = $1`, [p.old])).length) left.push(`${table}.${column}`);
     }
     expect(left).toEqual([]);
@@ -172,6 +194,11 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(await one('SELECT summary FROM open_loops WHERE source_id = $1 AND page_slug = $2', [p.source, p.nowSlug])).toEqual([{ summary: 'Send the deck' }]);
     expect(await one('SELECT status, acted_by FROM take_proposals WHERE source_id = $1 AND page_slug = $2', [p.source, p.nowSlug])).toEqual([{ status: 'rejected', acted_by: 'owner' }]);
     expect(await one("SELECT last_retrieved_at >= '2024-05-01' AS kept FROM page_retrievals WHERE page_id = $1")).toEqual([{ kept: true }]);
+    expect(await one('SELECT element_kind AS kind, element_key AS key, rating FROM retrieval_feedback WHERE source_id = $1 ORDER BY 1 DESC, 2', [p.source])).toEqual([
+      { kind: 'page', key: p.nowSlug, rating: 5 }, { kind: 'link', key: `${p.nowSlug}|advises|people/peer-example`, rating: 5 }, { kind: 'link', key: `people/peer-example|advises|${p.nowSlug}`, rating: 5 }]);
+    expect(await one('SELECT element_key AS key, updates FROM retrieval_weights WHERE source_id = $1 ORDER BY 1', [p.source])).toEqual([{ key: p.nowSlug, updates: 1 }, { key: `${p.nowSlug}|advises|people/peer-example`, updates: 1 }]);
+    expect(await one("SELECT target_slug, state, plan->>'target' AS target, plan->>'title' AS title, plan->'moves'->0->>'page' AS page FROM people_promotion_receipts WHERE source_id = $1", [p.source]))
+      .toEqual([{ target_slug: p.nowSlug, state: 'committed', target: p.nowSlug, title: 'Kept', page: p.nowSlug }]);
     expect(await one("SELECT 1 AS marked FROM owner_only_marks WHERE row_table = 'pages' AND row_id = $1::int::text")).toEqual([{ marked: 1 }]);
     expect(await added(p.now)).toEqual([]);
   }, 120_000);
@@ -254,15 +281,16 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     const now = await rows('SELECT id, row_num, claim, superseded_by, resolved_at IS NOT NULL AS resolved FROM takes WHERE page_id = $1 ORDER BY row_num', [p.now]);
     expect(now.map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
       { id: theirs, row_num: 1, claim: 'Ships in June', superseded_by: null, resolved: false },
-      { id: third, row_num: 2, claim: 'Hires a chief of staff', superseded_by: null, resolved: true },
+      { id: theirThird, row_num: 2, claim: 'Hires a chief of staff', superseded_by: null, resolved: false },
+      { id: third, row_num: 5, claim: 'Hires a chief of staff', superseded_by: null, resolved: true },
       { id: first, row_num: 6, claim: 'Ships in April', superseded_by: 7, resolved: false },
       { id: second, row_num: 7, claim: 'Ships in May', superseded_by: null, resolved: false },
     ]);
     expect(await rows('SELECT synthesis_page_id AS by, take_row_num AS n, citation_index AS c FROM synthesis_evidence WHERE take_page_id = $1 ORDER BY 2, 1', [p.now]))
-      .toEqual([{ by: p.peer, n: 2, c: 9 }, { by: p.other, n: 2, c: 5 }, { by: p.peer, n: 6, c: 1 }, { by: p.other, n: 7, c: 2 }]);
+      .toEqual([{ by: p.peer, n: 2, c: 9 }, { by: p.other, n: 5, c: 5 }, { by: p.peer, n: 6, c: 1 }, { by: p.other, n: 7, c: 2 }]);
     expect(await rows('SELECT take_id::int AS id, row_num, reasoning FROM drift_decisions WHERE page_id = $1 ORDER BY 2', [p.now]))
-      .toEqual([{ id: third, row_num: 2, reasoning: 'hired' }, { id: first, row_num: 6, reasoning: 'late' }]);
-    expect(await rows('SELECT basis FROM take_horizons WHERE take_id = $1', [third])).toEqual([{ basis: 'owner' }]);
+      .toEqual([{ id: theirThird, row_num: 2, reasoning: 'hired' }, { id: first, row_num: 6, reasoning: 'late' }]);
+    expect(await rows('SELECT basis FROM take_horizons WHERE take_id = $1', [theirThird])).toEqual([{ basis: 'owner' }]);
     expect(await rows('SELECT promoted_row_num AS n FROM take_proposals WHERE source_id = $1 AND page_slug = $2', [p.source, p.nowSlug])).toEqual([{ n: 7 }]);
     expect(await added(p.now)).toEqual([]);
   }, 120_000);
@@ -285,34 +313,131 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(JSON.stringify(await dispatchToolCall(engine, 'get_raw_data', { slug: p.nowSlug }, remote))).not.toContain('Leaves in autumn');
   }, 60_000);
 
-  test('a take the old text restates does not become a second one', async () => {
+  test('a take that only copies the old text does not become a second one', async () => {
     const p = await pair();
-    await run("UPDATE pages SET compiled_truth = '| 1 | Ships in May | bet | alice-example | 0.4 |  | file |' WHERE id = $1", [p.old]);
-    const sql = "INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'Ships in May', 'bet', 'alice-example', $2)";
-    await run(sql, [p.old, 0.4]);
-    await run(sql, [p.now, 0.9]);
+    await setText(p.old, fence(['Ships in May']));
+    await addTake(p.old, 1, 'Ships in May');
+    await addTake(p.now, 1, 'Ships in May', { weight: 0.9 });
     await p.move();
     expect(await rows('SELECT row_num AS n, weight::float AS w FROM takes WHERE page_id = $1', [p.now])).toEqual([{ n: 1, w: expect.closeTo(0.9) }]);
   }, 60_000);
 
   test('a take the new text replaced stays with the old text, unless something refers to it or it has an outcome', async () => {
     const p = await pair();
-    const text = (claims: string[]) => claims.map((claim, i) => `| ${i + 1} | ${claim} | bet | alice-example | 0.4 |  | file |`).join('\n');
-    const claims = { old: ['Ships in April', 'Hires in May', 'Moves in June', 'Raises in July'], now: ['Ships in August', 'Hires in August', 'Moves in August', 'Raises in August'] };
+    const claims = { old: ['Ships in April', 'Hires in May', 'Moves in June', 'Raises in July', 'Sells in spring', 'Opens an office', 'Goes remote'], now: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(x => `New ${x}`) };
+    const ids: number[] = [];
     for (const [page, list] of [[p.old, claims.old], [p.now, claims.now]] as const) {
-      await run('UPDATE pages SET compiled_truth = $2 WHERE id = $1', [page, text(list)]);
-      for (const [i, claim] of list.entries()) await run("INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, $2, $3, 'bet', 'alice-example', 0.4)", [page, i + 1, claim]);
+      await setText(page, fence(list));
+      for (const [i, claim] of list.entries()) { const id = await addTake(page, i + 1, claim); if (page === p.old) ids.push(id); }
     }
     await run('INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES ($1, $2, 2, 1)', [p.peer, p.old]);
-    await run("INSERT INTO drift_decisions (take_id, page_id, row_num, recommended_weight, reasoning) SELECT id, page_id, row_num, 0.2, 'late' FROM takes WHERE page_id = $1 AND row_num = 3", [p.old]);
-    await run("UPDATE takes SET resolved_at = now(), resolved_quality = 'correct' WHERE page_id = $1 AND row_num = 4", [p.old]);
+    await run("INSERT INTO drift_decisions (take_id, page_id, row_num, recommended_weight, reasoning) VALUES ($1, $2, 3, 0.2, 'late')", [ids[2], p.old]);
+    await run("UPDATE takes SET resolved_at = now(), resolved_quality = 'correct' WHERE id = $1", [ids[3]]);
+    await run("INSERT INTO take_horizons (take_id, claim_sha256, horizon_date, basis) VALUES ($1, 'x', '2027-01-01', 'owner')", [ids[4]]);
+    await run("INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, status, claim_text, kind, holder, weight, model_id, promoted_row_num) VALUES ($1, $2, 'c', 'v', 'r', 'accepted', 'Opens an office', 'bet', 'a', 0.5, 'm', 6)", [p.source, p.oldSlug]);
+    await run("INSERT INTO question_evidence (question_id, answer_revision, sentence_id, kind, source_id, item_id) VALUES (1, 1, 's1', 'take', $1, $2)", [p.source, ids[6]]);
     await p.move();
-    expect(await rows('SELECT row_num AS n, claim FROM takes WHERE page_id = $1', [p.old])).toEqual([{ n: 1, claim: 'Ships in April' }]);
+    expect(await claimsOn(p.old)).toEqual(['1 Ships in April']);
     await p.purge();
-    expect((await rows('SELECT claim FROM takes WHERE page_id = $1 ORDER BY row_num', [p.now])).map(r => r.claim)).toEqual([...claims.now, 'Hires in May', 'Moves in June', 'Raises in July']);
-    expect(await rows('SELECT take_row_num AS n FROM synthesis_evidence WHERE take_page_id = $1', [p.now])).toEqual([{ n: 5 }]);
-    expect(await rows('SELECT row_num AS n FROM drift_decisions WHERE page_id = $1', [p.now])).toEqual([{ n: 6 }]);
+    expect(await claimsOn(p.now)).toEqual([...claims.now.map((claim, i) => `${i + 1} ${claim}`), '8 Hires in May', '9 Moves in June', '10 Raises in July', '11 Sells in spring', '12 Opens an office', '13 Goes remote']);
+    expect(await rows('SELECT take_row_num AS n FROM synthesis_evidence WHERE take_page_id = $1', [p.now])).toEqual([{ n: 8 }]);
+    expect(await rows('SELECT row_num AS n FROM drift_decisions WHERE page_id = $1', [p.now])).toEqual([{ n: 9 }]);
+    expect(await rows('SELECT horizon_date::text AS day FROM take_horizons WHERE take_id = $1', [ids[4]])).toEqual([{ day: '2027-01-01' }]);
+    expect(await rows('SELECT promoted_row_num AS n FROM take_proposals WHERE source_id = $1', [p.source])).toEqual([{ n: 12 }]);
   }, 60_000);
+
+  test('takes that look the same but are not both stay: another successor, another outcome date, another date set by the owner, one synthesis that cites both', async () => {
+    const p = await pair();
+    for (const [page, next, day] of [[p.old, 'Ships in July', '2024-06-01'], [p.now, 'Ships in August', '2024-07-01']] as const) {
+      await addTake(page, 1, 'Ships in May', { active: false, superseded_by: 2 });
+      await addTake(page, 2, next);
+      await addTake(page, 3, 'Hires in May', { resolved_at: day, resolved_quality: 'correct' });
+      const dated = await addTake(page, 4, 'Moves in June');
+      await run("INSERT INTO take_horizons (take_id, claim_sha256, horizon_date, basis) VALUES ($1, 'x', $2::date, 'owner')", [dated, day]);
+      await addTake(page, 5, 'Raises in July');
+      await run('INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES ($1, $2, 5, $3)', [p.peer, page, page === p.old ? 3 : 9]);
+    }
+    await p.move();
+    await p.purge();
+    expect(await rows('SELECT t.claim, s.claim AS next FROM takes t JOIN takes s ON s.page_id = t.page_id AND s.row_num = t.superseded_by WHERE t.page_id = $1 ORDER BY 2', [p.now]))
+      .toEqual([{ claim: 'Ships in May', next: 'Ships in August' }, { claim: 'Ships in May', next: 'Ships in July' }]);
+    expect(await rows("SELECT resolved_at::date::text AS day FROM takes WHERE page_id = $1 AND claim = 'Hires in May' ORDER BY 1", [p.now])).toEqual([{ day: '2024-06-01' }, { day: '2024-07-01' }]);
+    expect(await rows("SELECT h.horizon_date::text AS day FROM take_horizons h JOIN takes t ON t.id = h.take_id WHERE t.page_id = $1 ORDER BY 1", [p.now])).toEqual([{ day: '2024-06-01' }, { day: '2024-07-01' }]);
+    expect((await rows('SELECT citation_index AS c FROM synthesis_evidence WHERE synthesis_page_id = $1 ORDER BY 1', [p.peer])).map(r => r.c)).toEqual([3, 9]);
+  }, 60_000);
+
+  test('what refers to a merged take or timeline entry refers to the one that stays', async () => {
+    const p = await pair();
+    const kept = await addTake(p.old, 1, 'Ships in May'), merged = await addTake(p.now, 1, 'Ships in May');
+    const entry = async (page: number) => Number((await run("INSERT INTO timeline_entries (page_id, date, source, summary) VALUES ($1, '2024-01-02', 'manual', 'Joined the board') RETURNING id", [page]))[0]!.id);
+    const gone = await entry(p.old), stays = await entry(p.now);
+    for (const [kind, item] of [['take', merged], ['timeline', gone]]) await run("INSERT INTO question_evidence (question_id, answer_revision, sentence_id, kind, source_id, item_id) VALUES (1, 1, $1, $1, $2, $3)", [kind, p.source, item]);
+    await run('INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES ($1, $2, 1, 3), ($3, $4, 1, 5)', [p.peer, p.old, p.other, p.now]);
+    await p.move();
+    await p.purge();
+    expect((await rows('SELECT id FROM takes WHERE page_id = $1', [p.now])).map(r => Number(r.id))).toEqual([kept]);
+    expect((await rows('SELECT id FROM timeline_entries WHERE page_id = $1', [p.now])).map(r => Number(r.id))).toEqual([stays]);
+    expect((await rows('SELECT kind, item_id FROM question_evidence WHERE source_id = $1 ORDER BY 1', [p.source])).map(r => [r.kind, Number(r.item_id)])).toEqual([['take', kept], ['timeline', stays]]);
+    expect((await rows('SELECT citation_index AS c FROM synthesis_evidence WHERE take_page_id = $1 AND take_row_num = 1 ORDER BY 1', [p.now])).map(r => r.c)).toEqual([3, 5]);
+  }, 60_000);
+
+  test('links between the two pages keep both notes, and a day keeps its most exact date', async () => {
+    const p = await pair();
+    for (const [from, to, note, precision] of [[p.old, p.now, 'first note', 'year'], [p.now, p.old, 'second note', 'day']] as const) {
+      await run("INSERT INTO links (from_page_id, to_page_id, link_type, link_source, context) VALUES ($1, $2, 'same_as', 'manual', $3)", [from, to, note]);
+      await run("INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, date_precision) VALUES ($3, $1, $2, 'same_as', 'start', '2020-01-01', 'manual', $4)", [from, to, p.source, precision]);
+    }
+    await p.move();
+    expect(await rows('SELECT context FROM links WHERE from_page_id = $1 AND to_page_id = $1', [p.now])).toEqual([{ context: 'first note\nsecond note' }]);
+    expect(await rows('SELECT date_precision FROM link_transitions WHERE from_page_id = $1', [p.now])).toEqual([{ date_precision: 'day' }]);
+  }, 60_000);
+
+  test('a detail or an identity is not dropped because its words stand elsewhere on the page', async () => {
+    const p = await pair();
+    await setText(p.old, 'We met in May and talked about the board.');
+    for (const [page, detail] of [[p.old, 'May'], [p.now, 'June']]) await run("INSERT INTO timeline_entries (page_id, date, source, summary, detail) VALUES ($1, '2024-01-02', 'manual', 'Joined the board', $2)", [page, detail]);
+    const [identity] = await run("INSERT INTO entity_identities (entity_id, source_id, page_id, established_by, established_at) VALUES ('a-' || $2::text, $2, $1, 'dedupe:auto', '2024-01-01') RETURNING id", [p.old, p.source]);
+    await run("INSERT INTO entity_identities (entity_id, source_id, page_id, established_by, established_at) VALUES ('b-' || $2::text, $2, $1, 'manual', '2023-01-01')", [p.now, p.source]);
+    await run("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'entity_identities (' || $2::text || ')', '{\"mine\": true}')", [p.now, String(identity!.id)]);
+    await p.move();
+    await p.purge();
+    expect((await rows('SELECT detail FROM timeline_entries WHERE page_id = $1 ORDER BY 1', [p.now])).map(r => r.detail)).toEqual(['June', 'May']);
+    expect((await rows('SELECT data FROM raw_data WHERE page_id = $1 ORDER BY source', [p.now])).map(r => r.data)).toEqual([{ mine: true }, expect.objectContaining({ entity_id: `a-${p.source}` })]);
+  }, 60_000);
+
+  test('the repair files the records of the page it retires under the new name: an accepted proposal follows its take', async () => {
+    const p = await pair();
+    await addTake(p.now, 1, 'Ships in May');
+    await addTake(p.old, 1, 'Ships in June');
+    await run("INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, status, claim_text, kind, holder, weight, model_id, promoted_row_num) VALUES ($1, $2, 'c', 'v', 'r', 'accepted', 'Ships in June', 'bet', 'a', 0.5, 'm', 1)", [p.source, p.nowSlug]);
+    // As rename-identity.ts does: the retired page has another slug by the time its records move.
+    await run("UPDATE pages SET slug = slug || '~retired' WHERE id = $1", [p.old]);
+    await maintenanceTransaction(engine, tx => movePageIdReferences(tx, p.old, p.now, p.nowSlug));
+    expect(await claimsOn(p.now)).toEqual(['1 Ships in May', '2 Ships in June']);
+    expect(await rows('SELECT page_slug, promoted_row_num AS n FROM take_proposals WHERE source_id = $1', [p.source])).toEqual([{ page_slug: p.nowSlug, n: 2 }]);
+  }, 60_000);
+
+  if (kind === 'postgres') test('a login that cannot see every record, or cannot carry an owner-only mark, moves nothing', async () => {
+    const p = await pair();
+    await run(...SEEDS.raw_data!(p));
+    await run(...SEEDS.owner_only_marks!(p));
+    const tag = randomUUID().slice(0, 8), limited = `mv_limited_${tag}`, unmarked = `mv_unmarked_${tag}`;
+    try {
+      for (const [role, bypass] of [[limited, 'NOBYPASSRLS'], [unmarked, 'BYPASSRLS']]) {
+        await rows(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER ${bypass}`);
+        await rows(`GRANT USAGE ON SCHEMA public TO ${role}`);
+        await rows(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`);
+        await rows(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
+      }
+      await rows(`REVOKE INSERT ON owner_only_marks FROM ${unmarked}`);
+      for (const [role, message] of [[limited, 'row-level security'], [unmarked, 'owner only']]) {
+        await expect(maintenanceTransaction(engine, async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); await movePageIdReferences(tx, p.old, p.now); })).rejects.toThrow(message);
+        expect(await rows('SELECT page_id FROM raw_data WHERE page_id = ANY($1::int[])', [[p.old, p.now]])).toEqual([{ page_id: p.old }]);
+      }
+    } finally {
+      for (const role of [limited, unmarked]) { await rows(`DROP OWNED BY ${role}`); await rows(`DROP ROLE ${role}`); }
+    }
+  }, 120_000);
 
   test('an answered relationship question still counts after the move, whichever page the evidence names', async () => {
     const p = await pair();

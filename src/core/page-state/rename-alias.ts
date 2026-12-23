@@ -145,8 +145,10 @@ export async function movePageIdReferences(
   tx: Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   fromPageId: number,
   toPageId: number,
+  /** The slug the old page's records are filed under, when its row already has another one. */
+  fromSlug: string | null = null,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
-  await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId));
+  await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, fromSlug));
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }
