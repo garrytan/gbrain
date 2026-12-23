@@ -728,6 +728,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
       'src/commands/repair.ts': 'repair', 'src/commands/schema-add-type.ts': 'schema add-type', 'src/commands/skillpack/harness.ts': 'skillpack remove',
       'src/commands/source-reconcile.ts': 'sources reconcile', 'src/commands/sources-reset-upstream.ts': 'sources reset-upstream',
       'src/commands/sources-writer-movement-cli.ts': 'sources writer', 'src/commands/takes-mutation.ts': 'takes add', 'src/commands/google-attachments.ts': 'google attachments',
+      'src/commands/loops-read-older.ts': 'loops read-older',
       'src/commands/transcripts-audit-unwritten.ts': 'transcripts audit-unwritten', 'src/commands/usage.ts': 'usage',
       // normalizeReindexArgs splits its own value flags; the entry refuses other = forms before it runs.
       'src/commands/reindex.ts': null,
@@ -736,7 +737,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
     };
     const PARSER_OF: Record<string, string> = {
       append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
-      git: 'src/commands/git.ts', 'google attachments': 'src/commands/google-attachments.ts', 'migrate embeddings': 'src/core/embedding-migration-cli.ts', 'retrieval-upgrade': 'src/core/embedding-migration-cli.ts',
+      git: 'src/commands/git.ts', 'google attachments': 'src/commands/google-attachments.ts', 'loops read-older': 'src/commands/loops-read-older.ts', 'migrate embeddings': 'src/core/embedding-migration-cli.ts', 'retrieval-upgrade': 'src/core/embedding-migration-cli.ts',
       repair: 'src/commands/repair.ts', 'schema add-type': 'src/commands/schema-add-type.ts', 'skillpack remove': 'src/commands/skillpack/harness.ts',
       'sources connect': 'src/commands/company-brain-connect.ts', 'sources inspect': 'src/commands/company-brain-inspect.ts',
       'sources reconcile': 'src/commands/source-reconcile.ts', 'sources reset-upstream': 'src/commands/sources-reset-upstream.ts',

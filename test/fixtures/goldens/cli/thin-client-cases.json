@@ -812,6 +812,8 @@
         "        undo a mute; loops it closed are re-checked on the next sync",
         "  hide  <id>   keep a loop from other readers of this brain; you still see it here",
         "  share <id>   undo hide",
+        "  read-older    [--source <id>] [--dry-run | --yes] [--max-usd <n>]",
+        "        check mail from before automatic checking for promises (paid; shows count and cost, then asks)",
         "",
         "The ranked digest lives at: gbrain waiting"
       ]

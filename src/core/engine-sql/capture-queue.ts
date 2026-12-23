@@ -28,14 +28,25 @@ export async function earlierCaptureDueMs(engine: Executor, jobId: number, sourc
   return row?.ms == null ? null : Math.max(0, Number(row.ms));
 }
 
-/** Whether the page was changed after this capture was accepted by anything but another capture that wrote it. */
-export async function pageChangedSinceCapture(engine: Executor, jobId: number, sourceId: string, slug: string): Promise<boolean> {
+/**
+ * The page as it stands, soft-deleted ones included: its revision (null without a page, undefined for one that has none
+ * yet), and whether anything but another capture wrote or deleted it since this one was accepted, in the
+ * same millisecond included (PGLite's clock has no finer one). Another capture wrote it only while the page still has the
+ * exact revision that capture stored.
+ */
+export async function pageSinceCapture(engine: Executor, jobId: number, sourceId: string, slug: string): Promise<{ revision: string | null | undefined; changed: boolean }> {
   const { text, params } = renderFragment(sqlFragment`
-    SELECT 1 FROM pages p JOIN minion_jobs j ON j.id = ${jobId}
-     WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL AND p.updated_at > j.created_at
-       AND NOT EXISTS (SELECT 1 FROM minion_jobs o WHERE ${forPage(jobId, sourceId, slug)} AND o.status = 'completed'
-         AND o.result->>'slug' = p.slug AND o.result->>'status' = 'imported' AND o.started_at <= p.updated_at AND o.finished_at >= p.updated_at)`);
-  return (await engine.executeRaw(text, params)).length > 0;
+    SELECT p.knowledge_revision::text AS revision, CASE WHEN p.deleted_at IS NOT NULL THEN p.deleted_at >= j.created_at ELSE p.updated_at >= j.created_at
+        AND NOT EXISTS (SELECT 1 FROM minion_jobs o WHERE ${forPage(jobId, sourceId, slug)} AND o.status = 'completed'
+          AND o.result->>'slug' = p.slug AND o.result->>'status' = 'imported' AND o.result->>'page_revision' = p.knowledge_revision::text) END AS changed
+      FROM pages p JOIN minion_jobs j ON j.id = ${jobId} WHERE p.source_id = ${sourceId} AND p.slug = ${slug}`);
+  const [row] = await engine.executeRaw<{ revision: string | null; changed: boolean }>(text, params);
+  return row ? { revision: row.revision ?? undefined, changed: row.changed } : { revision: null, changed: false };
+}
+
+export async function pageRevisionOf(engine: Executor, sourceId: string, slug: string): Promise<string | undefined> {
+  const [row] = await engine.executeRaw<{ revision: string | null }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  return row?.revision ?? undefined;
 }
 
 /** The first of `base`, `base-2`, `base-3`… that no page has, deleted ones included. */

@@ -50,6 +50,7 @@ import type { Principal, WriteAuthority } from '../../persistence/model.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../../access/member-facts.ts';
 import { validateSlug, normalizeSlug } from '../../utils.ts';
 import { PageRevisionConflictError, REVISION_BACKFILL_PENDING, RevisionBackfillPendingError } from '../../page-state/types.ts';
+import { pageRevisionOf } from '../../engine-sql/capture-queue.ts';
 import { appliedCaptureRequestPrefix, readAppliedCapture, recordAppliedCapture, saveAppliedCapture } from '../../ingestion/applied-captures.ts';
 import { readConfinedSnapshot, resolveConfiguredSnapshotDir, SNAPSHOT_SHA256_RE } from '../../ingestion/snapshot-store.ts';
 import { defaultDocumentConverterRegistry } from '../../converters/registry.ts';
@@ -62,6 +63,8 @@ export interface IngestCaptureResult {
   untrusted_payload: boolean;
   source_kind: string;
   source_uri: string;
+  /** The page's revision after this capture's write, when `choosePage` runs: it tells a later capture whether the page is still this one's. */
+  page_revision?: string;
   source_fallback?: {
     requested: string;
     effective: 'default';
@@ -276,8 +279,9 @@ export interface IngestCaptureHandlerOptions {
   /**
    * Chooses the page a capture that was not written yet goes to; absent, the page it names. Another page is only ever
    * created, and its name is on the job as `saved_as` before the write, so a retry finds what an earlier run saved there.
+   * With `revision` the write replaces only that revision (null: no page); any other one is a conflict and the job runs again.
    */
-  readonly choosePage?: (job: MinionJobContext, slug: string, sourceId: string) => Promise<string>;
+  readonly choosePage?: (job: MinionJobContext, slug: string, sourceId: string) => Promise<{ slug: string; revision?: string | null }>;
 }
 
 export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: IngestCaptureHandlerOptions = {}) {
@@ -370,18 +374,20 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // G6: a managed brain refuses direct writes, so its captures and tombstones go through the door (put_page /
     // delete_page), which publishes the file before the row.
     const managed = await managedPersistenceEnabled(engine);
-    const captured = (status: IngestCaptureResult['status'], chunks: number): IngestCaptureResult => ({ slug, status, chunks,
-      untrusted_payload: untrustedPayload, source_kind: event.source_kind, source_uri: event.source_uri, ...(sourceFallback ? { source_fallback: sourceFallback } : {}) });
+    const captured = (status: IngestCaptureResult['status'], chunks: number, revision?: string): IngestCaptureResult => ({ slug, status, chunks,
+      untrusted_payload: untrustedPayload, source_kind: event.source_kind, source_uri: event.source_uri,
+      ...(handlerOpts.choosePage && revision ? { page_revision: revision } : {}), ...(sourceFallback ? { source_fallback: sourceFallback } : {}) });
     // GST-1856: a capture applies once per job idempotency key. A later run of the key (a stalled attempt re-run after
     // its write landed, a POST /ingest replayed after `gbrain jobs prune`) returns the first run's result and writes
     // nothing, so it never reverts a newer edit. Tombstones and jobs queued without a key keep their old behavior.
     const appliedKey = !isTombstone && job.idempotency_key ? job.idempotency_key : null;
-    const managedOutcome = (outcome: { noop?: boolean; chunks?: number }) => captured(outcome.noop ? 'skipped' : 'imported', Number(outcome.chunks ?? 0));
+    const managedOutcome = (outcome: { noop?: boolean; chunks?: number; revision?: string }) => captured(outcome.noop ? 'skipped' : 'imported', Number(outcome.chunks ?? 0), outcome.revision);
     const journal = () => managed ? { sourceIds: [...new Set([sourceId ?? 'default', 'default'])], slug: normalizeSlug(slug), result: managedOutcome } : undefined;
     const applied = appliedKey ? await readAppliedCapture<IngestCaptureResult>(engine, appliedKey, journal()) : null;
     if (applied) return applied;
-    if (handlerOpts.choosePage && !isTombstone) slug = validateSlug(await handlerOpts.choosePage(job, named, sourceId ?? 'default'));
-    const createOnly = slug !== named;
+    const chosen = handlerOpts.choosePage && !isTombstone ? await handlerOpts.choosePage(job, named, sourceId ?? 'default') : null;
+    if (chosen) slug = validateSlug(chosen.slug);
+    const replaces = chosen?.revision;
 
     // Resolve confined private snapshot AFTER readAppliedCapture so 90-day replay
     // idempotency survives snapshot GC, and pass ONE identical serialized UTF-8
@@ -405,7 +411,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     if (sourceFallback) refuseWebhookFallback(webhookWrite, slug, sourceFallback);
     const checkWriter = async (sid: string) => {
       const revision = webhookWrite ? await assertWebhookWriterMayReplace(engine, data.writer, sid, slug, effectiveContent) : undefined;
-      return createOnly ? null : revision;
+      return replaces === undefined ? revision : replaces;
     };
     let checkedRevision = await checkWriter(sourceId ?? 'default');
     const door = (operation: 'put_page' | 'delete_page', sid: string, params: Record<string, unknown>) => submitPageMutation(
@@ -476,7 +482,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
         appliedSince = appliedKey ? await readAppliedCapture<IngestCaptureResult>(engine, appliedKey, journal()) : null;
         if (appliedSince) return {};
         return door('put_page', sid, { content: effectiveContent, content_origin: 'tool_output', source_kind: event.source_kind, source_uri: event.source_uri,
-          ingested_via: 'ingest_capture', ...(snapshot && !createOnly ? { expected_revision: snapshot.revision } : {}), ...(request ? { request_id: request } : {}),
+          ingested_via: 'ingest_capture', ...(snapshot && replaces !== null ? { expected_revision: replaces ?? snapshot.revision } : {}), ...(request ? { request_id: request } : {}),
           // #2044/#4548: as `remote: untrustedPayload` does unmanaged, an untrusted body keeps the non-world facts rows and takes rows its sender could not see.
           ...(untrustedPayload ? { keep_hidden_rows: true } : {}) });
       };
@@ -488,8 +494,8 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
         const vanished = sourceId !== undefined && err instanceof OperationError && err.code === 'source_changed'
           ? await engine.executeRaw<{ archived: boolean | null }>('SELECT archived FROM sources WHERE id = $1', [sourceId]) : null;
         if (!vanished || (vanished.length > 0 && vanished[0]?.archived !== true)) {
-          // Another page took the free name first: a conflict, so the job runs again and takes the next one.
-          if (createOnly && err instanceof OperationError && err.code === 'revision_required') throw new PageRevisionConflictError(null, slug);
+          // A page came to a name that had none: a conflict, so the job runs again and looks once more.
+          if (replaces === null && err instanceof OperationError && err.code === 'revision_required') throw new PageRevisionConflictError(null, slug);
           throw err;
         }
         sourceFallback = { requested: sourceId!, effective: 'default', reason: vanished.length ? 'archived' : 'fk_violation' };
@@ -505,17 +511,19 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
         );
       }
       // The door answers only a committed write; a pending one throws write_pending and the job retries.
-      const result = managedOutcome((response.outcome ?? {}) as { noop?: boolean; chunks?: number });
+      const result = managedOutcome((response.outcome ?? {}) as { noop?: boolean; chunks?: number; revision?: string });
       if (appliedKey) await recordAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, result);
       return result;
     }
 
     // GST-1856: the record goes in the page write's own transaction; when another run of the key recorded it first, the
     // whole write rolls back (null) and the stored result is returned. The FK retry's first transaction rolls its record back too.
+    let written: string | undefined;
     const importAs = async (sid: string | undefined) => {
       try {
         return await importFromContent(engine, slug, effectiveContent, { ...importOpts, sourceId: sid, ...(checkedRevision !== undefined ? { expectedBaseRevision: checkedRevision } : {}), ...(appliedKey ? { beforeCommit: async (tx: BrainEngine) => {
-          if (!await recordAppliedCapture(tx, appliedKey, sid ?? 'default', slug, captured('imported', 0))) throw new CaptureAlreadyApplied();
+          if (handlerOpts.choosePage) written = await pageRevisionOf(tx, sid ?? 'default', slug);
+          if (!await recordAppliedCapture(tx, appliedKey, sid ?? 'default', slug, captured('imported', 0, written))) throw new CaptureAlreadyApplied();
         } } : {}) });
       } catch (err) {
         if (err instanceof CaptureAlreadyApplied) return null;
@@ -552,7 +560,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     }
 
     // The final result replaces the provisional one; an import that wrote nothing (no transaction ran) inserts the row here.
-    const final = captured(result.status, result.chunks);
+    const final = captured(result.status, result.chunks, written);
     if (appliedKey && result.status !== 'error') await saveAppliedCapture(engine, appliedKey, sourceFallback ? 'default' : sourceId ?? 'default', slug, final);
     return final;
   };
