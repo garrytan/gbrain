@@ -188,9 +188,17 @@ function nameNew(file: UnnamedFile, path: string): void {
 
 const folderLeft = (folder: string) => (): Error => custodyError('custody_storage_error', `The file is in place, but gbrain could not delete its own temporary folder ${shellPath(folder)}. Something in it is not what gbrain put there, could not be checked, or is open in another program.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folder)}` });
 /** SQLite keeps new rows in a file beside its database, and would mix them into the one that gbrain writes. */
+const rowsBeside = (path: string): string | undefined => ['-wal', '-journal'].map(end => `${path}${end}`).find(item => (lstatSync(item, { throwIfNoEntry: false })?.size ?? 0) > 0);
 function requireNoRowsBeside(path: string): void {
-  const beside = ['-wal', '-journal'].map(end => `${path}${end}`).find(item => (lstatSync(item, { throwIfNoEntry: false })?.size ?? 0) > 0);
+  const beside = rowsBeside(path);
   if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, move it away with the old database that it belongs to, or write to a new path instead.', detail: { field: 'out' } });
+}
+/** The same look once more, when the files have their names. Rows that arrived since the first one aren't a success. A file that gbrain wrote itself can have such a name. */
+function requireNoRowsArrived(paths: readonly string[]): void {
+  for (const path of paths) {
+    const beside = rowsBeside(path);
+    if (beside && !paths.includes(beside)) throw custodyError('custody_storage_error', `${shellPath(path)} was written, but ${shellPath(beside)} arrived beside it at the same time. That file holds rows of another database, and SQLite would mix them into this one when a program opens it.`, { changed: 'partial', next: `Do not open ${shellPath(path)} yet. Close the program that uses that database, and move ${shellPath(beside)} to another folder first.` });
+  }
 }
 
 /**
@@ -219,6 +227,7 @@ export async function writeOutputs(files: ReadonlyArray<{ path: string; bytes: U
         if (fd !== null) made!.addFile(fd, bytes);
       }
       for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
+      requireNoRowsArrived(files.map(file => file.path));
       await noticeStops();
     } finally { for (const file of ready) file.close(); }
   });

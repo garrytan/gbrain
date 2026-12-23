@@ -97,28 +97,29 @@ const stagingFolder = (dirs: CustodyDirs, target: string, op: string): string =>
 
 const stagingFolders = (dirs: CustodyDirs, op: string): string[] => [join(dirs.creds, `.staged-${op}`), join(dirs.custody, 'staged', op)];
 type IsOurs = (bytes: Buffer) => boolean;
+/** Also asks for the name that the file was found under. */
+type IsOursAt = (bytes: Buffer, path: string) => boolean;
 /** Deletes what this change staged or moved there. Anything else stays, with its folder. */
-function removeStaging(dirs: CustodyDirs, op: string, isOurs: IsOurs): void {
+function removeStaging(dirs: CustodyDirs, op: string, isOurs: IsOursAt): void {
   for (const folder of stagingFolders(dirs, op)) dropFrom(folder, isOurs);
   removeEmpty(join(dirs.custody, 'staged'));
 }
 /** Deletes a folder with the files in it that are ours. When another one is in it, that one stays, and so does the folder. */
-export function dropFrom(folder: string, isOurs: IsOurs): void {
+export function dropFrom(folder: string, isOurs: IsOursAt): void {
   if (!existsSync(folder)) return;
   for (const item of readdirSync(folder, { withFileTypes: true })) {
-    const path = join(folder, item.name);
+    const path = join(folder, item.name), isIts: IsOurs = bytes => isOurs(bytes, path);
     if (item.isDirectory()) dropFrom(path, isOurs);
-    else if (item.isFile()) try { if (isOurs(readFileSync(path))) drop(path, isOurs); } catch (error) { if (!(error instanceof ChangeConflictError)) throw error; }
+    else if (item.isFile()) try { if (isIts(readFileSync(path))) drop(path, isIts); } catch (error) { if (!(error instanceof ChangeConflictError)) throw error; }
   }
   removeEmpty(folder);
 }
-/** Files that one change writes, for the case that it fails. Only the one that was being written then can be a part. One that was whole and is shorter now was changed by somebody else. */
-export function newFiles(): { write(path: string, bytes: Uint8Array): void; isOurs: IsOurs } {
-  const whole: Uint8Array[] = [];
-  let part: Uint8Array | null = null;
+/** Files that one change writes, for the case that it fails. Then each goes only while it is whole, or still empty. One that is cut short stays and is named, because another program can have shortened it. */
+export function newFiles(): { write(path: string, bytes: Uint8Array): void; isOurs: IsOursAt } {
+  const written = new Map<string, Uint8Array>();
   return {
-    write(path, bytes) { part = bytes; writeNewPrivateFile(path, bytes); whole.push(bytes); part = null; },
-    isOurs: bytes => whole.some(item => bytes.equals(item)) || part !== null && bytes.length <= part.length && bytes.equals(part.subarray(0, bytes.length)),
+    write(path, bytes) { written.set(path, bytes); writeNewPrivateFile(path, bytes); },
+    isOurs(bytes, path) { const its = written.get(path); return its !== undefined && (bytes.length === 0 || bytes.equals(its)); },
   };
 }
 const namesIn = (folder: string): string[] => existsSync(folder) ? readdirSync(folder) : [];

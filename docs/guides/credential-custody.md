@@ -167,7 +167,8 @@ brain is needed.
    **gbrain never replaces an existing file.** To put a credential where an old file is, close the programs that use that
    file and move it to another folder. For a database such as `credentials.db`, also move the files beside it whose names
    begin with its name, for example `credentials.db-wal`. Then run the command again. gbrain writes nothing while such a file
-   still holds rows, because SQLite would mix them into the new one.
+   still holds rows, because SQLite would mix them into the new one. When one arrives while gbrain writes, the answer is an
+   error that names it. Move it away before anything opens the new file.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 

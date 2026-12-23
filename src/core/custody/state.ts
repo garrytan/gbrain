@@ -428,7 +428,7 @@ export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineI
     // What a trial restore made is looked at and deleted with its folder.
     if (existsSync(building) && !isHolding()) {
       if (existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
-      for (const folder of [building, staging]) dropFrom(folder, bytes => sealedDigest(bytes) === its || made.isOurs(bytes));
+      for (const folder of [building, staging]) dropFrom(folder, (bytes, path) => sealedDigest(bytes) === its || made.isOurs(bytes, path));
     }
     throw error;
   }

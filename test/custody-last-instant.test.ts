@@ -40,9 +40,9 @@ const strict = async (m: Machine): Promise<number> => (await m.run(['status', '-
 const files = (folder: string): string[] => readdirSync(folder, { recursive: true, encoding: 'utf8' }).map(name => join(folder, name)).filter(path => statSync(path).isFile());
 const holding = (folder: string, text = THEIRS): string[] => files(folder).filter(path => readFileSync(path, 'utf8') === text);
 
-async function ready(): Promise<{ m: Machine; key: string; folder: string; apply: string[] }> {
+async function ready(second = 'two'): Promise<{ m: Machine; key: string; folder: string; apply: string[] }> {
   const a = machine(), { key } = await a.init(), file = join(a.root, 'o', 'b.age');
-  for (const name of ['one', 'two']) await a.run(['put', name, '--type', 'secret_file', '--stdin'], piped(`readable text of ${name}`));
+  for (const name of ['one', second]) await a.run(['put', name, '--type', 'secret_file', '--stdin'], piped(`readable text of ${name}`));
   await a.run(['backup', '--out', file]);
   const m = machine(), folder = join(m.root, 'opened'), args = ['restore', file, '--recovery-key-stdin', '--write-files', folder];
   return { m, key, folder, apply: [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash] };
@@ -455,6 +455,13 @@ describe('what only looks like gbrain\'s own work', () => {
     await says(m, dirname(staged));
   });
 
+  test('a file that was cut short stays when the change fails while it writes another one', async () => {
+    const { m } = await stored(); let first = '';
+    const done = await at(/^sync .*staged.*\/1[^/]*\.age$/, () => { first = files(m.gbrain).find(path => /staged.*\/0[^/]*\.age$/.test(path))!; writeFileSync(first, readFileSync(first).subarray(0, 20)); throw Object.assign(new Error('stub'), { code: 'EIO' }); }, () => m.run(['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'], piped('another value')));
+    const staged = files(m.gbrain).filter(path => /staged/.test(path));
+    expect([done.exit, staged, statSync(first).size, done.out.includes(dirname(first))]).toEqual([1, [first], 20, true]); await says(m, dirname(first));
+  });
+
   test('an old file that changes while the one before it goes stops the change, and is named', async () => {
     const { m } = await stored(); await m.run(['put', 'two', '--type', 'secret_file', '--stdin'], piped('two')); let changed = '';
     const done = await at(/^drop /, name => { const [first, second] = files(m.gbrain).filter(path => /\.gbrain-checking-.*\.yaml\.age$/.test(path)); changed = name.slice(5) === first ? second! : first!; writeFileSync(changed, THEIRS); }, () => m.run(['recovery', 'rotate', '--recovery-out', join(m.root, 'next.key')], owner));
@@ -509,6 +516,21 @@ describe('a database whose newest rows are in a file beside it', () => {
       for (const path of [`${out}-wal`, `${out}-shm`, `${out}-journal`]) rmSync(path, { force: true });
     }
     writeFileSync(`${out}-journal`, ''); expect((await m.run(get, piped(key))).exit).toBe(0);
+  });
+
+  test('rows that arrive while the file gets its name are no success, and both files stay', async () => {
+    const { m, key, out, get } = await stored();
+    for (const step of [`name ${out}`, `sync ${dirname(out)}`]) for (const end of ['-wal', '-journal']) {
+      const { exit, json, out: said } = await at(step, () => writeFileSync(`${out}${end}`, 'rows'), () => m.run(get, piped(key)));
+      expect([step, exit, json.code, json.changed, said.includes(`${out}${end}`), readFileSync(out, 'utf8'), readFileSync(`${out}${end}`, 'utf8')]).toEqual([step, 1, 'custody_storage_error', 'partial', true, 'readable text of one', 'rows']);
+      rmSync(out); rmSync(`${out}${end}`);
+    }
+  });
+
+  test('a restore whose files have such names themselves works, and rows that arrive are no success', async () => {
+    const { m, key, apply, folder } = await ready('one-wal'), first = await m.run(apply, piped(key)); expect([first.exit, files(folder).map(path => basename(path)).sort()]).toEqual([0, ['one', 'one-wal']]);
+    const b = await ready(), done = await at(/^sync .*files$/, name => writeFileSync(join(name.slice(5), 'one-journal'), 'rows'), () => b.m.run(b.apply, piped(b.key)));
+    expect([done.exit === 0, done.json.readable_export, files(b.folder).some(path => path.endsWith('one-journal')), done.out.includes(b.folder)]).toEqual([false, 'failed', true, true]); await says(b.m, b.folder);
   });
 });
 
