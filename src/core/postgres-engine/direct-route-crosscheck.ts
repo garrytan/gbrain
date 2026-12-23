@@ -44,7 +44,7 @@ export function directDatabaseMismatchError(
 /** Same refusal, for a role that may not read the proof: the two addresses may well match, but nothing shows it. */
 function directDatabaseUnprovenError(mainTarget: string, directTarget: string): OperationError {
   const cause = `The direct database address (${directTarget}) could not be shown to reach the same database as database_url (${mainTarget}), because the database role may not run the checks that show it`;
-  const remedy = 'Set GBRAIN_DISABLE_DIRECT_POOL=1 to use only database_url, or correct GBRAIN_DIRECT_DATABASE_URL in your shell environment, ~/.gbrain/env, and ~/.gbrain/.env and let the role read pg_locks and run current_database() on both addresses; then restart gbrain serve and autopilot and run gbrain engine status --probe.';
+  const remedy = 'Set GBRAIN_DISABLE_DIRECT_POOL=1 to use only database_url, or correct GBRAIN_DIRECT_DATABASE_URL in your shell environment, ~/.gbrain/env, and ~/.gbrain/.env and let the role read pg_locks and run current_database() on both addresses; restart gbrain serve and autopilot; then run gbrain engine status --probe.';
   const err = directDatabaseMismatchError(mainTarget, directTarget);
   err.message = `${cause}. Nothing was written over the direct connection. ${remedy}`;
   err.suggestion = remedy;

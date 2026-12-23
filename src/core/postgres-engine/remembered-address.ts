@@ -1,4 +1,5 @@
 import postgres from '#postgres';
+import { withPgTls } from '../pg-tls.ts';
 import { GBrainError } from '../types.ts';
 
 type Pool = ReturnType<typeof postgres>;
@@ -38,7 +39,7 @@ export function rememberedAddress(config: object | null | undefined): Record<str
 export function assertSameAddress(config: { database_url?: string } | null, pool: Pool): Pool {
   const before = (config as Remembering | null)?.[ADDRESS];
   if (before?.pool === pool) return pool;
-  const expected = before?.route ?? (config?.database_url ? routeOf(postgres(config.database_url)) : null);
+  const expected = before?.route ?? (config?.database_url ? routeOf(postgres(config.database_url, withPgTls(config.database_url, {}))) : null);
   if (!expected || expected === routeOf(pool)) return pool;
   throw new GBrainError(
     'Database connection address mismatch',
