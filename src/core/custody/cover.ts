@@ -76,6 +76,7 @@ export function discard(path: string, given: Cover | null, seen: string | string
     const digest = typeof seen === 'string' ? seen : sealedDigest(readFileSync(path));
     if (!isCovered(given, digest)) throw notCovered();
     try { dropSealed(path, digest); } catch (error) { if (error instanceof ChangeConflictError) throw changedMeanwhile(error.path); throw error; }
+    if (lstatSync(path, { throwIfNoEntry: false })) throw changedMeanwhile(path);
     return;
   }
   if (!(given && made.has(given) && given.everything)) throw notCovered();
@@ -91,7 +92,7 @@ export function discard(path: string, given: Cover | null, seen: string | string
     else if (!deleteSeen(file, file, bytes => sealedDigest(bytes) === kept, () => unlinkSync(file))) throw changedMeanwhile(leaving);
   }
   removeEmpty(leaving);
-  if (existsSync(leaving)) throw changedMeanwhile(leaving);
+  for (const left of [leaving, path]) if (existsSync(left)) throw changedMeanwhile(left);
 }
 const notCovered = (): Error => custodyError('custody_unprotected_loss', 'Nothing was deleted, because no other copy was read back first.');
 const changedMeanwhile = (path: string): Error => custodyError('custody_preview_changed', `Another program changed ${shellPath(path)} at that moment, so it was not deleted.`, { changed: 'unknown', next: 'Look at it. Then preview again.' });

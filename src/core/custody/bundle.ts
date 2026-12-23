@@ -24,8 +24,8 @@ import { authKeyOf, EnvelopeError, MAX_BUNDLE_BYTES, newId, openEnvelope, sealEn
 import { custodyError, invalid, isCustodyError } from './errors.ts';
 import type { Missing, Unreadable } from './folder.ts';
 import { machineKeyFolder, type OpenKey } from './keys.ts';
-import { Made } from './made.ts';
-import { isThere, recordReadable, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
+import { calledBefore, Made } from './made.ts';
+import { isAsWritten, isThere, othersText, recordReadable, withRestoreRecord, writeOutputs, writeSealed } from './output.ts';
 import { requireOwnerOnly } from './owner-only.ts';
 import { grantsOf, readPolicy } from './policy.ts';
 import { requireNoReadable } from './readable.ts';
@@ -100,7 +100,8 @@ export async function buildBundle(session: Session, signIns: number): Promise<Bu
 export function keptBundles(dirs: CustodyDirs): Array<{ bundle_id: string; path: string }> {
   const folder = join(dirs.home, 'custody-pending');
   if (!existsSync(folder)) return [];
-  return readdirSync(folder).filter(name => /^cb_[0-9a-f]{16}\.age$/.test(name)).sort().map(name => ({ bundle_id: name.slice(0, -4), path: join(folder, name) }));
+  // One that was moved aside when a removal was cut off is still a kept backup.
+  return readdirSync(folder).map(name => ({ name: calledBefore(name) ?? name, path: join(folder, name) })).filter(({ name }) => /^cb_[0-9a-f]{16}\.age$/.test(name)).sort((a, b) => a.name < b.name ? -1 : 1).map(({ name, path }) => ({ bundle_id: name.slice(0, -4), path }));
 }
 
 /** `note` says what gbrain couldn't check about where this is. */
@@ -510,7 +511,7 @@ export interface RestoreResult {
   origin_proof: RestorePlan['origin_proof']; older: Older[]; machine_key: { id: string; path: string }; restored: string[]; existing: string[];
   /** Two separate outcomes: the encrypted copies, and the readable files of `--write-files`. */
   encrypted_recovery: 'complete' | 'partial'; readable_export: 'not_requested' | 'complete' | 'failed';
-  written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; /** The folder of readable files, when it had to be deleted and is still there. */ readable_left: string | null; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean;
+  written: Array<{ id: string; path: string; described_path: string | null; mode: string }>; /** The folder of readable files, when it had to be deleted and is still there. */ readable_left: string | null; /** What gbrain did not write there. */ readable_others: string[]; /** What it wrote there, and something else moved or deleted. */ readable_gone: string[]; outstanding: string[]; unverified: string[]; recovery_id: string; bundle_recovery_id: string; confirmed: boolean;
 }
 
 /**
@@ -575,13 +576,18 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     requireRoom(next);
     // Everything was checked. From here on something is written.
     const readable = folder ? readableOf(groups) : [], written: RestoreResult['written'] = [];
-    let settled = false, left: string | null = null;
+    let settled = false, failed = false, left: string | null = null, others: string[] = [], gone: string[] = [];
+    const named = new Set<string>();
+    const outputs = readable.map(item => ({ path: join(folder!.path, 'files', item.id), bytes: item.value }));
     /** All of it goes, or what stays keeps its record, and every command names it. A save that failed can have taken the record away, so it is back before the first delete. */
     const drop = (): void => {
-      written.length = 0;
+      written.length = 0; failed = true;
+      gone = [...named].filter(path => !isThere(path));
       if (settled) try { writeState(dirs, next); } catch { /* silent-read-ok: this answer still names what stays */ }
       if (made?.drop()) try { writeState(dirs, next = { ...next, readable_pending: null }); } catch { /* silent-read-ok: the next command sees that the folder is gone, and ends the record */ }
       left = made && isThere(made.path) ? made.path : null;
+      others = left ? made!.others() : [];
+      if (others.length > 0) try { writeState(dirs, next = { ...next, readable_pending: { ...next.readable_pending!, files: next.readable_pending!.files.map(file => others.some(other => `${join(left!, 'files', file.id)}/`.startsWith(`${other}/`)) ? { ...file, other: true } : file) } }); } catch { /* silent-read-ok: this answer names them */ }
     };
     let committed = false;
     const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {
@@ -603,10 +609,9 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       }
       committed = true;
       if (folder) {
-        const path = (id: string): string => join(folder.path, 'files', id);
         try {
-          await writeOutputs(dirs, readable.map(item => ({ path: path(item.id), bytes: item.value })), { made: made! });
-          for (const { id, document } of readable) written.push({ id, path: path(id), described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
+          await writeOutputs(outputs, { made: made!, named });
+          for (const [index, { id, document }] of readable.entries()) written.push({ id, path: outputs[index]!.path, described_path: document.descriptor.path, mode: `0${(document.descriptor.mode ?? 0o600).toString(8)}` });
         } catch { drop(); }
       }
     });
@@ -614,9 +619,11 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     else await holdStops('files', async () => {
       try {
         await restoreAll();
-        if (written.length < readable.length) return;
+        if (failed) return;
         reachedStep('exported');
         await throwIfStopped();
+        // Something of another program in there, or a file that was changed or moved, is no success: the owner is told to delete the folder as a whole.
+        if (!made!.isWhole() || !isThere(join(folder.path, 'files')) || !outputs.every(file => isAsWritten(file))) return drop();
         // Last of all. Until this is saved, whatever is left is on the record. From then on the restore has succeeded, and nothing is deleted.
         settled = true;
         recordReadable(dirs, folder.path);
@@ -629,21 +636,22 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
     return {
       source: plan.source, unreadable: plan.unreadable, unreadable_total: plan.unreadable_total, missing: plan.missing, record_read: plan.record_read, omitted: plan.omitted, excluded: plan.excluded,
       origin_proof: plan.origin_proof, older: plan.older, machine_key: { id: base.machine_key.id, path: base.machine_key.path }, restored: plan.new, existing: plan.existing,
-      encrypted_recovery: plan.partial ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : written.length === readable.length ? 'complete' : 'failed',
-      written, readable_left: left, outstanding: written.length ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed,
+      encrypted_recovery: plan.partial ? 'partial' : 'complete', readable_export: !folder ? 'not_requested' : failed ? 'failed' : 'complete',
+      written, readable_left: left, readable_others: others, readable_gone: gone, outstanding: folder && !failed ? [] : readable.map(item => item.id), unverified: plan.unverified, recovery_id: base.recovery.recovery_id, bundle_recovery_id: input.bundle.body.recovery_id, confirmed,
     };
   };
   let result: RestoreResult;
   try { result = kind === 'existing' ? await withStore(dirs, work) : await withStoreLock(dirs, () => { if (requireRestorableHome(dirs) !== 'fresh') throw custodyError('custody_preview_changed', 'Another command created a store here after the preview.'); return work(null); }); }
   catch (error) {
     const folderPath = (made as Made | null)?.path;
-    if (folderPath && !(made as unknown as Made).drop() && isThere(folderPath)) throw custodyError('custody_storage_error', `${isCustodyError(error) ? error.message : 'The restore failed.'} gbrain also could not delete the new folder that it had made, ${shellPath(folderPath)}, because something in it is not what gbrain put there, or could not be checked.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folderPath)}` });
+    if (folderPath && !(made as unknown as Made).drop() && isThere(folderPath)) throw custodyError('custody_storage_error', `${isCustodyError(error) ? error.message : 'The restore failed.'} gbrain also could not delete the new folder that it had made, ${shellPath(folderPath)}, because something in it is not what gbrain put there, or could not be checked.${othersText((made as unknown as Made).others())}`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folderPath)}` });
     throw error;
   } finally { (made as Made | null)?.close(); }
-  const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
-  if (!input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) {
+  const kept = input.bundle.folder ? [] : keptBundles(dirs).filter(item => item.bundle_id === input.bundle.body.bundle_id && sealedDigest(readFileSync(item.path)) === input.bundle.sha256);
+  if (kept.length > 0) {
     const cover = await allStoredHere(await openStore(dirs), input.bundle.entries, input.bundle.sha256);
-    if (cover) discard(kept, cover, input.bundle.sha256);
+    // The restore is done. A kept backup that can't be deleted now stays, and status names it.
+    if (cover) for (const { path } of kept) try { discard(path, cover, input.bundle.sha256); } catch (error) { if (!isCustodyError(error)) throw error; }
   }
   return result;
 }

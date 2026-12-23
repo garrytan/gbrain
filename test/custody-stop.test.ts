@@ -59,7 +59,7 @@ const found = (m: Machine): string[] => {
 
 /** Runs the line that gbrain prints for deleting `path`, exactly as it stands. It names nothing outside that path. */
 const followLine = async (m: Machine, path: string): Promise<void> => {
-  const said = await m.text(['status']), line = (said.out + said.err).split('\n').flatMap(row => row.match(/rm (?:-r )?-- .*?(?=\. The encrypted copies stay|\. To stop|$)/g) ?? []).find(item => item.includes(path));
+  const said = await m.text(['status']), line = (said.out + said.err).split('\n').flatMap(row => row.match(/\brm(?:dir)? (?:-r )?-- .*?(?=\. The encrypted copies stay|\. To stop|$)/g) ?? []).find(item => item.includes(path));
   if (!line) throw new Error(`No line deletes ${path}.`);
   expect(line.match(/\/[^\s']+/g)!.every(word => word.startsWith(path) || path.startsWith(`${word}/`))).toBe(true);
   expect(spawnSync('bash', ['-c', `cd / && ${line}`], { encoding: 'utf8' })).toMatchObject({ status: 0, stderr: '' });
@@ -111,8 +111,8 @@ describe('an ordinary stop while a readable file is half written', () => {
       const done = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out], key);
       expect([done.signal, done.status, readdirSync(folder), readable(m)]).toEqual([null, CODES[how as 'SIGINT'] ?? 1, [], []]);
       writeFileSync(out, 'what was there');
-      const over = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key);
-      expect([over.status, readdirSync(folder), readFileSync(out, 'utf8'), readable(m)]).toEqual([CODES[how as 'SIGINT'] ?? 1, ['file'], 'what was there', []]);
+      const over = run(m, how, 1, ['get', 'one', '--recovery-key-stdin', '--out', out], key);
+      expect([over.status, readdirSync(folder), readFileSync(out, 'utf8'), readable(m)]).toEqual([2, ['file'], 'what was there', []]);
     }, 60_000);
   }
 
@@ -268,7 +268,7 @@ describe('a forced kill at every step', () => {
       const m = machine(), file = join(m.root, 'b.age'), folder = join(m.root, 'opened'); writeFileSync(file, bytes);
       if (kind !== 'a new machine') { await m.run(['init', '--use-existing', '--recovery-key-stdin'], piped(key)); await m.run(['put', 'own', '--type', 'secret_file', '--stdin'], piped('readable text of own')); }
       const plain = ['restore', file, '--recovery-key-stdin'], args = [...plain, '--write-files', folder], { hash } = (await m.run(args, piped(key))).json, out = join(m.root, 'out'), before = tree(m.root);
-      const refused: string[][] = [args, [...args, '--apply', '--expect', hash], ...(kind === 'a new machine' ? [] : [['get', 'own', '--recovery-key-stdin', '--out', out], ['get', 'own', '--recovery-key-stdin', '--out', file, '--replace']])];
+      const refused: string[][] = [args, [...args, '--apply', '--expect', hash], ...(kind === 'a new machine' ? [] : [['get', 'own', '--recovery-key-stdin', '--out', out]])];
       __setUnnamedForTest(false);
       try {
         for (const words of refused) {
@@ -285,23 +285,17 @@ describe('a forced kill at every step', () => {
 
   test('get --out leaves nothing, or the whole file that was asked for', async () => {
     const { key, bytes } = await twoSmall();
-    for (const more of [[], ['--replace']]) for (let at = 1; ; at++) {
+    for (let at = 1; ; at++) {
       const m = machine(), file = join(m.root, 'b.age'), folder = join(m.root, 'out'), out = join(folder, 'file'); writeFileSync(file, bytes); mkdirSync(folder);
       const restore = ['restore', file, '--recovery-key-stdin']; await m.run([...restore, '--apply', '--expect', (await m.run(restore, piped(key))).json.hash], piped(key));
       const accept = ['accept', 'one', '--owner-checked']; await m.run([...accept, '--apply', '--expect', (await m.run(accept)).json.hash], owner);
-      if (more.length) writeFileSync(out, 'what was there');
-      const { signal } = kill(m, String(at), ['get', 'one', '--recovery-key-stdin', '--out', out, ...more], key);
+      const { signal } = kill(m, String(at), ['get', 'one', '--recovery-key-stdin', '--out', out], key);
       const left = found(m);
       if (!signal) { expect([at > 3, left]).toEqual([true, [out]]); break; }
-      const temporary = left.filter(path => path !== out);
-      expect(temporary.every(path => more.length > 0 && /^\.gbrain-custody-[0-9a-f]{16}\/file$/.test(path.slice(folder.length + 1)))).toBe(true);
-      if (existsSync(out)) expect(['readable text of one', ...(more.length ? ['what was there'] : [])]).toContain(readFileSync(out, 'utf8'));
-      const folders = readdirSync(folder).filter(name => name !== 'file').map(name => join(folder, name));
-      await named(m, folders.map(path => ({ kind: 'temporary_file', path })));
-      await m.run(['auto-backup', 'off']); await m.run(['remove', '--leftover-notices']); expect([at, found(m)]).toEqual([at, left]);
-      for (const path of folders) await followLine(m, path);
-      await m.run(['auto-backup', 'off']);
-      expect([found(m).filter(path => path !== out), unfinished(m)]).toEqual([[], []]);
+      expect([at, left, readdirSync(folder)]).toEqual([at, existsSync(out) ? [out] : [], existsSync(out) ? ['file'] : []]);
+      if (existsSync(out)) expect(readFileSync(out, 'utf8')).toBe('readable text of one');
+      await named(m, []);
+      await m.run(['auto-backup', 'off']); await m.run(['remove', '--leftover-notices']); expect([at, found(m), unfinished(m)]).toEqual([at, left, []]);
       cleanMachines();
     }
   }, 180_000);
@@ -436,13 +430,12 @@ describe('a forced kill at every step', () => {
   });
 
   test('a preview changes nothing at all, and names what is left', async () => {
-    const { m, key, folder, args } = await ready(), out = join(m.root, 'out', 'file'); mkdirSync(join(m.root, 'out'));
+    const { m, key, folder, args } = await ready(), out = join(m.root, 'o', 'c.age');
     await m.run(args.slice(0, -2).concat('--apply', '--expect', (await m.run(args.slice(0, -2), piped(key))).json.hash), piped(key));
     const yes = ['accept', 'file-0', '--owner-checked']; await m.run([...yes, '--apply', '--expect', (await m.run(yes)).json.hash], owner);
-    writeFileSync(out, 'what was there');
-    expect(kill(m, `place ${out}`, ['get', 'file-0', '--recovery-key-stdin', '--out', out, '--replace'], key).signal).toBe('SIGKILL');
-    const before = tree(m.root), [left] = readable(m); expect(left).toMatch(/\/\.gbrain-custody-[0-9a-f]{16}\/file$/);
-    for (const command of [args, ['accept', 'file-1'], ['remove', 'file-0'], ['backup', '--list'], ['list']]) { const { json } = await m.run(command, { ...piped(key), target: memoryStorage().target }); expect([command[0], tree(m.root), json.code ?? null, json.notices.some((item: any) => `${item.detail?.path}/file` === left)]).toEqual([command[0], before, null, true]); }
+    expect(kill(m, `place ${out}`, ['backup', '--out', out], key).signal).toBe('SIGKILL');
+    const before = tree(m.root), left = join(m.root, 'o', readdirSync(join(m.root, 'o'))[0]!); expect([left, readdirSync(left)]).toEqual([expect.stringMatching(/\/\.gbrain-custody-[0-9a-f]{16}$/), ['file']]);
+    for (const command of [args, ['accept', 'file-1'], ['remove', 'file-0'], ['backup', '--list'], ['list']]) { const { json } = await m.run(command, { ...piped(key), target: memoryStorage().target }); expect([command[0], tree(m.root), json.code ?? null, json.notices.some((item: any) => item.detail?.path === left)]).toEqual([command[0], before, null, true]); }
     expect(existsSync(folder)).toBe(false);
   }, 60_000);
 
@@ -539,9 +532,9 @@ describe('a home that was copied while a command was changing it', () => {
       expect([(await m.run([...args.slice(0, -1), join(m.root, 'second')], piped(key))).json.reason, tree(folder)]).toEqual(['readable_files_left', before]);
       const said = (await m.text(['remove', '--leftover-notices'])).out; expect([said.includes('did not delete it: '), tree(folder), (await m.run(['status'])).json.readable_pending]).toEqual([true, before, null]);
     }
-    const m = machine(), { key } = await m.init(), out = join(m.root, 'out'), temporary = join(m.root, 'temporary'), storage = join(m.root, 'storage'); mkdirSync(temporary); born(path => path === m.gbrain);
-    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); writeFileSync(out, 'what was there'); await m.run(['backup', '--to-storage'], { target: folderStorage(storage) });
-    expect(kill(m, `place ${out}`, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key).signal).toBe('SIGKILL');
+    const m = machine(), { key } = await m.init(), out = join(m.root, 'o', 'c.age'), temporary = join(m.root, 'temporary'), storage = join(m.root, 'storage'); mkdirSync(temporary); born(path => path === m.gbrain);
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); await m.run(['backup', '--to-storage'], { target: folderStorage(storage) });
+    expect(kill(m, `place ${out}`, ['backup', '--out', out], key).signal).toBe('SIGKILL');
     const [left] = (await m.run(['status'])).json.leftovers; expect(left).toMatchObject({ kind: 'temporary_file', keep: 'unknown_home' });
     expect([(await m.text(['auto-backup', 'off'])).out.includes(left.path), existsSync(left.path)]).toEqual([true, true]);
     await m.run(['remove', '--leftover-notices']); expect([existsSync(left.path), (await m.run(['status'])).json.leftovers]).toEqual([true, []]);
@@ -563,10 +556,10 @@ describe('a home that was copied while a command was changing it', () => {
   });
 
   test('the copy never deletes a readable file, a temporary file or a trial restore of the first home', async () => {
-    const a = machine(), { key } = await a.init(), out = join(a.root, 'out'), temporary = join(a.root, 'temporary'), storage = join(a.root, 'storage'); mkdirSync(temporary);
-    await a.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); writeFileSync(out, 'what was there');
+    const a = machine(), { key } = await a.init(), out = join(a.root, 'o', 'c.age'), temporary = join(a.root, 'temporary'), storage = join(a.root, 'storage'); mkdirSync(temporary);
+    await a.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
     await a.run(['backup', '--to-storage'], { target: folderStorage(storage) });
-    const cases: Array<[string, string[], string, Record<string, string>]> = [['temporary_file', ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], `place ${out}`, {}], ['trial_restore', ['recovery', 'confirm', '--recovery-key-stdin'], 'new_published', { CUSTODY_TEST_STORAGE: storage, TMPDIR: temporary }]];
+    const cases: Array<[string, string[], string, Record<string, string>]> = [['temporary_file', ['backup', '--out', out], `place ${out}`, {}], ['trial_restore', ['recovery', 'confirm', '--recovery-key-stdin'], 'new_published', { CUSTODY_TEST_STORAGE: storage, TMPDIR: temporary }]];
     for (const [kind, command, step, more] of cases) {
       const b = machine();
       expect(kill(a, step, command, key, PLAIN, more).signal).toBe('SIGKILL'); cpSync(a.gbrain, b.gbrain, { recursive: true });
@@ -605,7 +598,7 @@ describe('no answer says that something worked when it did not', () => {
     const text = 'readable text of one', storage = (m: Machine) => ({ target: folderStorage(join(m.root, 'storage')) });
     const commands: Record<string, (m: Machine, key: string, file: string) => string[]> = {
       init: m => ['init', '--recovery-out', join(m.root, 'new.key')], 'start over': m => ['init', '--start-over', '--recovery-out', join(m.root, 'new.key')], put: () => ['put', 'two', '--type', 'secret_file', '--stdin'], replace: () => ['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'],
-      get: m => ['get', 'one', '--recovery-key-stdin', '--out', join(m.root, 'out')], 'get over': m => ['get', 'one', '--recovery-key-stdin', '--out', join(m.root, 'there'), '--replace'], 'backup file': m => ['backup', '--out', join(m.root, 'o', 'c.age')], 'backup storage': () => ['backup', '--to-storage'],
+      get: m => ['get', 'one', '--recovery-key-stdin', '--out', join(m.root, 'out')], 'backup file': m => ['backup', '--out', join(m.root, 'o', 'c.age')], 'backup storage': () => ['backup', '--to-storage'],
       'machine key': () => ['machine-key', 'new', '--recovery-key-stdin'], rotate: m => ['recovery', 'rotate', '--recovery-key-stdin', '--recovery-out', join(m.root, 'new.key')], confirm: () => ['recovery', 'confirm', '--recovery-key-stdin'],
       restore: (m, _, file) => ['restore', file, '--recovery-key-stdin', '--write-files', join(m.root, 'opened')],
     };
@@ -613,7 +606,7 @@ describe('no answer says that something worked when it did not', () => {
     try {
       for (const [what, words] of Object.entries(commands)) for (let at = 1; ; at++) {
         const fresh = what === 'init' || what === 'restore', source = machine(), first = await source.init(), m = fresh ? machine() : source, file = join(source.root, 'o', 'b.age'), { key } = first;
-        await source.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped(text)); await source.run(['backup', '--out', file]); if (what === 'confirm') await m.run(['backup', '--to-storage'], storage(m)); writeFileSync(join(m.root, 'there'), 'what was there');
+        await source.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped(text)); await source.run(['backup', '--out', file]); if (what === 'confirm') await m.run(['backup', '--to-storage'], storage(m));
         const temporary = join(m.root, 'temporary'); mkdirSync(temporary);
         let args = words(m, key, file); if (what === 'restore') args = [...args, '--apply', '--expect', (await m.run(args, piped(key))).json.hash];
         let seen = 0, step = ''; __setChangeStepForTest(name => { if (++seen === at) { step = name; throw Object.assign(new Error('stub'), { code: 'EIO' }); } });
@@ -782,16 +775,16 @@ describe('cleaning up when the store itself is in trouble', () => {
     }
   });
 
-  test('the readable file of a killed swap is named with a damaged record, a missing machine key or an unfinished start-over, and never deleted', async () => {
+  test('the temporary folder of a killed backup is named with a damaged record, a missing machine key or an unfinished start-over, and never deleted', async () => {
     for (const how of ['damaged', 'no key', 'switch']) {
-      const m = machine(), { key } = await m.init(), out = join(m.root, 'out'); writeFileSync(out, 'what was there');
+      const m = machine(), { key } = await m.init(), out = join(m.root, 'o', 'c.age');
       await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
-      expect(kill(m, `place ${out}`, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key).signal).toBe('SIGKILL');
-      const records = join(m.gbrain, 'custody-unfinished'), aside = join(m.root, 'aside'), left = found(m); expect(left.length).toBe(1);
+      expect(kill(m, `place ${out}`, ['backup', '--out', out], key).signal).toBe('SIGKILL');
+      const records = join(m.gbrain, 'custody-unfinished'), aside = join(m.root, 'aside'), all = () => tree(join(m.root, 'o')), left = all(), folder = join(m.root, 'o', readdirSync(join(m.root, 'o'))[0]!); expect(readdirSync(folder)).toEqual(['file']);
       if (how === 'damaged') writeFileSync(join(m.custody, 'state.json'), '{');
       if (how === 'no key') rmSync(m.keys, { recursive: true });
       if (how === 'switch') { renameSync(records, aside); expect(kill(m, 'switch_recorded', ['init', '--start-over', '--use-existing', '--recovery-key-stdin'], key).signal).toBe('SIGKILL'); rmSync(records, { recursive: true, force: true }); renameSync(aside, records); }
-      for (const command of [['doctor'], ['remove', '--leftover-notices'], ['auto-backup', 'off']]) { const said = await m.text(command); expect([how, command, (said.out + said.err).includes(`rm -r -- ${join(left[0]!, '..')}`), found(m)]).toEqual([how, command, true, left]); }
+      for (const command of [['doctor'], ['remove', '--leftover-notices'], ['auto-backup', 'off']]) { const said = await m.text(command); expect([how, command, (said.out + said.err).includes(`rm -r -- ${folder}`), all()]).toEqual([how, command, true, left]); }
       expect([how, (await m.run(['remove', '--leftover-notices'])).exit === 0]).toEqual([how, false]);
       cleanMachines();
     }
@@ -835,18 +828,6 @@ describe('the folder of --write-files', () => {
     }
     const inside = machine(), outer = join(inside.root, 'new'); inside.env.GBRAIN_HOME = outer;
     expect([(await inside.run([...args.slice(0, -1), outer], piped(key))).json.field, existsSync(outer)]).toEqual(['write-files', false]);
-  });
-
-  test('a file that replaces another is private under its temporary name, and gets a wider mode only in its place', async () => {
-    const m = machine(), { key } = await m.init(), from = join(m.root, 'wide'), out = join(m.root, 'out');
-    writeFileSync(from, 'readable text of one', { mode: 0o644 }); await m.run(['put', 'one', '--type', 'secret_file', '--from-file', from]);
-    const words = ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace', '--exact-mode'];
-    writeFileSync(out, 'what was there');
-    expect(kill(m, `place ${out}`, words, key).signal).toBe('SIGKILL');
-    const temporary = readdirSync(m.root).filter(name => name.startsWith('.gbrain-custody-')).map(name => join(m.root, name));
-    expect([temporary.map(path => [path, join(path, 'file')].map(at => statSync(at).mode & 0o777)), readFileSync(out, 'utf8')]).toEqual([[[0o700, 0o600]], 'what was there']);
-    expect((await m.run(words, piped(key))).exit).toBe(0);
-    expect([statSync(out).mode & 0o777, readFileSync(out, 'utf8')]).toEqual([0o644, 'readable text of one']);
   });
 });
 
@@ -922,6 +903,10 @@ describe('cleaning up never deletes a file that another program put there', () =
       const at = inoOf(other!), before = readFileSync(other!);
       for (const command of [['status'], ['auto-backup', 'off'], ['remove', '--leftover-notices']]) { const text = await m.text(command); expect([how, step, command, (text.out + text.err).includes(other!)]).toEqual([how, step, command, true]); }
       expect([inoOf(other!), readFileSync(other!).equals(before)]).toEqual([at, true]);
+      // The line that deletes never holds the other program's file. It works as soon as that file was moved away, as the text says.
+      const told = await m.text(['status']), line = (told.out + told.err).match(/To delete them: (.*?)\. The encrypted/)![1]!;
+      expect([how, step, line.includes(other!), here.length > 1 === line.includes(mine!)]).toEqual([how, step, false, true]);
+      renameSync(other!, join(m.root, 'moved-away'));
       await followLine(m, folder); await m.run(['auto-backup', 'off']); expect(m.state().readable_pending).toBeNull();
       cleanMachines();
     }
@@ -933,9 +918,9 @@ describe('cleaning up never deletes a file that another program put there', () =
       const loose = join(m.root, `loose-${turn}`); writeFileSync(loose, bytes); const first = inoOf(loose); rmSync(loose); writeFileSync(loose, bytes); if (inoOf(loose) === first) reused++; rmSync(loose);
       const made = new Made(join(m.root, `f-${turn}`)), path = join(made.path, 'file');
       await holding(made, async () => { writeNewPrivateFile(path, bytes); });
-      expect([turn, made.whenHeld(path, '', () => {})]).toEqual([turn, true]);
+      expect([turn, made.at(path) !== null]).toEqual([turn, true]);
       const { atimeMs, mtimeMs } = statSync(path); rmSync(path); writeFileSync(path, bytes, { mode: 0o600 }); utimesSync(path, atimeMs / 1000, mtimeMs / 1000);
-      expect([turn, made.whenHeld(path, '', () => {}), made.drop(), readFileSync(path).equals(bytes)]).toEqual([turn, false, false, true]);
+      expect([turn, made.at(path) !== null, made.drop(), readFileSync(path).equals(bytes)]).toEqual([turn, false, false, true]);
       made.close();
     }
     // Shows that this disk gives a number again at once when nobody holds the file. Without that this test would prove little.
@@ -986,9 +971,9 @@ describe('cleaning up never deletes a file that another program put there', () =
   });
 
   test('after a kill while a temporary file was written, one that was edited or replaced there stays, and its line deletes it', async () => {
-    for (const [words, steps] of [[(out: string) => ['backup', '--out', `${out}.age`], ['write', 'sync', 'place']], [(out: string) => ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], ['place']]] as Array<[(out: string) => string[], string[]]>) for (const step of steps) for (const edit of ['in place', 'replaced', 'same bytes']) {
-      const { m, key } = await stored(), at = join(m.root, 'o'), out = join(at, 'out'); mkdirSync(at); writeFileSync(out, 'what was there');
-      expect(kill(m, step === 'place' ? `place ${out}` : `${step} ${join(at, '.gbrain-custody-')}`, words(out), key).signal).toBe('SIGKILL');
+    for (const step of ['write', 'sync', 'place']) for (const edit of ['in place', 'replaced', 'same bytes']) {
+      const { m, key } = await stored(), at = join(m.root, 'o'), out = join(at, 'out.age');
+      expect(kill(m, step === 'place' ? `place ${out}` : `${step} ${join(at, '.gbrain-custody-')}`, ['backup', '--out', out], key).signal).toBe('SIGKILL');
       const folder = join(at, readdirSync(at).find(name => name.startsWith('.gbrain-custody-'))!), file = join(folder, 'file');
       if (edit === 'in place') writeFileSync(file, 'the owner wrote this'); else swapFor(file, edit === 'replaced' ? 'the owner wrote this' : undefined);
       const before = tree(folder);
@@ -1045,30 +1030,19 @@ describe('cleaning up never deletes a file that another program put there', () =
     }
   });
 
-  test('get --replace and backup --out put the file in place and still fail when their own folder can\'t go, and name it', async () => {
-    const m = machine(), { key } = await m.init(), out = join(m.root, 'out'); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
-    for (const words of [['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], ['backup', '--out', join(m.root, 'o', 'b.age')]]) {
-      const to = words[0] === 'get' ? out : words[2]!; mkdirSync(join(to, '..'), { recursive: true }); if (words[0] === 'get') writeFileSync(out, 'what was there');
-      let folder = ''; __setChangeStepForTest(step => { const at = /^delete (.*\/\.gbrain-custody-[0-9a-f]{16})$/.exec(step)?.[1]; if (at && !folder) { folder = at; writeFileSync(join(folder, 'mine'), 'not from gbrain'); } });
-      const done = await m.run(words, piped(key)); __setChangeStepForTest(null);
-      expect([words[0], done.exit, done.json.ok, done.json.changed, done.out.includes(`rm -r -- ${folder}`), readFileSync(join(folder, 'mine'), 'utf8'), existsSync(to)]).toEqual([words[0], 1, false, 'partial', true, 'not from gbrain', true]);
-      expect((await m.run(['status', '--require-protected'], { target: memoryStorage().target })).json.leftovers.map((item: any) => item.path)).toContain(folder);
-      await followLine(m, folder); await m.run(['auto-backup', 'off']);
-    }
-  });
-
-  test('a swap whose temporary file was replaced puts nothing in place and deletes nothing', async () => {
-    const m = machine(), { key } = await m.init(), out = join(m.root, 'out'); writeFileSync(out, 'what was there');
-    await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one')); let at = '', ino = 0n;
-    __setChangeStepForTest(step => { if (step === `place ${out}`) { at = join(m.root, readdirSync(m.root).find(name => name.startsWith('.gbrain-custody-'))!, 'file'); ino = swapFor(at); } });
-    const done = await m.run(['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], piped(key)); __setChangeStepForTest(null);
-    expect([done.exit, readFileSync(out, 'utf8'), inoOf(at), done.out.includes(join(at, '..'))]).toEqual([1, 'what was there', ino, true]);
+  test('backup --out puts the file in place and still fails when its own folder can\'t go, and names it', async () => {
+    const m = machine(), to = join(m.root, 'o', 'b.age'); await m.init(); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    let folder = ''; __setChangeStepForTest(step => { const at = /^delete (.*\/\.gbrain-custody-[0-9a-f]{16})$/.exec(step)?.[1]; if (at && !folder) { folder = at; writeFileSync(join(folder, 'mine'), 'not from gbrain'); } });
+    const done = await m.run(['backup', '--out', to]); __setChangeStepForTest(null);
+    expect([done.exit, done.json.ok, done.json.changed, done.out.includes(`rm -r -- ${folder}`), readFileSync(join(folder, 'mine'), 'utf8'), existsSync(to)]).toEqual([1, false, 'partial', true, 'not from gbrain', true]);
+    expect((await m.run(['status', '--require-protected'], { target: memoryStorage().target })).json.leftovers.map((item: any) => item.path)).toContain(folder);
+    await followLine(m, folder); await m.run(['auto-backup', 'off']);
   });
 
   test('a temporary folder that nobody can open any more is still named, and the strict check fails', async () => {
-    const m = machine(), { key } = await m.init(), out = join(m.root, 'out'); writeFileSync(out, 'what was there'); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
-    expect(kill(m, `place ${out}`, ['get', 'one', '--recovery-key-stdin', '--out', out, '--replace'], key).signal).toBe('SIGKILL');
-    const folder = join(m.root, readdirSync(m.root).find(name => name.startsWith('.gbrain-custody-'))!), strict = async () => { const done = await m.run(['status', '--require-protected'], { target: memoryStorage().target }); return [done.exit, done.json.leftovers.map((item: any) => item.path)]; };
+    const m = machine(), { key } = await m.init(), at = join(m.root, 'o'), out = join(at, 'c.age'); await m.run(['put', 'one', '--type', 'secret_file', '--stdin'], piped('readable text of one'));
+    expect(kill(m, `place ${out}`, ['backup', '--out', out], key).signal).toBe('SIGKILL');
+    const folder = join(at, readdirSync(at).find(name => name.startsWith('.gbrain-custody-'))!), strict = async () => { const done = await m.run(['status', '--require-protected'], { target: memoryStorage().target }); return [done.exit, done.json.leftovers.map((item: any) => item.path)]; };
     chmodSync(folder, 0); await m.run(['auto-backup', 'off']);
     expect([await strict(), (await m.text(['status'])).out.includes(folder)]).toEqual([[1, [folder]], true]); chmodSync(folder, 0o700);
   });

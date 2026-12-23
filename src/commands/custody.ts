@@ -27,7 +27,7 @@ import { examineStore, listCredentials, statusOf, storeSummary } from '../core/c
 import { parseRecoveryKey, readRecoveryKeyFile } from '../core/custody/keys.ts';
 import { openFolder } from '../core/custody/folder.ts';
 import { recordUse } from '../core/custody/log.ts';
-import { leftovers, sayAnswered, settleOutputs, writeOutput } from '../core/custody/output.ts';
+import { leftovers, othersText, sayAnswered, settleOutputs, writeOutput } from '../core/custody/output.ts';
 import { requireOwnerOnly } from '../core/custody/owner-only.ts';
 import { forgetElsewhere, leftoverNotice, readableLeft, readableNotice } from '../core/custody/readable.ts';
 import { stopAsked, StoppedError, watchStops } from '../core/custody/stop.ts';
@@ -76,7 +76,7 @@ Store and use
   gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
     (--from-file <path> | --stdin) [--remote <name>] [--source <path>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
     --source is the file that programs read. gbrain never changes it.
-  gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode] [--replace]
+  gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode]
   gbrain custody remove (<name> [--version <id>] | --pending <bundle_id> | --old-set <name>) [--accept-loss] [--apply --expect <hash>]
   gbrain custody remove --leftover-notices  stop naming what a killed command left
 
@@ -110,7 +110,7 @@ export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; p
   'recovery rotate': { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value' }, positionals: [0, 0] },
   'machine-key new': { options: { ...KEY, ...OUTPUT, 'machine-key': 'value' }, positionals: [0, 0] },
   put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', source: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
-  get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag', replace: 'flag' }, positionals: [1, 1] },
+  get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'leftover-notices': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
   backup: { options: { out: 'value', 'to-storage': 'flag', list: 'flag' }, positionals: [0, 0] },
   restore: { options: { ...KEY, ...OUTPUT, ...PREVIEW, 'from-storage': 'value', 'bundle-sha256': 'value', only: 'value', 'write-files': 'value', 'machine-key': 'value' }, positionals: [0, 1] },
@@ -402,14 +402,13 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const given = await run.key();
     if (!given) await requireOwnerOrKey(run, `Write the secret ${id} to a file?`);
     const target = checkDestination(resolve(out), 'secret', await rulesFor(run));
-    if (target.existing && !parsed.has('replace')) throw custodyError('custody_destination_exists', 'A file already exists at the output path.');
+    if (target.existing) throw custodyError('custody_destination_exists', 'A file already exists at the output path. gbrain never replaces one.', { next: 'Name a new path. To put it in place of the old file, close the programs that use that file, and move it to another folder. If it is a database, move the files beside it whose names begin with its name too. Then run the same command again.' });
     requireOwnerOnly(target.path, 'out');
     requireUnnamed(dirname(target.path), 1);
     const read = await readCredential(dirs, id, { version: parsed.value('version'), previous: parsed.has('previous') }, given?.key ?? null);
-    if (read.unverified && parsed.has('replace')) throw custodyError('custody_restore_conflict', 'This copy was restored and is not accepted yet, so it can never replace a file.', { next: `Write it to a new path to check it, then run gbrain custody accept ${id}.` });
     const mode = parsed.has('exact-mode') ? read.mode : read.mode & 0o700;
     recordUse('get', [id]);
-    await writeOutput(dirs, target.path, read.value, { ...(parsed.has('replace') ? { replace: target.existing } : {}), mode });
+    await writeOutput(target.path, read.value, mode);
     const notices: Notice[] = read.unverified ? [{ code: 'custody_unverified', message: 'This copy was restored and is not accepted yet. Check it before you use it.', ids: [id] }] : [];
     return { result: { ok: true, id, version_id: read.record.version_id, out: target.path, bytes: read.value.length, mode: modeText(mode), ...(read.unverified ? { origin: 'unverified' } : {}), notices }, text: [`Wrote ${read.value.length} bytes to ${target.path} (mode ${modeText(mode)}).`, ...say(notices)] };
   },
@@ -425,14 +424,20 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const acceptLoss = parsed.has('accept-loss');
     const expect = expected(parsed);
     if (pending !== null) {
-      const kept = keptBundles(dirs).find(item => item.bundle_id === pending);
-      if (!kept) throw custodyError('custody_not_found', 'No kept backup has that id.', { next: 'Run gbrain custody status to see the kept backups.' });
-      const digest = sealedDigest(readFileSync(kept.path));
-      const hash = previewHash({ pending, acceptLoss, digest });
+      const look = () => {
+        const kept = keptBundles(dirs).find(item => item.bundle_id === pending);
+        if (!kept) throw custodyError('custody_not_found', 'No kept backup has that id.', { next: 'Run gbrain custody status to see the kept backups.' });
+        const digest = sealedDigest(readFileSync(kept.path));
+        return { path: kept.path, digest, hash: previewHash({ pending, acceptLoss, digest }) };
+      };
+      const { hash } = look();
       if (expect === null) return { result: { ok: true, preview: true, hash, protected: false }, text: [`This would delete the kept backup ${pending}, which may be the only copy.`, ...(acceptLoss ? applyHint(`remove --pending ${pending} --accept-loss`, hash) : LOSS_HINT)] };
       if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This kept backup may be the only copy.', { detail: { bundle_id: pending } });
-      if (hash !== expect) throw custodyError('custody_preview_changed', 'The kept backup is not what the preview showed.');
-      discard(kept.path, ownerAcceptsLoss(), digest);
+      await withStoreLock(dirs, async () => {
+        const now = look();
+        if (now.hash !== expect) throw custodyError('custody_preview_changed', 'The kept backup is not what the preview showed.');
+        discard(now.path, ownerAcceptsLoss(), now.digest);
+      });
       return { result: { ok: true, removed: [pending] }, text: [`Removed the kept backup ${pending}.`] };
     }
     if (oldSet !== null) {
@@ -517,7 +522,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       ...(done.unverified.length ? [{ code: 'custody_unverified', message: `These credentials are restored but inactive.${done.origin_proof ? ' This is the backup it should be, but that alone never puts a credential to use.' : ''} The owner puts each one to use: preview gbrain custody accept${done.origin_proof === 'bundle_hash' ? ' with the same --bundle-sha256' : ''}, then apply it at a terminal and type yes there. The recovery key does not replace that yes.`, ids: done.unverified }] : []),
       ...(done.bundle_recovery_id !== done.recovery_id ? [{ code: 'custody_other_recovery_key', message: `This machine kept its own recovery key ${done.recovery_id}. The backup used ${done.bundle_recovery_id}.` }] : []),
     ];
-    if (done.outstanding.length > 0) throw custodyError('custody_restore_partial', `Encrypted recovery: ${done.encrypted_recovery}. The encrypted copies are in ${shellPath(dirs.home)}, in folders that only you can open. The names of the encrypted files show the names of the credentials.\nReadable files: failed. ${done.readable_left ? `What this command had written could not all be deleted. Look at ${shellPath(done.readable_left)}. To delete it: rm -r -- ${shellPath(done.readable_left)}` : 'The ones that this command had written were deleted.'}${done.encrypted_recovery === 'partial' ? `\nNot in this ${done.source}:\n${[...notFound(done), ...done.omitted.map(item => `  missing: ${item.id} (${item.reason})`)].join('\n')}` : ''}`, { changed: 'partial', reason: 'readable_files', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' '), detail: { ...shown, notices } });
+    if (done.readable_export === 'failed') throw custodyError('custody_restore_partial', `Encrypted recovery: ${done.encrypted_recovery}. The encrypted copies are in ${shellPath(dirs.home)}, in folders that only you can open. The names of the encrypted files show the names of the credentials.\nReadable files: failed. ${done.readable_left ? `What this command had written could not all be deleted.${othersText(done.readable_others) || ` Look at ${shellPath(done.readable_left)}.`} To delete the folder: rm -r -- ${shellPath(done.readable_left)}` : 'The ones that this command had written were deleted.'}${done.readable_gone.length ? ` Something else moved or deleted ${done.readable_gone.map(shellPath).join(' ')} before that. If it was moved, any program that runs as you can still read it where it is now.` : ''}${done.encrypted_recovery === 'partial' ? `\nNot in this ${done.source}:\n${[...notFound(done), ...done.omitted.map(item => `  missing: ${item.id} (${item.reason})`)].join('\n')}` : ''}`, { changed: 'partial', reason: 'readable_files', next: done.outstanding.map(id => `Run gbrain custody get ${id} --out <new-file>.`).join(' ') || 'This backup holds no readable file.', detail: { ...shown, notices } });
     if (done.unreadable.length + done.missing.length > 0) {
       throw custodyError('custody_restore_partial', `What opens is restored${done.existing.length ? ' or was already here' : ''}. The rest of that folder is missing or did not open:\n${notFound(done).join('\n')}`, { changed: 'partial', reason: 'folder_incomplete', next: 'Keep that folder and every backup. Look for the missing ones in another backup, or run this again with an older recovery key if one of the files needs it. Then preview gbrain custody accept for each restored name.', detail: { ...shown, notices } });
     }
@@ -653,10 +658,11 @@ async function leftNotices(said: readonly Notice[] = []): Promise<Notice[]> {
 }
 
 export async function runCustody(args: string[], deps: CustodyDeps = {}): Promise<number> {
-  const out = deps.stdout ?? (text => { process.stdout.write(text); });
+  let taken: Promise<string | null> = Promise.resolve(null);
+  const out = deps.stdout ?? (text => { taken = new Promise(resume => process.stdout.write(text, error => resume(error ? (error as NodeJS.ErrnoException).code ?? 'unknown error' : null))); });
   const err = deps.stderr ?? (text => { process.stderr.write(text); });
   let json = args.includes('--json');
-  let exit = 0;
+  let exit = 0, isReply = false;
   const stopped = watchStops();
   try {
     const parsed = parseCustodyArgs(args);
@@ -681,6 +687,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
       const left = await leftNotices(reply.result.notices);
       if (left.length > 0) reply.result.notices = [...(reply.result.notices ?? []), ...left];
       out(json ? `${JSON.stringify(reply.result, null, 2)}\n` : `${shown([...reply.text, ...say(left)].join('\n'))}\n`);
+      isReply = true;
     }
   } catch (caught) {
     if (caught instanceof StoppedError) {
@@ -694,7 +701,11 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
       if (json) out(`${JSON.stringify({ ...failure.json, ...(left.length > 0 ? { notices: [...(failure.json.notices as Notice[] | undefined ?? []), ...left] } : {}) }, null, 2)}\n`); else err(`${shown([failure.text, ...say(left)].join('\n'))}\n`);
     }
   }
-  await sayAnswered(async () => { if (!deps.stdout) await new Promise<void>(resume => { process.stdout.write('', () => resume()); }); });
+  const { failed, folders } = await sayAnswered(taken, isReply);
+  if (failed && failed !== 'EPIPE' || folders.length > 0) {
+    exit ||= 1;
+    err(`${shown([...(failed ? [`The answer could not be written to the output (${failed}).`] : []), ...(folders.length > 0 ? [`The restore is done. Its readable files are in ${folders.map(folder => shellPath(folder)).join(', ')}. Any program that runs as you can read them, so delete that folder when you have what you need. gbrain custody status names it until then.`] : ['gbrain custody status says how things are now.'])].join(' '))}\n`);
+  }
   exit = stopped() ?? exit;
   setCliExitVerdict(exit);
   return exit;

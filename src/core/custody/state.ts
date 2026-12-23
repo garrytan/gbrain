@@ -5,16 +5,17 @@
  * then runs, so a command always starts from a whole set.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
-import { beginsAny, ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, locateSealed, placeNew, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
-import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex } from './envelope.ts';
+import { isOpenElsewhere } from './alone.ts';
+import { ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, isSealedAs, locateSealed, newFiles, placeNew, recordText, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
+import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex, sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
-import { calledBefore, holdFolder, isHolding } from './made.ts';
+import { holdFolder, isHolding } from './made.ts';
 import { requireStoreDisk } from './owner-only.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
 import { shellPath } from './shown.ts';
@@ -152,8 +153,9 @@ export const awayFrom = (dirs: Pick<CustodyDirs, 'home'>, stamp: string): Away =
 export const nameAway = (dirs: Pick<CustodyDirs, 'home'>, name: string): Away => awayFrom(dirs, name.slice(-16));
 
 /** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
-export function finishSwitch(dirs: CustodyDirs): void {
+export function finishSwitch(dirs: CustodyDirs, detail: Record<string, unknown> = {}): void {
   if (!existsSync(switchPath(dirs))) return;
+  const gone: string[] = [];
   let record: SwitchRecord;
   try { record = JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord; } catch { return unusable('malformed', 'The record of an unfinished start-over cannot be read.'); }
   const building = join(dirs.home, record.building);
@@ -164,7 +166,7 @@ export function finishSwitch(dirs: CustodyDirs): void {
     if (!existsSync(previous)) { if (existsSync(dirs.custody)) renameSync(dirs.custody, previous); else mkdirSync(previous, { mode: 0o700 }); }
     const to = movedCredentials(dirs, record.previous);
     mkdirSync(to, { recursive: true, mode: 0o700 });
-    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { if (!placeNew(join(dirs.creds, name), join(to, name))) inTheWay(join(to, name)); reachedStep('switch_credential'); }
+    for (const name of record.credentials) if (existsSync(join(dirs.creds, name))) { if (!placeNew(join(dirs.creds, name), join(to, name))) inTheWay(join(to, name)); reachedStep('switch_credential'); } else if (!existsSync(join(to, name))) gone.push(join(dirs.creds, name));
     flushDirectory(to); flushDirectory(dirname(to));
     if (existsSync(dirs.creds)) flushDirectory(dirs.creds);
     flushDirectory(dirs.home);
@@ -174,6 +176,8 @@ export function finishSwitch(dirs: CustodyDirs): void {
   }
   unlinkSync(switchPath(dirs));
   flushDirectory(dirs.home);
+  // Said once, by the command that finishes the switch, because nothing else knows these names.
+  if (gone.length > 0) throw custodyError('custody_storage_error', `The new store is ready, and the old one is in ${shellPath(previous)}. But this was not there any more when the old store was moved: ${gone.map(shellPath).join(' ')}. Another program moved or deleted it at the same time.`, { changed: 'partial', next: 'Look for those files, and put them with the old store. They open only with its keys. Then go on: the next command works as usual.', detail });
 }
 
 /** What an earlier store left behind. Any of it means the store is damaged, never that this home is new. */
@@ -260,12 +264,13 @@ function keepPrivate(folder: string): void {
 }
 
 export async function withStoreLock<T>(dirs: CustodyDirs, work: () => Promise<T>): Promise<T> {
-  for (const folder of [dirs.home, dirs.creds]) requireStoreDisk(folder);
+  // Something else can be mounted deeper in the folder.
+  for (const folder of [dirs.home, dirs.creds, dirs.custody, join(dirs.custody, 'versions'), join(dirs.custody, 'staged'), unfinishedFolder(dirs), join(dirs.home, 'custody-pending')]) requireStoreDisk(folder, dirs.home);
   mkdirSync(dirs.home, { recursive: true, mode: 0o700 });
   if (isHolding()) { holdFolder(dirs.home); writeNewPrivateFile(join(dirs.home, 'custody.lock'), Buffer.alloc(0)); }
   const lock = await acquireNativeLock(join(dirs.home, 'custody.lock'), { timeoutMs: LOCK_WAIT_MS });
   if (!lock) throw custodyError('custody_lock_busy', 'Another custody command is still running after 10 seconds.');
-  try { return await holdStops('change', async () => { requireStoreDisk(dirs.home, join(dirs.home, 'custody.lock')); finishSwitch(dirs); await sweepStaged(dirs); keepPrivate(dirs.creds); const done = await work(); await sweepStaged(dirs); return done; }); } catch (error) { if (error instanceof ChangeConflictError) return arrivedMeanwhile(dirs, error); throw error; } finally { await lock.release(); }
+  try { return await holdStops('change', async () => { requireStoreDisk(dirs.home, dirs.home); finishSwitch(dirs); await sweepStaged(dirs); keepPrivate(dirs.creds); const done = await work(); await sweepStaged(dirs); return done; }); } catch (error) { if (error instanceof ChangeConflictError) return arrivedMeanwhile(dirs, error); throw error; } finally { await lock.release(); }
 }
 
 const unpublishedStores = (dirs: CustodyDirs): string[] => existsSync(dirs.home) ? listFolder(dirs.home).filter(item => /^custody\.new-[0-9a-f]+$/.test(item)) : [];
@@ -288,6 +293,16 @@ export function unpublishedKeys(dirs: CustodyDirs): Array<{ id: string; path: st
   return unpublishedStores(dirs).flatMap(store => { const key = recordAt(join(dirs.home, store, 'state.json'))?.machine_key; return key && !ids.has(key.id) && !paths.has(key.path) ? [{ id: key.id, path: key.path, store, away: nameAway(dirs, store), beside: keyWithHome(dirs, key.path) }] : []; });
 }
 
+/** What a new store is called until it is put in place. The name says which record gbrain wrote there, so another file that only looks like one is never taken for it. */
+export const buildingName = (dirs: CustodyDirs, state: CustodyState): string => `custody.new-${sealedDigest(Buffer.from(recordText(dirs, state)))}${homeStamp(dirs)}`;
+const recordOf = (folder: string): string | null => /^custody\.new-([0-9a-f]{64})[0-9a-f]{16}$/.exec(basename(folder))?.[1] ?? null;
+/** Whether another program can still write into a file, so that it won't be deleted. On macOS that takes most of a second, so there only an empty one is asked about: it says nothing about what it is. */
+function isBusy(path: string, isEmpty: boolean): boolean {
+  if (process.platform !== 'linux' && !isEmpty) return false;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try { return isOpenElsewhere(fd, path) === true; } finally { closeSync(fd); }
+}
+
 function noteKey(dirs: CustodyDirs, machine_key: { id: string; path: string }, stamp: string): void {
   mkdirPrivate(unfinishedFolder(dirs));
   writeNewPrivateFile(join(unfinishedFolder(dirs), `${randomBytes(8).toString('hex')}${stamp}.json`), Buffer.from(JSON.stringify({ machine_key }), 'utf8'));
@@ -295,7 +310,7 @@ function noteKey(dirs: CustodyDirs, machine_key: { id: string; path: string }, s
 export const unfinishedFolder = (dirs: Pick<CustodyDirs, 'home'>): string => join(dirs.home, 'custody-unfinished');
 /**
  * The folders in which killed commands were writing encrypted files. `only` lists what is in them and can't be read from
- * this store now. In a copied home one of those can be the only copy, because the first home may have finished the change.
+ * this store now, or is still open in another program. In a copied home one of those can be the only copy, because the first home may have finished the change.
  * The same version under other keys counts too, so a version is spared only when this machine's key opens it here.
  */
 export async function stagedLeft(dirs: CustodyDirs): Promise<Array<{ folder: string; only: string[]; /** What may go: each file with its digest, and each folder with null. */ spent: Map<string, string | null> }>> {
@@ -306,18 +321,25 @@ export async function stagedLeft(dirs: CustodyDirs): Promise<Array<{ folder: str
     ...stagedFoldersIn(dirs).filter(name => name.slice(8) !== state?.applying?.op).map(name => join(creds, name)),
     ...listFolder(at).filter(name => /^[0-9a-f]{16}$/.test(name) && name !== state?.applying?.op).map(name => join(at, name)), ...unpublishedStores(dirs).map(name => join(home, name)),
   ].map(folder => ({ folder, paths: readdirSync(folder, { recursive: true, encoding: 'utf8' }).map(name => join(folder, name)) }));
-  const versionOf = (path: string): string | undefined => /(?:^|-)(cu_[0-9a-f]{16})\.age$/.exec(basename(path))?.[1];
-  const named = new Set(folders.flatMap(({ paths }) => paths.flatMap(path => versionOf(path) ?? []))), opens = new Set<string>();
+  const nameOf = (path: string): { version?: string; digest?: string } => { const found = /(?:^|-)(cu_[0-9a-f]{16})(?:-([0-9a-f]{64}))?\.age$/.exec(basename(path)); return { version: found?.[1], digest: found?.[2] }; };
+  const named = new Set(folders.flatMap(({ paths }) => paths.flatMap(path => nameOf(path).version ?? []))), opens = new Map<string, string>();
   if (state && named.size > 0) try {
     const session = await openStore(dirs), { openVersion } = await import('./entries.ts');
-    for (const { record, path } of storedFiles(dirs, session.state)) if (named.has(record.version_id)) try { await openVersion(session, session.machine.identity, record, path); opens.add(record.version_id); } catch { /* silent-read-ok: a version that doesn't open is not counted */ }
+    for (const { record, path } of storedFiles(dirs, session.state)) if (named.has(record.version_id)) try { await openVersion(session, session.machine.identity, record, path); opens.set(record.version_id, record.sealed_sha256); } catch { /* silent-read-ok: a version that doesn't open is not counted */ }
   } catch { /* silent-read-ok: without the machine key nothing here counts as stored */ }
-  const isSpent = (path: string): boolean => {
-    const stat = lstatSync(path), name = basename(path);
-    return stat.isDirectory() || stat.isFile() && (stat.size === 0 || opens.has(versionOf(path) ?? '') || isRecord(calledBefore(name) ?? name));
-  };
   return folders.map(({ folder, paths }) => {
-    const spent = new Map(paths.map(path => [path, lstatSync(path).isDirectory() ? null : isSpent(path) ? digestAt(path) : ''] as const).filter(([, digest]) => digest !== ''));
+    // A new store has a record of what it holds, and its folder says which one. Elsewhere the name of the file says what gbrain wrote.
+    const its = recordOf(folder), at = join(folder, 'state.json'), record = its !== null && lstatSync(at, { throwIfNoEntry: false })?.isFile() && sealedDigest(readFileSync(at)) === its ? recordAt(at) : null;
+    const written = new Set(record ? recordsOf(record).map(item => item.sealed_sha256) : []);
+    /** The digest when these bytes are gbrain's own and nothing would be lost with them. A name alone doesn't show that. */
+    const spentAs = (path: string): string | null => {
+      if (!lstatSync(path).isFile()) return null;
+      const bytes = readFileSync(path), digest = sealedDigest(bytes), { version, digest: said } = nameOf(path);
+      const spent = bytes.length === 0 || digest === its || version && opens.has(version) && (said === digest || written.has(digest) || opens.get(version) === digest);
+      return spent && !isBusy(path, bytes.length === 0) ? digest : null;
+    };
+    const spent = new Map<string, string | null>();
+    for (const path of paths) if (lstatSync(path).isDirectory()) spent.set(path, null); else { const digest = spentAs(path); if (digest !== null) spent.set(path, digest); }
     return { folder, only: paths.filter(path => !spent.has(path)), spent };
   });
 }
@@ -341,6 +363,7 @@ export async function sweepStaged(dirs: CustodyDirs): Promise<void> {
 /** The same when the file arrived while this command was making its own change. A saved change waits for the owner to move that file. */
 function arrivedMeanwhile(dirs: CustodyDirs, { path, was }: ChangeConflictError): never {
   if (!recordAt(statePath(dirs))?.applying) return inTheWay(path, was);
+  if (!was && !lstatSync(path, { throwIfNoEntry: false })) throw custodyError('custody_entry_damaged', `Another program moved or deleted ${shellPath(path)} right after this change had put it there. The change is saved, but not finished.`, { reason: 'file_in_the_way', changed: 'partial', next: 'Run gbrain custody backup or any other command that writes, which puts it there again and finishes the change.', detail: { path, was } });
   throw custodyError('custody_entry_damaged', `Another program put a file where this change writes, or still has one open there. gbrain kept that file. The change is saved, but not finished.${was ? ` The file was called ${shellPath(was)}, and another one has that name now.` : ''}`, { reason: 'file_in_the_way', changed: 'partial', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run gbrain custody backup or any other command that writes, which finishes the change.`, detail: { path, was } });
 }
 const inTheWay = (path: string, was: string | null = null): never => { throw custodyError('custody_entry_damaged', `A file that this store did not write, or that another program still has open, is where the change would write or delete, so nothing was done.${was ? ` It was called ${shellPath(was)}, and another file has that name now.` : ''}`, { reason: 'file_in_the_way', next: `Move ${shellPath(path)} to another private folder, and keep it until you know what it is. Then run the same command again.`, detail: { path } }); };
@@ -370,50 +393,48 @@ export async function withStore<T>(dirs: CustodyDirs, work: (session: Session) =
   });
 }
 
-/** gbrain's own record of a store, also while it is being written. It holds no secret. */
-const isRecord = (name: string): boolean => /^(?:state\.json(?:\.new)?|\.[0-9a-f]{64}\.tmp\..+)$/.test(name);
-
 /**
  * Publishes a new store in one rename. Files for `creds/` go out staged and listed in `applying`, so a crash after the
- * rename is finished by the next command and a crash before it leaves a home with no store. The record is written before
- * the machine key it names, so that key can always be found again and named if this store is never published.
+ * rename is finished by the next command and a crash before it leaves a home with no store. The record is written
+ * first. So after a kill it says which of the other files gbrain wrote, and where the machine key went if this store is never published.
  */
 export function publishNewStore(dirs: CustodyDirs, state: CustodyState, machineIdentity: string, files: { versions: ReadonlyArray<{ versionId: string; bytes: Buffer }>; current: ReadonlyArray<{ id: string; versionId: string; bytes: Buffer; digest: string }> }): CustodyState {
-  const building = join(dirs.home, `custody.new-${stampedName(dirs)}`);
   const op = randomBytes(8).toString('hex');
   const staging = join(dirs.creds, `.staged-${op}`);
+  const stagedAt = (file: { versionId: string; digest: string }): string => join(staging, `${file.versionId}-${file.digest}.age`);
+  const next: CustodyState = {
+    ...state,
+    applying: files.current.length === 0 ? null : { op, kind: 'create', files: files.current.map(file => ({ staged: stagedAt(file), target: currentPath(dirs, file.id), old_sha256: null, new_sha256: file.digest })) },
+  };
+  const building = join(dirs.home, buildingName(dirs, next)), its = recordOf(building), made = newFiles();
   try {
     for (const folder of [building, join(building, 'versions')]) { mkdirSync(folder, { recursive: true, mode: 0o700 }); holdFolder(folder); }
-    for (const file of files.versions) writeNewPrivateFile(join(building, 'versions', `${file.versionId}.age`), file.bytes);
+    writeState({ ...dirs, custody: building }, next);
+    reachedStep('new_recorded');
+    for (const file of files.versions) made.write(join(building, 'versions', `${file.versionId}.age`), file.bytes);
     flushDirectory(join(building, 'versions'));
     reachedStep('new_versions');
     if (files.current.length > 0) {
       const madeCreds = !existsSync(dirs.creds);
       mkdirSync(staging, { recursive: true, mode: 0o700 });
-      for (const file of files.current) writeNewPrivateFile(join(staging, `${file.versionId}.age`), file.bytes);
+      for (const file of files.current) made.write(stagedAt(file), file.bytes);
       flushDirectory(staging); flushDirectory(dirs.creds);
       if (madeCreds) flushDirectory(dirs.home);
       reachedStep('new_staged');
     }
-    const next: CustodyState = {
-      ...state,
-      applying: files.current.length === 0 ? null : {
-        op, kind: 'create', files: files.current.map(file => ({ staged: join(staging, `${file.versionId}.age`), target: currentPath(dirs, file.id), old_sha256: null, new_sha256: file.digest })),
-      },
-    };
-    writeState({ ...dirs, custody: building }, next);
-    reachedStep('new_recorded');
     writeKeyFile(state.machine_key.path, machineIdentity);
     reachedStep('new_ready');
     renameSync(building, dirs.custody);
     flushDirectory(dirs.home);
     reachedStep('new_published');
-    return finishChange(dirs, next);
+    const done = finishChange(dirs, next), wrong = files.versions.filter(file => !isSealedAs(versionPath(dirs, file.versionId), sealedDigest(file.bytes))).map(file => versionPath(dirs, file.versionId));
+    if (wrong.length > 0) throw custodyError('custody_storage_error', `The new store is in place, but this is not what gbrain wrote there any more: ${wrong.map(shellPath).join(' ')}. Another program changed, moved or replaced it at the same time.`, { changed: 'partial', next: 'Keep every backup. Preview gbrain custody restore again with the one that you used: it changes nothing and prints the exact steps.' });
+    return done;
   } catch (error) {
     // What a trial restore made is looked at and deleted with its folder.
     if (existsSync(building) && !isHolding()) {
       if (existsSync(state.machine_key.path)) noteKey(dirs, { id: state.machine_key.id, path: state.machine_key.path }, homeStamp(dirs));
-      for (const folder of [building, staging]) dropFrom(folder, beginsAny([...files.versions, ...files.current].map(file => file.bytes)), isRecord);
+      for (const folder of [building, staging]) dropFrom(folder, (bytes, path) => sealedDigest(bytes) === its || made.isOurs(bytes, path));
     }
     throw error;
   }

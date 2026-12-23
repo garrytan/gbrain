@@ -2,13 +2,13 @@
  * Whether a disk really keeps a file to its owner. A mode of 0600 means nothing on a disk that has no permissions, so this
  * is tried with an empty file before any key or readable secret is written there. On Linux that file has no name.
  */
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { canAsk } from './alone.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { systemCall } from './libc.ts';
 import { shellPath } from './shown.ts';
-import { emptyFile } from './unnamed.ts';
+import { emptyFile, namelessFile } from './unnamed.ts';
 
 type Problem = 'other_owner' | 'modes_ignored' | 'owners_ignored' | 'shared_by_list' | 'decided_elsewhere' | 'windows' | 'unknown';
 let forced: Problem | null = null;
@@ -154,13 +154,25 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
   if (!asks) refuse('no_leases', NO_LEASES);
 }
-/** Every change of a store replaces or deletes files, so a store can't be on a disk where nothing may be deleted. Reading it works. */
-export function requireStoreDisk(folder: string, lock: string | null = null): void {
-  let why = onNetworkDisk(nearest(folder)) ? NETWORK_DISK : null;
-  if (!why && lock) { const fd = openSync(lock, constants.O_RDONLY); try { if (!canAsk(fd)) why = NO_LEASES; } finally { closeSync(fd); } }
-  if (why) throw custodyError('custody_destination_unsafe', `gbrain custody cannot change a store in ${shellPath(folder)}. ${why} Nothing was written.`, {
+/** The same question for a folder of the store, asked with a file that is there or with an empty one that has no name. What can't be looked at is refused later, with its own reason. */
+function asksIn(folder: string): boolean {
+  if (process.platform !== 'linux' || !existsSync(folder)) return true;
+  let fd = namelessFile(folder);
+  if (fd === null) try {
+    const mine = readdirSync(folder).map(name => join(folder, name)).find(path => { const stat = lstatSync(path); return stat.isFile() && stat.uid === process.geteuid!(); });
+    fd = mine ? openSync(mine, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) : emptyFile(folder);
+  } catch (error) { if (isCustodyError(error)) throw error; return true; } // silent-read-ok: see above
+  try { return canAsk(fd); } finally { closeSync(fd); }
+}
+/** Every change of a store replaces or deletes files, so no part of a store in `home` can be on a disk where nothing may be deleted. Reading it works. */
+export function requireStoreDisk(folder: string, home: string): void {
+  const why = onNetworkDisk(nearest(folder)) ? NETWORK_DISK : asksIn(folder) ? null : NO_LEASES;
+  if (!why) return;
+  const until = ' and run this again. Until then, list, status and get still read what is there. The steps are in docs/guides/credential-custody.md, under "A store on a network disk".';
+  throw custodyError('custody_destination_unsafe', `gbrain custody cannot change a store in ${shellPath(folder)}. ${why} Nothing was written.`, {
     reason: why === NETWORK_DISK ? 'network_disk' : 'no_leases',
-    next: `Stop the programs that use gbrain. Then move the folder ${shellPath(folder)} to this computer's own disk, set GBRAIN_HOME to the folder that it is in there, and run this again. Until then, list, status and get still read what is there. The steps are in docs/guides/credential-custody.md, under "A store on a network disk".`,
+    next: folder === home || onNetworkDisk(nearest(home)) || !asksIn(home) ? `Stop the programs that use gbrain. Then move the folder ${shellPath(home)} to this computer's own disk, set GBRAIN_HOME to the folder that it is in there,${until}`
+      : `Stop the programs that use gbrain. Only ${shellPath(folder)} is on such a disk. So copy the whole folder ${shellPath(home)}, with that one in it, to a new place on this computer's own disk, set GBRAIN_HOME to the folder that the copy is in,${until}`,
   });
 }
 

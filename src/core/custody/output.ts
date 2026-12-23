@@ -4,21 +4,19 @@
  * the work ends, so later commands name it. They never delete it.
  */
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, type Stats } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
-import { flushDirectory, flushFile } from '../fs-durable.ts';
+import { flushDirectory } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { canAsk } from './alone.ts';
+import { registerSignalOwner } from '../process-cleanup.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
-import { KEY_FILE_BYTES } from './destination.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { calledBefore, holding, isHolding, Made } from './made.ts';
 import { shellPath } from './shown.ts';
 import { keyLeftAt } from './keys.ts';
 import { keysInUse, keyWithHome, LOCK_WAIT_MS, nameAway, recordAt, stagedLeft, stampedName, unfinishedFolder, unpublishedKeys } from './state.ts';
 import { holdStops, ignoreStops, noticeStops, throwIfStopped } from './stop.ts';
-import { swapNames } from './libc.ts';
 import { linkNew, moveNew, noUnnamedFiles, waysToPlace, writeUnnamed, type UnnamedFile } from './unnamed.ts';
 
 /** Random names of the private folders that gbrain makes: beside an output, and for a trial restore. */
@@ -53,18 +51,27 @@ export async function withRestoreRecord<T>(dirs: CustodyDirs, source: string, on
   await visitRecords(dirs, async (record, base) => { if (record.restore === source && (!only || record.only?.every(id => only.includes(id)))) dropRecord(base); });
   return done;
 }
-const answered: Array<() => void> = [];
+const unread: Array<{ folder: string; said: () => void; release: () => void; end: () => void }> = [];
 /**
  * From the moment when a restore is saved as done until its answer is out, a record names the folder with the readable files.
  * A process that is killed in between leaves it, so later commands name that folder. `sayAnswered` ends it, when the system has taken the answer.
  */
 export function recordReadable(dirs: CustodyDirs, readable: string): void {
   const base = join(unfinishedFolder(dirs), stampedName(dirs)), lock = openRecord(dirs, base, { readable });
-  answered.push(() => { rmSync(`${base}.json`, { force: true }); lock?.release(); rmSync(`${base}.lock`, { force: true }); });
+  // A reader that went away must not end the process before it has said that on the other stream.
+  const unregister = registerSignalOwner('gbrain custody answer', () => {}, ['SIGPIPE']);
+  unread.push({ folder: readable, end: unregister, release: () => { lock?.release(); }, said: () => { rmSync(`${base}.json`, { force: true }); lock?.release(); rmSync(`${base}.lock`, { force: true }); } });
 }
-export async function sayAnswered(flushed: () => Promise<unknown>): Promise<void> {
-  if (answered.length === 0 || await Promise.race([flushed().then(() => false), Bun.sleep(2000).then(() => true)])) return;
-  for (const end of answered.splice(0)) try { end(); } catch { /* silent-read-ok: then later commands name the folder */ }
+/** Ends those records when the system took the whole answer. When it refused it, or the answer was an error that came after the restore, gives the folders that nobody was told about. After two seconds it isn't known, which counts as refused for such a folder. */
+export async function sayAnswered(taken: Promise<string | null>, isReply: boolean): Promise<{ failed: string | null; folders: string[] }> {
+  const failed = await Promise.race([taken, Bun.sleep(2000)]), waiting = unread.splice(0);
+  if (failed === null && isReply) {
+    for (const { said, end } of waiting) { try { said(); } catch { /* silent-read-ok: then later commands name the folder */ } end(); }
+    return { failed: null, folders: [] };
+  }
+  // The signal of a closed reader stays held off, so that the command can still say so and end with an error.
+  for (const { release } of waiting) release();
+  return { failed: failed ?? (failed === undefined && waiting.length > 0 ? 'nothing took it for 2 seconds' : null), folders: waiting.map(({ folder }) => folder) };
 }
 function openRecord(dirs: CustodyDirs, base: string, record: Unfinished): ReturnType<typeof acquireNativeLockSync> {
   mkdirPrivate(unfinishedFolder(dirs));
@@ -179,75 +186,47 @@ function nameNew(file: UnnamedFile, path: string): void {
   if (!named) throw noUnnamedFiles();
 }
 
-const folderLeft = (folder: string) => (): Error => custodyError('custody_storage_error', `The file is in place, but gbrain could not delete its own temporary folder ${shellPath(folder)}, because something in it is not what gbrain put there, could not be checked, or is open in another program.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folder)}` });
-/** Opens the file that is to be replaced, which has to be the one that was checked, and keeps its bytes, so that it is known again after the swap. */
-function openOld(path: string, checked: Stats): { fd: number; bytes: Buffer; links: bigint } {
-  const cannot = (why: string): Error => custodyError('custody_destination_unsafe', `The file at the output path ${why}, so gbrain cannot make sure that it replaces only that one. Nothing was replaced.`, { next: 'Write to a new path, and then replace the file yourself.', detail: { field: 'out' } });
-  let fd: number;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) { throw isGone(error) ? changedThere(path) : cannot('cannot be read'); }
-  try {
-    const now = fstatSync(fd);
-    if ((['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'] as const).some(part => now[part] !== checked[part])) throw changedThere(path);
-    if (now.size > KEY_FILE_BYTES) throw cannot('is too large');
-    if (!canAsk(fd)) throw cannot('is on a disk that cannot say whether another program has it open');
-    return { fd, bytes: readFileSync(fd), links: BigInt(now.nlink) };
-  } catch (error) { closeSync(fd); throw error; }
-}
+const folderLeft = (folder: string) => (): Error => custodyError('custody_storage_error', `The file is in place, but gbrain could not delete its own temporary folder ${shellPath(folder)}. Something in it is not what gbrain put there, could not be checked, or is open in another program.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folder)}` });
 /** SQLite keeps new rows in a file beside its database, and would mix them into the one that gbrain writes. */
+const rowsBeside = (path: string): string | undefined => ['-wal', '-journal'].map(end => `${path}${end}`).find(item => (lstatSync(item, { throwIfNoEntry: false })?.size ?? 0) > 0);
 function requireNoRowsBeside(path: string): void {
-  const beside = ['-wal', '-journal'].map(end => `${path}${end}`).find(item => (lstatSync(item, { throwIfNoEntry: false })?.size ?? 0) > 0);
-  if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, write to a new path instead.', detail: { field: 'out' } });
+  const beside = rowsBeside(path);
+  if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, move it away with the old database that it belongs to, or write to a new path instead.', detail: { field: 'out' } });
 }
-const changedThere = (path: string): Error => custodyError('custody_storage_error', 'Another program changed a file at that moment, so nothing was replaced. Its file was kept.', { next: `Look at ${shellPath(path)}. Then run the same command again.` });
-/**
- * Puts the finished file in place of the old one. The two change places in one step, so the path always holds one of them, whole.
- * Then the old one is in gbrain's private folder, where it goes only when it is the one that was there before. Another
- * program's file that took the path or the temporary name in between goes back. Under its temporary name the new file is always 0600.
- */
-async function swap(dirs: CustodyDirs, path: string, bytes: Uint8Array, file: UnnamedFile, mode: number, named: Set<string>, checked: Stats | null): Promise<void> {
-  if (!checked) {
-    nameNew(file, path);
-    named.add(path);
-    const fd = file.take();
-    if (fd !== null) try { fchmodSync(fd, mode); } finally { closeSync(fd); }
-    flushFile(path);
-    return;
-  }
-  const old = openOld(path, checked);
-  let held = false;
-  const folder = join(dirname(path), `.gbrain-custody-${randomBytes(8).toString('hex')}`), temporary = join(folder, 'file');
-  try {
-    await withTemporary(dirs, folder, async made => {
-      const before = made.addFile(old.fd, old.bytes, old.bytes.length, old.links); held = true;
-      nameNew(file, temporary);
-      const fd = file.take(), ours = fd === null ? null : made.addFile(fd, bytes);
-      let swapped = false;
-      if (!ours || !made.whenHeld(temporary, `place ${path}`, () => { swapped = swapNames(temporary, path); })) throw changedThere(path);
-      if (!swapped) throw custodyError('custody_destination_unsafe', 'The disk of that folder cannot swap two files in one step, so nothing was replaced.', { next: 'Write to a new path, and then replace the file yourself.', detail: { field: 'out' } });
-      reachedStep(`swapped ${path}`);
-      if (made.at(temporary) !== before) { swapNames(temporary, path); reachedStep(`back ${path}`); throw changedThere(path); }
-      // Somebody wrote there right after the swap. That file is the newest, so it stays, and the old one is kept too.
-      if (made.at(path) !== ours) { made.keep(before); throw custodyError('custody_storage_error', `Another program put its own file at ${shellPath(path)} at that moment. It was kept, and the file that was there before is in ${shellPath(folder)}.`, { changed: 'partial', next: 'Look at both files. Then run the same command again if you still want to replace the one that is in place.' }); }
-      named.add(path);
-      if (mode !== 0o600) { fchmodSync(ours.fd, mode); flushFile(path); }
-    }, folderLeft(folder), path);
-  } finally { if (!held) closeSync(old.fd); }
+function requireStill(file: Written[number], secret = ''): void {
+  const at = shellPath(file.path);
+  if (!isAsWritten(file)) throw custodyError('custody_storage_error', `The file was written, but what is at ${at} now is something else. Another program changed, moved or replaced it at the same time. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Look at ${at} and move it to another folder.${secret} Then run the same command again.` });
 }
+/** Rows that arrived since the first look are no success. They are looked for first, because a reader that merges them into the file deletes them. */
+function requireAsWritten(file: Written[number]): void {
+  const beside = rowsBeside(file.path), at = shellPath(file.path);
+  if (beside) throw custodyError('custody_storage_error', `${at} was written, but ${shellPath(beside)} arrived beside it at the same time. That file holds rows of another database, and SQLite would mix them into this one when a program opens it.`, { changed: 'partial', next: `Do not open ${at} yet. Close the program that uses that database, and move ${shellPath(beside)} to another folder first.` });
+  requireStill(file, ' It can hold a part of the secret.');
+}
+type Written = ReadonlyArray<{ path: string; bytes: Uint8Array }>;
+/** Whether the file at a path is one with exactly these bytes. */
+export function isAsWritten({ path, bytes }: Written[number]): boolean {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; } // silent-read-ok: it is named then
+  try { const now = fstatSync(fd); return now.isFile() && now.size === bytes.length && readFileSync(fd).equals(bytes); } catch { return false; } finally { closeSync(fd); } // silent-read-ok: it is named then
+}
+/** Names what gbrain did not make in a folder that the owner is told to delete. */
+export const othersText = (paths: readonly string[]): string => paths.length === 0 ? '' : ` This is there too, or is not what gbrain wrote any more: ${paths.map(shellPath).join(' ')}. It can belong to another program and be its only copy, so move it to another folder before you delete or open anything there.`;
 
 /**
  * Writes new private files. All of them are written and checked first, without a name, and then named one right after
- * another. `replace` swaps an existing file in one rename; without it no file is ever touched. A file that has its name stays when something fails later.
+ * another. No existing file is ever touched. A file that has its name stays when something fails later. The last look says
+ * whether each file is still exactly what was written, because another program can have changed it as soon as it had a name.
  */
-export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ path: string; bytes: Uint8Array }>, options: { /** The file that is there now and was checked. Null when nothing was there. */ replace?: Stats | null; mode?: number; /** The private folder that they go into. It holds each one from its name on. */ made?: Made; /** Files that got their name. */ named?: Set<string> } = {}): Promise<void> {
-  const { replace, mode = 0o600, made, named = new Set<string>() } = options;
+export async function writeOutputs(files: ReadonlyArray<{ path: string; bytes: Uint8Array }>, options: { mode?: number; /** The private folder that they go into. It holds each one from its name on. */ made?: Made; /** Files that got their name. */ named?: Set<string> } = {}): Promise<void> {
+  const { mode = 0o600, made, named = new Set<string>() } = options;
   const ready: UnnamedFile[] = [];
   const folders = new Set(files.map(file => dirname(file.path)));
   await holdStops('files', async () => {
     try {
       for (const folder of folders) mkdirPrivate(folder);
       for (const { path, bytes } of files) {
-        const file = writeUnnamed(path, bytes, replace !== undefined ? 0o600 : mode);
+        const file = writeUnnamed(path, bytes, mode);
         if (!file) throw noUnnamedFiles();
         ready.push(file);
         await throwIfStopped();
@@ -255,7 +234,6 @@ export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ pat
       for (const [index, { path, bytes }] of files.entries()) {
         const file = ready[index]!;
         if (!made) requireNoRowsBeside(path);
-        if (replace !== undefined) { await swap(dirs, path, bytes, file, mode, named, replace); continue; }
         nameNew(file, path);
         named.add(path);
         const fd = made ? file.take() : null;
@@ -263,6 +241,7 @@ export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ pat
       }
       for (const folder of folders) { reachedStep(`sync ${folder}`); flushDirectory(folder); }
       await noticeStops();
+      if (!made) for (const file of files) requireAsWritten(file);
     } finally { for (const file of ready) file.close(); }
   });
 }
@@ -280,7 +259,7 @@ export async function writeSealed(dirs: CustodyDirs, path: string, bytes: Uint8A
       try { writeNewPrivateFile(path, bytes); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') exists();
-        throw custodyError('custody_storage_error', `The backup could not be written completely, so the file at ${shellPath(path)} is not whole. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Delete it with: rm -- ${shellPath(path)}. Then check the disk, and run the backup again.` });
+        throw custodyError('custody_storage_error', `The backup could not be written completely. What is at ${shellPath(path)} now can be a part of it, or a file that another program put there. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: 'Look at that file, and delete it yourself only when nothing else needs it. Then check the disk, and run the backup again.' });
       }
       return;
     }
@@ -296,12 +275,14 @@ export async function writeSealed(dirs: CustodyDirs, path: string, bytes: Uint8A
     if (way === 'link' && held) held.links = 2n;
   }, folderLeft(folder), path);
   flushDirectory(dirname(path));
+  requireStill({ path, bytes });
 }
-export async function writeOutput(dirs: CustodyDirs, path: string, bytes: Uint8Array, options: { replace?: Stats | null; mode?: number } = {}): Promise<void> {
+export async function writeOutput(path: string, bytes: Uint8Array, mode: number): Promise<void> {
   const named = new Set<string>();
-  try { await writeOutputs(dirs, [{ path, bytes }], { ...options, named }); }
+  try { await writeOutputs([{ path, bytes }], { mode, named }); }
   catch (error) {
     if (named.size === 0 || isCustodyError(error)) throw error;
+    requireAsWritten({ path, bytes });
     throw custodyError('custody_storage_error', `The file is complete at ${shellPath(path)}, but the disk failed right after that, so it may not survive a power cut. It can be read by any program that runs as you. gbrain never deletes a file in your own folder.`, { changed: 'partial', next: `Check the disk, and look at the file. To delete it: rm -- ${shellPath(path)}` });
   }
 }

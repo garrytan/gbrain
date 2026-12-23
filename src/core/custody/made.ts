@@ -99,19 +99,6 @@ export class Made {
   holdFolder(path: string): void { this.#add({ fd: openFolder(path), bytes: null, length: 0, links: 1n }); }
   /** Takes over the handle of a file that has the first `length` of these bytes. */
   addFile(fd: number, bytes: Uint8Array, length = bytes.length, links = 1n): Held { return this.#add({ fd, bytes, length, links }); }
-  /** From now on this file isn't deleted, and stays wherever it is. */
-  keep(held: Held): void { this.#all.delete(keyOf(statOf(held.fd))); closeSync(held.fd); }
-  /** Runs `then` when the file at this path is one that is held here, unchanged. */
-  whenHeld(path: string, step: string, then: () => void): boolean {
-    const folder = openFolder(dirname(path)), name = basename(path);
-    try {
-      let item: Item;
-      try { item = this.#look({ folder, name, path }); } catch { return false; } // silent-read-ok: a doubt counts as no
-      const before = statOf(item.held.fd);
-      reachedStep(step);
-      return whenStill(folder, name, before, () => { then(); return true; });
-    } finally { closeSync(folder); }
-  }
   /** The file at this path, when it is one that is held here, unchanged. */
   at(path: string): Held | null {
     const folder = openFolder(dirname(path));
@@ -138,9 +125,8 @@ export class Made {
       reachedStep(`moved ${path}`);
       // The move changed its time. Its bytes are read last, so a write that came before the move shows too.
       const now = statOf(held.fd);
-      const same = (): boolean => hasBytes(held), last = (): boolean => whenStill(folder, aside, now, () => remove(folder, aside, false));
-      // With a second name only a name goes, and the file stays.
-      gone = held.links > 1n ? same() && last() : deleteAlone({ fd: held.fd, path: join(dirname(path), aside), was: path, same, remove: last });
+      // A second name is no reason to skip the question: another program can delete that one at any moment.
+      gone = deleteAlone({ fd: held.fd, path: join(dirname(path), aside), was: path, same: () => hasBytes(held), remove: () => whenStill(folder, aside, now, () => remove(folder, aside, false)) });
     } finally { if (!gone) { reachedStep(`back ${path}`); putBack(folder, aside, name); } }
     return gone;
   }
@@ -150,6 +136,23 @@ export class Made {
     const names = isHere() ? readdirSync(path) : null;
     if (!names || !isHere()) throw new Error('The folder is not where it was.');
     return names.flatMap(name => { const item = this.#look({ folder, name, path: join(path, name) }); return item.held.bytes === null ? [...this.#inside(item.path, item.held.fd), item] : [item]; });
+  }
+  /** What is in the folder that this command did not make, or not like that. */
+  others(): string[] { return this.#compare().others; }
+  /** Whether the folder holds exactly what this command made, and all of it. */
+  isWhole(): boolean { const { others, seen } = this.#compare(); return others.length === 0 && seen === this.#all.size; }
+  #compare(): { others: string[]; seen: number } {
+    const others: string[] = [];
+    let seen = 0;
+    const visit = (item: Omit<Item, 'held'>): void => {
+      try {
+        const { held } = this.#look(item);
+        seen++;
+        if (held.bytes === null) for (const name of readdirSync(item.path)) visit({ folder: held.fd, name, path: join(item.path, name) });
+      } catch { others.push(item.path); } // silent-read-ok: it is named then
+    };
+    visit({ folder: this.#parent, name: basename(this.path), path: this.path });
+    return { others, seen };
   }
   /** Deletes the folder with all of it. False when anything stays. */
   drop(): boolean {

@@ -174,13 +174,11 @@ describe('custody put and get', () => {
     expect(existsSync(out)).toBe(false);
     expect((await m.run(['get', 'a', '--out', out], { person: true, ask: async () => 'yes' })).exit).toBe(0);
     expect((await m.run(['get', 'a', '--out', out, '--recovery-key-stdin'], piped(key))).json.code).toBe('custody_destination_exists');
-    writeFileSync(out, 'other');
-    expect((await m.run(['get', 'a', '--out', out, '--recovery-key-stdin', '--replace'], piped(key))).exit).toBe(0);
     expect(readFileSync(out, 'utf8')).toBe('value');
     symlinkSync(out, join(m.root, 'link'));
     mkdirSync(join(m.root, 'repo', '.git'), { recursive: true });
     for (const path of [join(m.root, 'link'), join(m.gbrain, 'x'), join(m.root, 'repo', 'x'), join(m.custody, 'state.json'), join(m.root, 'recovery.key'), '/dev/null']) {
-      expect((await m.run(['get', 'a', '--out', path, '--recovery-key-stdin', '--replace'], piped(key))).json.code).toBe('custody_destination_unsafe');
+      expect((await m.run(['get', 'a', '--out', path, '--recovery-key-stdin'], piped(key))).json.code).toBe('custody_destination_unsafe');
     }
     expect((await m.run(['get', 'a', '--out', join(m.root, 'repo', 'x'), '--recovery-key-stdin', '--allow-git-destination'], piped(key))).exit).toBe(0);
   });

@@ -9,9 +9,9 @@ which gets its real name when every file is complete.
 When it is stopped or fails, it deletes only files that it wrote itself and still holds open, and nothing at all after the
 first thing that looks different. Before each delete it moves the file to a new random name and looks at it there. So a
 file that another program put in its place at the last moment is recognized, and gets its name back. So does a file that
-another program still has open for writing, or when the system can't say whether one has, as on a network disk. After a kill,
-<new folder>.unfinished stays and can hold readable secrets: look at it, then delete it. A file in there whose name starts
-with .checking- was moved for that look. The end of its name is what it was called.
+another program still has open, also one that only reads it, or when the system can't say whether one has, as on a network
+disk. After a kill, <new folder>.unfinished stays and can hold readable secrets: look at it, then delete it. A file in there
+whose name starts with .checking- was moved for that look. The end of its name is what it was called.
 Any program that runs as you can read these files. The script can't see or stop such a program.
 
 Exit 0: everything in the backup was opened. Exit 1: nothing was written, or the output says what is missing.
@@ -31,6 +31,8 @@ ORIGINS = ("local", "own_receipt", "bundle_hash", "fingerprint", "owner_checked"
 REFERENCES = ("vault_ref", "harness_grant")
 FILES = ("ssh_private_key", "secret_file", "rclone_config")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+WHOLE = set()
+"""The files that were written to their end."""
 
 
 def stop(why):
@@ -203,10 +205,10 @@ def private(place):
 
 
 def is_mine(name, place, made, files, at=None):
-    """Whether the file at a name is the one that is open here, with nothing else in it. While it is open, no other file can have its number."""
+    """Whether the file at a name is the one that is open here, with exactly what was written. While it is open, no other file can have its number. Only a file that is not in WHOLE yet can be cut short."""
     now = os.pread(made[name], len(files[name]) + 1, 0)
     mine, there = os.fstat(made[name]), os.stat(at or name, dir_fd=place, follow_symlinks=False)
-    return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and files[name].startswith(now)
+    return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and (now == files[name] or name not in WHOLE and files[name].startswith(now))
 
 
 def is_network(fd):
@@ -219,7 +221,7 @@ def is_network(fd):
 
 
 def nobody_writes(fd):
-    """Whether no other program can write into this file any more. Yes only when the system says so. On Linux it then also holds up every program that opens the file, until this script lets go of it."""
+    """Whether no other program has this file open. Yes only when the system says so. On Linux it then also holds up every program that opens the file, until this script lets go of it."""
     try:
         if sys.platform.startswith("linux"):
             if is_network(fd):
@@ -258,12 +260,21 @@ def delete(name, place, made, files):
     return mine
 
 
+def all_mine(parent, work, place, made, files):
+    """Whether the folder holds exactly the files that were written, each with exactly its bytes."""
+    return is_here(parent, work, place) and sorted(os.listdir(place)) == sorted(made) and all(is_mine(name, place, made, files) for name in made)
+
+
+def is_here(parent, work, place):
+    return os.path.samestat(os.fstat(place), os.stat(work, dir_fd=parent, follow_symlinks=False))
+
+
 def clean(parent, work, place, made, files):
     """Everything is looked at first, and each thing again right before it goes. The first difference ends it."""
     def here():
-        return os.path.samestat(os.fstat(place), os.stat(work, dir_fd=parent, follow_symlinks=False))
+        return is_here(parent, work, place)
 
-    left = here() and sorted(os.listdir(place)) == sorted(made) and all(is_mine(name, place, made, files) for name in made)
+    left = all_mine(parent, work, place, made, files)
     for name in list(made) if left else ():
         left = here() and private(place) and is_mine(name, place, made, files) and delete(name, place, made, files)
         if not left:
@@ -286,7 +297,7 @@ def write(folder, files):
     try:
         os.mkdir(work, 0o700, dir_fd=parent)
     except FileExistsError:
-        stop(f"an earlier run was cut off. {shown(path)} can hold readable secrets. Delete it, then run this again.")
+        stop(f"an earlier run was cut off. {shown(path)} can hold readable secrets. Delete it only after you looked into it, because something else can have put it there. Move away what you want to keep. Then run this again.")
     place = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         need(private(place), "that disk doesn't keep a folder to your account. Name a new folder on this computer's own disk.")
@@ -294,10 +305,12 @@ def write(folder, files):
             made[name] = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=place)
             with open(made[name], "wb", closefd=False) as out:
                 out.write(content)
+            WHOLE.add(name)
             os.fsync(made[name])
             if signal.sigpending() & set(SIGNALS):
                 interrupted()
         need(not os.path.lexists(folder), "something else made the new folder in the meantime.")
+        need(all_mine(parent, work, place, made, files), "another program changed the new files before they were finished.")
         os.rename(work, os.path.basename(folder), src_dir_fd=parent, dst_dir_fd=parent)
     except BaseException:
         try:
