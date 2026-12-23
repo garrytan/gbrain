@@ -619,6 +619,7 @@ src/core/persistence/prepared-maintenance.ts	stampMaintenancePage	call:serialize
 src/core/persistence/prepared-maintenance.ts	verifyMaintenanceOutputs	call:serializePageToMarkdown	SEGW	
 src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	call:contentHash	META	
 src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	field	STREAM	
+src/core/persistence/read-quote-guard.ts	storedBodyChunks	field	STREAM	yields an inline body whole and a segmented one from readSegmentedBody in chunks; the tool-call comparison never holds a segmented body (#13054)
 src/core/persistence/reconcile-audit.ts	auditCanonicalSource	sql	META	
 src/core/persistence/reconcile-merge.ts	reconcileCanonical	field	INLINE	
 src/core/persistence/reconcile-prepare.ts	prepareReconcileMutation	call:serializePageToMarkdown	INLINE	
