@@ -116,6 +116,12 @@ export interface TranscriptSessionMeta {
 }
 
 export interface ParsedSession {
+  /**
+   * The file doesn't show clearly what a gbrain read returned. The import leaves such a conversation unsaved on a brain
+   * with a library, and on every brain (`always`) when the conversation itself shows one. `safeId` names it without its
+   * title, which can repeat library text.
+   */
+  unchecked?: { always: boolean; safeId: string };
   meta: TranscriptSessionMeta;
   /** Oldest → newest. Empty-message sessions are skipped by the caller. */
   messages: TranscriptMessage[];

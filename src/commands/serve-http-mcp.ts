@@ -334,7 +334,7 @@ function createMcpRequestServer(
     const { noGrantFederatedScope } = await import('../core/source-resolver.ts');
     return { remote: true, transport: 'http', sourceId, auth: authInfo, config,
       localFederatedSourceIds: await noGrantFederatedScope(engine, authInfo.hasSourceGrant, sourceId),
-      allowedOps: surfaceAllowedOps, surface, surfaceCeiling };
+      allowedOps: surfaceAllowedOps, surface, surfaceCeiling, onBehalfOf: { header: state.onBehalfOfHeader } };
   }));
   // GST-359 C1: resources are never read as an attested person, so a request naming one reads none.
   if (state.actorHeader != null) server.setRequestHandler(ReadResourceRequestSchema, async () => { throw actorResourceRefusal(); });
