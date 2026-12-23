@@ -38,6 +38,7 @@ import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
@@ -52,7 +53,6 @@ import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '..
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
-const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
 /** Words that frame a question's time or tense, never its subject: they count toward neither side of the term share. */
 const DATE_TOKEN = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 const AUXILIARIES = new Set(['had', 'been', 'being', 'having', 'will', 'would', 'could', 'might', 'must', 'shall']);
@@ -62,7 +62,7 @@ const neutralWord = (w: string) => DATE_TOKEN.test(w) || AUXILIARIES.has(w);
 export const MAX_QUERY_TERMS = 12;
 /** The content terms such a question is searched on: its last ones, where a provider puts the turn after its preamble. */
 const SEARCH_TERMS = 24;
-const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
+const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
 
 /** The question's content terms: distinct words of 3+ characters, stopwords dropped, at most 12. */
 export function queryTerms(query: string): string[] {
@@ -73,7 +73,7 @@ export function queryTerms(query: string): string[] {
 export const literalQuestion = (query: string) => !contentTerms(query).some(t => !neutralWord(t));
 /** Such a question's terms as written: its distinct words, stopwords dropped, at most 12 (recall's `literalFallback`). */
 export function literalTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
+  return [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
 }
 
 export const DATED_BONUS = 0.1;
@@ -792,7 +792,7 @@ const MAX_KEY_SCAN_WORDS = 64;
 const MAX_KEY_MATCHES = 8;
 
 function keyCandidates(query: string): string[] {
-  const words = query.split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  const words = query.split(NAME_BREAK_RE).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
   const keys = new Set<string>();
   for (let i = 0; i < words.length; i++) {
     for (let n = 2; n <= MAX_KEY_WORDS && i + n <= words.length; n++) {
@@ -856,7 +856,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
-    const name = new Set(slug.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    const name = new Set(slug.toLowerCase().split(NAME_BREAK_RE));
     return new Set(contentTerms(text).flatMap(w => w.replace(/'s$/, '').split('-')).filter(w => w.length >= 3 && !STOPWORDS.has(w) && !neutralWord(w) && !name.has(w)));
   };
   for (const f of keyed) {
@@ -895,7 +895,7 @@ export interface ScoredFact {
 
 const wordsOf = (c: FactCandidate) => {
   const slug = c.entity_slug ?? '';
-  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(WORD_RE) ?? []);
+  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(FACT_WORD_RE) ?? []);
 };
 
 export const isDatedFact = (f: Pick<FactCandidate, 'valid_from' | 'created_at'>) =>

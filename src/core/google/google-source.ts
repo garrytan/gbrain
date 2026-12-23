@@ -31,8 +31,7 @@ import { connectorDryRunResult } from '../connectors/api-source.ts';
  * sources.config, which stores only the account pointer.
  */
 
-import { rmSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { relative } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -42,7 +41,7 @@ import { CommandAccessProvider, EnvAccessProvider, type GoogleAccessProvider } f
 import { credentialId, openVault, type CredentialEntry, type CredentialVault } from '../creds/vault.ts';
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
-import { isWriteTargetContained } from '../path-confine.ts';
+import { planPageFileRemovals } from '../connectors/page-file-removal.ts';
 import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
@@ -1035,13 +1034,10 @@ async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: strin
     return deleted;
   }
   const slugs = pages.map((p) => p.slug);
+  const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
+    pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
   if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
-  for (const p of pages) {
-    if (!p.source_path) continue;
-    // Containment guard mirrors the write path (defense-in-depth on DB rows).
-    const target = join(deps.cfg.dir, p.source_path);
-    if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
-  }
+  removeFiles();
   return pages.length;
 }
 
