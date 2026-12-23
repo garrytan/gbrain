@@ -669,6 +669,7 @@ src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate find
 src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/persistence/claimed-sync.ts	fs_import	1	W5: repo-less persistence for hosts
+src/core/persistence/kept-orders.ts	load_config	1	W6: settings plane out of the core; storage for the files only a dropped copy still named, as in purge-deleted.ts
 src/core/persistence/pre-activation-release.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/sync-delete-tombstones.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (#13375: whether the running classic sync keeps its deletions for review)
 src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
