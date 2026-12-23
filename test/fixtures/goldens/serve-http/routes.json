@@ -746,6 +746,136 @@
     },
     {
       "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "answer(<inline>, false)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/services",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, true)"
+      ],
+      "method": "put",
+      "path": "/admin/api/v1/service-logins/unencrypted",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, true)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/services/:name",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, false)"
+      ],
+      "method": "delete",
+      "path": "/admin/api/v1/services/:name",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, true)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/services/:name/accounts/:account/login/start",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, true)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/services/:name/accounts/:account/login/finish",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, true)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/services/:name/accounts/:account/key",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "answer(<inline>, false)"
+      ],
+      "method": "get",
+      "path": "/admin/api/v1/services/:name/accounts/:account/tools",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, true)"
+      ],
+      "method": "put",
+      "path": "/admin/api/v1/services/:name/accounts/:account/agents/:client",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, false)"
+      ],
+      "method": "delete",
+      "path": "/admin/api/v1/services/:name/accounts/:account/agents/:client",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, false)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/service-writes/:id/clear",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, false)"
+      ],
+      "method": "post",
+      "path": "/admin/api/v1/services/:name/accounts/:account/logout",
+      "when": []
+    },
+    {
+      "handlers": [
         "oauthCallbackLimit",
         "<inline>"
       ],
