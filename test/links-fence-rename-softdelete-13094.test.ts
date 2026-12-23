@@ -1422,6 +1422,56 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
+    test('one row under the old name is corrected to one row, not to two', async () => {
+      await editedInGit(DATED, async ({ edit }) => {
+        expect(await edit(twoPeriods([DATED.replace('works_at', 'advises'), DATED.replace('manual', 'registry')]))).toEqual([]);
+      });
+    }, 120_000);
+
+    test('a row corrected to the type of another old-name row leaves the note of the link that was stored', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync }) => {
+        const first = `| ${ZEBRA} | advises | manual | 2019-01-01 |  | first period |`, second = `| ${ALPHA_CO} | works_at | manual | 2022-01-01 |  | second period |`;
+        const put = async (rows: string[]) => {
+          await putManagedPage(engine, 'default', ALICE, twoPeriods(rows));
+          await settleManagedGitEffects(engine);
+          return (await rawEdgesFrom(engine, 'default')).map(e => `${e.to_slug} ${e.link_type} ${e.context}`).sort();
+        };
+        await put([first]);
+        await renameZebra(git, sync);
+        await put([first, second]);
+        git('mv', `${ALPHA_CO}.md`, 'companies/third-name.md');
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename again');
+        await sync();
+        expect(await put([first, second])).toEqual(['companies/third-name advises first period', 'companies/third-name works_at second period']);
+        expect(await put([first, second.replace('works_at', 'advises')])).toEqual(['companies/third-name advises first period']);
+      });
+    }, 120_000);
+
+    test.each([['undated', '|  | ', ''], ['dated', '| 2022-01-01 | ', '2023-01-01']])("a purged page's %s row that comes back alone after the section was gone is not taken for the renamed page's link", async (_name, start, end) => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
+        const ctx = ctxFor(engine);
+        const put = async (content: string) => {
+          await putManagedPage(engine, 'default', ALICE, content);
+          await settleManagedGitEffects(engine);
+          return (await rawEdgesFrom(engine, 'default')).map(e => `${e.to_slug} ${e.context}`);
+        };
+        await renameZebra(git, sync);
+        const gone = `| ${ZEBRA} | works_at | manual ${start} | second company |`, kept = `| ${ALPHA_CO} | works_at | manual ${start}${end} | first company |`;
+        await putManagedPage(engine, 'default', ZEBRA, note('Second Zebra', 'Another company.', ['type: company']));
+        await settleManagedGitEffects(engine);
+        await put(twoPeriods([gone, kept]));
+        const live = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: ZEBRA, expected_revision: live.revision, purge: true });
+        await settleManagedGitEffects(engine);
+        expect(await put(NO_SECTION)).toEqual([`${ALPHA_CO} first company`]);
+        expect(await put(twoPeriods([gone]))).toEqual([]);
+        expect(await rawTransitionsFrom(engine, 'default')).toEqual([]);
+        await removeLink.handler(ctx, { from: ALICE, to: ALPHA_CO, link_type: 'works_at' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(gone);
+      });
+    }, 120_000);
+
     test('a local unlink or link queued before the upgrade changes only the name it was accepted for', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
         const ctx = ctxFor(engine);

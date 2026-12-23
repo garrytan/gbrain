@@ -84,8 +84,9 @@ the page states:
   (`<!--- gbrain:links:begin -->`); editing or deleting that row edits or removes the edge.
   After the linked page is renamed or merged, a row that still has its old name stays the same
   link, and you can edit or delete it as before. A row newly written under an old name makes no
-  link, and neither does one whose type and dates change in the same edit: use the page's current
-  name. `remove_link` of an old name removes only the rows written under it.
+  link, and neither does one whose type and dates (or, without dates, its note) change in the same
+  edit, or one that comes back changed after the section was missing: use the page's current name.
+  `remove_link` of an old name removes only the rows written under it.
   Each row (target, type, source) keeps its own dates: if a rewrite drops the section,
   the next `add_link` puts every kept row back with its own dates, and `remove_link`
   with a `link_source` removes that row's dates only. Dates stored before rows kept

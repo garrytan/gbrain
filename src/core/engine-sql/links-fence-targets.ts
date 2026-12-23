@@ -101,6 +101,17 @@ export async function loadFormerNames(tx: LinksTargetExecutor, sourceId: string,
   return out;
 }
 
+/** The page's newest saved versions that name a links fence, newest first. `unknown`: its body is stored in parts, or the version after it was pruned. */
+export async function versionsWithLinksFence(tx: LinksTargetExecutor, pageId: number): Promise<{ compiled_truth: string | null; timeline: string | null; unknown: boolean }[]> {
+  return tx.executeRaw(
+    `SELECT compiled_truth, timeline, (body_storage IS NOT DISTINCT FROM 'segmented' OR successor_pruned IS TRUE) AS unknown FROM page_versions
+      WHERE page_id = $1 AND (body_storage IS NOT DISTINCT FROM 'segmented' OR successor_pruned IS TRUE
+        OR compiled_truth LIKE '%gbrain:links:%' OR timeline LIKE '%gbrain:links:%')
+      ORDER BY id DESC LIMIT 10`,
+    [pageId],
+  );
+}
+
 /** Those of `slugs` whose page had another name before: a rename or merge points to it. */
 export async function slugsWithFormerNames(tx: LinksTargetExecutor, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
   if (!slugs.length) return new Set();
