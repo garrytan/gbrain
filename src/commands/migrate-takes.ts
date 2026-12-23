@@ -145,11 +145,11 @@ async function changedDuringCopy(source: BrainEngine, move: CopiedPages): Promis
   }).map(p => `${p.source_id}/${p.slug}`);
 }
 
-/** What decides who gets each fact, and whether it still holds, in one value for the whole table. */
+/** What decides who gets each fact, whether it still holds and how far it is trusted, in one value for the whole table. */
 async function factsState(source: BrainEngine): Promise<string | undefined> {
   const has = new Set(await tableColumns(source, 'facts'));
   if (has.size === 0) return undefined;
-  const row = ['id', 'source_id', 'fact', 'entity_slug', 'visibility', 'expired_at', 'valid_until', 'source_markdown_slug', 'source_session'].filter(c => has.has(c)).join(', ');
+  const row = ['id', 'source_id', 'fact', 'entity_slug', 'visibility', 'expired_at', 'valid_until', 'source_markdown_slug', 'source_session', 'trust_tier'].filter(c => has.has(c)).join(', ');
   return (await source.executeRaw<{ state: string }>(`SELECT count(*) || ' ' || COALESCE(md5(string_agg(md5(jsonb_build_array(${row})::text), '' ORDER BY id)), '') AS state FROM facts`))[0]?.state;
 }
 

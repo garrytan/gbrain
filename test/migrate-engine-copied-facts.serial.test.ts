@@ -193,6 +193,7 @@ test.each([
   ['made private', "UPDATE facts SET visibility = 'private'", []],
   ['withdrawn', 'UPDATE facts SET expired_at = now()', []],
   ['ended', "UPDATE facts SET valid_until = '2026-01-01'", []],
+  ['confirmed', "DO $$ BEGIN PERFORM set_config('gbrain.write_trust_promotion', 'user_confirmed', true); UPDATE facts SET trust_tier = 'user_confirmed'; END $$", []],
   ['added', "INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source) VALUES ('default', 'a later fact', 'fact', 'notes/kept', 'world', 'test')", []],
   ['removed', 'DELETE FROM facts', ['--force']],
 ] as Array<[string, string, string[]]>)('a fact %s after the facts were copied stops the switch, and the next run gets it right', async (_what, change, extra) => {
@@ -209,6 +210,7 @@ test.each([
   const before = await readAsEveryone(source);
   expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
   expect(await onTarget(readAsEveryone)).toEqual(before);
+  expect(await onTarget(trustOfFacts)).toEqual(await trustOfFacts(source));
 }, 180_000);
 
 test('a purged page is noticed when another page has its name in a different spelling', async () => {

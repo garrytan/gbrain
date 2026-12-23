@@ -666,8 +666,6 @@ export async function filterRemainingMigrationPages(
 }
 
 /** Takes pages that are about to be copied again out of `completed_slugs`, so each counts as done only once all of it has landed. */
-/** Without a prototype, so that a page named `__proto__` is recorded like any other. */
-const byPage = (saved?: Record<string, string>): Record<string, string> => Object.assign(Object.create(null), saved);
 function forgetCopied(manifest: MigrateManifest, refs: readonly MigratePageRef[]): void {
   const again = new Set(refs.map(p => makeManifestKey(p.source_id, p.slug)));
   if (!manifest.completed_slugs.some(key => again.has(key))) return;
@@ -675,6 +673,8 @@ function forgetCopied(manifest: MigrateManifest, refs: readonly MigratePageRef[]
   saveManifest(manifest);
 }
 
+/** Without a prototype, so that a page named `__proto__` is recorded like any other. */
+const byPage = (saved?: Record<string, string>): Record<string, string> => Object.assign(Object.create(null), saved);
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
