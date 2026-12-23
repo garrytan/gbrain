@@ -58,7 +58,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
 | `osv-scanner.yml` | Pull requests scan only on a manifest change | Named exception | Weekly OSV schedule; `dependency-audit` on every PR |
 | `nightly-watch.yml` | `workflow_run` event guard | Not a test scope: it files issues from qualifying scheduled and push-to-master runs | — |
-| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state | Not a test scope: merge-process automation | — |
+| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state ([description edits](#description-edits)) | Not a test scope: merge-process automation | — |
 | `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
 | `readme-quickstart.yml` | `pull_request` path-scoped to `README.md`, `src/**`, `skills/**`, `templates/**`, `patches/**`, package/Bun/TS config, and quickstart CI scripts/workflow; `push` to `master` and `workflow_dispatch` run unconditionally | Named exception: skips non-runtime docs/test/Rust/changelog/unrelated-workflow PRs | Every push to master and `workflow_dispatch` |
 | `harness-check.yml` | `pull_request` only (no workflow-level `paths`/`paths-ignore` because `keyless` is a required check on `master`); same-repo PRs only via job-level `if` (fork heads skip cleanly instead of failing red); a missing `HARNESS_EVALS_READ_TOKEN` skips the job, and an in-job fail-open `scope` step skips the heavy Docker/harness build quickly on non-runtime PRs (docs/Rust/`rust-next`/internal/changelog/test/root-markdown) while still reporting a passing `keyless` check | Named exception: required PR check with in-job non-runtime skip ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
@@ -105,6 +105,18 @@ skips both and names them `full-suite-not-run`, so a cheap green can never
 produce either one. Each uploads `full-suite-tree` / `e2e-full-suite-tree`,
 a `tree.json` recording the tested tree (`scripts/ci-full-suite-tree.sh`).
 Pushes to master, the merge queue and schedules always run the full profile.
+
+## Description edits
+
+A pull request's title or description edit starts no full run and restarts no
+check. `contributor-gate`, `doc-deletion-guard` and
+`Rust master preserved (base)` listen to `edited` because a change of base
+branch arrives as that event, so each runs on it only when the base branch
+changed. For any other edit the job is skipped without a runner, in its own
+concurrency group so it cancels nothing, and under another name so a skipped
+job can't replace a failed check. `doc-deletion-guard` treats a label the same
+way unless it is `allow-large-doc-deletion`.
+`test/scripts/ci-text-edit-events.test.ts` evaluates the expressions.
 
 ## macOS runners
 
@@ -278,6 +290,40 @@ reused run in its summary, and runs the `reused-full-suite` job with the
 reusing push only with a readable `reuse.json` naming the same workflow, the
 push head and a valid source run. It prints the reused run per workflow and
 writes `test_reused_run_id` / `e2e_reused_run_id`. Schedules never reuse.
+
+## Release notes only
+
+A pull request that changes nothing but `changelog.d/*.md` may land without the
+full-ci dispatch. `bun scripts/release-notes-only.ts --head <sha>` decides, at
+landing time:
+
+- It merges the head into current master in memory and lists every path that
+  would differ from master, so the whole change counts and not the last push.
+  Every path must be a plain-file fragment. A different file, a rename out of
+  the folder, a symlink, `changelog.d/README.md`, a conflict or a git error
+  prints `FULL_SUITES` (exit 3).
+- `behavior-changes.d/` is not a release note: its text is generated into
+  `src/core/behavior-changes.generated.ts` and ships.
+- The head's tree must equal the merged tree, so its checks read what lands.
+- That master must still be master on GitHub, so a checkout that has not fetched
+  lately approves nothing (exit 4).
+- Every check the master ruleset names, `cheap-tier (full suite not run)` and
+  every enumeration and census shard must have succeeded on the head. A
+  skipped, running, failed or missing one prints `NOTES_ONLY_NOT_READY`
+  (exit 4). Those are the checks that read fragments: `verify` builds the
+  notice table from them, and the census tests resolve each `gbrain` command
+  they name.
+
+The dependency check runs once more right before the merge, in blocking mode
+(`scripts/ci-dependency-audit.sh`). A new advisory needs no code change to
+appear, and `dependency-audit` only warns on a pull request that changes no
+dependency manifest ([rule](#dependency-audit-rule)).
+
+Nothing is dispatched and nothing is skipped, so there is no green run for
+tests that did not execute and [master-push reuse](#master-push-reuse) has
+nothing to mistake for a full run. The landing's push to master runs the full
+suites on the new tree, and the release gate still needs that run.
+`test/scripts/release-notes-only.test.ts` covers both directions.
 
 ## Remote-gate reuse
 
