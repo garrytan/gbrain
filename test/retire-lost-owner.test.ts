@@ -371,6 +371,13 @@ describe('#12976 the work a lost owner left', () => {
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
       const named = [`remove of ${source} (request ${requestId})`];
+      // However many removals stopped, a change that only its own machine can finish still refuses the takeover.
+      const extra = Array.from({ length: 21 }, () => randomUUID());
+      for (const [i, id] of extra.entries()) await engine.executeRaw(`INSERT INTO persistence_topology_changes SELECT (jsonb_populate_record(t, jsonb_build_object('id',$1::text,'request_id',$1::text,'created_at',now()+$2::int*interval '1 second')
+        || CASE WHEN $2::int=20 THEN '{"operation":"reclone","recovery":{}}'::jsonb ELSE '{}'::jsonb END)).* FROM persistence_topology_changes t WHERE request_id=$3::uuid`, [id, i, requestId]);
+      expect((await retire({ dryRun: true })).blockers).toMatchObject([{ kind: 'topology_recovery', id: extra[20] }]);
+      await expect(retire()).rejects.toThrow('1 item(s) block it');
+      await engine.executeRaw('DELETE FROM persistence_topology_changes WHERE id=ANY($1::uuid[])', [extra]);
       expect(await retire({ dryRun: true })).toMatchObject({ blockers: [], retirement: { stopped_removals: named } });
       expect((await retire()).retirement?.stopped_removals).toEqual(named);
       expect(await count('pages WHERE source_id=$1', [source])).toBe(left);
