@@ -648,7 +648,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       const edited = labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack);
       return { path, root, content: edited, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(edited !== content ? { unverifiedRawFrontmatter: true } : {}) };
     }
-    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, allowCanonicalFallbackForErasure: options.allowCanonicalFallbackForErasure, allowCanonicalFallbackForKeptImport: keptNoTag, clock: options.clock });
+    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, allowCanonicalFallbackForErasure: options.allowCanonicalFallbackForErasure, keptWithoutTag: keptNoTag, clock: options.clock });
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);

@@ -600,6 +600,12 @@ function verifyPreservedRoundTrip(
  * LF/CRLF line endings, distinguishing absent/invalid frontmatter and cap
  * overflows from an unsafe splice refusal (`unspliceable`).
  */
+function sameTagSet(a: readonly string[], b: readonly string[]): boolean {
+  const sa = [...new Set(a)].sort();
+  const sb = [...new Set(b)].sort();
+  return sa.length === sb.length && sa.every((t, i) => t === sb[i]);
+}
+
 export function preserveMatchedFileFrontmatterResult(
   before: string,
   content: string,
@@ -608,6 +614,7 @@ export function preserveMatchedFileFrontmatterResult(
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
   implicitTitleCheck?: 'matches' | 'splice',
+  opts?: { omitDbOnlyTags?: boolean },
 ): PreserveFrontmatterResult {
   const beforeEnv = parseFrontmatterEnvelope(before);
   const contentEnv = parseFrontmatterEnvelope(content);
@@ -651,60 +658,80 @@ export function preserveMatchedFileFrontmatterResult(
   const beforeType = stored
     ? importedFileType(alignedBefore, stored, inferred)
     : parsedBefore.type;
-  const extraAligned: Record<string, unknown> = {};
-  for (const key of ['legacy_type', 'subtype'] as const) {
-    if (Object.hasOwn(alignedBefore.frontmatter, key) && !Object.hasOwn(parsedBefore.frontmatter, key)) {
-      extraAligned[key] = alignedBefore.frontmatter[key];
-    }
-  }
-  const diffBefore = Object.keys(extraAligned).length > 0
-    ? { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter, ...extraAligned } }
-    : parsedBefore;
   const parsedTarget = parseMarkdown(content, filePath, parseOpts);
-
-  const edit = buildFrontmatterDiff(
-    beforeYaml ?? recoveredYaml,
-    beforeKeys,
-    targetYaml ?? {},
-    diffBefore,
-    beforeType,
-    parsedTarget,
-    stored,
-    implicitTitleCheck,
-  );
-  const hasFrontmatterChanges = Object.keys(edit.set).length > 0 || edit.remove.length > 0;
   const beforeHeadBytes = Buffer.byteLength(beforeEnv.head, 'utf8');
   const joinedCloseLine = beforeEnv.closeLine.endsWith('\n') ? beforeEnv.closeLine : `${beforeEnv.closeLine}${beforeEnv.eol}`;
-  if (beforeEnv.language === 'json') {
-    if (hasFrontmatterChanges || parsedBefore.slug !== parsedTarget.slug) return { kind: 'unspliceable' };
-    if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.prefix + beforeEnv.openLine + beforeEnv.block + joinedCloseLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return { kind: 'unspliceable' };
-    const spliced = joinEnvelope(beforeEnv, beforeEnv.block, contentEnv.body);
-    if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
-    return verifyPreservedRoundTrip(spliced, null, filePath, parseOpts, parsedTarget, edit, stored, inferred, false, implicitTitleCheck)
-      ? { kind: 'preserved', content: spliced }
-      : { kind: 'unspliceable' };
-  }
 
-  const attempt = (keyEdit: FrontmatterKeyEdit): PreserveFrontmatterResult | null => {
-    if (!strictBefore && (Object.hasOwn(keyEdit.set, 'slug') || keyEdit.remove.includes('slug'))) return null;
-    const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
-    if (nextBlock === null) return null;
-    if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.prefix + beforeEnv.openLine + nextBlock + joinedCloseLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return null;
-    const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
-    if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
-    return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred, !strictBefore, implicitTitleCheck)
-      ? { kind: 'preserved', content: spliced }
-      : null;
+  const tryPreserve = (
+    alignedKeys: readonly ('legacy_type' | 'subtype' | 'validate')[],
+    omitDbOnlyTags: boolean,
+  ): PreserveFrontmatterResult => {
+    const extraAligned: Record<string, unknown> = {};
+    for (const key of alignedKeys) {
+      if (Object.hasOwn(alignedBefore.frontmatter, key) && !Object.hasOwn(parsedBefore.frontmatter, key)) {
+        extraAligned[key] = alignedBefore.frontmatter[key];
+      }
+    }
+    const diffBefore = Object.keys(extraAligned).length > 0
+      ? { ...parsedBefore, frontmatter: { ...parsedBefore.frontmatter, ...extraAligned } }
+      : parsedBefore;
+    const effectiveTarget = omitDbOnlyTags
+      ? { ...parsedTarget, tags: parsedBefore.tags }
+      : parsedTarget;
+    const edit = buildFrontmatterDiff(
+      beforeYaml ?? recoveredYaml,
+      beforeKeys,
+      targetYaml ?? {},
+      diffBefore,
+      beforeType,
+      effectiveTarget,
+      stored,
+      implicitTitleCheck,
+    );
+    const hasFrontmatterChanges = Object.keys(edit.set).length > 0 || edit.remove.length > 0;
+    if (beforeEnv.language === 'json') {
+      if (hasFrontmatterChanges || parsedBefore.slug !== effectiveTarget.slug) return { kind: 'unspliceable' };
+      if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.prefix + beforeEnv.openLine + beforeEnv.block + joinedCloseLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return { kind: 'unspliceable' };
+      const spliced = joinEnvelope(beforeEnv, beforeEnv.block, contentEnv.body);
+      if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
+      return verifyPreservedRoundTrip(spliced, null, filePath, parseOpts, effectiveTarget, edit, stored, inferred, false, implicitTitleCheck)
+        ? { kind: 'preserved', content: spliced }
+        : { kind: 'unspliceable' };
+    }
+
+    const attempt = (keyEdit: FrontmatterKeyEdit): PreserveFrontmatterResult | null => {
+      if (!strictBefore && (Object.hasOwn(keyEdit.set, 'slug') || keyEdit.remove.includes('slug'))) return null;
+      const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
+      if (nextBlock === null) return null;
+      if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.prefix + beforeEnv.openLine + nextBlock + joinedCloseLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return null;
+      const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
+      if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
+      return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, effectiveTarget, keyEdit, stored, inferred, !strictBefore, implicitTitleCheck)
+        ? { kind: 'preserved', content: spliced }
+        : null;
+    };
+
+    const direct = attempt(edit);
+    if (direct !== null) return direct;
+
+    if (implicitTitleCheck !== 'matches' && (!beforeKeys.has('title') || !coerceFrontmatterString(beforeYaml?.title).trim()) && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
+      const withTitle = attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
+      if (withTitle !== null) return withTitle;
+    }
+    return { kind: 'unspliceable' };
   };
 
-  const direct = attempt(edit);
-  if (direct !== null) return direct;
-
-  if (implicitTitleCheck !== 'matches' && (!beforeKeys.has('title') || !coerceFrontmatterString(beforeYaml?.title).trim()) && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
-    const withTitle = attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
-    if (withTitle !== null) return withTitle;
+  const omitTags = opts?.omitDbOnlyTags === true;
+  const first = tryPreserve(['legacy_type', 'subtype'], omitTags);
+  if (first.kind !== 'unspliceable') return first;
+  if (
+    !Object.hasOwn(parsedBefore.frontmatter, 'validate')
+    && alignedBefore.frontmatter.validate === false
+    && parsedTarget.frontmatter.validate === false
+  ) {
+    return tryPreserve(['legacy_type', 'subtype', 'validate'], omitTags);
   }
-  return { kind: 'unspliceable' };
+  return first;
 }
 
 /** Recursively sorts plain-object keys into PostgreSQL JSONB key order (UTF-8 byte length ascending, then UTF-8 byte order). */
@@ -1011,18 +1038,24 @@ export async function finalizeMatchedFileTarget(
     activePack?: ParseOpts['activePack'];
     exactContent?: boolean;
     allowCanonicalFallbackForErasure?: boolean;
-    allowCanonicalFallbackForKeptImport?: boolean;
+    keptWithoutTag?: boolean;
     clock?: ClaimPhaseClock;
   },
-): Promise<{ path: string; root: string; content: string | Uint8Array | StreamedFileContent | null; expectedBeforeHash: string; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean }> {
-  const { slug, root, path, snapshot, before, beforeUtf8, beforeHash, content, matches, expectedHeadPin, activePack, exactContent, allowCanonicalFallbackForErasure, allowCanonicalFallbackForKeptImport, clock } = args;
+): Promise<{ path: string; root: string; content: string | Uint8Array | StreamedFileContent | null; expectedBeforeHash: string; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean; keptOmittedTag?: boolean }> {
+  const { slug, root, path, snapshot, before, beforeUtf8, beforeHash, content, matches, expectedHeadPin, activePack, exactContent, allowCanonicalFallbackForErasure, keptWithoutTag, clock } = args;
   const pin = expectedHeadPin ? { expectedHeadPin } : {};
   if (matches && !exactContent && typeof content === 'string') {
+    const omitDbOnlyTags = Boolean(
+      keptWithoutTag
+      && beforeUtf8 !== null
+      && sameTagSet(parseMarkdown(content, slug, { activePack }).tags, snapshot.tags),
+    );
     const res = beforeUtf8 !== null
-      ? preserveMatchedFileFrontmatterResult(beforeUtf8, content, slug, { activePack }, snapshot.page)
+      ? preserveMatchedFileFrontmatterResult(beforeUtf8, content, slug, { activePack }, snapshot.page, false, undefined, { omitDbOnlyTags })
       : preservePrefixFileFrontmatterResult(before, content, slug, { activePack }, snapshot.page);
+    const keptOmittedTag = omitDbOnlyTags && res.kind === 'preserved';
     if (res.kind === 'unspliceable') {
-      if (!allowCanonicalFallbackForErasure && !allowCanonicalFallbackForKeptImport) {
+      if (!allowCanonicalFallbackForErasure) {
         throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
       }
     }
@@ -1032,12 +1065,12 @@ export async function finalizeMatchedFileTarget(
       }
     }
     const finalContent = res.kind === 'preserved' ? res.content : content;
-    return { path, root, content: finalContent, expectedBeforeHash: beforeHash, ...pin, ...(finalContent !== content ? { unverifiedRawFrontmatter: true } : {}) };
+    return { path, root, content: finalContent, expectedBeforeHash: beforeHash, ...pin, ...(finalContent !== content ? { unverifiedRawFrontmatter: true } : {}), ...(keptOmittedTag ? { keptOmittedTag: true } : {}) };
   }
   if (matches && !exactContent && isStreamedContent(content)) {
     const streamed = await preserveStreamedFileFrontmatter(engine, before, content, slug, { activePack }, snapshot.page);
     if (streamed.kind === 'unspliceable') {
-      if (!allowCanonicalFallbackForErasure && !allowCanonicalFallbackForKeptImport) {
+      if (!allowCanonicalFallbackForErasure) {
         throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
       }
     }
@@ -1112,6 +1145,10 @@ export async function frontmatterDriftWrite(
   }
   const contentEnv = parseFrontmatterEnvelope(content);
   if (!contentEnv) return null;
+  const joinedCloseLine = fileEnv.closeLine.endsWith('\n') ? fileEnv.closeLine : `${fileEnv.closeLine}${fileEnv.eol}`;
+  if (Buffer.byteLength(fileEnv.prefix + fileEnv.openLine + fileEnv.block + joinedCloseLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) {
+    return null;
+  }
   const spliced = joinEnvelope(fileEnv, fileEnv.block, contentEnv.body);
   if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return null;
   const check = parseMarkdown(spliced, slug, { activePack });

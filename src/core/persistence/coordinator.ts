@@ -11,6 +11,7 @@ import { atomicStagingPath, atomicWriteFileSync, mkdirPrivate, validateAtomicSta
 import { flushDirectory } from '../fs-durable.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { sha256, stableJson } from './digest.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { authorizeStoredRequest } from './authority.ts';
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, getWorktreeBinding, guardOwnership, type WorktreeBinding } from './ownership.ts';
@@ -128,7 +129,7 @@ interface PreparedMutationBase {
  * A page file target; `publishMode` (Google pages) is the exact mode it publishes with, and its created directories get 0700.
  * `commit` (trusted local preparers only) rides the Git effect into the commit message.
  */
-export type PageMutationFile = MutationFile & { publishMode?: number; commit?: GitCommitNote; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean };
+export type PageMutationFile = MutationFile & { publishMode?: number; commit?: GitCommitNote; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean; keptOmittedTag?: boolean };
 /**
  * GBRA-190 G4 (D2): another page a page publication writes in the same transaction, under the same recovery record and
  * in the same Git commit as the request's own page (a withdrawal's other pages, or the memory/unattributed row a
@@ -575,6 +576,25 @@ async function loadCompanionSnapshots(tx: BrainEngine, row: WriteRequest, compan
   return snapshots;
 }
 
+async function recordKeptImportFiles(
+  tx: BrainEngine,
+  row: WriteRequest,
+  prepared: PreparedMutation,
+  final: PageSnapshot | null,
+  companions: readonly CompanionPage[],
+): Promise<void> {
+  if (!row.source_incarnation) return;
+  if (prepared.file?.keptOmittedTag && typeof prepared.file.content === 'string' && final) {
+    await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(prepared.file.content));
+  }
+  for (const companion of companions) {
+    if (companion.file?.keptOmittedTag && typeof companion.file.content === 'string') {
+      const compFinal = await tx.readPageSnapshot(companion.slug, { sourceId: row.source_id, includeDeleted: true });
+      if (compFinal) await recordImportedFile(tx, row.source_id, row.source_incarnation, compFinal.page.id, sha256(companion.file.content));
+    }
+  }
+}
+
 export async function publishMutation(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation,
   hostId = hostIdFor(engine), callerHooks: PublicationHooks = {}, clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const hooks = withFaultPoints(callerHooks);
@@ -797,6 +817,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (!skill) await classifyUnboundPage(tx, row);
       if (prepared.databaseOnlyReason === 'mirror_read_only') await classifyMirrorPage(tx, row);
       const final = skill ? null : await publicationPostimage(tx, row, prepared);
+      if (!skill) await recordKeptImportFiles(tx, row, prepared, final, companions);
       // G7a: a strict file-less write must be declared; its class is stamped before the door commit, in this transaction.
       if (!skill) await declareStrictPublication(tx, row, prepared, snapshot, final, binding);
       decoratePublicationOutcome(row, prepared, outcome, final, files.length, skill);

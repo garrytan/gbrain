@@ -42,6 +42,7 @@ import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/wr
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { recordImportedFile } from '../src/core/persistence/plain-directory-drift.ts';
 import { renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
@@ -1087,6 +1088,8 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     // Committed raw frontmatter (addsOnlyPageWrite=true) still succeeds even with the old consumer present.
     const bobRes = await call(ctx, 'remember', { entity: 'people/bob-example', fact: 'Allowed for committed frontmatter', provenance: 'test', visibility: 'world' });
     expect(bobRes).toMatchObject({ state: 'committed', status: 'inserted' });
+    // Settle bob's ordinary verified Git effect before checking alice's unverified version 3 effect so bob's retry after a publication_pending yield cannot race with claimCoalescedGitEffects.
+    await settleManagedGitEffects(engine);
     // Once the live consumer advertises raw_frontmatter_unverified_1, uncommitted raw frontmatter writes succeed.
     await engine.executeRaw(
       `UPDATE persistence_consumers SET capabilities=ARRAY['head_pin_1','raw_frontmatter_unverified_1']::text[] WHERE host_id=$1::uuid AND nonce='old-consumer'`,
@@ -2307,4 +2310,104 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 180_000);
+
+  test('body-only writes after kept-import omitted tag preserve handwritten comments, anchors, and leading zeros without canonical fallback', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'people/kept-anchor';
+    const filePath = join(root, slug + '.md');
+    const orig = readFileSync(filePath, 'utf8');
+    // Simulate #13398 kept-import state: DB holds an extra tag 'db-only' that could not be added to 'tags: &t [team]' on disk.
+    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.addTag(slug, 'db-only', { sourceId: 'default' });
+      await recordImportedFile(tx, 'default', snap.sourceIncarnation, snap.page.id, createHash('sha256').update(orig).digest('hex'));
+    }, { requestId: randomUUID(), principal: { kind: 'local_cli', id: 'test' } }));
+
+    // Body-only write #1 (add_timeline_entry) keeps omitted tag off disk and preserves comment, anchor, and 02134.
+    await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-01', summary: 'First check' });
+    const after1 = readFileSync(filePath, 'utf8');
+    expect(after1).toContain('# handwritten comment\n');
+    expect(after1).toContain('zip: 02134\n');
+    expect(after1).toContain('tags: &t [team]\n');
+    expect(after1).toContain('First check');
+
+    // Body-only write #2 immediately after also succeeds and keeps raw frontmatter intact.
+    await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-02', summary: 'Second check' });
+    const after2 = readFileSync(filePath, 'utf8');
+    expect(after2).toContain('# handwritten comment\n');
+    expect(after2).toContain('zip: 02134\n');
+    expect(after2).toContain('tags: &t [team]\n');
+    expect(after2).toContain('Second check');
+
+    // Explicit tag edit (add_tag) on anchor 'tags: &t [team]' still fails closed without wiping raw YAML.
+    const err = await call(ctx, 'add_tag', { slug, tag: 'urgent' }).then(() => null, e => e as { code?: string; detail?: string });
+    expect(err?.code).toBe('source_changed');
+    expect(readFileSync(filePath, 'utf8')).toBe(after2);
+
+    // An uncoordinated hand edit on disk still refuses source_changed.
+    writeFileSync(filePath, after2.replace('Second check', 'Hand edited'));
+    const driftErr = await call(ctx, 'add_timeline_entry', { slug, date: '2026-06-03', summary: 'Should refuse' }).then(() => null, e => e as { code?: string });
+    expect(driftErr?.code).toBe('source_changed');
+    expect(readFileSync(filePath, 'utf8')).toContain('Hand edited');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(
+        join(root, 'people/kept-anchor.md'),
+        '---\n# handwritten comment\ntitle: Kept Anchor\ntype: person\nzip: 02134\ntags: &t [team]\n---\n\nWorks at acme-example.\n',
+      );
+      durableGitRepo(root, ['people/kept-anchor.md']);
+    },
+  }), 180_000);
+
+  test('DB-only grandfather stamp validate: false allows remember and synchronous forget on matched ---json and merge-key pages while preserving raw frontmatter', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    for (const [slug, claim, mustKeep] of [
+      ['notes/gf-json', 'Grandfather json fact 4411', '---json\n{"title":"GF Json","type":"note","zip":"02134"}\n---\n'],
+      ['notes/gf-merge', 'Grandfather merge fact 4412', '# keep gf merge comment\n'],
+    ] as const) {
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(
+          `UPDATE pages SET frontmatter = frontmatter || '{"validate":false}'::jsonb WHERE source_id = 'default' AND slug = $1`,
+          [slug],
+        );
+      }, { requestId: randomUUID(), principal: { kind: 'local_cli', id: 'test' } }));
+
+      const rem = await call(ctx, 'remember', { entity: slug, fact: claim, provenance: 'test', visibility: 'world' });
+      expect(rem).toMatchObject({ state: 'committed', status: 'inserted' });
+      await settleManagedGitEffects(engine);
+      const filePath = join(root, slug + '.md');
+      const afterRemember = readFileSync(filePath, 'utf8');
+      expect(afterRemember).toContain(claim);
+      expect(afterRemember).toContain(mustKeep);
+      if (slug === 'notes/gf-merge') {
+        expect(afterRemember).toContain('<<: *d\n');
+        expect(afterRemember).toContain('zip: 02134\n');
+      }
+
+      const [factRow] = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND fact = $1 AND expired_at IS NULL ORDER BY id LIMIT 1`,
+        [claim],
+      );
+      const forgot = await call(ctx, 'forget', { id: Number(factRow!.id) });
+      expect(forgot).toMatchObject({ state: 'committed' });
+      await settleManagedGitEffects(engine);
+      const afterForget = readFileSync(filePath, 'utf8');
+      expect(afterForget).toContain(mustKeep);
+      expect(afterForget).not.toMatch(new RegExp(`\\|\\s*${claim}\\s*\\|[^\\n]*\\|\\s*\\|\\s*chat`));
+      if (slug === 'notes/gf-merge') {
+        expect(afterForget).toContain('<<: *d\n');
+        expect(afterForget).toContain('zip: 02134\n');
+      }
+    }
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/gf-json.md'), '---json\n{"title":"GF Json","type":"note","zip":"02134"}\n---\n\nJSON body.\n');
+      writeFileSync(join(root, 'notes/gf-merge.md'), '---\n# keep gf merge comment\ndefaults: &d\n  env: prod\n<<: *d\ntitle: GF Merge\ntype: note\nzip: 02134\n---\n\nMerge body.\n');
+      durableGitRepo(root, ['notes/gf-json.md', 'notes/gf-merge.md']);
+    },
+  }), 180_000);
 });

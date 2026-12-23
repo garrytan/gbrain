@@ -74,7 +74,8 @@ import { chargedInterruption, decoratePublicationOutcome, finishPreparationStall
 import { withAttempt } from './publication-failure.ts';
 import { chargedInterruptionDetail, transientInterruption, type TransientInterruption } from './transient-retry.ts';
 import { pipelined } from '../page-state/transactions.ts';
-import { jsonBytes } from './digest.ts';
+import { jsonBytes, sha256 } from './digest.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { EFFECT_BYTES_SQL, retainedReceiptBytes, TRUE_UP_CLAMP_SQL } from './receipt-bytes.ts';
 import { readJournalLimits } from './limits.ts';
 import type { JournalLimits } from './model.ts';
@@ -433,6 +434,9 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             await classifyUnboundPage(tx, row);
             if (member.databaseOnlyReason === 'mirror_read_only') await classifyMirrorPage(tx, row);
             const final = await publicationPostimage(tx, row, member);
+            if (member.file?.keptOmittedTag && typeof member.file.content === 'string' && final && row.source_incarnation) {
+              await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(member.file.content));
+            }
             await declareStrictPublication(tx, row, member, snapshot, final, binding);
             decoratePublicationOutcome(row, member, outcome, final, file ? 1 : 0, false);
             effects = async () => {

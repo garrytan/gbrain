@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES } from '../src/core/page-body/limits.ts';
 import { scanMarkdownString } from '../src/core/page-body/body-scan.ts';
-import { finalizeMatchedFileTarget, isCanonicalJsonbFileHead, parseFrontmatterEnvelope, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
+import { finalizeMatchedFileTarget, frontmatterDriftWrite, isCanonicalJsonbFileHead, parseFrontmatterEnvelope, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
 import { readFileHeadPrefix, StreamedFileContent } from '../src/core/persistence/large-file.ts';
 import { addsOnlyPageWrite } from '../src/core/persistence/pending-import.ts';
 import { git } from './helpers/git-publication.ts';
@@ -1063,5 +1063,82 @@ describe('preserveMatchedFileFrontmatter', () => {
     }, ['beta']);
     const res = preserveMatchedFileFrontmatterResult(before, target, 'notes/boundary-eof');
     expect(res.kind).toBe('unspliceable');
+  });
+
+  test('DB-only grandfather stamp validate: false preserves ---json and merge-key files on body-only writes while normal YAML still splices it', () => {
+    const jsonBefore = '---json\n{"title":"JSON GF","type":"note","zip":"02134"}\n---\n\nOld body.\n';
+    const jsonStored = { type: 'note', frontmatter: { zip: '02134', validate: false } } as Pick<Page, 'type' | 'frontmatter'>;
+    const jsonTarget = render('notes/json-gf', { type: 'note', title: 'JSON GF', compiled_truth: 'New body.', frontmatter: { zip: '02134', validate: false } });
+    const jsonRes = preserveMatchedFileFrontmatterResult(jsonBefore, jsonTarget, 'notes/json-gf', undefined, jsonStored);
+    expect(jsonRes.kind).toBe('preserved');
+    if (jsonRes.kind === 'preserved') {
+      expect(jsonRes.content.startsWith('---json\n{"title":"JSON GF","type":"note","zip":"02134"}\n---\n')).toBe(true);
+      expect(jsonRes.content).toContain('New body.');
+    }
+
+    const mergeBefore = '---\n# keep gf comment\ndefaults: &d\n  env: prod\n<<: *d\ntitle: Merge GF\ntype: note\nzip: 02134\n---\n\nOld body.\n';
+    const mergeStored = { type: 'note', frontmatter: { defaults: { env: 'prod' }, env: 'prod', zip: 2134, validate: false } } as Pick<Page, 'type' | 'frontmatter'>;
+    const mergeTarget = render('notes/merge-gf', { type: 'note', title: 'Merge GF', compiled_truth: 'New body.', frontmatter: { defaults: { env: 'prod' }, env: 'prod', zip: 2134, validate: false } });
+    const mergeRes = preserveMatchedFileFrontmatterResult(mergeBefore, mergeTarget, 'notes/merge-gf', undefined, mergeStored);
+    expect(mergeRes.kind).toBe('preserved');
+    if (mergeRes.kind === 'preserved') {
+      expect(mergeRes.content).toContain('# keep gf comment\n');
+      expect(mergeRes.content).toContain('<<: *d\n');
+      expect(mergeRes.content).toContain('zip: 02134\n');
+      expect(mergeRes.content).toContain('New body.');
+    }
+
+    // Normal spliceable YAML still splices validate: false (preserves put-page-write-through.test.ts:357).
+    const plainBefore = '---\n# keep\ntitle: Plain GF\ntype: note\nzip: 02134\n---\n\nOld body.\n';
+    const plainStored = { type: 'note', frontmatter: { zip: 2134, validate: false } } as Pick<Page, 'type' | 'frontmatter'>;
+    const plainTarget = render('notes/plain-gf', { type: 'note', title: 'Plain GF', compiled_truth: 'New body.', frontmatter: { zip: 2134, validate: false } });
+    const plainRes = preserveMatchedFileFrontmatterResult(plainBefore, plainTarget, 'notes/plain-gf', undefined, plainStored);
+    expect(plainRes.kind).toBe('preserved');
+    if (plainRes.kind === 'preserved') {
+      expect(plainRes.content).toContain('validate: false');
+      expect(plainRes.content).toContain('zip: 02134\n');
+    }
+  });
+
+  test('frontmatterDriftWrite refuses EOF-fenced head whose joined closeLine exceeds FRONTMATTER_HEAD_MAX_BYTES', async () => {
+    const prefix = '---\ntype: note\ntitle: Drift EOF\ncustom_note: local\n';
+    const close = '---';
+    const fixed = prefix.length + close.length;
+    const padLen = FRONTMATTER_HEAD_MAX_BYTES - fixed; // exactly 262,144 bytes before adding joined '\n'
+    const linePrefix = 'pad: ';
+    const padVal = 'x'.repeat(padLen - linePrefix.length - 1);
+    const before = prefix + linePrefix + padVal + '\n' + close;
+    expect(Buffer.byteLength(before, 'utf8')).toBe(FRONTMATTER_HEAD_MAX_BYTES);
+    expect(scanMarkdownString(before, 'notes/drift-eof').kind).toBe('ok');
+
+    const storedPage = {
+      id: 1,
+      slug: 'notes/drift-eof',
+      source_id: 'default',
+      type: 'note',
+      title: 'Drift EOF',
+      compiled_truth: '',
+      timeline: '',
+      frontmatter: { custom_note: 'stored', pad: padVal },
+      content_hash: '',
+      created_at: new Date(),
+      updated_at: new Date(),
+    } as Page;
+    const snapshot = {
+      page: storedPage,
+      tags: [],
+      revision: '1',
+      withdrawals: [],
+      sourceIncarnation: '1',
+    };
+    const renderedUpdate = render('notes/drift-eof', {
+      type: 'note',
+      title: 'Drift EOF',
+      compiled_truth: 'Updated body line.\n',
+      frontmatter: { custom_note: 'stored', pad: padVal },
+    });
+    const fakeEngine = { executeRaw: async () => [] } as never;
+    const driftRes = await frontmatterDriftWrite(fakeEngine, 'notes/drift-eof', before, snapshot as never, renderedUpdate);
+    expect(driftRes).toBeNull();
   });
 });
