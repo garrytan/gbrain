@@ -12,6 +12,9 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:tes
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { remoteUnlinkedFactsCheck, unlinkedFactsEntry, unlinkedFactsStats, unlinkedFactsVerdict } from '../src/commands/doctor/checks/unlinked-facts.ts';
+import { runFactsRelink } from '../src/core/facts/relink.ts';
+import { listUnattributedFacts } from '../src/core/review-lists.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
 import { categorizeCheck } from '../src/core/doctor-categories.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 
@@ -141,6 +144,26 @@ describe('unlinked_facts doctor check', () => {
     expect(s!.relinked_7d).toEqual({ page: 2, model: 1 });
     const c = unlinkedFactsVerdict(s);
     expect(c.message).toContain('7-day links: inferred page 3, mention 3; relink page 2, model 1');
+  });
+
+  test("facts held in a page's Facts table get the review list, not a relink preview that skips them (#10671)", async () => {
+    await seed(14);
+    const held = await seed(6, { entity: null, rowNum: 1, mdSlug: 'memory/unattributed' });
+    const preview = await runFactsRelink(engine, { dryRun: true, llm: false, sourceId: 'default' });
+    expect(preview).toMatchObject({ scanned: 0, fence_owned: 6 });
+    const c = await check();
+    expect(c.status).toBe('warn');
+    expect(c.message).toContain("6 of these facts are in a page's Facts table");
+    expect(c.message).toContain('gbrain extraction-pending');
+    expect(c.message).not.toContain('gbrain facts relink');
+    const listed = await listUnattributedFacts(engine, { engine, remote: false } as OperationContext, ['default'], { limit: 50, offset: 0 });
+    expect(listed.rows.map(row => Number(row.fact_id)).sort((a, b) => a - b)).toEqual(held);
+    expect(listed.rows[0]!.actions[0]!.argv).toEqual(expect.arrayContaining(['remember', '--entity', '--replaces', listed.rows[0]!.fact_id]));
+
+    await seed(3, { entity: null });
+    const mixed = await check();
+    expect(mixed.message).toContain('preview links: gbrain facts relink --dry-run');
+    expect(mixed.message).toContain("6 of these facts are in a page's Facts table");
   });
 
   test('scopes to the requested sources', async () => {

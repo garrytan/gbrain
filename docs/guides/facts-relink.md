@@ -62,6 +62,11 @@ gbrain facts relink --max-usd 5            # raise the model-tier cap (or: off)
 gbrain facts relink --json                 # machine-readable report (schema_version 1)
 ```
 
+Relink skips facts that are already in a page's Facts table, such as the ones
+held on `memory/unattributed`. For those, run `gbrain extraction-pending`: it
+lists each fact with the `gbrain remember` command that links it once you know
+what it is about.
+
 Relink finds a subject in three tiers, cheapest first: the page a fact was
 extracted from, a unique entity named in the text, and finally the configured
 fact-extraction model (`facts.extraction_model`) for whatever is left. The
