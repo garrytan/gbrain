@@ -679,7 +679,7 @@ interface DayWrite {
   voiceLinks?: VoiceRefLinkInput[];
   voiceTurns?: Array<{ voice_ref: string; turn_id: string; occurred_at?: string | null }>;
   ledger?: ArchiveLedgerEntry;
-  /** The day's ledger row before this write. */
+  /** The day's ledger row before this write, with its key alone when it had none. */
   before?: ArchiveLedgerEntry;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
@@ -1060,7 +1060,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
-        ...(before ? { before } : {}),
+        before: before ?? { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day },
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
@@ -1338,10 +1338,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         if (classifyItemFailure(err).scope === 'run') throw err;
         const e = err as { code?: string; message?: string };
         Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
-        if (w.ledger) {
-          const { source_id, harness, conversation_key_hash, day } = w.ledger;
-          await writeLedger(engine, { ...(w.before ?? { source_id, harness, conversation_key_hash, day }), unsaved: { code: w.outcome.code!, message: w.outcome.message! } });
-        }
+        if (w.before) await writeLedger(engine, { ...w.before, unsaved: { code: w.outcome.code!, message: w.outcome.message! } });
       }
     }
   }
