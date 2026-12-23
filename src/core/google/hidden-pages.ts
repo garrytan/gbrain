@@ -97,7 +97,7 @@ export async function recordHiddenGooglePages(tx: BrainEngine, sourceId: string,
     ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [sourceId, slugs, keep, owner, names]);
   await keepingOrigins(tx, sourceId, slugs, () => tx.executeRaw(`UPDATE pages p SET ${KEEP_AUTHOR_SQL('p')},
       frontmatter = p.frontmatter || jsonb_build_object('readable_by', ghp.completed_keys->0->'readers'->'closed', '${READERS_ASIDE}', ghp.completed_keys->0->'readers'->'token')
-    FROM op_checkpoints ghp WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at = now() AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->'readers' IS NOT NULL`, [sourceId, slugs]));
+    FROM op_checkpoints ghp WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND ghp.completed_keys->0->'readers' IS NOT NULL AND ghp.completed_keys->0->'readers'->'token' IS DISTINCT FROM p.frontmatter->'${READERS_ASIDE}'`, [sourceId, slugs]));
   await keepFromOlderPurge(tx, sourceId, slugs);
 }
 

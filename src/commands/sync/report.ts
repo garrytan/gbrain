@@ -5,7 +5,7 @@ import { isEmbeddingInfraCode, STRICT_REQUIRES_MANAGED } from '../../core/sync.t
 import { serr } from '../../core/console-prefix.ts';
 import { printManagedSyncDiagnostic, printManagedSyncNotes } from '../sync-diagnostics.ts';
 import type { SyncResult } from '../sync.ts';
-import { setReadersHint } from '../../core/engine-sql/google-hidden.ts';
+import { setReadersHint } from '../../core/google/open-readers.ts';
 
 /**
  * v0.42.7 (#1696, D5): which terminal sync statuses warrant the end-of-sync

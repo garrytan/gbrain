@@ -58,7 +58,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
-import { putReadersBack, readersLostNotice, withOpenReaders } from '../engine-sql/google-hidden.ts';
+import { putReadersBack, readersLostNotice, withOpenReaders } from '../google/open-readers.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
