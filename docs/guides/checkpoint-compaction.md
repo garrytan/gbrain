@@ -90,7 +90,10 @@ makes this the exception path.
 - **OpenClaw** — engine-internal: `compact()` runs the checkpoint step before
   delegating (spool-first; serve IPC on PGLite, direct connection on
   Postgres) and `assemble()` injects the checkpoint block from the banked
-  manifest. No hooks, no recipe.
+  manifest. No hooks, no recipe. When a `GBRAIN_DATABASE_URL` or `DATABASE_URL`
+  names another database than `config.json`, the segments are kept in
+  `<gbrain home>/transcripts/separate`, or in the folder that database names,
+  so your own brain never learns from them.
 - **Codex / opencode** — not wired. The pull protocol
   (`gbrain context-pack` after compaction, per `docs/guides/ambient-recall.md`)
   is the supported path; codex has a native SessionEnd capture lane (trust-gated hooks.json entry, `gbrain bootstrap hooks --harness codex`) — per-turn/compaction context on codex stays the pull protocol.

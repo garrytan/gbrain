@@ -8,7 +8,7 @@
  * SERIAL: changes the working directory and GBRAIN_HOME, and replaces the chat transport.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
@@ -18,6 +18,7 @@ import { BrainRegistry, HOST_BRAIN_ID, loadMounts } from '../src/core/brain-regi
 import { resolveBrainId } from '../src/core/brain-resolver.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../src/core/context/resolve-ipc.ts';
+import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests } from '../src/core/context/checkpoint-harvest.ts';
 import { awaitPendingVolunteerEventWrites } from '../src/core/context/volunteer-events.ts';
 import { atomTranscriptDirs, sessionCorpusDirs } from '../src/core/context/session-corpus-dirs.ts';
@@ -288,6 +289,37 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
         expect(left.firstSession).toHaveLength(1);
       } finally { binding.close(); await forget(host); }
     }, 60_000);
+
+    for (const [setup, configure] of [
+      ['no folder', async () => { hostSettings({ ...target, ...(target.engine === 'postgres' ? { database_path: undefined } : {}), dream: {} }); }],
+      ['a folder in config.json', async () => {}],
+      ['a folder set with `config set`', async () => { await host.setConfig(KEY, join(tmp, 'own')); }],
+    ] as const) {
+      test(`with ${setup}, it reads an OpenClaw session of its own and none kept for a separate database`, async () => {
+        await configure();
+        const compactInOpenClaw = async (id: string, text: string) => {
+          const sessionFile = join(tmp, `${id}.jsonl`);
+          writeFileSync(sessionFile, [
+            { type: 'session', id, cwd: tmp, timestamp: '2026-08-01T10:00:00Z' },
+            { type: 'message', timestamp: '2026-08-01T10:00:01Z', message: { role: 'user', content: [{ type: 'text', text: `${text} ${'We keep the plan in one place. '.repeat(20)}` }] } },
+          ].map(line => JSON.stringify(line)).join('\n') + '\n');
+          await createGBrainContextEngine({ workspaceDir: tmp }).compact({ sessionId: id, sessionFile });
+        };
+        process.env.GBRAIN_DATABASE_URL = 'postgresql://owner:pw@127.0.0.1:1/separate';
+        await compactInOpenClaw('oc-separate', 'SEPARATE the offer was turned down.');
+        delete process.env.GBRAIN_DATABASE_URL;
+        await sweep(host);
+        await extractAtoms(host);
+        expect(read.join()).not.toContain('SEPARATE');
+        expect(readdirSync(join(home, 'transcripts', 'separate', 'sourced')).filter(name => name.endsWith('.txt'))).toHaveLength(1);
+        await compactInOpenClaw('oc-own', 'OWN the launch moved to Friday.');
+        await __drainCheckpointHarvestForTests();
+        await sweep(host);
+        expect(read.join()).toContain('OWN');
+        expect(read.join()).not.toContain('SEPARATE');
+        await host.unsetConfig(KEY);
+      }, 60_000);
+    }
 
     test('its serve answers the session hooks', async () => {
       const binding = await bindResolveIpcForServe(host, 'default');
