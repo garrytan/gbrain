@@ -131,7 +131,7 @@ async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncR
 }
 
 /** The source's pages updated since then, or 'all' past a thousand; `unread` when they can't be read. */
-async function updatedSince(engine: BrainEngine, sourceId: string, since: string, unread: readonly string[] | 'all'): Promise<readonly string[] | 'all'> {
+async function updatedSince(engine: BrainEngine, sourceId: string, since: string, unread: readonly string[]): Promise<readonly string[] | 'all'> {
   try {
     const pages = await engine.listPages({ sourceId, updated_after: since, includeDeleted: true, listColumnsOnly: true, sort: 'slug', limit: 1000 });
     return pages.length === 1000 ? 'all' : pages.map(p => p.slug);
@@ -404,7 +404,7 @@ export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, sli
   const sourceId = opts.sourceId ?? 'default', deadlineAtMs = Date.now() + (slice.totalMs ?? OWNER_SLICE_MS);
   const result = await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
   if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs) return result;
-  await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, 'all') : 'all'), opts.signal);
+  await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, []) : 'all'), opts.signal);
   return result;
 }
 
