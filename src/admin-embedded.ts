@@ -7,9 +7,9 @@
 // the request path the express handler sees to (resolved-path, mime).
 
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_0_assets_index_D_gnBskA_css from '../admin/dist/assets/index-D_gnBskA.css' with { type: 'file' };
+import A_0_assets_index_DWrK3I2m_css from '../admin/dist/assets/index-DWrK3I2m.css' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_1_assets_index_yidB_ICR_js from '../admin/dist/assets/index-yidB_ICR.js' with { type: 'file' };
+import A_1_assets_index_EliRgi73_js from '../admin/dist/assets/index-EliRgi73.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_2_index_html from '../admin/dist/index.html' with { type: 'file' };
 
@@ -19,8 +19,8 @@ export interface AdminAsset {
 }
 
 export const ADMIN_ASSETS: Record<string, AdminAsset> = {
-  "/admin/assets/index-D_gnBskA.css": { path: A_0_assets_index_D_gnBskA_css as unknown as string, mime: "text/css; charset=utf-8" },
-  "/admin/assets/index-yidB_ICR.js": { path: A_1_assets_index_yidB_ICR_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/index-DWrK3I2m.css": { path: A_0_assets_index_DWrK3I2m_css as unknown as string, mime: "text/css; charset=utf-8" },
+  "/admin/assets/index-EliRgi73.js": { path: A_1_assets_index_EliRgi73_js as unknown as string, mime: "application/javascript; charset=utf-8" },
   "/admin/index.html": { path: A_2_index_html as unknown as string, mime: "text/html; charset=utf-8" },
 };
 

@@ -58,13 +58,13 @@ export function KeysPage() {
       <h1 className="page-title" style={{ margin: 0 }}>Keys</h1>
       <button type="button" className="btn btn-primary" disabled={!list} onClick={() => { setNotice(''); setAdding(''); }}>Save a key</button>
     </div>
-    <p className="grant-help" style={{ fontSize: 13, marginBottom: 20 }}>API keys and passwords you save here stay on the computer that runs GBrain. They never pass through a chat.</p>
+    <p className="grant-help" style={{ fontSize: 13, marginBottom: 20 }}>Save API keys and passwords here instead of pasting them into a chat. They are kept on the computer that runs GBrain.</p>
     {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: 16 }}>{error} <button type="button" className="btn btn-secondary" onClick={() => void load()}>Try again</button></p>}
     {notice && <p role="status" style={{ marginBottom: 16 }}>{notice}</p>}
     {!list && !error && <p role="status">Loading saved keys…</p>}
     {list && !list.can_show_keys && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>You can save keys here, but not look at them, because this address is public. Open this page over your private network to see a key.</p>}
     {list && keys.length === 0 && <p>No saved keys yet.</p>}
-    {keys.length > 0 && <div style={{ overflowX: 'auto' }}><table>
+    {keys.length > 0 && <div style={{ overflowX: 'auto' }}><table className="keys-table">
       <thead><tr><th>Name</th><th>Saved</th><th>GBrain uses it</th><th>Key</th><th><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{keys.map(key => {
         const provider = providerOf(key);
@@ -74,7 +74,7 @@ export function KeysPage() {
         return <tr key={key.credential_id}>
           <td><strong>{name}</strong>{key.label && <div style={{ color: 'var(--text-secondary)' }}>{key.label}</div>}<div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-muted)' }}>{key.credential_id}</div></td>
           <td>{day(key.connected_at)}{key.status === 'expired' && <div><span className="badge badge-error">Expired</span></div>}</td>
-          <td>{switchable
+          <td data-label="GBrain uses it">{switchable
             ? <><button type="button" role="switch" aria-checked={on} aria-label={`GBrain uses ${name}`} className="btn btn-secondary" disabled={busy !== ''}
               onClick={() => void act(key.credential_id, () => api.useSavedKey(key.credential_id, !on, key.grant_generation, list!.csrf_token), on ? `GBrain stopped using ${name}. The key is still saved.` : `GBrain may use ${name}.`)}>{on ? 'On' : 'Off'}</button>
               {provider?.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0', maxWidth: 320 }}>{provider.saved_key_note}</div>}</>

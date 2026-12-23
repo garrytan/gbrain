@@ -237,6 +237,7 @@ src/commands/serve-http-admin-api.ts	execute_raw	5	GST-6165: /admin/api/stats co
 src/commands/serve-http-admin-api.ts	sql_template	8
 src/commands/serve-http-api-keys.ts	execute_raw	2
 src/commands/serve-http-clients.ts	execute_raw	1
+src/commands/serve-http-key-view.ts	execute_raw	1	the one insert of a saved_key row into mcp_request_log, the same statement as serve-http-access.ts#audit; no typed engine method writes that log yet, and it converts with it
 src/commands/serve-http-mcp.ts	execute_raw	6
 src/commands/serve-http-metrics.ts	execute_raw	2
 src/commands/serve-http-registration.ts	execute_raw	2
