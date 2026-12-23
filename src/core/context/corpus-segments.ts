@@ -890,7 +890,7 @@ export function droppedCommandTurns(full: string, name: string): CorpusTurn[] {
   const finished = corpusFileFinished(corpusFileCompletion(full, name));
   if (finished) {
     let sidecar = null as { ingested_at?: unknown; skipped?: unknown } | null;
-    try { sidecar = JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8')); } catch { /* no usable date: the file counts as affected */ }
+    try { sidecar = JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8')); } catch { /* silent-read-ok: a sidecar that cannot be read gives no date, and the file then counts as affected and is kept */ }
     if (NEVER_EXTRACTED_SKIPS.includes(sidecar?.skipped)) return [];
     if (typeof sidecar?.ingested_at === 'string' && Date.parse(sidecar.ingested_at) < COMMAND_TEXT_DROPPED_SINCE_MS) return [];
   }
