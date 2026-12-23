@@ -33,6 +33,8 @@ import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-kinds.ts';
 
 export interface IdentityMemberRef { source_id: string; slug: string }
+/** since: a rename away from this name up to then moved another page, though this database learned of it after decided_at (the projection sets it). */
+export interface IdentityDecisionMember extends IdentityMemberRef { since?: string }
 export type IdentityVerdict = 'same' | 'different';
 
 export interface IdentityDecision {
@@ -40,7 +42,7 @@ export interface IdentityDecision {
   decision_id: string;
   verdict: IdentityVerdict;
   /** Sorted by (source_id, slug). */
-  members: IdentityMemberRef[];
+  members: IdentityDecisionMember[];
   /** Set when a page was renamed since: `members` in the same order, by the names the pages have now. */
   members_now?: IdentityMemberRef[];
   /** Set when a decision about the same pages, made under other names, counts instead (overruledDecisions). */
@@ -96,7 +98,7 @@ export interface ApplyIdentityDecisionsResult {
 
 type RevisionRow = Pick<IdentityDecision, 'decision_id' | 'verdict' | 'entity_id' | 'origin' | 'git_blob'> & { stamp: string };
 
-/** A revision of the decision rows: every row's id, verdict, entity, origin, blob and decided_at, in id order. */
+/** A revision of the decision rows: every row's id, verdict, entity, origin, blob, decided_at and members, in id order. */
 function decisionsRevision(decisions: readonly RevisionRow[]): string {
   return [...decisions].sort((a, b) => (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0))
     .map(d => [d.decision_id, d.verdict, d.entity_id ?? '', d.origin, d.git_blob ?? '', d.stamp].join(':')).join(',');
@@ -110,8 +112,10 @@ interface DecisionRow extends RevisionRow {
 
 /** The name member `m` of decision `r` has now. */
 const MEMBER_SLUG = `COALESCE((SELECT h.new_slug FROM slug_rename_history h
-    WHERE h.source_id = m.member->>'source_id' AND h.old_slug = m.member->>'slug' AND h.created_at >= r.decided_at
+    WHERE h.source_id = m.member->>'source_id' AND h.old_slug = m.member->>'slug' AND h.created_at >= GREATEST(r.decided_at, (m.member->>'since')::timestamptz)
     ORDER BY h.created_at, h.new_slug LIMIT 1), m.member->>'slug')`;
+
+const STAMP = "extract(epoch FROM r.decided_at)::text || '/' || md5(r.members::text)";
 
 /** `r` joined to its members' pages, for the decisions that count. */
 const memberPagesFragment = (overruled: readonly string[]) => sqlFragment`(SELECT * FROM entity_identity_reviews WHERE decision_id <> ALL(${[...overruled]}::text[])) r
@@ -167,12 +171,12 @@ export function overruledDecisions(decisions: ReadonlyArray<Pick<IdentityDecisio
 async function readDecisions(exec: Pick<SqlExecutor, 'run'>): Promise<{ decisions: IdentityDecision[]; overruled: string[]; revision: string }> {
   const { rows } = await exec.run<DecisionRow>(sqlFragment`
     SELECT r.decision_id, r.verdict, r.members, r.group_id, r.entity_id, r.canonical_source_id, r.canonical_slug, r.decided_by,
-           r.decided_at::text AS decided_at, extract(epoch FROM r.decided_at)::text AS stamp, r.origin, r.home_source_id, r.git_blob, r.evidence, r.git_export,
+           r.decided_at::text AS decided_at, ${trustedSql(STAMP)} AS stamp, r.origin, r.home_source_id, r.git_blob, r.evidence, r.git_export,
            (SELECT jsonb_agg(jsonb_build_object('source_id', m.member->>'source_id', 'slug', ${trustedSql(MEMBER_SLUG)}) ORDER BY m.ord)
               FROM jsonb_array_elements(r.members) WITH ORDINALITY m(member, ord)) AS members_now
       FROM entity_identity_reviews r
      ORDER BY r.decision_id`);
-  const refs = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v) as IdentityMemberRef[];
+  const refs = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v) as IdentityDecisionMember[];
   const movedTo = (r: DecisionRow) => {
     const [members, now] = [refs(r.members), refs(r.members_now)];
     return members.some((m, i) => m.slug !== now[i]!.slug) ? { members_now: now } : {};
@@ -229,7 +233,7 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
   if (exec.capabilities.transactionAdvisoryLocks) await exec.run(sqlFragment`SELECT pg_advisory_xact_lock(hashtextextended('gbrain:identity-decisions', 0))`);
   if (input.expectRevision !== undefined) {
     const { rows } = await exec.run<RevisionRow>(sqlFragment`
-      SELECT decision_id, verdict, entity_id, origin, git_blob, extract(epoch FROM decided_at)::text AS stamp FROM entity_identity_reviews`);
+      SELECT r.decision_id, r.verdict, r.entity_id, r.origin, r.git_blob, ${trustedSql(STAMP)} AS stamp FROM entity_identity_reviews r`);
     if (decisionsRevision(rows) !== input.expectRevision) return { upserted: 0, removed: 0, linked: 0, unlinked: 0, stale: true };
   }
   let removed = 0;

@@ -117,23 +117,26 @@ const lastLeft = (renames: readonly IdentityRename[], members: readonly Identity
   const names = new Set(members.map(memberKey));
   return Math.max(0, ...renames.filter(r => names.has(memberKey(r)) && counts(r)).map(r => Date.parse(r.at) + 1));
 };
+/** The ids of the names a renamed page had, the last one first; a purge leaves only them of its names (keepDecisionRenames). */
+const PURGED = /^~purged\/[^/]+\/([0-9a-f.]+)$/;
+const nameIds = (r: IdentityRename): string[] => PURGED.exec(r.names[0]!)?.[1]!.split('.') ?? r.names.map(slug => decisionId([{ source_id: r.source_id, slug }]));
 const laterOf = (time: string, at: number) => new Date(Math.max(Date.parse(time), at)).toISOString();
 
 /**
  * The files of these decisions. renamed_before lists the renames away from a decision's names that were known when it was
  * made, as the id of each page's new name: those moved other pages. A second database that reads the same repository
  * learns of a rename only when it syncs, which can be after decided_at. A page whose name must stay out of the repository
- * is left out.
+ * is left out, and so is a purged page of another source: nothing tells any more who could read it.
  */
 async function decisionFiles(engine: BrainEngine, home: IdentityHome, decisions: readonly FiledDecision[]): Promise<BrainFile[]> {
   const { renames } = await engine.listIdentityDecisions(decisions.flatMap(d => d.members));
   const hidden = await unpublishableMembers(engine, home.sourceId, renames.map(r => ({ members: [{ source_id: r.source_id, slug: r.names[0]! }] })));
-  const known = renames.filter((_, i) => hidden[i] === null);
+  const known = renames.filter((r, i) => hidden[i] === null && (r.source_id === home.sourceId || !PURGED.test(r.names[0]!)));
   return decisions.map(d => {
     const names = new Set(d.members.map(memberKey));
     const before = known.filter(r => names.has(memberKey(r)) && Date.parse(r.at) < Date.parse(d.decided_at));
     return { path: decisionPath(decisionId(d.members)),
-      text: serializeDecision({ ...d, renamed_before: before.map(r => decisionId([{ source_id: r.source_id, slug: r.names[0]! }])).sort() }) };
+      text: serializeDecision({ ...d, renamed_before: before.map(r => nameIds(r)[0]!).sort() }) };
   });
 }
 
@@ -229,14 +232,17 @@ export async function planIdentityProjection(engine: BrainEngine, home: Identity
   const moved = read.flatMap(x => (x.filed.renamed_before ? x.filed.members : []));
   const renames = moved.length ? (await engine.listIdentityDecisions(moved)).renames : [];
   for (const { filed: { renamed_before, ...parsed }, f, row } of read) {
-    // This database may have learned of those renames after the decision was made; the row's time is after them.
+    // This database may have learned of those renames after the decision was made; each member counts from after its own.
     const before = new Set(renamed_before);
-    parsed.decided_at = laterOf(parsed.decided_at, lastLeft(renames, parsed.members, r => r.names.some(slug => before.has(decisionId([{ source_id: r.source_id, slug }])))));
+    const members = parsed.members.map(m => {
+      const at = lastLeft(renames, [m], r => nameIds(r).some(id => before.has(id)));
+      return at > Date.parse(parsed.decided_at) ? { ...m, since: new Date(at).toISOString() } : m;
+    });
     if (row) {
-      if (Date.parse(row.decided_at) < Date.parse(parsed.decided_at)) upsert.push({ ...row, decided_at: parsed.decided_at });
+      if (members.some((m, i) => 'since' in m && m.since !== row.members[i]!.since)) upsert.push({ ...row, members });
       continue;
     }
-    upsert.push({ ...parsed, decision_id: f.id, origin: 'git', home_source_id: home.sourceId, git_blob: f.blob });
+    upsert.push({ ...parsed, members, decision_id: f.id, origin: 'git', home_source_id: home.sourceId, git_blob: f.blob });
   }
   const present = new Set(files.map(f => f.id));
   const remove = [...mine.keys()].filter(id => !present.has(id));

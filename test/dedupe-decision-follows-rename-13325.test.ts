@@ -509,6 +509,52 @@ describe('with a repository', () => {
     expect(await linked()).toEqual(['default:people/alice-example', 'source-b:people/alice-later']);
   });
 
+  /** A person who took the name alice-example in the repository is confirmed with the page in source-b. */
+  const confirmNewcomer = async () => {
+    await page('people/alice-example', 'Alice Example', { email: 'new@example.invalid' }, 'source-b');
+    await move('people/alice-example', 'people/alice-old');
+    write('people/alice-example', 'Alice Example', 'email: new@example.invalid');
+    commit('newcomer');
+    await sync();
+    await cli(['confirm', (await groupOf('people/alice-example', 'people/alice-example'))!]);
+    expect(await linked()).toEqual(['default:people/alice-example', 'source-b:people/alice-example']);
+  };
+  /** The same database as a second host that has not read the decision yet, and learned of the rename after it was made. */
+  const secondHost = async () => {
+    await engine.executeRaw('DELETE FROM entity_identities');
+    await engine.executeRaw('DELETE FROM entity_identity_reviews');
+    await engine.executeRaw("UPDATE slug_rename_history SET created_at = now() + interval '2 seconds' WHERE source_id = 'default'");
+  };
+
+  test('a rename a second host learns of late does not hide a real rename of the other page', async () => {
+    await confirmNewcomer();
+    await secondHost();
+    await rename('people/alice-example', 'people/alice-moved', 'source-b');
+    await engine.executeRaw("UPDATE slug_rename_history SET created_at = now() + interval '1 second' WHERE source_id = 'source-b'");
+    await page('people/alice-example', 'Alice Example', { email: 'stranger@example.invalid' }, 'source-b');
+    for (const source of ['default', 'source-b', 'default']) {
+      await syncIdentityDecisions(engine, source);
+      expect(await linked()).toEqual(['default:people/alice-example', 'source-b:people/alice-moved']);
+    }
+  });
+
+  test.each([1, 2])('a decision about a newcomer reaches a second host that purged the renamed page before, %d time(s)', async times => {
+    await confirmNewcomer();
+    await secondHost();
+    await engine.applyIdentityDecisions({ upsert: [row(different([ref('people/alice-example'), ref('people/john-example', 'source-b')]))] });
+    for (let n = 1; n <= times; n++) {
+      if (n > 1) {
+        await page('people/alice-old', 'Alice Old', {});
+        await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) VALUES ('default', 'people/alice-example', 'people/alice-old', now() + interval '3 seconds')");
+      }
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE source_id = 'default' AND slug = 'people/alice-old'");
+      expect((await engine.purgeDeletedPages(72)).slugs).toEqual(['people/alice-old']);
+    }
+    expect(await engine.executeRaw("SELECT 1 FROM slug_rename_history WHERE new_slug LIKE '%alice-old%'")).toEqual([]);
+    await syncIdentityDecisions(engine, 'default');
+    expect(await linked()).toEqual(['default:people/alice-example', 'source-b:people/alice-example']);
+  });
+
   test('a decision committed by another run between the plan and the write is kept', async () => {
     const pair = both('people/alice-example');
     await recordDecisions(engine, [different(pair)], 'test');
