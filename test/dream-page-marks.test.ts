@@ -236,6 +236,34 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     }, { 'dream.synthesize.conversation_pages': pagesSetting, 'dream.synthesize.meeting_transcripts_dir': '' });
   }, 240_000);
 
+  test('a transcript file with a page: the page decides, whatever the header of the file says', async () => {
+    const session = randomUUID();
+    await fixture(managed, async f => {
+      const minutes = (name: string, word: string, inFile: Record<string, unknown>) => writeFileSync(join(f.root, 'meetings', `${name}.md`), `${header({ title: name, ...inFile })}${talk(word)}`);
+      const page = (name: string, inPage: Record<string, unknown>) => putPage(f, `meetings/${name}`, `${header({ title: name, type: 'meeting', ...inPage })}The minutes of ${name}.`);
+      for (const [name, inPage] of [['opened-alias', {}], ['opened-visibility', { visibility: 'world' }], ['closed-later', { visibility: 'private' }], ['both-closed', { access: 'private' }],
+        ['two-pages', {}]] as const) await page(name, inPage);
+      minutes('opened-alias', 'zebraalias', { access: 'private' });
+      minutes('opened-visibility', 'zebravisible', { visibility: 'private' });
+      minutes('closed-later', 'zebralater', {});
+      minutes('both-closed', 'zebraboth', { access: 'private' });
+      minutes('two-pages', 'zebratwo', { access: 'private' });
+      minutes('no-page', 'zebranopage', { access: 'private' });
+      await chat(f, 'conversations/copy-of-two', 'zebratwo', { visibility: 'private' });
+      await chat(f, 'conversations/opened-session', 'zebrapage', { transcript_import: { harness: 'claude-code', session_id: session, version: 1, part: 1, of: 1 } });
+      writeFileSync(join(f.corpus, `${session}.txt`), `${header({ access: 'private' })}${talk('zebrasession')}`);
+      await putPage(f, 'notes/customer-support', `${header({ title: 'Support', type: 'note', visibility: 'private' })}Another subject.`);
+      writeFileSync(join(f.corpus, 'customer-support.txt'), talk('zebrasupport'));
+      freezeCorpusSessions(f.corpus, f.sourceId);
+      await f.engine.setConfig('dream.synthesize.meeting_transcripts_dir', join(f.root, 'meetings'));
+    }, async f => {
+      stubSynthesis();
+      expect((await synthesize(f)).status).toBe('ok');
+      for (const word of ['zebraalias', 'zebravisible', 'zebrasession', 'zebrasupport']) await expectMark(f, word, false);
+      for (const word of ['zebralater', 'zebraboth', 'zebratwo', 'zebranopage']) await expectMark(f, word, true);
+    }, { 'dream.synthesize.conversation_pages': 'false', 'dream.synthesize.meeting_transcripts_dir': '' });
+  }, 240_000);
+
   test('a private page is a link candidate for a private conversation only; an open one stays open', async () => {
     await fixture(managed, async f => {
       await putPage(f, 'people/hidden-example', `${header({ title: 'Hidden Example', type: 'person', visibility: 'private' })}Hidden Example plans a move.`);

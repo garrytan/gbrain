@@ -48,8 +48,10 @@ export async function closedWithInputs(engine: BrainEngine, pageIds: readonly nu
 
 export interface TranscriptRef { filePath: string; content?: string }
 
-/** The least length at which a session id inside a longer file name, or a file name equal to a page's, names one conversation. */
-const NAME_KEY_MIN = 12;
+/** The least length at which a session id inside a longer file name names one conversation. */
+const SESSION_KEY_MIN = 12;
+/** A file name that holds a day or a long id names one conversation; any other name can belong to several. */
+const NAMES_ONE_RE = /(?:19|20)\d{6}|[0-9a-f]{16,}/;
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 /** A transcript as the run read it and as its file is now: a mark in either counts. */
@@ -69,16 +71,19 @@ function readFile(text: string): { header: Record<string, unknown>; bodies: stri
 }
 
 /**
- * The transcripts whose conversation is private: a conversation page that not every reader gets, or a file whose own
- * header carries the mark, that is such a page's file, or that has the same name, the same session or the same text as such a page.
- * A conversation page that no longer exists counts only with `missing: 'private'`; a deleted one keeps its mark.
+ * The transcripts whose conversation is private. A page decides over the header of its file, because a person may have
+ * opened or closed the page since the file was written:
+ * - a conversation page, or a file with a page (at the file's path, or of its session), as that page reads to others now;
+ * - a file without a page by its own header, or when it has the same name or text as a page that not every reader gets.
+ * With several pages one closed page is enough. A conversation page that no longer exists counts only with
+ * `missing: 'private'`; a deleted one keeps its mark.
  */
 export async function privateTranscripts(engine: BrainEngine, refs: readonly TranscriptRef[], opts: { missing: 'private' | 'open' }): Promise<Set<string>> {
-  const closed = new Set<string>();
+  const closed = new Set<string>(), openPage = new Set<string>();
   const pages = refs.flatMap(({ filePath }) => {
     if (!filePath.startsWith(CONVERSATION_PAGE_URI_PREFIX)) return [];
     const rest = filePath.slice(CONVERSATION_PAGE_URI_PREFIX.length), cut = rest.indexOf('/');
-    return [{ filePath, source_id: rest.slice(0, cut), slug: rest.slice(cut + 1) }];
+    return [{ filePath, source_id: rest.slice(0, cut), slug: rest.slice(cut + 1), path: null as string | null }];
   });
   const files = refs.filter(ref => !ref.filePath.startsWith(CONVERSATION_PAGE_URI_PREFIX));
   if (files.length) {
@@ -88,16 +93,17 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
     for (const { filePath } of files) for (const root of roots) {
       if (!isAbsolute(filePath) || !isAbsolute(root.local_path)) continue;
       const path = relative(resolve(root.local_path), resolve(filePath));
-      if (path && path !== '..' && !path.startsWith(`..${sep}`)) pages.push({ filePath, source_id: root.id, slug: slugifyPath(path) });
+      if (path && path !== '..' && !path.startsWith(`..${sep}`)) pages.push({ filePath, source_id: root.id, slug: slugifyPath(path), path: path.split(sep).join('/') });
     }
   }
   if (pages.length) {
-    const found = await asOtherReader(engine, () => engine.executeRaw<{ file: string; known: boolean; closed: boolean | null }>(
-      `SELECT e."filePath" AS file, p.id IS NOT NULL AS known, CASE WHEN p.id IS NOT NULL THEN ${hiddenPageSql('p')} END AS closed
-         FROM jsonb_to_recordset($1::text::jsonb) AS e("filePath" text, source_id text, slug text)
-         LEFT JOIN pages p ON p.source_id=e.source_id AND p.slug=e.slug`, [JSON.stringify(pages)]));
+    const found = await asOtherReader(engine, () => engine.executeRaw<{ file: string; known: boolean; live: boolean; closed: boolean | null }>(
+      `SELECT e."filePath" AS file, p.id IS NOT NULL AS known, p.id IS NOT NULL AND p.deleted_at IS NULL AS live, CASE WHEN p.id IS NOT NULL THEN ${hiddenPageSql('p')} END AS closed
+         FROM jsonb_to_recordset($1::text::jsonb) AS e("filePath" text, source_id text, slug text, path text)
+         LEFT JOIN pages p ON p.source_id=e.source_id AND (p.slug=e.slug OR p.source_path=e.path)`, [JSON.stringify(pages)]));
     for (const row of found) {
       if (row.known ? row.closed !== false : opts.missing === 'private' && row.file.startsWith(CONVERSATION_PAGE_URI_PREFIX)) closed.add(row.file);
+      else if (row.live) openPage.add(row.file);
     }
   }
   const open = files.filter(ref => !closed.has(ref.filePath)).flatMap(ref => {
@@ -115,17 +121,24 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
        FROM pages p WHERE p.type NOT IN ('atom', 'event', 'question') AND NOT (p.type = 'concept' AND p.frontmatter ? 'synthesized_by') AND ${hiddenPageSql('p')}`,
     [[...new Set(open.flatMap(file => file.bodies.map(body => Buffer.byteLength(body, 'utf8'))))]]));
   const hashes = new Set(rows.flatMap(row => row.hash ? [row.hash] : []));
-  const names = new Set(rows.map(row => sessionKey(row.slug.split('/').pop() ?? '')).filter(key => key.length >= NAME_KEY_MIN));
+  const names = new Set(rows.map(row => sessionKey(row.slug.split('/').pop() ?? '')).filter(key => NAMES_ONE_RE.test(key)));
   const sessions = new Set(rows.flatMap(row => row.session ? [sessionKey(row.session)] : []).filter(Boolean));
+  const markedAlone: Array<{ filePath: string; keys: string[] }> = [];
   for (const { filePath, header, bodies } of open) {
-    const name = basename(filePath);
+    const name = basename(filePath), ownPage = openPage.has(filePath);
     const stem = sessionKey(name.replace(/\.(md|txt)$/i, ''));
     const named = [stem, sessionKey(corpusFileSessionId(name)),
       ...[header.session_id, (header.transcript_import as { session_id?: unknown } | undefined)?.session_id].flatMap(id => typeof id === 'string' ? [sessionKey(id)] : [])];
-    if (isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header })
-      || named.some(key => sessions.has(key)) || names.has(sessionKey(slugifyPath(name.replace(/\.(md|txt)$/i, ''))))
-      || [...sessions].some(key => key.length >= NAME_KEY_MIN && stem.includes(key))
+    if (named.some(key => sessions.has(key)) || [...sessions].some(key => key.length >= SESSION_KEY_MIN && stem.includes(key))
+      || (!ownPage && names.has(sessionKey(slugifyPath(name.replace(/\.(md|txt)$/i, '')))))
       || bodies.some(body => hashes.has(sha256(body)))) closed.add(filePath);
+    else if (!ownPage && isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header })) markedAlone.push({ filePath, keys: named });
+  }
+  if (markedAlone.length) {
+    const opened = new Set((await asOtherReader(engine, () => engine.executeRaw<{ key: string }>(
+      `SELECT s.key FROM pages p CROSS JOIN LATERAL (SELECT replace(replace(lower(p.frontmatter->'transcript_import'->>'session_id'), '-', ''), '_', '') AS key) s
+        WHERE s.key=ANY($1::text[]) AND p.deleted_at IS NULL AND NOT ${hiddenPageSql('p')}`, [markedAlone.flatMap(file => file.keys)]))).map(row => row.key));
+    for (const { filePath, keys } of markedAlone) if (!keys.some(key => opened.has(key))) closed.add(filePath);
   }
   return closed;
 }
