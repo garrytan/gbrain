@@ -11,3 +11,6 @@ important: data-loss
 - A new `PGPASSWORD` still counts for the next connection.
 - To move to another database, change the variable or the address and restart GBrain. Pages that already went to another database stay there.
 - If you use GBrain as a library and change `PGDATABASE` to pick a brain, name the database in each brain's address instead. Two brains opened with the same address now share the database the first one reached.
+- With managed writes on, `gbrain import` counted files whose save was accepted but not finished as `unchanged`, and exited 0. It now counts them separately (`pending` in `--json`, with `status: partial`) and exits 10. Run the same import again to confirm them. A plain folder source in the same state now reports a partial sync instead of a finished one.
+
+<!-- behavior-change: import_pending_exit_13736 -->

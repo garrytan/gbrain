@@ -228,6 +228,8 @@ export interface RunImportResult {
   imported: number; /** An interrupted run: the files it set out to import, so its partial can say how many remain. */ total?: number;
   skipped: number;
   errors: number;
+  /** Managed brain: files whose write was accepted but isn't saved yet. Counted in `skipped`, never as unchanged. */
+  pending?: number;
   chunksCreated: number;
   failures: Array<{ path: string; error: string }>;
   /** Files dropped by the malformed-filename gate (walker + per-file defense). */
@@ -684,6 +686,7 @@ export async function runImport(
   let imported = 0;
   let skipped = 0;
   let errors = 0;
+  let pending = 0;
   // Per-file malformed skips (defense-in-depth hits inside importFromFile);
   // the walker-level exclusions are counted separately via malformedExcluded.
   let malformedFileSkips = 0;
@@ -814,7 +817,7 @@ export async function runImport(
       // ledger row is written for it (the run ends with the refusal, as master's first raw statement ended it on a Rust brain).
       if (isEngineCapabilityRefusal(e)) throw e;
       // #5600: an accepted managed import still publishing is not a failure; the next run resumes its request.
-      if (acceptedPendingReceipt(e)) { skipped++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
+      if (acceptedPendingReceipt(e)) { skipped++; pending++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
       else if (await reportFileResult(opts.onFileResult, importRelPath, filePath, { status: 'error', error: e instanceof Error ? e.message : String(e) }) === 'held') { skipped++; completed.add(relativePath); } else {
         const msg = e instanceof Error ? e.message : String(e);
         const { count, sample } = recordImportFailure(errorCounts, errorSamples, msg);
@@ -1213,11 +1216,11 @@ export async function runImport(
     // importing a scratch directory has no other channel. Emit the per-file
     // list so state can be gated per file.
     await writeJsonDocument(JSON.stringify({
-      status: errors > 0 ? 'partial' : 'success', duration_s: parseFloat(totalTime),
+      status: errors > 0 || pending > 0 ? 'partial' : 'success', duration_s: parseFloat(totalTime),
       imported, skipped, errors, chunks: chunksCreated,
       ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
       total_files: allFiles.length,
-      unchanged: skipped - failures.length - malformedFileSkips,
+      unchanged: skipped - failures.length - malformedFileSkips - pending, pending,
       malformed_skipped: malformedFileSkips,
       ...(reservedSkillExcluded.length > 0 ? { reserved_skill_skipped: reservedSkillExcluded.length } : {}),
       failures,
@@ -1228,7 +1231,7 @@ export async function runImport(
   } else {
     slog(`\nImport complete (${totalTime}s):`);
     slog(`  ${imported} pages imported`);
-    slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames)`);
+    slog(`  ${skipped} pages skipped (${skipped - failures.length - malformedFileSkips - pending} unchanged, ${errors} errors, ${malformedFileSkips} malformed filenames${pending > 0 ? `, ${pending} accepted but not saved yet` : ''})`);
     slog(`  ${chunksCreated} chunks created`); for (const line of fenceTally.lines()) slog(line); for (const line of importLinksSummaryLines(linksSummary, sourceId)) slog(line);
     if (resealSummary) {
       slog(`  ${resealSummary.pages} unchanged page(s) re-sealed for remote search; ${resealSummary.pending_chunks} chunk(s) need embedding`
@@ -1239,7 +1242,7 @@ export async function runImport(
   if (imported > 0 && !opts.managedBookmark) await refreshProjectionStatistics(engine, imported);
   if (imported > 0) recordFunnelEvent('import');
   return {
-    imported, skipped, errors, chunksCreated, failures, ...importLinksResultFields(linksSummary),
+    imported, skipped, errors, ...(pending > 0 ? { pending } : {}), chunksCreated, failures, ...importLinksResultFields(linksSummary),
     ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
     ...(totalMalformed > 0 ? { malformedSkipped: totalMalformed } : {}),
     ...(reservedSkillExcluded.length > 0 ? { reservedSkillSkipped: reservedSkillExcluded.length } : {}),
