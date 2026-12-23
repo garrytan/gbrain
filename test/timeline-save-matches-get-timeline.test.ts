@@ -186,6 +186,27 @@ test('an entry the page lists as stored follows its bullet', brain(async b => {
   expect(await b.rows()).toEqual([]);
 }), 240_000);
 
+for (const [name, save] of saves) for (const detail of ['', 'Agenda sent']) {
+  test(`${name} that respaces a listed bullet with the detail ${JSON.stringify(detail)} updates its entry`, brain(async b => {
+    const bullet = (summary: string, more: string) => `- **2026-07-01** | life/diary/2026-07-01 — ${summary}${more && `\n  ${more}`}`;
+    await b.put(text('Draft.', bullet('Budget talk held', detail)));
+    await save(b, text('Second.', bullet('Budget  talk held', 'Agenda approved')));
+    const stored = await b.engine.executeRaw('SELECT t.source, t.summary, t.detail FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1', [b.sourceId]);
+    expect(stored).toEqual([{ source: 'life/diary/2026-07-01', summary: 'Budget  talk held', detail: 'Agenda approved' }]);
+    expect((await b.read(b.remote)).timeline).toEqual([]);
+  }), 240_000);
+
+  test(`${name} that respaces a listed bullet with the detail ${JSON.stringify(detail)} keeps both entries that differ from it by spacing`, brain(async b => {
+    const bullet = (summary: string, more: string) => `- **2026-07-01** | life/diary/2026-07-01 — ${summary}${more && `\n  ${more}`}`;
+    await b.put(text('Draft.', bullet('Budget talk held', detail)));
+    const id = await b.store('Budget  talk held');
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], () => tx.executeRaw(`UPDATE timeline_entries SET source = 'life/diary/2026-07-01', detail = 'Agenda draft' WHERE id = $1`, [id]), TEST_WRITE_ATTRIBUTION));
+    await save(b, text('Second.', bullet('Budget   talk held', 'Agenda approved')));
+    const stored = await b.engine.executeRaw('SELECT t.summary, t.detail FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 ORDER BY t.id', [b.sourceId]);
+    expect(stored).toEqual([{ summary: 'Budget talk held', detail }, { summary: 'Budget  talk held', detail: 'Agenda draft' }]);
+  }), 240_000);
+}
+
 test('a concept saved as a note writes the entries get_timeline returns for the note', brain(async b => {
   await b.put(text('Draft.').replace('type: note', 'type: concept'));
   await b.store(OPEN);

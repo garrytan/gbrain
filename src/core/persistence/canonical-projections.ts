@@ -483,7 +483,7 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
 /**
  * A row `get_timeline` filters although its page is readable stays as it is, out of the page's text. Only a diary entry is
  * deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
- * normalized key.
+ * normalized key. A respaced bullet replaces it only when no other stored row has that key.
  */
 async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],
   exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
@@ -498,12 +498,14 @@ async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], 
   const incoming = timelineView(body, slug);
   const timeline = incoming.entries;
   const exactIncoming = new Map([...timeline.values()].map(t => [exactTimelineKey(t), sanitizeForJsonb(t.detail ?? '')]));
+  const seen = new Set<string>(), shared = new Set<string>();
+  for (const row of rows) { const key = timelineKey(row); if (seen.has(key)) shared.add(key); seen.add(key); }
   const pinned = await withholdTimelineRows(engine, rows.map((row, i) => {
     const key = timelineKey(row);
     const state: TimelineRowState = exactIncoming.has(exactTimelineKey(row)) ? 'in_body' : timeline.has(key) ? 'drifted'
       : prior?.marked(i, key) ? 'removed_marked' : prior?.entry(i, key) ? 'removed'
       : incoming.superseded.has(key) || prior?.superseded(i, key) ? (hasExtractorDetail(row) ? 'superseded' : 'superseded_annotated') : 'database_only';
-    return { ...row, key, state, action: timelineRowAction(writer, state, policy), listed: state !== 'drifted' && !!prior?.listed?.(row) };
+    return { ...row, key, state, action: timelineRowAction(writer, state, policy), listed: !(state === 'drifted' && shared.has(key)) && !!prior?.listed?.(row) };
   }), exactIncoming);
   return { timeline, exactIncoming, pinned };
 }
