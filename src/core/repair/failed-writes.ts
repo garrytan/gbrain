@@ -555,7 +555,7 @@ function recordedSubagentId(authority: WriteAuthority): number | undefined {
  * subagent write (no allow-list) replays on the legacy namespace path. The
  * pages a synthesis job wrote from come along, so their reading limits hold.
  */
-function laneContext(ctx: OperationContext, { authority, intent }: ApprovedWrite): OperationContext {
+function laneContext(ctx: OperationContext, { authority, intent }: FailedWrite): OperationContext {
   if (!authority.remote) return { ...ctx, remote: false, replayAuthority: authority };
   const lane: OperationContext = { ...ctx, remote: true, replayAuthority: authority, takesHoldersAllowList: authority.takesHolders ? [...authority.takesHolders] : ['world'] };
   if (!authority.restrictedNamespace) return lane;
