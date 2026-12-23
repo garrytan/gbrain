@@ -10,6 +10,7 @@ import {
   currentSourceFilesystemSignal,
   assertSourceFilesystemActive,
 } from '../../core/minions/source-filesystem.ts';
+import { withClaimedFolders } from '../../core/persistence/claimed-sync.ts';
 import { currentJobSignal, currentSubmissionAuthority } from '../../core/minions/submission-authority.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../../core/company-brain/profile.ts';
 import { endSyncDispatchRead, syncDispatchRow } from '../../core/sync-dispatch-read.ts';
@@ -199,10 +200,11 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
     let entered = false;
     let result: SyncResult | undefined;
     try {
-      return finish(await withSourceFilesystemLock(engine, filesystemRoot, async () => {
+      return finish(await withClaimedFolders(engine, opts.sourceId ?? 'default', filesystemRoot, opts.signal, confirm => withSourceFilesystemLock(engine, filesystemRoot, async () => {
+        await confirm();
         entered = true;
         return result = await performSyncWithRecursionFlag(engine, opts, true);
-      }, { signal: opts.signal }));
+      }, { signal: opts.signal })));
     } catch (err) {
       if (err instanceof LockStolenError) throw err;
       const isCallerAbort = err === opts.signal?.reason || (err instanceof Error && err.name === 'AbortError');
