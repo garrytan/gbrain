@@ -362,6 +362,8 @@ export interface ExtractConversationFactsResult {
   facts_inserted: number;
   /** #7438: extracted claims left out because they match a purge tombstone (the rest of the page still publishes). */
   facts_skipped_purged?: number;
+  /** Extracted claims left out because the same words were forgotten in this source. */
+  facts_skipped_withdrawn?: number;
   /** Entity values that reached the shipped deterministic fallback slug path; GBRA-574 `unbacked_keys` of them kept a name key with no page. */
   fallback_slugify_count: number; unbacked_keys?: number;
   /** Entity values kept raw after a best-effort resolution failure. */
@@ -1100,7 +1102,7 @@ async function processPage(
   state.result.facts_inserted += published.facts_inserted;
   state.result.orphan_facts_cleaned += published.deleted;
   if (published.duplicates_skipped) process.stderr.write(`[extract-conversation-facts] ${page.slug}: skipped ${published.duplicates_skipped} fact(s) an active fact of the source already states (#7043)\n`);
-  notePurgedSkips(state.result, page.slug, published.purged_skipped);
+  notePurgedSkips(state.result, page.slug, published.purged_skipped, published.withdrawn_skipped);
   if (published.facts_inserted + published.duplicates_skipped + published.purged_skipped + (published.withdrawn_skipped ?? 0) < assembled.rows.filter(row => row.source !== TERMINAL_AUDIT_SOURCE && row.source !== NON_EXTRACTABLE_AUDIT_SOURCE).length) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug}: kept its prior facts; this ${scope} run's facts were not published over them (#7013)\n`);
   }
@@ -1836,6 +1838,8 @@ export async function runExtractConversationFacts(
       aggregate.segments_processed += perSource.segments_processed;
       aggregate.facts_extracted += perSource.facts_extracted;
       aggregate.facts_inserted += perSource.facts_inserted;
+      if (perSource.facts_skipped_purged) aggregate.facts_skipped_purged = (aggregate.facts_skipped_purged ?? 0) + perSource.facts_skipped_purged;
+      if (perSource.facts_skipped_withdrawn) aggregate.facts_skipped_withdrawn = (aggregate.facts_skipped_withdrawn ?? 0) + perSource.facts_skipped_withdrawn;
       aggregate.fallback_slugify_count += perSource.fallback_slugify_count; if (perSource.unbacked_keys) aggregate.unbacked_keys = (aggregate.unbacked_keys ?? 0) + perSource.unbacked_keys;
       aggregate.resolution_errors += perSource.resolution_errors;
       if (perSource.slot_tagging_failed) aggregate.slot_tagging_failed = (aggregate.slot_tagging_failed ?? 0) + perSource.slot_tagging_failed;

@@ -104,8 +104,10 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
     try {
       for (const [i, visibility] of VISIBILITIES.entries()) {
         await b.defaults(visibility); says(claim);
-        await b.put(slug, body(slug, ` Edited ${i}.`)); await b.extract(slug);
+        await b.put(slug, body(slug, ` Edited ${i}.`));
+        const run = await b.extract(slug);
         expect(await b.active(slug)).toEqual([]);
+        expect(how === 'forgotten' ? run.facts_skipped_withdrawn : run.facts_skipped_purged).toBe(1);
       }
     } finally { await e.unsetConfig('facts.entity_inference'); }
   }, 60_000);

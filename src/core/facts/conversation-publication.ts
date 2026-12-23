@@ -197,6 +197,8 @@ export interface ConversationPageResult {
   facts_inserted: number;
   /** #7438: extracted claims left out because they match a purge tombstone. */
   facts_skipped_purged?: number;
+  /** Extracted claims left out because the same words were forgotten in this source. */
+  facts_skipped_withdrawn?: number;
   page_outcome: 'complete' | 'non_extractable' | null;
   newest_end: string | null;
   /** True when this committed entry was a mid-page partial progress checkpoint (#12034), not a completed page. */
@@ -1053,7 +1055,7 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   }));
   // Entries frozen before #7013 carry no scope: a --since run counts as a window, an entry without its outcome as partial.
   const scope = entry.scope ?? (!entry.complete ? 'partial' : entry.selectors?.since ? 'window' : 'full');
-  const { deleted, facts_inserted, purged_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, {
+  const { deleted, facts_inserted, purged_skipped, withdrawn_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, {
     scope,
     requestId: row.id,
     ...(entry.segments ? { segments: entry.segments } : {}),
@@ -1070,7 +1072,7 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   }
   const totalPurged = purged_skipped + stagedPurged;
   const outcome = entry.rows.find(fact => OUTCOME_SOURCES.has(fact.source));
-  return { ...base, status: 'committed', deleted, facts_inserted, ...(totalPurged ? { facts_skipped_purged: totalPurged } : {}),
+  return { ...base, status: 'committed', deleted, facts_inserted, ...(totalPurged ? { facts_skipped_purged: totalPurged } : {}), ...(withdrawn_skipped ? { facts_skipped_withdrawn: withdrawn_skipped } : {}),
     ...(progressPersisted ? { partial_progress: true } : {}),
     ...(entry.progress?.action === 'upsert' && !progressPersisted && !entry.complete ? { progress_unsaved: true } : {}),
     ...(entry.progress?.action === 'clear' && !entry.complete ? { progress_cleared: true } : {}),
@@ -1189,7 +1191,7 @@ const RUN_STOPPING = new WeakSet<object>();
 /** The run counters a managed batch publication books into. */
 export interface ManagedRunCounters {
   pages_processed: number; pages_marked_non_extractable: number; pages_skipped_too_large: number; pages_failed: number;
-  orphan_facts_cleaned: number; facts_inserted: number; facts_skipped_purged?: number; pages_pending?: number; pages_blocked?: number;
+  orphan_facts_cleaned: number; facts_inserted: number; facts_skipped_purged?: number; facts_skipped_withdrawn?: number; pages_pending?: number; pages_blocked?: number;
   /** Pages the run listed more than once and extracted once (#6500). */
   pages_skipped_duplicate_listing?: number;
   /** Pages with durable mid-page segment progress saved (#12034). */
@@ -1351,8 +1353,12 @@ async function enqueueEntry(state: ManagedRunState, entry: ConversationPageEntry
   if (m.batch.length >= batchCaps.pages || factPages >= batchCaps.factPages || m.bytes >= cap) await flushManagedBatch(state);
 }
 
-/** #7438: counts and logs a page's extracted claims left out because they match a purge tombstone. */
-export function notePurgedSkips(counters: { facts_skipped_purged?: number }, slug: string, skipped: number): void {
+/** #7438: counts and logs a page's extracted claims left out because they match a purge tombstone, or were forgotten. */
+export function notePurgedSkips(counters: { facts_skipped_purged?: number; facts_skipped_withdrawn?: number }, slug: string, skipped: number, withdrawn = 0): void {
+  if (withdrawn) {
+    counters.facts_skipped_withdrawn = (counters.facts_skipped_withdrawn ?? 0) + withdrawn;
+    log(`${slug}: left out ${withdrawn} extracted fact(s) that were forgotten in this source`);
+  }
   if (!skipped) return;
   counters.facts_skipped_purged = (counters.facts_skipped_purged ?? 0) + skipped;
   log(`${slug}: left out ${skipped} extracted fact(s) that match a purge tombstone (#7438)`);
@@ -1362,7 +1368,7 @@ export function notePurgedSkips(counters: { facts_skipped_purged?: number }, slu
 function bookPage(state: ManagedRunState, result: ConversationPageResult): void {
   state.result.orphan_facts_cleaned += Number(result.deleted ?? 0);
   state.result.facts_inserted += Number(result.facts_inserted ?? 0);
-  notePurgedSkips(state.result, result.slug, result.facts_skipped_purged ?? 0);
+  notePurgedSkips(state.result, result.slug, result.facts_skipped_purged ?? 0, result.facts_skipped_withdrawn);
   if (result.status === 'skipped') {
     state.result.pages_failed++;
     log(`${result.slug} changed during extraction (${result.reason}); its prior facts were kept and it stays unfinished for the next run`);

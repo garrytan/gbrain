@@ -354,7 +354,7 @@ export async function runWholePageSegmentLoop(opts: {
           `[extract-conversation-facts] ${page.slug}: skipped ${txResult.published.duplicates_skipped} fact(s) an active fact of the source already states (#7043)\n`,
         );
       }
-      notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped);
+      notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped, txResult.published.withdrawn_skipped);
     }
     if (!txResult.saved) {
       periodicFlushDisabled = true;

@@ -62,7 +62,7 @@ import { planSegmentDerivations, segmentDerivationContextHash, sourceWindowFor, 
 import { conversationDetectionWork, readConversationOccurrences, readOccurrenceText } from '../page-body/segment-conversation.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
 import { conversationEntityHints } from './conversation-entity-hints.ts';
-import { countConversationFactsOutside, countWindowFacts, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
+import { countConversationFactsOutside, countWindowFacts, notePurgedSkips, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { recordFailedPage } from './conversation-run-status.ts';
 import { detectPagePattern, startsConversationRun, streamConversationWindows } from './conversation-stream.ts';
@@ -508,6 +508,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     batch = { rows: [], windows: [], keys: [] };
     result.facts_inserted += out.facts_inserted;
     result.orphan_facts_cleaned += out.deleted;
+    notePurgedSkips(result, page.slug, out.purged_skipped, out.withdrawn_skipped);
     return { unchanged, settled, liveKeys, outcome };
   };
 
