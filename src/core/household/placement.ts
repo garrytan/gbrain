@@ -23,7 +23,7 @@ import { opError } from '../ops/contract.ts';
 import { memberIdentity } from '../access/members.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { assertTeamPlacement } from './team.ts';
-import { accountNumberFields, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_STATUSES, HOUSEHOLD_TRANSITIONS, HOUSEHOLD_TYPE, looksLikeAccountNumber, type HouseholdKind, type HouseholdRecord, type HouseholdStatus } from './record.ts';
+import { HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_STATUSES, HOUSEHOLD_TRANSITIONS, HOUSEHOLD_TYPE, type HouseholdKind, type HouseholdRecord, type HouseholdStatus } from './record.ts';
 
 /** team: one team's records (audience: team, team: <group id>), read by the owner and that group. */
 export type HouseholdAudience = 'adults' | 'shared' | 'team';
@@ -177,21 +177,6 @@ async function readerCovered(engine: Pick<BrainEngine, 'executeRaw'>, entry: str
   return groups.some(g => readers.includes('group:' + g));
 }
 
-/**
- * Account and card numbers anywhere in a household record: its frontmatter (but not readable_by or household_audience,
- * which the server writes), its body and its timeline. Refuses with account_number_key; the value is never echoed.
- */
-export function refuseAccountNumbers(fields: string[]): void {
-  if (!fields.length) return;
-  throw opError('account_number_key', `Nothing was written: ${fields.join(', ')} looks like a full account or card number.`,
-    'Household records never hold full account or card numbers. Leave the number out (the last four digits in the title are fine) and submit again.');
-}
-
-function recordAccountNumbers(frontmatter: Record<string, unknown>, body?: { compiled_truth?: string | null; timeline?: string | null }): string[] {
-  const authored = Object.fromEntries(Object.entries(frontmatter).filter(([k]) => k !== 'readable_by' && k !== 'household_audience'));
-  return [...accountNumberFields(authored), ...(['compiled_truth', 'timeline'] as const).filter(k => typeof body?.[k] === 'string' && looksLikeAccountNumber(body[k]!)).map(k => k === 'compiled_truth' ? 'body' : k)];
-}
-
 /** Refuses a status move HOUSEHOLD_TRANSITIONS does not allow, from the stored record (a live household page) to the new one. */
 export function assertHouseholdTransition(previous: { type?: string | null; frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null | undefined,
   frontmatter: Record<string, unknown>, slug: string): void {
@@ -209,15 +194,12 @@ export function assertHouseholdTransition(previous: { type?: string | null; fron
 
 /**
  * Write admission for a household record: refuses a status move the transition table does not allow (against
- * `previous`, the stored page) and any account or card number in the record, then recomputes `household_audience` and
- * `readable_by` from the table. A readable_by the server wrote is replaced; one the author wrote is kept where the table
+ * `previous`, the stored page), then recomputes `household_audience` and `readable_by` from the table. A readable_by the server wrote is replaced; one the author wrote is kept where the table
  * allows it and never widened (on a brain that serves one person it is kept as written). Mutates `frontmatter`.
  */
 export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage'>, sourceId: string,
-  frontmatter: Record<string, unknown>, tags: readonly string[], previous?: { slug?: string; type?: string | null; frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null,
-  body?: { compiled_truth?: string | null; timeline?: string | null }): Promise<PlacementDecision> {
+  frontmatter: Record<string, unknown>, tags: readonly string[], previous?: { slug?: string; type?: string | null; frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null): Promise<PlacementDecision> {
   assertHouseholdTransition(previous, frontmatter, previous?.slug ?? 'this page');
-  refuseAccountNumbers(recordAccountNumbers(frontmatter, body));
   const about = aboutOf(frontmatter.about);
   const sameTeam = !!previous?.frontmatter && !previous.deleted_at && teamOf(previous.frontmatter) === teamOf(frontmatter);
   const team = frontmatter.audience !== 'team' ? null : sameTeam ? teamOf(frontmatter) : await assertTeamPlacement(engine, frontmatter.team);
@@ -320,7 +302,7 @@ export function nonOwnerRoleRefusal(subject: string, role: string) {
  * gbrain household replace --about (or a trusted local write) makes these changes on the brain host.
  */
 export async function householdWriteAdmission(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listPages'>, sourceId: string, slug: string,
-  parsed: { type: string; frontmatter: Record<string, unknown>; tags: readonly string[]; compiled_truth?: string | null; timeline?: string | null },
+  parsed: { type: string; frontmatter: Record<string, unknown>; tags: readonly string[] },
   previous: StoredPage | null | undefined, remote: boolean, owner?: () => Promise<boolean>): Promise<void> {
   const live = previous && !previous.deleted_at ? previous : null;
   if (live?.type === HOUSEHOLD_TYPE && parsed.type !== HOUSEHOLD_TYPE && remote) {
@@ -330,7 +312,7 @@ export async function householdWriteAdmission(engine: Pick<BrainEngine, 'execute
   if (live?.frontmatter?.household_role !== undefined || parsed.frontmatter.household_role !== undefined) await subjectAdmission(engine, sourceId, slug, parsed, live, remote, owner);
   if (parsed.type !== HOUSEHOLD_TYPE) return;
   const record = live?.type === HOUSEHOLD_TYPE ? live : null;
-  const decision = await placeHouseholdFrontmatter(engine, sourceId, parsed.frontmatter, parsed.tags, previous, parsed);
+  const decision = await placeHouseholdFrontmatter(engine, sourceId, parsed.frontmatter, parsed.tags, previous);
   if (!remote || !record) return;
   const widened = record.frontmatter?.household_audience === 'adults' && decision.audience !== 'adults';
   if (widened || await readersWiden(engine, readerList(parsed.frontmatter.readable_by), readerList(record.frontmatter?.readable_by))) {

@@ -9682,7 +9682,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": false,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
+    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.",
     "params": {
       "kind": {
         "type": "string",

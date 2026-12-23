@@ -166,7 +166,7 @@ More: [docs/guides/write-refusals.md#access_rule_invalid](../../docs/guides/writ
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A household write was refused because a field looks like a full account or card number; the value is never echoed, and nothing was written. | Household records are read by every connected agent at the caller's scope and some are shared with helpers; a full account or card number has no reason to be there and would spread with them. | Leave the number out (the last four digits in the title are fine) and submit again. | agent | `repeat the read that failed` | 1 | no |
+| Retired: an older build refused a household record because something in it looked like an account or card number; nothing emits this code any more. | Household records are saved as written, numbers included. Who may read a record is set by its audience and readable_by. | Make the same write again. Run: gbrain household due | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/household.md#account_number_key](../../docs/guides/household.md#account_number_key)
 
@@ -1561,7 +1561,7 @@ More: [docs/guides/standing-rules.md#correct_guest_refused](../../docs/guides/st
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| An older build refused correct because the rule read like an instruction to an agent; nothing emits this code any more. | A standing rule is an instruction to agents, so its wording is the user's; the brain's owner approves a proposed rule at a terminal. | Call correct again with the user's own words. | agent | `repeat the read that failed` | 1 | no |
+| Retired: an older build refused correct because the rule read like an instruction to an agent; nothing emits this code any more. | A standing rule is an instruction to agents, so its wording is the user's; the brain's owner approves a proposed rule at a terminal. | Call correct again with the user's own words. Run: gbrain correct --help | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/standing-rules.md#correct_instruction_refused](../../docs/guides/standing-rules.md#correct_instruction_refused)
 

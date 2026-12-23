@@ -30,11 +30,11 @@ import { isStrictIsoDateTime } from '../utils.ts';
 import { slugifySegment } from '../sync.ts';
 import { isAgentVerb } from '../agent-verbs.ts';
 import {
-  accountNumberFields, cadenceDays, capText, dateOfDay, dayNumber, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
+  cadenceDays, capText, dateOfDay, dayNumber, GIFT_STATES, HOUSEHOLD_KINDS, HOUSEHOLD_ROLES, HOUSEHOLD_SCHEMA, HOUSEHOLD_TYPE,
   RECURS, readHouseholdRecord, strictDate, strictMonthDay, type HouseholdIssue, type HouseholdKind, type HouseholdRecord,
 } from '../household/record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment, type HouseholdState } from '../household/assess.ts';
-import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, refuseAccountNumbers, roleClass, stalePlacements, type SubjectClass } from '../household/placement.ts';
+import { aboutOf, classifySubjects, householdWriteAdmission, nonOwnerRoleRefusal, placedReaders, placeHouseholdFrontmatter, placeRecord, roleClass, stalePlacements, type SubjectClass } from '../household/placement.ts';
 import { assertCallerInTeam, assertTeamPlacement } from '../household/team.ts';
 import { refreshAtRiskCandidates } from '../household/at-risk.ts';
 import { TEAM_ID_RE } from '../household/record.ts';
@@ -421,7 +421,7 @@ const household_add: Operation = {
   idempotent: false,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.',
+  description: 'Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.',
   params: {
     kind: { type: 'string', required: true, enum: [...HOUSEHOLD_KINDS], description: 'Record kind.' },
     title: { type: 'string', required: true, description: 'Short title, e.g. "Water bill".' },
@@ -457,7 +457,6 @@ const household_add: Operation = {
     if (!HOUSEHOLD_KINDS.includes(kind)) throw invalidParam(ctx, 'household_add', 'kind', 'household_add: unknown kind.', { choices: HOUSEHOLD_KINDS });
     const title = capText(p.title);
     if (!title) throw invalidParam(ctx, 'household_add', 'title', 'household_add: title is required.', { example: 'Water bill' });
-    refuseAccountNumbers(accountNumberFields(Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'request_id'))));
     const role = p.child === true ? 'child' : p.about_role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_add', 'about_role', 'household_add: unknown role.', { choices: ROLE_ENUM });
     const about = parseAboutSubjects(ctx, 'household_add', p.about, { allowEmptyArray: true }) ?? [];
@@ -617,7 +616,6 @@ const household_mark: Operation = {
     if (!HOUSEHOLD_EVENTS.includes(event)) throw invalidParam(ctx, 'household_mark', 'event', 'household_mark: unknown event.', { choices: HOUSEHOLD_EVENTS });
     const slug = typeof p.slug === 'string' ? p.slug.trim().toLowerCase().replace(/\.md$/, '') : '';
     if (!slug) throw invalidParam(ctx, 'household_mark', 'slug', 'household_mark: slug is required.', { example: 'household/money/bill/water' });
-    refuseAccountNumbers(accountNumberFields({ note: p.note, due: p.due }));
     // GST-4024: the write below carries the stored record too, so secrets.on_write screens only the caller's note here.
     const screened = screenWriteSecrets(ctx, 'household_mark', { note: capText(p.note), ...(typeof p.request_id === 'string' ? { request_id: p.request_id } : {}) });
     const note = screened.params.note as string | null;
