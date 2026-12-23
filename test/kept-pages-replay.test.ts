@@ -1,0 +1,103 @@
+/**
+ * What a purge, and its replay in a restored brain, takes out of the owner's copies of deleted pages.
+ *
+ * 1. Protects: a replayed page purge drops the older copy at that name and keeps the only copy of a page written after the
+ *    purge, with what other copies say about it; a fact purge and its replay take out timeline entries linked to the fact.
+ * 2. Fails when: the replay goes by the page's name alone, or a reworded linked entry stays in a copy.
+ * 3. Real seams: delete_page, purge_fact, the nightly cleanup, a second engine on a copy of the database, replay-purges.
+ */
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { operations } from '../src/core/operations.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { listKeptPages, readKeptRows } from '../src/core/persistence/kept-pages.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { openCopyableBrain, type CopyableBrain } from './helpers/copyable-brain.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const PLAN = 'notes/plan', LIST = 'notes/list', PERSON = 'people/alice-example', CLAIM = 'Vault combination is QX7731';
+const call = (engine: BrainEngine, name: string, params: Record<string, unknown>) => operations.find(op => op.name === name)!.handler(
+  { engine, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, params) as Promise<Record<string, any>>;
+const put = (engine: BrainEngine, slug: string, body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: ${slug}\n---\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+const night = async (engine: BrainEngine, slug: string) => {
+  await engine.softDeletePage(slug, { sourceId: 'default' });
+  await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = $1", [slug]);
+  await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+};
+const copies = async (engine: BrainEngine) => Promise.all((await listKeptPages(engine)).map(async copy => ({ slug: copy.slug, rows: await readKeptRows(engine, copy.id) })));
+const pageId = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+const purgePage = async (engine: BrainEngine, slug: string) => call(engine, 'delete_page', { slug, purge: true, expected_revision: (await call(engine, 'get_page', { slug })).revision, request_id: randomUUID() });
+const purgeFact = async (engine: BrainEngine, id: number) => {
+  const dry = await call(engine, 'purge_fact', { id, dry_run: true });
+  return call(engine, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
+};
+/** A deleted page whose copy holds a timeline entry linked to a fact, in other words than the fact's. */
+const linkedCopy = async (engine: BrainEngine): Promise<number> => {
+  await put(engine, PERSON, 'Alice.');
+  await put(engine, PLAN, 'The plan.');
+  const fact = await engine.insertFact({ fact: CLAIM, kind: 'fact', source: 'test', entity_slug: PERSON } as never, { source_id: 'default' });
+  await engine.addTimelineEntriesBatch([{ slug: PLAN, date: '2026-04-20', source: 'event_fact', summary: 'Alice shared the number of the vault', detail: `fact_id=${fact.id}`, source_id: 'default' },
+    { slug: PLAN, date: '2026-04-21', source: 'test', summary: 'The plan was made', detail: '', source_id: 'default' }] as never);
+  await night(engine, PLAN);
+  expect((await copies(engine))[0]!.rows.timeline_entries).toHaveLength(2);
+  return Number(fact.id);
+};
+
+for (const backend of testBackends()) {
+  const it = (name: string, run: (brain: CopyableBrain, replay: (engine: BrainEngine, archivedAt: string) => Promise<void>) => Promise<void>) => test(`${backend}: ${name}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'kept-replay-')), home = join(root, 'home');
+    try {
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_CONSENT: undefined }, async () => {
+        const brain = await openCopyableBrain(backend, root);
+        try {
+          await registerLocalWriter(brain.engine, 'cli');
+          await run(brain, async (engine, archivedAt) => {
+            const { value } = await replayPurgesCli(engine, ['--archived-at', archivedAt, '--purge-mirror', join(home, '.gbrain', 'purge-events.jsonl'), '--apply']);
+            expect(value.replays).toHaveLength(1);
+          });
+        } finally { await brain.close(); }
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 240_000);
+
+  it('a page purge replayed after a restore keeps the copy of a newer page with that name', async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    await night(brain.engine, PLAN);
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await put(brain.engine, PLAN, 'The old plan, once more.');
+    await purgePage(brain.engine, PLAN);
+    expect(await copies(brain.engine)).toEqual([]);
+
+    await put(restored, PLAN, 'The new plan.');
+    await put(restored, LIST, 'A list.');
+    await restored.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, context) VALUES ($1, $2, 'mentions', 'See the new plan')", [await pageId(restored, LIST), await pageId(restored, PLAN)]);
+    await night(restored, LIST);
+    await night(restored, PLAN);
+    expect((await copies(restored)).map(copy => copy.slug).sort()).toEqual([LIST, PLAN, PLAN]);
+
+    await replay(restored, archivedAt);
+    const left = await copies(restored);
+    expect(left.map(copy => copy.slug).sort()).toEqual([LIST, PLAN]);
+    expect(String(left.find(copy => copy.slug === PLAN)!.rows.pages![0]!.compiled_truth)).toContain('The new plan.');
+    expect(left.find(copy => copy.slug === LIST)!.rows.links!.map(link => link.context)).toEqual(['See the new plan']);
+  });
+
+  it('a fact purge takes its linked timeline entry out of a copy', async ({ engine }) => {
+    await purgeFact(engine, await linkedCopy(engine));
+    expect((await copies(engine)).map(copy => copy.rows.timeline_entries!.map(entry => entry.summary))).toEqual([['The plan was made']]);
+  });
+
+  it('a fact purge replayed after a restore takes its linked timeline entry out of a copy', async (brain, replay) => {
+    const fact = await linkedCopy(brain.engine), archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgeFact(brain.engine, fact);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).map(copy => copy.rows.timeline_entries!.map(entry => entry.summary))).toEqual([['The plan was made']]);
+  });
+}

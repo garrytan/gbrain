@@ -635,6 +635,7 @@ test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
 test/kept-pages-by-order.test.ts
 test/kept-pages-erase-paths.test.ts
+test/kept-pages-replay.test.ts
 test/kept-pages.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
