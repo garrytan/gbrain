@@ -601,6 +601,24 @@ for (const backend of testBackends()) {
         }
       }, 120_000);
 
+      test('an edit of a segmented page that quotes a public facts table is saved without storing its rows, and can be taken back', async () => {
+        for (const [i, rows] of [[factRow(1, 'Example row')], [factRow(1, 'Example row'), STRUCK], [factRow(1, 'Example row'), 'Typed line.'], []].entries()) {
+          for (const where of ['truth', 'timeline'] as const) {
+            const slug = `notes/public-quoting-${where}-${i}-example`;
+            const table = code(facts(...rows));
+            await seedSegmented(slug, paragraphs('Intro.', ...(where === 'timeline' ? ['<!-- timeline -->', '- **2026-10-01** | note — First.'] : []), table), false);
+            const before = await stored(slug);
+            expect(before[where]).toContain(table);
+            const [old_text, new_text] = where === 'truth' ? ['Intro.', 'Intro.\n\n```'] : ['note — First.', 'note — First.\n\n```'];
+            const edit = async (from: string, to: string) => succeed('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: from, new_text: to }] });
+            await edit(old_text, new_text);
+            expect(await stored(slug)).toMatchObject({ facts: before.facts, [where]: before[where].replace(old_text, new_text) });
+            await edit(new_text, old_text);
+            expect(await stored(slug)).toEqual(before);
+          }
+        }
+      }, 180_000);
+
       test('edit_page changes text above the quoted marker and nothing below it', async () => {
         const slug = 'people/edit-above-example';
         const tail = paragraphs(`Facts open with ${BEGIN}.`, 'Hidden terms.', takes('Acme Example launches in May'), '## Facts',

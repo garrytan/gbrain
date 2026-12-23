@@ -161,16 +161,20 @@ function keepsPieces(before: HiddenPiece[], after: HiddenPiece[]): boolean {
 
 /**
  * Whether these replacements in a segmented page make a facts or takes marker of it live that readers skip as quoted in
- * code, or the other way round. Code is paired over a whole section, so only the lines that hold a code fence or a marker are kept.
+ * code, or the other way round. A facts table with only public rows doesn't count: it hides nothing. Code is paired over
+ * a whole section, so only facts tables and the lines that hold a code fence or a marker are kept.
  */
-export async function changesQuoting(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[]): Promise<boolean> {
+export async function changesQuoting(engine: BrainEngine, page: Page, replacements: readonly BodyReplacement[], omit: ReadonlySet<number> = new Set()): Promise<boolean> {
   const fenced = ['facts', 'takes', 'tail'];
   if (!(await engine.readManifest(Number(page.id))).some(entry => (entry.protectedRegions as StoredRegion[]).some(region => fenced.includes(region.kind)))) return false;
-  const quoting = async (edits: readonly BodyReplacement[]) => {
+  const markers = async (edits: readonly BodyReplacement[]) => {
     const sections = [''];
+    let inTable = false;
     const keep = (line: string) => {
-      if (line === '\0') sections.push('');
-      else if (/```|~~~|gbrain:/.test(line)) sections[sections.length - 1] += `${line}\n`;
+      if (line === '\0') { sections.push(''); inTable = false; return; }
+      if (inTable || /```|~~~|gbrain:/.test(line)) sections[sections.length - 1] += `${line}\n`;
+      const [begin, end] = [line.lastIndexOf(FACTS_FENCE_BEGIN), line.lastIndexOf(FACTS_FENCE_END)];
+      if (begin !== end) inTable = begin > end;
     };
     let rest = '';
     for await (const chunk of storedBodyChunks(engine, page, edits, '\n\0\n')) {
@@ -182,10 +186,18 @@ export async function changesQuoting(engine: BrainEngine, page: Page, replacemen
     keep(rest);
     return sections.map(text => {
       const code = scanMarkdownCode(text);
-      return Array.from(text.matchAll(MARKERS), mark => (codeEndAt(code, mark.index) === -1 ? 'r' : 'q')).join('');
-    }).join(' ');
+      const open = factsRegions(text).filter(({ start, end }) => allPublic(text.slice(start, end), omit));
+      return Array.from(text.matchAll(MARKERS), ({ index }) => ({ quoted: codeEndAt(code, index) !== -1, open: open.some(({ start, end }) => index >= start && index < end) }));
+    });
   };
-  return await quoting([]) !== await quoting(replacements);
+  const [before, after] = [await markers([]), await markers(replacements)];
+  return before.some((marks, i) => marks.length !== after[i]!.length || marks.some((mark, n) => mark.quoted !== after[i]![n]!.quoted && !(mark.open && after[i]![n]!.open)));
+}
+
+/** Whether a facts table reads whole and holds only rows this writer may see. */
+function allPublic(table: string, omit: ReadonlySet<number>): boolean {
+  const { facts, warnings } = parseFactsFenceFor(table, { reader: true });
+  return warnings.length === 0 && facts.every(fact => fact.visibility === 'world' && !omit.has(fact.rowNum));
 }
 
 const takesQuoted = (body: string): boolean => protectedRegions(body, PROTECTED_PAIRS.slice(1)).regions[0]?.read === false;
