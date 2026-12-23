@@ -277,24 +277,31 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
   const renamed = new Set<string>(), pageOf = new Map<string, ShadowPath>(), arrivals: Array<[ShadowPath, Omit<PassEntry, 'pageId' | 'revision'>]> = [];
-  let renames: Promise<Map<string, { from: string; identityHead?: string }> | null> | null = null;
+  type GitRename = { from: string; identityHead?: string; at: 'commit' | 'disk' };
+  let renames: Promise<Map<string, GitRename> | null> | null = null;
   const downgrades: DowngradedRename[] = [];
   // #6729, as discovery confirms them: the commit range's renames, then (working mode) the dirty tree's, whose target side
   // is read from disk and whose kept renames are bound to the bytes the verdict read (identityHead, checked at import).
   const gitRenames = () => renames ??= (async () => {
     if (!deleteEntries.size && !level.heldRenames.length) return null;
     const confirm = { sourceId: level.sourceId, sourcePathOf: (path: string) => entryPaths(level, path).sourcePath };
-    const manifests: SyncManifest[] = [];
+    const manifests: SyncManifest[] = [], pairs = new Map<string, GitRename>();
     if (level.baselineCommit && level.baselineCommit !== level.head) {
       const delta = await confirmedSyncDelta(engine, level.gitRoot, level.baselineCommit, level.head, confirm);
-      if (delta.status === 'ok') manifests.push(delta.manifest);
+      if (delta.status === 'ok') { manifests.push(delta.manifest); for (const { from, to } of delta.manifest.renamed) pairs.set(to, { from, at: 'commit' }); }
       else if (level.mode === 'committed') return null;
     }
-    if (level.mode === 'working') manifests.push(await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm));
+    if (level.mode === 'working') {
+      const dirty = await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm);
+      manifests.push(dirty);
+      // A file moved in a commit and again on disk comes from where the commit moved it.
+      const origins = dirty.renamed.map(pair => pairs.get(pair.from)?.from ?? pair.from);
+      dirty.renamed.forEach(({ to, identityHead }, i) => pairs.set(to, { from: origins[i]!, at: 'disk', ...(identityHead ? { identityHead } : {}) }));
+    }
     if (!manifests.length) return null;
     // The inexact renames whose identity was not kept are reported (and recorded) as discovery reported them.
     downgrades.push(...manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: entryPaths(level, pair.from).sourcePath, to: entryPaths(level, pair.to).sourcePath })));
-    return new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
+    return pairs;
   })();
   for (const [slug, claimants] of claims) {
     if (step.due()) await step.pause();
@@ -346,14 +353,15 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     arrivals.push([winner, base]);
     if (gone) { pageOf.set(winner.path, gone); renamed.add(gone.path); }
   }
-  // #14001: a page still without a file is deleted only when no other pairing of the round's files gives it one.
+  // #14001: a file may have gone to a page by old bytes, and the page it really belongs to is still without one.
   const lost = arrivals.length ? deletes.filter(gone => gone.pageId !== null && deleteEntries.has(gone.path) && !renamed.has(gone.path)) : [];
   if (lost.length) {
     await step.pause();
     assertActive?.();
     const committed = level.baselineCommit ? readTreeBlobs(level.gitRoot, level.baselineCommit, [...leaving.keys()]) : null;
-    keepMovedPages(arrivals.map(([entry]) => entry), lost, pageOf, gone => [...new Set([...gone.state.record?.blobOids ?? [], ...(committed?.has(gone.path) ? [committed.get(gone.path)!.oid] : [])])],
-      new Map([...await gitRenames() ?? []].map(([to, { from }]) => [from, to])));
+    // A committed rename says nothing about a file that was changed on disk since.
+    const git = await gitRenames(), renamedTo = new Map(arrivals.flatMap(([entry]) => { const pair = git?.get(entry.path); return pair && (pair.at === 'disk' || entry.state.level === entry.state.tree) ? [[pair.from, entry.path] as const] : []; }));
+    keepMovedPages(arrivals.map(([entry]) => entry), lost, pageOf, gone => committed?.get(gone.path)?.oid, renamedTo);
   }
   const pairs = await (renames as ReturnType<typeof gitRenames> | null);
   for (const [entry, base] of arrivals) {

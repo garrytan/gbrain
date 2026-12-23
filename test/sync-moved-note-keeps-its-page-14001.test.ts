@@ -47,9 +47,10 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
       await sync(engine);
       write(root, 'notes/b.md', note('Doc B', ONLY_COPY));
       await sync(engine, working);
+      undo(root, 'notes/b.md');
       for (const [path, text] of Object.entries(edits)) write(root, path, text);
       await sync(engine, working);
-      undo(root, ...Object.keys(edits));
+      undo(root, 'notes/b.md', ...Object.keys(edits));
       const before = await pages(engine);
       await body({ engine, root, before });
       const versions = await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM page_versions WHERE page_id=$1', [before.get('notes/b')]);
@@ -96,6 +97,68 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
     git(root, 'rm', '-q', 'notes/c.md');
     commit(root, 'move b, remove c');
     await sync(engine);
+    expect(await pages(engine)).toEqual(new Map([['notes/e', before.get('notes/e')!], ['notes/f', before.get('notes/b')!]]));
+  });
+
+  moved('the same moves, one of them in a commit and then again on disk', files, swapped, async ({ engine, root, before }) => {
+    git(root, 'mv', 'notes/b.md', 'notes/m.md');
+    commit(root, 'move b');
+    git(root, 'mv', 'notes/m.md', 'notes/f.md');
+    git(root, 'mv', 'notes/c.md', 'notes/q.md');
+    await sync(engine, working);
+    expect(await pages(engine)).toEqual(both(before));
+  });
+
+  moved('one note moved and two removed, which had its text, beside a new note with the text it had: only the removed ones lose their page', { ...files, 'notes/d.md': note('Doc D', 'Notes on acme-example.') },
+    { 'notes/b.md': note('Template', 'Write here.'), 'notes/c.md': Y, 'notes/d.md': Y }, async ({ engine, root, before }) => {
+      git(root, 'mv', 'notes/b.md', 'notes/f.md');
+      git(root, 'rm', '-q', 'notes/c.md', 'notes/d.md');
+      write(root, 'notes/q.md', note('Template', 'Write here.'));
+      commit(root, 'move b, remove c and d, add q');
+      await sync(engine);
+      const after = await pages(engine);
+      expect([...after.keys()].sort()).toEqual(['notes/e', 'notes/f', 'notes/q']);
+      expect(after.get('notes/f')).toBe(before.get('notes/b')!);
+      expect([...before.values()]).not.toContain(after.get('notes/q')!);
+    });
+
+  moved('one of two notes with the same text moved, the other removed: Git may name either, and the one last synced with that text keeps its page', { ...files, 'notes/a.md': Y }, { 'notes/a.md': Z }, async ({ engine, root, before }) => {
+    git(root, 'mv', 'notes/b.md', 'notes/f.md');
+    git(root, 'rm', '-q', 'notes/a.md');
+    commit(root, 'move b, remove a');
+    await sync(engine);
+    expect(await pages(engine)).toEqual(new Map([['notes/c', before.get('notes/c')!], ['notes/e', before.get('notes/e')!], ['notes/f', before.get('notes/b')!]]));
+  });
+
+  moved('a note removed beside two new notes with the text it had: both are new, and copies of another note take no page', files, swapped, async ({ engine, root, before }) => {
+    git(root, 'rm', '-q', 'notes/b.md');
+    write(root, 'notes/e1.md', Z);
+    write(root, 'notes/e2.md', Z);
+    commit(root, 'remove b, copy e');
+    await sync(engine);
+    const after = await pages(engine);
+    expect([...after.keys()].sort()).toEqual(['notes/c', 'notes/e', 'notes/e1', 'notes/e2']);
+    for (const slug of ['notes/e1', 'notes/e2']) expect([...before.values()]).not.toContain(after.get(slug)!);
+  });
+
+  moved('both notes moved beside two copies of the note whose text one had', files, swapped, async ({ engine, root, before }) => {
+    moveBoth(root);
+    write(root, 'notes/e1.md', Z);
+    write(root, 'notes/e2.md', Z);
+    commit(root, 'move both, copy e');
+    await sync(engine);
+    const after = await pages(engine);
+    expect([after.get('notes/f'), after.get('notes/q')]).toEqual([before.get('notes/b')!, before.get('notes/c')!]);
+  });
+
+  moved('a committed move that was undone and replaced on disk by another note\'s move', files, {}, async ({ engine, root, before }) => {
+    git(root, 'mv', 'notes/c.md', 'notes/f.md');
+    git(root, 'rm', '-qf', 'notes/b.md');
+    commit(root, 'move c, remove b');
+    git(root, 'restore', '--source=HEAD^', '--staged', '--worktree', '--', 'notes');
+    git(root, 'mv', 'notes/b.md', 'notes/f.md');
+    git(root, 'rm', '-qf', 'notes/c.md');
+    await sync(engine, working);
     expect(await pages(engine)).toEqual(new Map([['notes/e', before.get('notes/e')!], ['notes/f', before.get('notes/b')!]]));
   });
 
