@@ -16,7 +16,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, type AuthInfo, type ExplicitReadBinding } from '../ops/contract.ts';
 import { isValidSourceId, NO_SOURCES } from '../source-id.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { existingMember } from './members.ts';
 
@@ -121,7 +121,13 @@ export async function personalSourcesHiddenFromAny(engine: Pick<BrainEngine, 'ex
  */
 export async function memberFloorScope<T extends ReadScopeOpts>(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, opts: T, member: () => Promise<string | null>, audience: readonly string[] | null = null): Promise<T> {
   const ids = floorIds(opts);
-  if (!ids.length || !(await hiddenPersonalSources(engine, ids, '', true)).size) return opts;
+  if (!ids.length) return opts;
+  // The Rust store keeps no bindings and refuses the lookup; its unpinned stdio server reads the default source as before.
+  const personal = await hiddenPersonalSources(engine, ids, '', true).catch(e => {
+    if (opts.auth || opts.localFederatedSourceIds?.length || !isEngineCapabilityRefusal(e)) throw e;
+    return new Set<string>();
+  });
+  if (!personal.size) return opts;
   const id = await member();
   const owner = !!id && id === await (await import('./owner.ts')).ownerMemberId(engine);
   const hidden = !id || owner ? new Set<string>() : await hiddenPersonalSources(engine, ids, id, false);
