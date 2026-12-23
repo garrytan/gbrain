@@ -704,6 +704,7 @@ export async function initSchema(): Promise<void> {
   // Lock-census (PR6 D5): INTENTIONALLY brain-global (session lock, fixed key 42) — schema replay mutates the whole database, not one source.
   await conn`SELECT pg_advisory_lock(42)`;
   try {
+    await (await import('./taken-table-names.ts')).assertTableNamesFree('postgres', q => conn.unsafe(q)); // #13352
     // #4477: run the same forward-reference bootstrap as
     // PostgresEngine.initSchema BEFORE replaying the schema blob. Without
     // it, an older brain whose tables predate the blob's forward-referenced

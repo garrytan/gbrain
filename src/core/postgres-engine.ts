@@ -908,7 +908,7 @@ export class PostgresEngine implements BrainEngine {
       ? await this.connectionManager.ddl()
       : this.sql;
     const { assertTableNamesFree } = await import('./taken-table-names.ts'); // engine-dynamic-import-ok: initSchema only, loads the graduation inventory and migrate.ts
-    await assertTableNamesFree('postgres', q => pool.unsafe(q)); // #13352: before this reads `config`, which may be another application's
+    const { holdsBrain } = await assertTableNamesFree('postgres', q => pool.unsafe(q)); // #13352: before this reads `config`, which may be another application's
 
     let dims: number = DEFAULT_EMBEDDING_DIMENSIONS;
     let model: string = DEFAULT_EMBEDDING_MODEL;
@@ -946,6 +946,7 @@ export class PostgresEngine implements BrainEngine {
       await withSchemaMigrationLock(this, async () => {
         const newest = registeredLatestVersion();
         const ddlQuery = (q: string, p?: unknown[]) => pool.unsafe(q, p as never);
+        if (!holdsBrain) await assertTableNamesFree('postgres', q => pool.unsafe(q)); // #13352: another application may have created its tables while this waited for the lock
         const replayState = await readSchemaReplayState(ddlQuery, newest); // #7776: refuses client_behind before any DDL
         const lockedIdentity = storedIdentity ? null : await readStoredEmbeddingIdentity(this);
         if (lockedIdentity?.model) {

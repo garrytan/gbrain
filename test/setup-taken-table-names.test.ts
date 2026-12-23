@@ -6,7 +6,7 @@
  * A schema with any sign of a brain (at head, damaged, or left by an interrupted setup) is never refused.
  * Both engines: PGLite always, Postgres with DATABASE_URL (test/postgres-unit-arms.txt).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import postgres from '#postgres';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +20,8 @@ import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { listRelations } from '../src/core/persistence/graduation-inventory.ts';
 import { assertTableNamesFree } from '../src/core/taken-table-names.ts';
+import * as db from '../src/core/db.ts';
+import { INIT_SCHEMA_LOCK_KEY } from '../src/core/postgres-engine/init-schema-lock.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -41,8 +43,8 @@ const REPORTED: ReadonlyArray<readonly [name: string, ...ddl: string[]]> = [
 ];
 
 /** Each of these, with gbrain's own columns, is enough to show a brain. */
-const EVIDENCE_TABLES = ['pages', 'content_chunks', 'page_versions', 'sources', 'ingest_log', 'files', 'facts', 'takes',
-  'minion_jobs', 'gbrain_cycle_locks', 'persistence_brain'];
+const EVIDENCE_TABLES = ['pages', 'content_chunks', 'page_versions', 'ingest_log', 'facts', 'takes', 'minion_jobs',
+  'gbrain_cycle_locks', 'persistence_brain'];
 
 const COLUMNS_SQL = `SELECT c.relname AS t, a.attname AS c, format_type(a.atttypid, a.atttypmod) AS type
   FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -223,7 +225,7 @@ for (const kind of testBackends()) {
       await check(engine);
       await engine.executeRaw('DROP TABLE tags');
       await engine.executeRaw('ALTER TABLE tags_moved RENAME TO tags');
-      for (const gone of EVIDENCE_TABLES) await engine.executeRaw(`DROP TABLE ${gone} CASCADE`);
+      for (const gone of EVIDENCE_TABLES.slice(1)) await engine.executeRaw(`DROP TABLE ${gone} CASCADE`);
       await check(engine);
     }, 300_000);
 
@@ -236,6 +238,113 @@ for (const kind of testBackends()) {
       await engine.executeRaw('CREATE INDEX page_versions ON documents (page_id, compiled_truth)');
       const before = await contents(engine, 'pages');
       expect((await refusal(engine.initSchema())).detail).toBe('public.links, public.pages, public.raw_data');
+      expect(await contents(engine, 'pages')).toEqual(before);
+    }, 300_000);
+
+    test('generic columns gbrain also has, or many gbrain names, do not show a brain, and no column is dropped', async () => {
+      const lookAlikes: ReadonlyArray<readonly [table: string, ...ddl: string[]]> = [
+        ['files', 'CREATE TABLE files (id int PRIMARY KEY, source_id text, page_id int, page_slug text, storage_path text, content_hash text, storage_url text)',
+          "INSERT INTO files VALUES (1, 'a', 1, 'about', 'a.txt', 'abc', 'https://files.example/a.txt')"],
+        ['sources', 'CREATE TABLE sources (id text PRIMARY KEY, name text, local_path text, last_commit text, last_sync_at timestamptz, config jsonb)',
+          "INSERT INTO sources VALUES ('a', 'a', '/a', 'abc', now(), '{}')"],
+        ['facts', 'CREATE TABLE facts (id int)', 'INSERT INTO facts VALUES (1)',
+          ...names.filter(name => name !== 'facts').slice(0, 40).map(name => `CREATE TABLE ${name} (id int)`)],
+      ];
+      for (const [table, ...ddl] of lookAlikes) {
+        const engine = await connect(await create());
+        for (const sql of ddl) await engine.executeRaw(sql);
+        const before = await contents(engine, table);
+        expect((await refusal(engine.initSchema())).detail).toContain(`public.${table}`);
+        expect(await contents(engine, table)).toEqual(before);
+        await close(engine);
+      }
+    }, 300_000);
+
+    test('a table further along the search path is refused too, because setup would alter it', async () => {
+      const where = await create();
+      let engine = await connect(where);
+      await engine.executeRaw('CREATE SCHEMA brain_example');
+      await engine.executeRaw('CREATE TABLE public.facts (id int)');
+      await engine.executeRaw('INSERT INTO public.facts VALUES (1)');
+      const triggers = () => engine.executeRaw(`SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.facts'::regclass`);
+      if (kind === 'postgres') {
+        await engine.executeRaw(`ALTER DATABASE ${where} SET search_path TO brain_example, public`);
+        await close(engine);
+        engine = await connect(where);
+      } else await engine.executeRaw('SET search_path TO brain_example, public');
+      expect(await engine.executeRaw('SELECT current_schema() AS s')).toEqual([{ s: 'brain_example' }]);
+      const before = await contents(engine, 'facts');
+      const error = await refusal(engine.initSchema());
+      expect(error.detail).toBe('public.facts');
+      expect(error.message).toContain("outside gbrain's search_path");
+      expect(await contents(engine, 'facts')).toEqual(before);
+      expect(await triggers()).toEqual([]);
+    }, 300_000);
+
+    test.if(kind === 'postgres')('a table another application creates while setup waits for the schema lock is refused', async () => {
+      const where = await create();
+      const engine = await connect(where);
+      const other = postgres(databaseUrl(where), { max: 1, prepare: false });
+      try {
+        await other.unsafe(`SELECT pg_advisory_lock(${INIT_SCHEMA_LOCK_KEY})`);
+        let waiting: () => void;
+        const waits = new Promise<void>(resolve => { waiting = resolve; });
+        const write = process.stderr.write.bind(process.stderr);
+        const spy = spyOn(process.stderr, 'write').mockImplementation(((chunk: string, ...rest: never[]) => {
+          if (String(chunk).includes('waiting for the schema advisory lock')) waiting();
+          return write(chunk, ...rest);
+        }) as typeof process.stderr.write);
+        const setup = refusal(engine.initSchema());
+        await waits;
+        spy.mockRestore();
+        await other.unsafe('CREATE TABLE config (key text PRIMARY KEY, value text)');
+        await other.unsafe("INSERT INTO config VALUES ('version', '7')");
+        const before = await contents(engine, 'config');
+        await other.unsafe(`SELECT pg_advisory_unlock(${INIT_SCHEMA_LOCK_KEY})`);
+        expect((await setup).detail).toBe('public.config');
+        expect(await contents(engine, 'config')).toEqual(before);
+      } finally {
+        await other.end();
+      }
+    }, 300_000);
+
+    test.if(kind === 'postgres')('a command pointed at another application\'s database stops instead of writing into its config', async () => {
+      const cases: ReadonlyArray<readonly string[]> = [
+        ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '7'), ('search.mode', 'theirs')"],
+        ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '2024'), ('search.mode', 'theirs')"],
+        ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('search.mode', 'theirs')"],
+        ['CREATE TABLE config (id int PRIMARY KEY, data jsonb)', "INSERT INTO config VALUES (1, '{}')"],
+      ];
+      for (const ddl of cases) {
+        const where = await create();
+        const engine = await connect(where);
+        for (const sql of ddl) await engine.executeRaw(sql);
+        const before = await contents(engine, 'config');
+        for (const args of [['config', 'set', 'search.mode', 'balanced'], ['init', '--migrate-only', '--json']]) {
+          const home = mkdtempSync(join(work, 'home-'));
+          const env: Record<string, string | undefined> = { ...process.env, HOME: home, GBRAIN_HOME: home, NO_COLOR: '1', GBRAIN_DATABASE_URL: databaseUrl(where) };
+          delete env.DATABASE_URL;
+          const proc = Bun.spawn(['bun', CLI, ...args], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+          const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+          expect(code, stderr + stdout).toBe(1);
+          expect(stderr + stdout).toContain('foreign_table');
+        }
+        expect(await contents(engine, 'config')).toEqual(before);
+        await close(engine);
+      }
+    }, 300_000);
+
+    test.if(kind === 'postgres')('db.initSchema refuses as well', async () => {
+      const where = await create();
+      const engine = await connect(where);
+      await engine.executeRaw('CREATE TABLE pages (id serial PRIMARY KEY, name text)');
+      const before = await contents(engine, 'pages');
+      await db.connect({ engine: 'postgres', database_url: databaseUrl(where) });
+      try {
+        await refusal(db.initSchema());
+      } finally {
+        await db.disconnect();
+      }
       expect(await contents(engine, 'pages')).toEqual(before);
     }, 300_000);
 
@@ -258,8 +367,8 @@ for (const kind of testBackends()) {
         await engine.executeRaw(`CREATE SCHEMA only_${table}`);
         await engine.executeRaw(`CREATE TABLE only_${table}.${table} (LIKE public.${table})`);
         await engine.transaction(async tx => {
-          await tx.executeRaw(`SET LOCAL search_path TO only_${table}, public`);
-          await check(tx);
+          await tx.executeRaw(`SET LOCAL search_path TO only_${table}`);
+          expect(await assertTableNamesFree(kind, q => tx.executeRaw(q))).toEqual({ holdsBrain: true });
         });
       }
     }, 300_000);

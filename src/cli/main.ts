@@ -2763,12 +2763,15 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   if (opts.probeOnly || opts.readOnly || isReadOnlyEngine(engine)) { await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' }); return; }
   // v0.41.6.0 D4: race-tolerant CLI-side migration runner; retry+poll quiets
   // concurrent deadlock races and warns only when migrations stay stuck.
+  let schemaUnclear = false;
   try {
     // migrate.ts loads every migration module; only a brain that is behind needs it.
-    const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
+    const { hasPendingMigrations, schemaVersionSeen } = await import('../core/migrate-pending.ts');
+    const { LATEST_SCHEMA_VERSION } = await import('../core/schema-migrations/latest.generated.ts');
     const result = await hasPendingMigrations(engine)
       ? await withoutRequestConfigSnapshot(async () => (await import('../core/migrate.ts')).tryRunPendingMigrations(engine))
       : { status: 'not_needed' as const };
+    schemaUnclear = result.status === 'persistent' || result.status === 'error' || (schemaVersionSeen(engine) ?? 0) > LATEST_SCHEMA_VERSION;
     if (result.status === 'persistent') {
       writeCliNotice(migrationsNotice('Schema migrations are pending: another process attempted them but they did not complete within the retry window (usually transient). If it persists, check `gbrain doctor` for stale advisory locks and `gbrain jobs supervisor status` for crashed migration workers.'));
     } else if (result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)) {
@@ -2780,8 +2783,12 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
     // 'ok', 'not_needed', 'race_resolved' → silent (the common-case outcomes).
   } catch (err) {
     // Last-resort defense in case the helper itself throws unexpectedly.
+    schemaUnclear = true;
     if (!(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected): ${(err as Error).message}`));
   }
+
+  // #13352: with another application's tables in the way there is no brain here, and the command would write into them.
+  if (schemaUnclear) await (await import('../core/taken-table-names.ts')).refuseForeignTables(engine);
 
   const pendingUpgrade = await pendingUpgradeMigrationsNotice(engine, dispatchedCommand, VERSION);
   if (pendingUpgrade) writeCliNotice(pendingUpgrade);
