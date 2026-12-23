@@ -17,7 +17,6 @@ important: regression
 
 ### Changed
 - Some duplicates will now stay. When two facts say the same thing in different words, gbrain keeps both, because no simple rule can tell a rewording from a different fact. In our made-up comparison set the older check merged most rewordings, and the new rule merges none. `dedup_vetoed` counts the pairs that were kept. `gbrain config set facts.dedup_veto off` brings the old merging back, with its losses.
-- `gbrain recall` prints how old each fact is, since an old and a new version of a fact can now both be listed.
 - `gbrain remember` still replaces an older fact of the same kind as before, except one that differs only in such a sign.
 - A change you make yourself still ends the old fact, whether you use `correct`, `remember` with `replaces`, or edit the row in the page's Facts table. That now also works when only a sign or a mark such as `%` changes, where `remember` with `replaces` used to answer "already knew this" and keep the old fact.
 
