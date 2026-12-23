@@ -460,12 +460,12 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     }
     const storage = await storageOf(run);
     // Encrypting takes the vault lock first and this store's lock second, so removing the key of the saved keys does too, and looks at their file again right before.
-    const remove = () => removeCredential(dirs, id!, version, { acceptLoss, expect, storage, heldElsewhere: async (...held) => {
+    const remove = (assertStillAllowed?: () => void) => removeCredential(dirs, id!, version, { acceptLoss, expect, storage, assertStillAllowed, heldElsewhere: async (...held) => {
       const found = await heldElsewhere(run)(...held);
       await refuseSavedKeysId(id, true);
       return found;
     } });
-    const removed = id === SAVED_KEYS_ID ? await withVaultLockAsync(credentialsPath(), async () => { await refuseSavedKeysId(id, true); return remove(); }) : await remove();
+    const removed = id === SAVED_KEYS_ID ? await withVaultLockAsync(credentialsPath(), async assertHeld => { await refuseSavedKeysId(id, true); return remove(assertHeld); }) : await remove();
     const notices = await autoUpload(run);
     return { result: { ok: true, removed, notices }, text: [`Removed ${removed.length} stored version${removed.length === 1 ? '' : 's'} of ${id}. Backups that already hold it were not changed.`, ...say(notices)] };
   },

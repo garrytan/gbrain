@@ -9,7 +9,9 @@ import { executeCreds } from '../src/commands/creds.ts';
 import * as atomic from '../src/core/atomic-write.ts';
 import { savedKeyReason, savedKeysRevision, savedKeyStatuses, savedProviderKeys } from '../src/core/ai/saved-provider-keys.ts';
 import { atomicStagingPath } from '../src/core/atomic-write.ts';
+import * as seals from '../src/core/creds/vault-seal.ts';
 import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
+import { custodyDirs, withStoreLock } from '../src/core/custody/state.ts';
 import { FileVaultBackend, parseVaultFile, withVaultLockAsync } from '../src/core/creds/vault.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -116,6 +118,46 @@ describe('moving to the encrypted file and back', () => {
     expect((await v.get('google:alice@example.com'))!.secret).toEqual({ access_token: 'fake-access-444', refresh_token: REFRESH, expiry: at });
   });
 
+  test('a service sign-in is never in the clear, and keeps the newest refresh token when two programs refresh it at once', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    const id = 'linear:alice@example.com';
+    const service = { service_url: 'https://mcp.example.com/mcp', token_endpoint: 'https://auth.example.com/token', token_endpoint_auth_methods: ['client_secret_post'], resource: 'https://mcp.example.com' };
+    const entry = { id, provider: 'linear', kind: 'oauth2' as const, client_ref: 'byo' as const, secret: { access_token: 'fake-service-access-0', refresh_token: 'fake-service-refresh-0', expiry: at }, meta: { connected_at: at, account: 'alice@example.com', client_id: 'fake-registration', scopes: ['read'], service_login: service } };
+    const saved = await vault(m).commitGrant({ entry, client: { provider: 'linear', client_id: 'fake-registration', client_secret: 'fake-service-secret', account: 'alice@example.com', created_at: at }, expectedGeneration: null });
+    const inTheClear = () => ['fake-service-', 'service_login', 'auth.example.com', REFRESH].filter(value => raw(m).includes(value));
+    expect(encrypted(m)).toBe(true);
+    expect(inTheClear()).toEqual([]);
+    expect(await vault(m).get(id)).toEqual(saved);
+    expect((await vault(m).getClientById('linear', 'fake-registration', 'alice@example.com'))?.client_secret).toBe('fake-service-secret');
+
+    // Every refresh token works once, as with a service that replaces it at each use.
+    const program = join(m.gbrain, '..', 'refresh.ts');
+    writeFileSync(program, `import { FileVaultBackend } from ${JSON.stringify(join(import.meta.dir, '../src/core/creds/vault.ts'))};
+const v = new FileVaultBackend(${JSON.stringify(file(m))}), id = ${JSON.stringify(id)};
+for (let i = 0; i < 5; i++) {
+  const release = await v.leaseRefresh(id, ${saved.meta.grant_generation});
+  try {
+    const now = (await v.get(id)).secret.refresh_token, next = 'fake-service-refresh-' + (Number(now.split('-').pop()) + 1);
+    await Bun.sleep(5);
+    await v.casUpdateTokens(id, ${saved.meta.grant_generation}, { secret: { access_token: next.replace('refresh', 'access'), refresh_token: next }, meta: { last_refresh_ok_at: new Date().toISOString() } });
+    console.log(now);
+  } finally { release(); }
+}
+`);
+    const runs = [0, 1].map(() => Bun.spawn(['bun', program], { env: { ...process.env, ...m.env } as Record<string, string>, stdout: 'pipe', stderr: 'pipe' }));
+    const used = await Promise.all(runs.map(async run => { const [out, err, code] = [await new Response(run.stdout).text(), await new Response(run.stderr).text(), await run.exited]; expect({ code, err }).toEqual({ code: 0, err: '' }); return out.trim().split('\n'); }));
+    expect(used.flat().sort()).toEqual(Array.from({ length: 10 }, (_, i) => `fake-service-refresh-${i}`));
+    const after = (await vault(m).get(id))!;
+    expect(after.secret).toEqual({ access_token: 'fake-service-access-10', refresh_token: 'fake-service-refresh-10', expiry: at });
+    expect(after.meta).toMatchObject({ ...saved.meta, service_login: service });
+    expect(inTheClear()).toEqual([]);
+
+    expect(await vault(m).disconnectAccountWithEntry(id, 'linear', 'alice@example.com', true, saved.meta.grant_generation)).toMatchObject({ disconnected: true, purgedClient: true });
+    expect(await vault(m).get(id)).toBeNull();
+    expect((await vault(m).get('google:alice@example.com'))!.secret.refresh_token).toBe(REFRESH);
+  }, 60_000);
+
   test('a first save after setup is encrypted from the start, and nothing changes without setup', async () => {
     const m = machine();
     await confirmed(m);
@@ -149,6 +191,141 @@ describe('moving to the encrypted file and back', () => {
     expect(encrypted(m)).toBe(true);
     await creds(m, 'decrypt');
     expect(raw(m)).toBe(OLD);
+  });
+});
+
+describe('a change that lost the vault lock while the computer slept', () => {
+  /** Lets another program take the lock and save, at the moment the change is about to replace the file. */
+  async function overtaken(m: Machine, theirs: string, change: () => Promise<unknown>): Promise<unknown> {
+    const real = atomic.atomicWriteFileSync;
+    let slept = false;
+    const pause = spyOn(atomic, 'atomicWriteFileSync').mockImplementation(((path: string, ...rest: [string]) => {
+      if (path === file(m) && !slept) {
+        slept = true;
+        writeFileSync(`${file(m)}.lock`, JSON.stringify({ pid: process.pid, nonce: 'another-program', at: Date.now() }));
+        writeFileSync(file(m), theirs, { mode: 0o600 });
+      }
+      return real(path, ...rest);
+    }) as typeof real);
+    try { return await change().then(() => 'saved', (error: { code?: string }) => error.code); } finally {
+      pause.mockRestore();
+      expect(slept).toBe(true);
+      rmSync(`${file(m)}.lock`, { force: true });
+    }
+  }
+
+  test('writes nothing over what was saved in between, encrypted or not', async () => {
+    const m = withOldFile();
+    const newer = OLD.replace(REFRESH, 'fake-newer-refresh');
+    const { key, keyFile } = await m.init();
+    rmSync(keyFile);
+    await m.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key));
+    const before = raw(m);
+    const entry = (await vault(m).get('google:alice@example.com'))!;
+    await vault(m).put({ ...entry, secret: { refresh_token: 'fake-newer-refresh' } });
+    const theirs = raw(m);
+    writeFileSync(file(m), before);
+
+    expect(await overtaken(m, theirs, () => inEnv(m, () => vault(m).put({ ...entry, id: 'google:bob@example.com' })))).toBe('vault_lock_busy');
+    expect(raw(m)).toBe(theirs);
+    writeFileSync(file(m), before);
+    expect(await overtaken(m, theirs, () => inEnv(m, () => vault(m).decrypt()))).toBe('vault_lock_busy');
+    expect(raw(m)).toBe(theirs);
+    expect(existsSync(`${file(m)}.readable`)).toBe(false);
+
+    expect((await creds(m, 'decrypt')).exit).toBe(0);
+    writeFileSync(file(m), OLD);
+    expect(await overtaken(m, newer, () => inEnv(m, () => vault(m).encrypt('asked')))).toBe('vault_lock_busy');
+    expect(raw(m)).toBe(newer);
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+    expect((await vault(m).get('google:alice@example.com'))!.secret.refresh_token).toBe('fake-newer-refresh');
+    expect(readdirSync(m.gbrain).filter(name => name.includes('.tmp.'))).toEqual([]);
+  });
+
+  /** Lets another program take the lock right after the change has read the file. */
+  async function overtakenAfterReading(m: Machine, theirs: string, readableToo: boolean, change: () => Promise<unknown>): Promise<unknown> {
+    const real = seals.parseSealedVault;
+    let slept = false;
+    const pause = spyOn(seals, 'parseSealedVault').mockImplementation(text => {
+      const parsed = real(text);
+      if (!slept) {
+        slept = true;
+        rmSync(`${file(m)}.lock`);
+        writeFileSync(file(m), theirs, { mode: 0o600 });
+        if (readableToo) writeFileSync(`${file(m)}.readable`, '{}');
+        writeFileSync(`${file(m)}.tmp.00000000-0000-4000-8000-000000000000`, 'a save under way');
+      }
+      return parsed;
+    });
+    try { return await inEnv(m, change).then(done => done, (error: { code?: string }) => error.code); } finally { pause.mockRestore(); }
+  }
+
+  test('encrypt neither claims success nor undoes a decrypt that came in between', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    const sealed = raw(m);
+    const untouched = () => readdirSync(m.gbrain).filter(name => /\.(readable|tmp\.)/.test(name)).length;
+    expect(await overtakenAfterReading(m, OLD, true, () => vault(m).encrypt('asked'))).toBe('vault_lock_busy');
+    expect({ raw: raw(m), untouched: untouched() }).toEqual({ raw: OLD, untouched: 2 });
+    expect(await overtakenAfterReading(m, OLD, true, () => vault(m).encrypt('asked'))).toBe('vault_lock_busy');
+    expect({ raw: raw(m), untouched: untouched() }).toEqual({ raw: OLD, untouched: 2 });
+    writeFileSync(file(m), '');
+    expect(await overtakenAfterReading(m, OLD, true, () => vault(m).encrypt('asked'))).toBe('vault_lock_busy');
+    expect(untouched()).toBe(2);
+    expect(sealed).not.toBe(OLD);
+  });
+
+  test('a refreshed token is kept when the file was encrypted in between', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    const sealed = raw(m);
+    expect((await creds(m, 'decrypt')).exit).toBe(0);
+    let slept = false;
+    const meta = { get last_refresh_ok_at() {
+      if (!slept) { slept = true; rmSync(`${file(m)}.lock`); writeFileSync(file(m), sealed); rmSync(`${file(m)}.readable`); }
+      return at;
+    } };
+    await inEnv(m, () => vault(m).casUpdateTokens('google:alice@example.com', 2, { secret: { refresh_token: 'fake-rotated' }, meta }));
+    expect(slept).toBe(true);
+    expect(encrypted(m)).toBe(true);
+    expect((await vault(m).get('google:alice@example.com'))!.secret.refresh_token).toBe('fake-rotated');
+  });
+
+  test('custody does not remove the key of a file that was encrypted in between', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    expect((await creds(m, 'decrypt')).exit).toBe(0);
+    const { hash } = (await m.run(['remove', 'saved-keys', '--accept-loss'])).json;
+    let removing!: ReturnType<Machine['run']>;
+    await inEnv(m, () => withStoreLock(custodyDirs(m.gbrain), async () => {
+      removing = m.run(['remove', 'saved-keys', '--accept-loss', '--apply', '--expect', hash]);
+      while (!existsSync(`${file(m)}.lock`)) await Bun.sleep(5);
+      await Bun.sleep(300);
+      rmSync(`${file(m)}.lock`);
+      expect(await vault(m).encrypt('asked')).toBe('encrypted');
+    }));
+    expect((await removing).exit).not.toBe(0);
+    expect(encrypted(m)).toBe(true);
+    expect(m.state().credentials.map((entry: { id: string }) => entry.id)).toContain('saved-keys');
+    expect((await creds(m, 'encrypt')).exit).toBe(0);
+  });
+
+  test('a refreshed token is saved on top of what was saved in between', async () => {
+    const m = withOldFile();
+    await confirmed(m);
+    const before = raw(m);
+    await vault(m).put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-in-between' }, meta: { connected_at: at } });
+    const theirs = raw(m);
+    writeFileSync(file(m), before);
+    const change = async () => {
+      const save = vault(m).casUpdateTokens('google:alice@example.com', 2, { secret: { refresh_token: 'fake-rotated' }, meta: {} });
+      setTimeout(() => rmSync(`${file(m)}.lock`, { force: true }), 200);
+      return save;
+    };
+    expect(await overtaken(m, theirs, () => inEnv(m, change))).toBe('saved');
+    expect((await vault(m).get('google:alice@example.com'))!.secret.refresh_token).toBe('fake-rotated');
+    expect((await vault(m).get('exa:default'))!.secret.token).toBe('fake-in-between');
+    expect(encrypted(m)).toBe(true);
   });
 });
 
