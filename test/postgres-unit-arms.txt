@@ -148,6 +148,7 @@ test/derived-link-reconciliation.test.ts
 test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
 test/derived-origin-recheck-plan.test.ts
+test/direct-database-url-mismatch.test.ts
 test/direct-pool-profile.test.ts
 test/doctor-access-pages-read-by-nobody.test.ts
 test/doctor-access-reach.test.ts
@@ -162,6 +163,7 @@ test/doctor-image-embedding-coverage.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
+test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-session-lane-gbra133.test.ts
 test/doctor-strict-facts-outside-git.test.ts
@@ -528,6 +530,7 @@ test/file-upload-follows-rename.test.ts
 test/file-upload-guard-gaps-13149.test.ts
 test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
+test/files-redirect-keeps-mdx-notes.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
@@ -822,6 +825,7 @@ test/migration-persistence-request-window-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts
+test/mounted-brain-own-direct-route.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
 test/notifier-fair-slice-and-stall-status.serial.test.ts
@@ -829,6 +833,7 @@ test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
 test/notifier-sync-disabled-gst2515.test.ts
 test/ns-read-move-parity.test.ts
+test/oauth-client-grant-create.test.ts
 test/oauth-refresh-grace-9364.test.ts
 test/on-commit-embedding.serial.test.ts
 test/onboarding-ops.test.ts
@@ -1182,6 +1187,7 @@ test/serve-http-memory-proposals.test.ts
 test/serve-sync-abort-pool-wedge-6165.serial.test.ts
 test/setup-company-access.test.ts
 test/setup-serves-several.test.ts
+test/setup-taken-table-names.test.ts
 test/share-about-member-gst2897.test.ts
 test/shared-content-freshness.test.ts
 test/shared-skills-adoption-keeps-files.test.ts
@@ -1327,6 +1333,7 @@ test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts
 test/trust-claim-chronicle-timeline-10176.test.ts
 test/trust-claim-synthesized-concepts-11067.test.ts
+test/trust-confirm-target.test.ts
 test/trust-guarded-supersession.test.ts
 test/trust-held-removals.test.ts
 test/trust-keep-maintenance-reimport-8352.test.ts
@@ -1335,6 +1342,7 @@ test/trust-release-strict-home-gst2676.test.ts
 test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
+test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
