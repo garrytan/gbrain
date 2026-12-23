@@ -841,7 +841,7 @@ async function buildWrappedChunkText(opts: {
       leaseAcquired = true;
     }
     await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await opts.paid.get([synopsisModel, synopsisMaxTokens ?? null, SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(title, sourceText), buildChunkPrompt(c.chunk_text)], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await opts.paid.get([synopsisModel, synopsisMaxTokens ?? SYNOPSIS_MAX_TOKENS, SYNOPSIS_SYSTEM_PROMPT, buildPagePrompt(title, sourceText), buildChunkPrompt(c.chunk_text)], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
