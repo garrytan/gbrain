@@ -24,6 +24,11 @@ const invalid = () => opError('invalid_params', 'Invalid hosted command request.
 const gone = () => opError('owner_unavailable', 'The running owner does not know this command run.',
   'The process that holds this brain restarted, or the run ended and was already collected. Run the same command again.', { reason: 'hosted_run_gone' });
 
+type Dispatch = (command: string, engine: BrainEngine, args: string[]) => Promise<void>;
+let dispatch: Dispatch | undefined;
+/** The CLI hands over its dispatcher when it starts a serve. Core never imports it: a program that bundles only the engine would carry the whole CLI. */
+export function hostCommandsWith(cli: Dispatch): void { dispatch = cli; }
+
 /** The command runs with the whole brain, as it does without a serve; a narrowed registration keeps the CLI's own refusal. */
 const wholeBrain = (grant: LocalGrant): boolean => grant.sourceIds.includes('*') && !grant.operations && !grant.slugPrefixes && ['read', 'write'].every(scope => grant.scopes.includes(scope));
 
@@ -36,7 +41,7 @@ export async function runCommandAdministration(engine: BrainEngine, params: Reco
   const [command, ...args] = caller.argv;
   if (hasHostedRun(id)) return { hosted: true };
   // Another GBRAIN_HOME has other settings and state files than this process reads.
-  if (params.home !== gbrainPath() || !hostedClientVisible(start.pid) || !wholeBrain(writer.grant) || command === undefined || !isHostedCommand(command, args)) return { hosted: false };
+  if (!dispatch || params.home !== gbrainPath() || !hostedClientVisible(start.pid) || !wholeBrain(writer.grant) || command === undefined || !isHostedCommand(command, args)) return { hosted: false };
   // Another home has other agent sessions than this process finds; "today" depends on the time zone this process runs in.
   if (params.user_home !== homedir() || args.includes('--today') && caller.timeZone !== processTimeZone()) return { hosted: false };
   // Kept for the life of this process from its first use, which may not be a command with another setting.
@@ -62,12 +67,11 @@ function readCaller(params: Record<string, unknown>, cwd: string): HostedCaller 
 async function runCommand(engine: BrainEngine, command: string, args: string[], caller: HostedCaller, run: HostedRun): Promise<number> {
   const connect = withCliReadOnlyConnectOpts<{ readOnly?: boolean; allowPreviewApprovalWrite?: boolean }>(undefined, command, args, caller.cliOptions.rawDryRun, engine.kind);
   const brain = connect?.readOnly ? (await import('../read-only-engine.ts')).createReadOnlyEngine(engine, 'hosted-command:read_only', { noDisconnect: true, ...(connect.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) }) : engine;
-  const { dispatchConnectedCommand } = await import('../../cli/main.ts');
   const hosted = new HostedCommand(caller, { signal: run.controller.signal, print: (stream, text) => run.push(stream, text), ask: question => run.ask(question), stopsItself: yes => { run.stops = yes; }, callerGone: () => run.orphaned });
   return withHostedCommand(hosted, async () => {
     try {
       if (!connect?.readOnly) await holdSavedRulesOrRefuse(engine);
-      await dispatchConnectedCommand(command, brain, args);
+      await dispatch!(command, brain, args);
     } catch (error) {
       // An exit that something in between turned into another error is still the exit.
       if (!(error instanceof HostedCommandExit) && !hosted.exited) throw error;

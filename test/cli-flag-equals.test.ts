@@ -426,6 +426,7 @@ describe('#7619 split rules', () => {
       'src/core/persistence/effect-git.ts': 'git child argv',
       'src/core/persistence/git-door.ts': 'git child argv',
       'src/core/persistence/hosted-repo.ts': 'git child argv',
+      'src/core/persistence/hosted-commands.ts': 'finds the repair kind behind --source in both forms; repair has its own = parser (OWN_EQUALS_PARSERS)',
       'src/core/persistence/sync-freshness.ts': 'git child argv',
       'src/core/persistence/sync-origin-evidence.ts': 'git child argv',
       'src/core/persistence/topology-filesystem.ts': 'git child argv',

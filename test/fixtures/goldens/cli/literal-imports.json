@@ -255,6 +255,8 @@
       ],
       "serve": [
         "./core/serve-log.ts",
+        "./core/persistence/command-run.ts",
+        "./cli/main.ts",
         "./commands/serve.ts"
       ],
       "skillopt": [

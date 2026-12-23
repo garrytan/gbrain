@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+On a local PGLite brain, gbrain sources status, gbrain sources list, gbrain repair file-drift, gbrain recall, gbrain config get, gbrain config set and unset of a memory.* setting, and gbrain transcripts archive now work while gbrain serve is running (for example while an agent session is open). They used to refuse with pglite_busy until the session was closed. They run inside that server with the settings, folder and terminal of the shell they are typed in, and with the provider keys the server was started with. gbrain sync --source <id> of a Git source no longer refuses with writer_coordinator_required there; it imports the checkout as it is, without a git pull, and says so. repair file-drift --apply still asks before it changes anything. Every other command that needs the brain to itself refuses as before.
