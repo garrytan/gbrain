@@ -308,7 +308,7 @@ if (import.meta.main) {
     console.error('Why:  each storage domain\'s SQL lives once in src/core/engine-sql/; engine SQL only shrinks (goal (a)).');
     console.error(`See:  ${ANCHOR}`);
     console.error(`check-engine-sql-ratchet: ${violations.length} violation(s)`);
-    console.error(shownLine('move new SQL to src/core/engine-sql/, or bun scripts/check-engine-sql-ratchet.ts --prune for stale rows'));
+    if (!rows.some((r) => r.kind === 'malformed')) console.error(shownLine('move new SQL to src/core/engine-sql/, or bun scripts/check-engine-sql-ratchet.ts --prune for stale rows'));
     process.exit(1);
   }
   const methods = rows.filter((r) => r.kind === 'method').length;

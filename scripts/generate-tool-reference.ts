@@ -289,7 +289,7 @@ export function main(
   try {
     resolvedNotes = notes ?? loadToolReferenceNotes(root);
   } catch (err) {
-    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`FAIL: ${(err instanceof Error ? err.message : String(err)).replace(/\s*[\r\n]+\s*/g, ' ')}`);
     return 1;
   }
 

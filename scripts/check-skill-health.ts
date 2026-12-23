@@ -122,7 +122,7 @@ if (failures.length) {
   console.error(`FAIL: ${failures.length} skill health violation(s) (${coverage}):`);
   for (const f of failures) console.error(`  ${f}`);
   console.error('Why: a skill is what the agent follows; a command it shows must run as written, and every byte of it loads on every task that uses it.');
-  console.error(shownLine('apply each fix line above, then bun run check:skill-health'));
+  if (!invalid.length) console.error(shownLine('apply each fix line above, then bun run check:skill-health'));
   process.exit(1);
 }
 console.log(`OK: skill health (${coverage}; ${skillFiles.length} skills within budget)`);

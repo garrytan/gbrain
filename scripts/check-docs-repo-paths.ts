@@ -148,6 +148,8 @@ function main(root = resolve(process.env.GBRAIN_GUARD_ROOT || REPO)): number {
   console.error('Why: a doc that names a deleted or renamed script or test sends agents to nothing.');
   console.error('Fix: point the reference at the current path or delete it. A former-path table takes `<!-- repo-paths: historical -->` above it; a path in an operator brain or another repository takes a reasoned ALLOWLIST row in scripts/check-docs-repo-paths.ts.');
   console.error('Docs: docs/TESTING.md#retiring-a-test');
+  // A workflow runs the path it names, so a missing one there can be a release or safety step that no longer runs.
+  if (missing.some(line => line.startsWith('.github/'))) return 1;
   console.error(shownLine('correct or delete each reference above, then bun run check:docs-repo-paths'));
   return 1;
 }

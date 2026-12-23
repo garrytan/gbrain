@@ -184,6 +184,14 @@ export function buildLlmsFiles(): {
   return { llmsTxt, llmsFullTxt, sizes };
 }
 
+/** Internal pages linked from or inlined in the two public files, one line each. */
+export function internalContent(llmsTxt: string, llmsFullTxt: string): string[] {
+  return INTERNAL_ARTIFACT_PREFIXES.flatMap((prefix) => [
+    ...(llmsTxt.includes(`/${prefix}`) ? [`llms.txt links an internal page (${prefix})`] : []),
+    ...(llmsFullTxt.includes(`\n## ${prefix}`) ? [`llms-full.txt inlines an internal page (${prefix})`] : []),
+  ]);
+}
+
 function main(): void {
   const { llmsTxt, llmsFullTxt, sizes } = buildLlmsFiles();
 
@@ -192,7 +200,16 @@ function main(): void {
 
   if (process.argv.includes("--check")) {
     const committed = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
-    if (committed(llmsPath) === llmsTxt && committed(llmsFullPath) === llmsFullTxt) {
+    const committedTxt = committed(llmsPath);
+    const committedFull = committed(llmsFullPath);
+    const internal = internalContent(committedTxt, committedFull);
+    if (internal.length > 0) {
+      for (const line of internal) console.error(`FAIL: ${line}`);
+      console.error("Why:  these files are public; internal pages are never published through them.");
+      console.error("Fix:  bun run build:llms, then commit both files.");
+      process.exit(1);
+    }
+    if (committedTxt === llmsTxt && committedFull === llmsFullTxt) {
       console.log("llms.txt + llms-full.txt: up to date");
       return;
     }

@@ -7,7 +7,8 @@
  * a check with its fix and goes on, but only for checks named in its
  * SHOWN_CHECKS. A crash, a timeout or an input the check could not read never
  * reaches that line, so it still stops the run. Print it on a finding exit
- * only, as the last output before exiting. Bash checks echo the same line.
+ * only, as the last output before exiting, and never when part of the input
+ * could not be read, whatever else was found. Bash checks echo the same line.
  *
  * Docs: docs/ci-guards.md#shown-checks
  */
@@ -32,9 +33,10 @@ export function shownFix(exitCode: number | null, output: string): string | null
   const last = output
     .replace(/\x1b\[[0-9;]*m/g, '')
     .split('\n')
-    .map((line) => line.trimEnd())
+    .map((line) => line.replace(/[ \t\v\f\r]+$/, ''))
     .filter((line) => line !== '' && !/^error: script "[^"]+" exited with code 1$/.test(line))
     .at(-1);
   if (!last?.startsWith(`${SHOWN_MARKER} `)) return null;
-  return last.slice(SHOWN_MARKER.length).trim() || null;
+  const fix = last.slice(SHOWN_MARKER.length + 1);
+  return /[!-~]/.test(fix) && !/[\x00-\x1f\x7f]/.test(fix) ? fix : null;
 }

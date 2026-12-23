@@ -37,7 +37,8 @@ while IFS= read -r f; do
   [ -f "$f" ] || continue
   [ -s "$f" ] || continue
   total=$((total + 1))
-  if [ -n "$(tail -c 1 "$f")" ]; then
+  last=$(tail -c 1 "$f") || { echo "ERROR: cannot read $f" >&2; exit 2; }
+  if [ -n "$last" ]; then
     missing="${missing}  $f"$'\n'
   fi
 done <<< "$files"

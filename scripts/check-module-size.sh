@@ -43,6 +43,12 @@ fi
 fail=0
 cannot_check=0
 
+count_lines() {
+  local n
+  n=$(wc -l < "$1") || { echo "ERROR: cannot read $1" >&2; return 1; }
+  echo $((n))
+}
+
 listed_paths=""
 
 while IFS=$'\t' read -r path max policy note; do
@@ -57,7 +63,7 @@ while IFS=$'\t' read -r path max policy note; do
 
   case "$policy" in
     ratchet)
-      measured=$(wc -l < "$path" | tr -d ' ')
+      measured=$(count_lines "$path") || exit 2
       label="lines"
       ;;
     *)
@@ -86,7 +92,7 @@ done < "$TSV"
 # Rule 4: every unlisted src .ts file (non-test, non-generated) obeys the cap.
 while IFS= read -r f; do
   case " $listed_paths " in *" $f "*) continue ;; esac
-  lines=$(wc -l < "$f" | tr -d ' ')
+  lines=$(count_lines "$f") || exit 2
   if [ "$lines" -gt "$NEWFILE_CAP" ]; then
     echo "FAIL: $f is $lines lines, over the $NEWFILE_CAP cap for files not listed in $TSV." >&2
     echo "      Split it into sibling modules, or add a TSV row consciously." >&2

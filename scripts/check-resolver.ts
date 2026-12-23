@@ -4,7 +4,8 @@
  *
  * Runs `gbrain check-resolvable --strict --json` over skills/ and prints its
  * issues. Exit 0 clean, 1 with issues (shown by `bun run verify`, not
- * blocking) or when the command gave no report (that one stops verify).
+ * blocking), 2 when the command gave no report or could not run its filing
+ * audit (that stops verify).
  * Seam: GBRAIN_GUARD_ROOT (tree root; the CLI is always this checkout's).
  */
 import { spawnSync } from 'node:child_process';
@@ -32,10 +33,12 @@ function main(root = resolve(process.env.GBRAIN_GUARD_ROOT || REPO)): number {
   if (r.status !== 1 || env?.ok !== false || issues.length === 0) {
     console.error(`FAIL: gbrain check-resolvable gave no report (exit ${r.status ?? r.signal}).`);
     console.error(`${r.stdout}${r.stderr}`.trim());
-    return 1;
+    return 2;
   }
   console.error(`resolver_health: FAIL — ${issues.length} issue(s) in skills/`);
   for (const i of issues) console.error(`  • ${i.type.padEnd(18)} ${i.skill.padEnd(24)} ${i.action}`);
+  // check-resolvable reports a filing audit that could not load its rules as one more issue.
+  if (issues.some(i => i.skill === 'brain-filing-rules' && i.message.endsWith('failed to load'))) return 2;
   console.error(shownLine('apply the action named for each skill, then bun run check:resolver'));
   return 1;
 }

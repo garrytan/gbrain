@@ -8,7 +8,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SHOWN_MARKER, shownFix, shownLine } from '../../scripts/lib/check-shown.ts';
@@ -56,6 +56,8 @@ describe('the marker', () => {
     expect(shownFix(1, `${SHOWN_MARKER}   \n`)).toBeNull();
     expect(shownFix(1, `src/a.ts:3 ${line}`)).toBeNull();
     expect(shownFix(1, '')).toBeNull();
+    expect(shownFix(1, `${SHOWN_MARKER} \u00a0`)).toBeNull();
+    expect(shownFix(1, `${SHOWN_MARKER} a\rb`)).toBeNull();
   });
 });
 
@@ -97,6 +99,89 @@ describe('inputs a check could not judge stop, also beside a finding', () => {
     expectStops(verifyCheck('module-size', { env: { GBRAIN_GUARD_ROOT: row('unknown') } }));
   });
 
+  test('a ratchet row it cannot read, beside a finding', () => {
+    const tail = { 'core-world-reads': 'src/a.ts\tunknown\t1\tW6: x', 'engine-raw-sql-ratchet': 'src/a.ts\tunknown\t1', 'engine-sql-ratchet': 'method\tonly-two', 'function-size': 'src/a.ts\tf\tmany\tGBRA-1', 'item-allowlist-catches': 'src/a.ts\tmany' };
+    for (const [name, row] of Object.entries(tail)) {
+      const bad = join(GUARDS, scriptOf(name), 'bad');
+      const root = tmp();
+      cpSync(bad, root, { recursive: true });
+      const [file] = readdirSync(join(root, 'scripts')).filter((f) => f.endsWith('.tsv'));
+      const path = join(root, 'scripts', file!);
+      writeFileSync(path, `${readFileSync(path, 'utf8').trimEnd()}\n${row}\n`);
+      const r = verifyCheck(name, { env: { GBRAIN_GUARD_ROOT: root } });
+      expect(r.output, name).toContain('malformed row');
+      expectStops(r);
+    }
+  }, 60_000);
+
+  test('engine-raw-sql-ratchet: a new raw read in an operation stops; elsewhere, and a stale row, it is shown', () => {
+    const read = "export const f = (e: { executeRaw(q: string): unknown }) => e.executeRaw('SELECT title FROM pages');\n";
+    const run = (file: string, row = '') => verifyCheck('engine-raw-sql-ratchet', { env: { GBRAIN_GUARD_ROOT: tmp({ [file]: read, 'scripts/engine-raw-sql-baseline.tsv': `# rows\n${row}` }) } });
+    for (const file of ['src/core/ops/pages.ts', 'src/mcp/tool.ts']) {
+      expectStops(run(file));
+      expectShown(run(file, `${file}\texecute_raw\t2\n`));
+    }
+    expectShown(run('src/core/a.ts'));
+  }, 60_000);
+
+  test('resolver: filing rules that do not load, or a command with no report', () => {
+    const root = tmp();
+    cpSync(join(GUARDS, 'check-resolver.ts/bad'), root, { recursive: true });
+    expectShown(verifyCheck('resolver', { env: { GBRAIN_GUARD_ROOT: root } }));
+    writeFileSync(join(root, 'skills/_brain-filing-rules.json'), '{"rules":false}');
+    expectStops(verifyCheck('resolver', { env: { GBRAIN_GUARD_ROOT: root } }));
+  }, 60_000);
+
+  test('module-size, skill-brain-first and skill-health: a count, a report or a budget row that could not be read', () => {
+    const bin = tmp({ wc: '#!/bin/sh\nexit 1\n' });
+    chmodSync(join(bin, 'wc'), 0o755);
+    const size = join(GUARDS, 'check-module-size.sh/bad');
+    expectShown(verifyCheck('module-size', { env: { GBRAIN_GUARD_ROOT: size } }));
+    expectStops(verifyCheck('module-size', { env: { GBRAIN_GUARD_ROOT: size, PATH: `${bin}:${process.env.PATH}` } }));
+
+    const doctor = (end: string) => {
+      const dir = tmp({ bun: `#!/bin/sh\necho '{"checks":[{"name":"skill_brain_first","status":"warn"}]}'\n${end}\n` });
+      chmodSync(join(dir, 'bun'), 0o755);
+      return verifyCheck('skill-brain-first', { env: { PATH: `${dir}:${process.env.PATH}` } });
+    };
+    expectShown(doctor('exit 1'));
+    expectStops(doctor('kill -9 $$'));
+
+    const root = tmp();
+    cpSync(join(GUARDS, 'check-skill-health.ts/bad'), root, { recursive: true });
+    expectShown(verifyCheck('skill-health', { env: { GBRAIN_GUARD_ROOT: root } }));
+    writeFileSync(join(root, 'skills/skill-budgets.tsv'), 'lookup\tmany\t-\tx\n');
+    expectStops(verifyCheck('skill-health', { env: { GBRAIN_GUARD_ROOT: root } }));
+  }, 60_000);
+
+  test('docs-repo-paths: a missing script stops when a workflow names it, and is shown when a doc does', () => {
+    const run = (file: string) => verifyCheck('docs-repo-paths', { env: { GBRAIN_GUARD_ROOT: tmp({ [file]: 'run: bash scripts/no-such-gate.sh\n' }) } });
+    expectShown(run('docs/guide.md'));
+    expectStops(run('.github/workflows/release.yml'));
+  });
+
+  test('a validation error cannot write the marker itself', () => {
+    const forged = `x\n${shownLine('demo')}`;
+    const registry = JSON.parse(readFileSync(join(REPO, 'skills/moved-skills.json'), 'utf8')) as Record<string, unknown>;
+    expectStops(verifyCheck('moved-skills', { env: { GBRAIN_GUARD_ROOT: tmp({ 'skills/moved-skills.json': JSON.stringify({ ...registry, [forged]: 1 }) }) } }));
+    const notes = tmp({ 'scripts/tool-reference-notes.json': JSON.stringify({ [forged]: 7 }) });
+    expectStops(runCheck(['bun', '-e', `process.exit((await import(${JSON.stringify(join(REPO, 'scripts/generate-tool-reference.ts'))})).main(['--check'], ${JSON.stringify(notes)}))`]));
+  });
+
+  test('a tree a scan cannot read, beside a finding', () => {
+    // grep stands in for one that finds a match and then fails on another file.
+    const bin = tmp({ grep: '#!/bin/sh\n/usr/bin/env -i PATH=/usr/bin:/bin grep "$@"\nexit 2\n', rg: '#!/bin/sh\necho src/a.ts:1:hit\nexit 2\n' });
+    for (const tool of ['grep', 'rg']) chmodSync(join(bin, tool), 0o755);
+    const env = { PATH: `${bin}:${process.env.PATH}` };
+    for (const name of ['file-url-pathname', 'test-fragment-reads', 'no-double-retry', 'retired-phrases']) {
+      const root = join(GUARDS, scriptOf(name), 'bad');
+      expectShown(verifyCheck(name, { env: { GBRAIN_GUARD_ROOT: root } }));
+      expectStops(verifyCheck(name, { env: { ...env, GBRAIN_GUARD_ROOT: root } }));
+    }
+    expectStops(runCheck(['bash', join(REPO, 'scripts/check-progress-to-stdout.sh')], { cwd: tmp({ 'src/a.ts': "process.stdout.write('\\r50%');\n" }), env }));
+    expectStops(verifyCheck('doc-history', { env: { ...env, GBRAIN_DOC_GUARD_ROOT: tmp({ 'docs/TESTING.md': '# T\n\n**v0.41 (#1):** added.\n' }) } }));
+  }, 60_000);
+
   test('engine-dynamic-import: a file that does not parse', () => {
     const bad = "export async function f() { return import('./x.ts'); }\n";
     expectShown(verifyCheck('engine-dynamic-import', { env: { GBRAIN_GUARD_ROOT: tmp({ 'src/core/migrate.ts': bad }) } }));
@@ -116,8 +201,11 @@ describe('inputs a check could not judge stop, also beside a finding', () => {
   test('fuzz-purity: an impure target is shown; one that does not bundle stops', () => {
     const impure = "import { readFileSync } from 'node:fs';\nexport const f = () => readFileSync('x');\n";
     const run = (files: Record<string, string>) => runCheck(['bash', 'scripts/check-fuzz-purity.sh'], { cwd: tmp({ 'scripts/check-fuzz-purity.sh': readFileSync(join(REPO, 'scripts/check-fuzz-purity.sh'), 'utf8'), ...files }) });
-    expectShown(run({ 'src/core/cjk.ts': impure }));
+    const pure = 'export const p = 1;\n';
+    expectShown(run({ 'src/core/cjk.ts': impure, 'src/core/facts-fence.ts': pure }));
     expectStops(run({ 'src/core/cjk.ts': impure, 'src/core/facts-fence.ts': "import './missing-module.ts';\nexport {};\n" }));
+    expectStops(run({ 'src/core/cjk.ts': impure }));
+    expectStops(run({ 'src/core/cjk.ts': "import { execSync } from 'node:child_process';\nexport const f = () => execSync('x');\n", 'src/core/facts-fence.ts': pure }));
   });
 
   test('progress: a \\r progress write in src/ is shown', () => {
@@ -179,6 +267,8 @@ describe('checks that compare with a base ref', () => {
       expectShown(at('check-behavior-since.ts', root, { ...env, GITHUB_REF: 'refs/heads/master' }));
       expectStops(at('check-behavior-since.ts', root, env, '--stamped'));
       if (merge === 'queue') expectStops(at('check-behavior-since.ts', root, { GBRAIN_RELEASE_BASE_REF: 'no-such-ref' }));
+      writeFileSync(join(root, '.gstack/ship-policy.json'), '{');
+      expectStops(at('check-behavior-since.ts', root, { ...env, GITHUB_REF: 'refs/heads/master' }));
     }
   }, 30_000);
 });
@@ -209,7 +299,6 @@ describe('generated docs', () => {
     { name: 'check:eval-glossary', argv: ['sh', '-c', PKG.scripts['check:eval-glossary']!], file: 'internal/docs/eval/METRIC_GLOSSARY.md' },
     { name: 'check:structural-manifest', argv: ['sh', '-c', PKG.scripts['check:structural-manifest']!], file: 'scripts/structural-suites.tsv' },
     { name: 'lookup table copies', argv: ['bun', 'scripts/build-lookup-table.ts', '--check'], file: 'AGENTS.md', edit: (t) => t.replace(/(<!-- BEGIN GENERATED lookup-table[^>]*-->\n)/, '$1stale\n') },
-    { name: 'agent operator protocol', argv: ['bun', 'scripts/build-agent-protocol.ts', '--check'], file: 'AGENTS.md', edit: (t) => t.replace(/(<!-- BEGIN GENERATED agent-protocol:quick-contract[^>]*-->\n)/, '$1stale\n') },
     { name: 'llms.txt', argv: ['bun', 'scripts/build-llms.ts', '--check'], file: 'llms.txt' },
   ];
   for (const { name, argv, file, edit = (t: string) => `${t}stale\n` } of DOCS) {
@@ -236,6 +325,37 @@ describe('generated docs', () => {
       }
     }, 60_000);
   }
+
+  test('what agents read about consent stops when it differs from its source', () => {
+    const root = checkout();
+    const path = join(root, 'AGENTS.md');
+    const committed = readFileSync(path, 'utf8');
+    const loosened = committed.replace('run the fix only after they agree', 'run the fix');
+    expect(loosened).not.toBe(committed);
+    writeFileSync(path, loosened);
+    try { expectStops(runCheck(['bun', 'scripts/build-agent-protocol.ts', '--check'], { cwd: root })); } finally { writeFileSync(path, committed); }
+  });
+
+  test('an internal page in a public llms file stops, and an output it cannot read stops', () => {
+    const root = checkout();
+    for (const [file, text] of [['llms-full.txt', '\n## internal/sample.md\n'], ['llms.txt', '\n- [x](https://example.com/internal/sample.md)\n']] as const) {
+      const path = join(root, file);
+      const committed = readFileSync(path, 'utf8');
+      writeFileSync(path, committed + text);
+      try { expectStops(runCheck(['bun', 'scripts/build-llms.ts', '--check'], { cwd: root })); } finally { writeFileSync(path, committed); }
+    }
+    for (const [file, argv] of [
+      ['docs/guides/error-codes.md', ['bun', 'scripts/build-error-codes.ts', '--check']], ['scripts/structural-suites.tsv', ['bun', 'scripts/classify-tests.ts', '--check']],
+      ['docs/TOOL_CATALOG.md', ['bash', 'scripts/check-tool-catalog-fresh.sh']], ['internal/docs/eval/METRIC_GLOSSARY.md', ['bash', 'scripts/check-eval-glossary-fresh.sh']],
+      ['llms-full.txt', ['bun', 'scripts/build-llms.ts', '--check']],
+    ] as Array<[string, string[]]>) {
+      const path = join(root, file);
+      const committed = readFileSync(path, 'utf8');
+      rmSync(path);
+      mkdirSync(path);
+      try { expectStops(runCheck(argv, { cwd: root })); } finally { rmSync(path, { recursive: true }); writeFileSync(path, committed); }
+    }
+  }, 60_000);
 
   test('lookup table: a copy with no region stops', () => {
     const root = checkout();
@@ -273,7 +393,7 @@ describe('regen:all --check', () => {
 
   test('only docs and inventories may be shown: no schema, manifest, digest, plugin or skills artifact',  () => {
     expect(ARTIFACTS.filter((a) => a.mayShow).map((a) => a.name)).toEqual([
-      'error-code registry docs', 'agent operator protocol blocks', 'lookup table copies', 'harness adapter reference',
+      'error-code registry docs', 'lookup table copies', 'harness adapter reference',
       'CLI reference (docs/CLI_REFERENCE.md)', 'MCP tool catalog', 'MCP tool reference (docs/mcp/TOOL_REFERENCE.md)',
       'eval metric glossary', 'structural suites manifest', 'llms.txt + llms-full.txt',
     ]);

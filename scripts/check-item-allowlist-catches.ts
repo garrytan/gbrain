@@ -262,7 +262,7 @@ function main(): number {
     console.error(`      bun scripts/check-item-allowlist-catches.ts --update. Raising or adding a row does not pass review.`);
     console.error(`See:  ${ANCHOR}`);
     console.error(`item-allowlist-catches: ${problems.length} violation(s); ${summary}`);
-    console.error(shownLine('use classifyItemFailure for a new catch, or bun scripts/check-item-allowlist-catches.ts --update after a shrink'));
+    if (!problems.some((p) => / malformed row | is missing the header /.test(p))) console.error(shownLine('use classifyItemFailure for a new catch, or bun scripts/check-item-allowlist-catches.ts --update after a shrink'));
     return 1;
   }
   console.log(`OK: item allowlist catches match ${BASELINE_REL} (${summary})`);

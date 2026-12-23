@@ -2,7 +2,7 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, isInternalArtifactPath } from "../scripts/build-llms";
+import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, internalContent, isInternalArtifactPath } from "../scripts/build-llms";
 import { PROJECT, SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
 import { INSTALL_PIN, INSTALL_RAW_BASE } from "../src/core/install-ref";
 import { expectCleanOrShown } from "./helpers/check-shown.ts";
@@ -140,6 +140,8 @@ describe("CLAUDE.md restructure content contracts", () => {
         expect(isInternalArtifactPath(entry.path), `internal artifact in llms-config: ${entry.path}`).toBe(false);
       }
     }
+    // The committed copies too: they are what readers fetch, and a stale one is only shown.
+    expect(internalContent(readFileSync(join(repoRoot, "llms.txt"), "utf8"), readFileSync(join(repoRoot, "llms-full.txt"), "utf8"))).toEqual([]);
     for (const prefix of INTERNAL_ARTIFACT_PREFIXES) {
       expect(llmsTxt, `internal prefix in llms.txt: ${prefix}`).not.toContain(`/${prefix}`);
       expect(llmsFullTxt, `internal section in llms-full.txt: ${prefix}`).not.toContain(`\n## ${prefix}`);

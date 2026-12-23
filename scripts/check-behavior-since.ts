@@ -87,7 +87,7 @@ export function main(argv: string[], opts: { cwd?: string; env?: Record<string, 
     }
   }
   const lines = tbdLines(read(NOTICE_FILE));
-  const showOnly = () => { if (!argv.includes('--stamped')) log(shownLine('date or move each since: TBD row as the Fix line says, then bun run check:behavior-since')); };
+  const showOnly = () => { if (!argv.includes('--stamped') && !('error' in policy)) log(shownLine('date or move each since: TBD row as the Fix line says, then bun run check:behavior-since')); };
   if (direct && lines.length) {
     log(`FAIL: ${lines.length} BEHAVIOR_CHANGES row(s) in ${NOTICE_FILE} say since: 'TBD' (line ${lines.join(', ')}).`);
     log('Why:  under merge: direct the release writes versions and never edits this file, so a TBD row would never be dated or disclosed.');

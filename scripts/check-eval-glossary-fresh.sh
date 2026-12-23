@@ -23,14 +23,20 @@ cd "$REPO_ROOT"
 # Render directly via bun + a one-liner that exposes the module function.
 bun -e "import { renderMetricGlossaryMarkdown } from './src/core/eval/metric-glossary.ts'; process.stdout.write(renderMetricGlossaryMarkdown());" > "$TMP"
 
-if [ ! -f "$COMMITTED" ]; then
+if [ ! -e "$COMMITTED" ]; then
   echo "ERROR: $COMMITTED not found." >&2
   echo "Run: bun run scripts/generate-metric-glossary.ts" >&2
   echo "GBRAIN_CHECK_SHOWN: bun run scripts/generate-metric-glossary.ts"
   exit 1
 fi
 
-if ! diff -q "$COMMITTED" "$TMP" >/dev/null 2>&1; then
+differs=0
+diff -q "$COMMITTED" "$TMP" >/dev/null || differs=$?
+if [ "$differs" -gt 1 ]; then
+  echo "ERROR: diff could not compare $COMMITTED (exit $differs)." >&2
+  exit 2
+fi
+if [ "$differs" -eq 1 ]; then
   echo "ERROR: internal/docs/eval/METRIC_GLOSSARY.md is stale." >&2
   echo "" >&2
   echo "Diff between committed and freshly-generated:" >&2

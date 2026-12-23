@@ -111,7 +111,6 @@ ALLOW_LIST=(
   # tokens it forbids.
   'scripts/check-fixture-privacy.sh'
   'CLAUDE.md'
-  'llms-full.txt'
   'docs/UPGRADING_DOWNSTREAM_AGENTS.md'
   # v0.25.1 (codex T7) BANNED_PATHS allow-list:
   # Historical docs, frozen migration files, test fixtures, and env-var
