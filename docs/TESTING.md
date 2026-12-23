@@ -523,7 +523,7 @@ array in `scripts/run-verify-parallel.sh` is the single execution list
 `check:no-legacy-getconnection`). The guard REGISTRY is `scripts/guards-manifest.tsv` (see "Guard registry and
 self-test" below).
 
-`bun run typecheck` ([heap ceiling](operations/verify-and-nightly-e2e.md#typecheck-heap)) uses TypeScript's native incremental analysis in
+`bun run typecheck` ([compiler and memory](operations/verify-and-nightly-e2e.md#typecheck-compiler-and-memory)) uses TypeScript 7's incremental analysis in
 `node_modules/.cache/gbrain-typecheck.tsbuildinfo`. Every invocation still runs
 the compiler; source, root-file, configuration and dependency changes invalidate
 the affected analysis, and cached diagnostics remain failures. CI's `typecheck`

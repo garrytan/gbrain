@@ -7,9 +7,9 @@
 # The job restores node_modules/.cache/gbrain-typecheck.tsbuildinfo from this
 # head's cache entry or, failing that, from the newest entry of any head with
 # the same bun.lock and tsconfig.json. Seeded from a distant head, an
-# incremental tsc holds the old and the new program at once and dies at the
-# heap cap (V8 "Ineffective mark-compacts near heap limit", exit 134) while a
-# cold run of the same tree fits. Rerunning the job restores the same stale
+# incremental tsc holds the old and the new program at once and can run out of
+# memory (TypeScript 5 died at its V8 heap cap, exit 134) while a cold run of
+# the same tree fits. Rerunning the job restores the same stale
 # file, so it fails the same way every time.
 #
 # So: an attempt that ends by abort or signal (exit status above 128), OR hits
