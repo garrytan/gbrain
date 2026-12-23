@@ -864,8 +864,6 @@ export async function resolveSourceForRepoPath(
  *   2. Legacy global `sync.repo_path` config key (pre-v0.18 default-source brains)
  *   3. null
  *
- * With `explicit`, a source the caller named, it answers for that source only: the legacy key belongs to `default`.
- *
  * @returns local_path string, or null if no path is configured anywhere.
  * @throws  If DB error occurs (does NOT silently swallow). Callers handle
  *          the null case to provide their own fallback (typically a hard error
@@ -874,10 +872,9 @@ export async function resolveSourceForRepoPath(
 export async function getDefaultSourcePath(
   engine: BrainEngine,
   cwd: string = hookSessionCwd(),
-  explicit: string | null = null,
 ): Promise<string | null> {
   const seen: { registered?: RegisteredSource[] } = {};
-  const sourceId = await resolveSourceIdChain(engine, explicit, cwd, {}, seen);
+  const sourceId = await resolveSourceIdChain(engine, null, cwd, {}, seen);
   noteResolvedSource(sourceId);
   // GBRA-133: when the chain listed every source with a local_path, the resolved source's path is in that listing
   // (absent means NULL), so it is not read again.
@@ -885,7 +882,6 @@ export async function getDefaultSourcePath(
     ? seen.registered.find(r => r.id === sourceId)?.local_path ?? null
     : (await engine.readSourceRow(sourceId))?.local_path ?? null; // the row the source checks read: `getSource` also selects columns a brain older than v90 lacks
   if (localPath) return localPath;
-  if (explicit !== null && sourceId !== 'default') return null;
 
   // Legacy fallback: pre-v0.18 brains stored the repo path in the global
   // config table under sync.repo_path. The sources table exists but its

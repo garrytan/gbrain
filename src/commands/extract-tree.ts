@@ -15,7 +15,7 @@ import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { readSlugRootMode } from '../core/sync-anchor.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
-import { getDefaultSourcePath } from '../core/source-resolver.ts';
+import { getDefaultSourcePath, resolveSourceId } from '../core/source-resolver.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -489,13 +489,19 @@ export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownT
   }
 }
 
+/** The folder of the source the caller named. The older `sync.repo_path` belongs to `default`, so no other source gets it. */
+async function namedSourceFolder(engine: BrainEngine, named: string): Promise<string | null> {
+  const sourceId = await resolveSourceId(engine, named);
+  return (await engine.readSourceRow(sourceId))?.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
+}
+
 /**
  * #13503: the folder an extraction without --dir reads. It must belong to the source whose rows are replaced: read from another
  * source's folder, a page of the same name lost its links. So a named source without a folder is refused. A managed brain
  * reads the pages of `all` and `timeline` from the database, so there no folder is needed.
  */
 export async function extractRoot(engine: BrainEngine, opts: { sourceId?: string; mode: string; dryRun: boolean }): Promise<{ dir: string } | { refusal: string }> {
-  const dir = await getDefaultSourcePath(engine, undefined, opts.sourceId ?? null);
+  const dir = opts.sourceId === undefined ? await getDefaultSourcePath(engine) : await namedSourceFolder(engine, opts.sourceId);
   if (dir) return { dir };
   if (opts.sourceId === undefined) {
     return { refusal: `No brain directory configured. Pass --dir <path> explicitly, or use --source db ` +
