@@ -12,8 +12,9 @@
  * names the source and the retry with --source-id. A put that names its source
  * (--source-id, --source, GBRAIN_SOURCE or a .gbrain-source pin) is never
  * refused here, nor is one run from inside a source's checkout (the local_path
- * tier counts as naming that source; not for an upload commit, which writes to the source fixed at its begin), and remote callers never reach it (it would be a cross-source
- * existence oracle outside their grant). A local writer registered for fewer
+ * tier counts as naming that source; not for an upload commit, which writes to the source fixed at its begin). A remote
+ * caller gets the narrower refusal of `privateForkSource`: only for a private page it can read itself, so it learns of no
+ * page outside its grant. A local writer registered for fewer
  * sources only hears about holders in sources its grant covers, and a real put
  * is checked after the write authority and after a stored request_id replay, so
  * a refused or replayed request keeps the answer it had. Reads go through typed
@@ -24,10 +25,16 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import type { LocalGrant } from '../engine-sql/persistence-state.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { validateSlug } from '../utils.ts';
+import { federatedSearchScope } from '../ops/context.ts';
+import { privateSourceOwner } from '../access/private-source.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
+import { currentCallerAccess, isPrivatePageForCaller, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { normalizeSlug, validateSlug } from '../utils.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { formatSoleNonDefaultFlip, isAuxiliaryNonKnowledgeSourceConfig, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
+import { privacyClassOf } from './git-declared.ts';
+import { resolveAdvisoryReadContext } from './page-advisories.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter } from './identity.ts';
 
 /**
@@ -39,6 +46,11 @@ export function isUnsourcedLocalPut(ctx: Pick<OperationContext, 'remote' | 'loca
   uploadCommit = false): boolean {
   // A put run from inside a source's checkout (the local_path tier) names that source, as a flag, env or dotfile does.
   return ctx.remote === false && ctx.localSourceImplicit === true && (uploadCommit || ctx.localSourceFromCheckout !== true) && p.source_id === undefined;
+}
+
+/** True when a put, batch or upload names no source: the trusted local case above, or a remote call without `source_id`. */
+export function isUnsourcedPut(ctx: Pick<OperationContext, 'remote' | 'localSourceImplicit' | 'localSourceFromCheckout'>, p: Record<string, unknown>): boolean {
+  return ctx.remote === false ? isUnsourcedLocalPut(ctx, p) : p.source_id === undefined;
 }
 
 export type UnsourcedWriteOp = 'put_page' | 'capture' | 'edit_page' | 'append_page';
@@ -128,6 +140,39 @@ function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target
     });
 }
 
+/**
+ * #295631: the source where a remote caller's private page lives, when its put names no source and would make a second page
+ * at the same slug in `target`. An agent that reads a private page in one source and saves it back without `source_id`
+ * would otherwise publish it: the copy is open unless the mark is sent along. A page counts as private by its own mark, a
+ * privacy alias or its lineage, or because it lives in a private source (access/private-source.ts). Judged with the
+ * caller's own reads (get_page's grant, visibility and rederive rules); a page it can't read changes nothing, and an open
+ * page in another source doesn't stop a put. Null when nothing is in the way.
+ */
+async function privateForkSource(ctx: OperationContext, target: string, slug: string, targetHasRow: boolean | undefined): Promise<string | null> {
+  if (targetHasRow ?? Boolean(await ctx.engine.readPageSnapshot(slug, { sourceId: target, includeDeleted: true }))) return null;
+  const reader = await resolveAdvisoryReadContext(ctx, currentCallerAccess());
+  if (!reader) return null;
+  return withCallerAccess(reader.readAccess, async () => {
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    for (const source of await ctx.engine.listAllSources()) {
+      if (source.id === target) continue;
+      try { federatedSearchScope(reader.readCtx, source.id); } catch { continue; } // outside the caller's grant
+      const page = (await ctx.engine.readPageSnapshot(slug, { sourceId: source.id, excludePrivate }))?.page;
+      if (!page || (excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(ctx.engine, page)) continue;
+      if (privateSourceOwner(parseSourceConfig(source.config)) !== null || await privacyClassOf(ctx.engine, source.id, page) !== null) return source.id;
+    }
+    return null;
+  });
+}
+
+function privateForkRefusal(slug: string, holder: string, target: string) {
+  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked private too, and leave the private page in ${holder} unchanged.`;
+  return opError('invalid_params', `The private page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
+    `To change that page, send the same call with source_id ${holder} and its current revision as expected_revision; if this connection may not write there, use one that may. For a separate page in ${target}, pass source_id ${target}.`,
+    { detail: 'slug_in_other_source', why, fix: readFix(`Reads page ${slug} in source ${holder}, with its revision.`,
+      { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }) });
+}
+
 /** The CLI writer's grant; null when this installation has no registration yet (a first-use dry run: nothing to restrict it). */
 async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   try {
@@ -164,12 +209,21 @@ export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<
 }
 
 /**
- * Refuses an unsourced local put that would fork a page living in exactly one other source.
+ * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private page the
+ * caller can read there (remote, `privateForkSource`).
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
  * target already has a row; without it (a dry run, which has no admission) a slug-restricted writer is left alone.
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
+  if (ctx.remote !== false) {
+    // An upload names its source when it begins, where this ran; an edit or append of a missing page is refused by itself.
+    const creates = admitted?.operation === undefined || admitted.operation === 'put_page' || admitted.operation === 'capture';
+    if (!creates || admitted?.uploadCommit || !isUnsourcedPut(ctx, p) || typeof p.slug !== 'string') return;
+    const slug = normalizeSlug(p.slug), holder = await privateForkSource(ctx, target, slug, admitted?.targetHasRow);
+    if (holder) throw privateForkRefusal(slug, holder, target);
+    return;
+  }
   if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message

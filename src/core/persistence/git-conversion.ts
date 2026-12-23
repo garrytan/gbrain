@@ -67,7 +67,7 @@ import { classifyGitCheckout } from '../git-checkout.ts';
 import { readManagedSyncRows, resolveManagedSyncContext, type ManagedSyncContext } from './sync-discovery.ts';
 import { syncOwnerBinding } from './owner-refusal.ts';
 import { readShadowLevel, type ConversionBinding } from './sync-pass.ts';
-import { isPrivacyClass, type PrivacyClass } from './git-declared.ts';
+import { isPrivacyClass, PRIVACY_CLASSES, type PrivacyClass } from './git-declared.ts';
 import { classifySyncPath } from './sync-classify.ts';
 import { clearGitHold, fileDriftSide, readGitSourceHolds, readSyncImportProvenances, type GitHoldRecord } from './sync-holds.ts';
 import { readDeletionProvenance } from './sync-origin-evidence.ts';
@@ -490,7 +490,7 @@ export async function planGitConversion(engine: BrainEngine, sourceId: string, o
         continue;
       case 'worktree_only': candidates.push({ page, state: 'worktree_only' }); continue;
       case 'undeclared_database_only': {
-        if (provenance.get(page.path!)?.kind !== 'deleted_by_commit') { candidates.push({ page, state: 'undeclared_database_only' }); continue; }
+        if (page.withheld || provenance.get(page.path!)?.kind !== 'deleted_by_commit') { candidates.push({ page, state: 'undeclared_database_only' }); continue; }
         const record = records.get(Number(page.id));
         const deleted = { id: page.id, slug: page.slug, revision: page.revision, blob: null };
         if (side === 'deleted') gitWins('held_deletion', path, deleted);
@@ -1046,6 +1046,11 @@ async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, preview
       for (const file of files) writeAtomically(root, file.path, file.bytes);
       const commit = await commitThroughDoor(root, files.map(file => ({ path: file.path, planned: sha256(file.bytes) })), lock);
       if (commit) { commits.push(commit); made.push(commit); }
+      // A private source: a page stamped with a privacy class before the source was one has its file in Git now.
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw('UPDATE pages SET database_only_reason=NULL WHERE id=ANY($1::bigint[]) AND database_only_reason=ANY($2::text[])', [group.map(item => item.id), [...PRIVACY_CLASSES]]);
+      });
     } finally { await lock.release(); }
     report({ scanned: start + group.length, groups_committed: commits.length });
     await faultPoint('conversion:group_committed', { sourceId: context.sourceId, round: start / CONVERSION_GROUP_MAX + 1 });
