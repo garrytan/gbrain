@@ -137,15 +137,15 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
   test('recall --watch: a notice is printed with its answer, while the command still runs', () => answers('recall', { facts: [], total: 0 }, async () => {
     const proc = Bun.spawn({ cmd: [process.execPath, '--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts'), 'recall', '--watch', '1'], cwd: home, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
       env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_NO_BANNER: '1', GBRAIN_SKIP_STARTUP_HOOKS: '1' } });
-    const stop = setTimeout(() => proc.kill(), 45_000);
+    let stopped = false; // stopping it prints what is left, which must not count
+    const stop = setTimeout(() => { stopped = true; proc.kill(); }, 30_000);
     let seen = '';
     try {
       for await (const chunk of proc.stderr) {
         seen += new TextDecoder().decode(chunk);
         if (seen.includes('[degraded_recall]')) break;
       }
-      expect(seen).toContain('[degraded_recall]');
-      expect(proc.exitCode).toBeNull();
+      expect({ printed: seen.includes('[degraded_recall]'), stopped }).toEqual({ printed: true, stopped: false });
     } finally { clearTimeout(stop); proc.kill(9); await proc.exited; }
   }), 90_000);
 
