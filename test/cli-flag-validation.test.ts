@@ -113,6 +113,14 @@ describe('#2185 acceptance — real usage stays legal', () => {
     for (const args of [['--access', 'read-only'], ['--access=read-only']]) expect(validateCommandFlags('serve', args)).toBeNull();
   });
 
+  test('#12377 a search hint in a shared error never legalises --match on another command', () => {
+    for (const command of ['capture', 'doctor', 'embed', 'extract', 'identity', 'quarantine', 'reindex-code', 'sources', 'sync', 'trust']) {
+      expect([command, validateCommandFlags(command, ['--match', 'notes/one'])]).toEqual([command, '--match']);
+    }
+    expect(validateCommandFlags('quarantine', ['scan', '--apply', '--match', 'notes/one'])).toBe('--match');
+    expect(validateCommandFlags('search', ['alice', '--match', 'keyword'])).toBeNull();
+  });
+
   test('scope flags require direct consumption on upgrade surfaces', () => {
     expect(validateCommandFlags('reindex', ['--markdown', '--type', 'atom'])).toBeNull();
     expect(validateCommandFlags('upgrade', ['--type', 'atom'])).toBe('--type');
