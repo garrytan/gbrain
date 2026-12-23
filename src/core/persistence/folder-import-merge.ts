@@ -67,6 +67,8 @@ type Fields = Record<string, unknown>;
 const MARKER_KEYS = HASH_EPHEMERAL_FRONTMATTER_KEYS.filter(key => key !== 'captured_at' && key !== 'ingested_at');
 /** The markers a person sets for the page, whatever its text. `user_confirmed` confirms one text, and the gate's own `embed_skip` (`oversized`) is worked out again from the text. */
 const setByHand = (fields: Fields, key: string) => key === 'trust_tier' && fields[key] !== 'user_confirmed' || key === EMBED_SKIP_KEY && (fields[key] as { reason?: unknown } | null | undefined)?.reason !== 'oversized';
+/** What gbrain stamps on every page write (keepStoredProvenance, page-prepare.ts). */
+const WRITE_STAMPS = ['source_kind', 'ingested_via', 'ingested_at'];
 const fieldsOf = (page: PageText): Fields => ({ ...comparableFrontmatter(page.frontmatter), title: page.title, type: page.type });
 const unmarked = (fields: Fields): Fields => Object.fromEntries(Object.entries(fields).filter(([key]) => !MARKER_KEYS.includes(key)));
 const mark = (fields: Fields, key: string) => Object.hasOwn(fields, key) ? short(fields[key] ?? null) : undefined;
@@ -121,17 +123,17 @@ export function editedSince(base: ImportBase, page: PageText): boolean {
 
 /**
  * Title, type and frontmatter of the prepared `file` and the `page`, key by key: a key only the brain or only the file changed or
- * removed since `base` comes from that side. `ask` settles a key both changed: true takes the file's. `kept` tells whether any value is the brain's.
+ * removed since `base` comes from that side. `ask` settles a key both changed: true takes the file's. `kept` names the keys whose value is the brain's.
  */
-function mergeFields(file: Fields, stated: Fields, page: Fields, base: ImportBase | null, ask: (key: string) => boolean): { fields: Fields; kept: boolean } {
+function mergeFields(file: Fields, stated: Fields, page: Fields, base: ImportBase | null, ask: (key: string) => boolean): { fields: Fields; kept: string[] } {
   const fields = { ...page };
-  let kept = false;
+  const kept: string[] = [];
   for (const key of new Set([...Object.keys(page), ...Object.keys(file)])) {
     const inPage = mark(page, key), inFile = mark(stated, key), read = base?.fields[short(key)];
     const untouched = inPage === undefined ? read === undefined || inFile === undefined : leftBy(base, page, key);
-    if (mark(file, key) === inPage) kept ||= inFile !== inPage && !untouched;
+    if (mark(file, key) === inPage) { if (inFile !== inPage && !untouched) kept.push(key); }
     else if (untouched || inFile !== read && ask(key)) { if (Object.hasOwn(file, key)) fields[key] = file[key]; else delete fields[key]; }
-    else kept = true;
+    else kept.push(key);
   }
   return { fields, kept };
 }
@@ -245,16 +247,16 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
       if (folder.files_win || stub && key === 'title' && page.type === file.type && words(page.title) === words(page.slug.split('/').pop()!)) return true;
       throw refusal(key === 'title' || key === 'type' ? key : `frontmatter key "${key}"`);
     });
-    keptFields = merged.kept;
+    keptFields = merged.kept.length > 0;
     const { title, type, ...frontmatter } = merged.fields as { title: string; type: ParsedPage['type'] } & Fields;
     file.title = title; file.type = type;
     // Markers come with the text they describe: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
     // One set in the brain without changing the text is about the page, so it stays too. A marker the file states still counts, but it never raises such a trust label,
-    // or the one of a page that keeps anything written in the brain (its stored tier stays low as well, import-prepare.ts).
+    // or the one of a page that keeps anything written in the brain besides the stamps of the write (its stored tier stays low as well, import-prepare.ts).
     const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part)), own: Fields = page.frontmatter ?? {};
     const sameText = brain.text === (base ? base.page.text : read.file.text);
     for (const key of MARKER_KEYS) {
-      const mine = own[key], theirs = file.frontmatter[key], kin = key === 'trust_tier' && (tables || merged.kept);
+      const mine = own[key], theirs = file.frontmatter[key], kin = key === 'trust_tier' && (tables || merged.kept.some(name => !WRITE_STAMPS.includes(name)));
       const set = mine !== undefined && setByHand(own, key) && (kin || sameText && !leftBy(base, own, key));
       // A `trust_tier` that is no tier says nothing.
       const silent = theirs === undefined || key === 'trust_tier' && !isTrustTier(theirs);
