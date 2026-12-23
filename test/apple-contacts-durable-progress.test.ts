@@ -22,6 +22,7 @@ import { decisionId } from '../src/core/entities/identity-decisions.ts';
 import { linkEntityIdentity, listEntityIdentities } from '../src/core/entity-identity.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
+import { stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { ContactsStub, STUB_TOKEN, type StubContact } from './helpers/apple-contacts-stub.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
@@ -69,8 +70,10 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     const config = { kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: stub.port, ac_token_file: tokenFile, owner_only: true, federated: false };
     await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)', [id, JSON.stringify(config)]);
     const cfg = parseAppleContactsSourceConfig(config);
+    // A run on an engine of its own is a process of its own: its write loop ends with it instead of ticking on in later tests.
     const run = (opts: Partial<SyncOpts> = {}, on: BrainEngine = engine) => runAppleContactsSync(on, id, cfg, { ...options, ...opts } as SyncOpts,
-      { helper: appleContactsHelper({ sourceId: id, cfg, token: STUB_TOKEN, sleep: async () => {} }), log: () => {} });
+      { helper: appleContactsHelper({ sourceId: id, cfg, token: STUB_TOKEN, sleep: async () => {} }), log: () => {} })
+      .finally(() => on === engine ? undefined : stopPersistenceConsumer(on));
     await run();
     stub.pageSize = 1;
     return { id, run };
@@ -296,25 +299,6 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(FACTS.slice(1));
     await run({ full: true });
     expect(await factsOf(id)).toEqual(FACTS);
-  }, 60_000);
-
-  test('a fact line the user deleted by hand stays out although the contact had stopped saying it once before', async () => {
-    await person('odile', 'odile@example.invalid');
-    const { id, run } = await syncedSource(2);
-    stub.upsert('c-odile', worker('odile'));
-    await run();
-    stub.upsert('c-odile', { ...worker('odile'), organization: null });
-    await run();
-    expect(await factsOf(id)).toEqual(FACTS.slice(1));
-    stub.upsert('c-odile', worker('odile'));
-    await run();
-    expect(await factsOf(id)).toEqual(FACTS);
-    await engine.executeRaw('DELETE FROM facts WHERE source=$1 AND fact=$2 AND expired_at IS NULL', [`apple-contacts:${id}`, FACTS[0]!]);
-    await run();
-    expect(await factsOf(id)).toEqual(FACTS.slice(1));
-    stub.upsert('c-odile', { ...worker('odile'), nickname: 'Odie' });
-    await run();
-    expect(await factsOf(id)).toEqual(FACTS.slice(1));
   }, 60_000);
 
   test('a contact with no facts read before one that has them leaves the page to the one that has them', async () => {
@@ -743,6 +727,52 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(left);
     await run({ full: true });
     expect(await factsOf(id)).toEqual(left);
+  }, 60_000);
+
+  for (const how of ['fails', 'is skipped'] as const) test(`facts a run replaced on a page that then ${how} come back when the contact says them again`, async () => {
+    const name = how === 'fails' ? 'rhys' : 'soren', slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect(await activeOn(slug)).toEqual(FACTS);
+    stub.upsert(`c-${name}`, { ...worker(name), organization: 'Quarry Example', job_title: 'Advisor' });
+    let reads = 0;
+    await run({}, new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'readPageSnapshot') return typeof value === 'function' ? value.bind(target) : value;
+      return async (at: string, opts: never) => {
+        if (at !== slug || !(await activeOn(slug)).includes('Company: Quarry Example') || reads++) return target.readPageSnapshot(at, opts);
+        if (how === 'fails') throw new Error('synthetic failure');
+        return null;
+      };
+    } }));
+    expect(reads).toBeGreaterThan(0);
+    expect(await activeOn(slug)).toEqual(expect.arrayContaining(['Company: Quarry Example', FACTS[2]!]));
+    expect(await activeOn(slug)).not.toContain(FACTS[0]!);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    expect((await activeOn(slug)).sort()).toEqual([...FACTS].sort());
+    expect((await factsOf(id)).sort()).toEqual([...FACTS].sort());
+  }, 60_000);
+
+  test('a fact line the user deleted by hand stays out although the contact had stopped saying it once before', async () => {
+    await person('odile', 'odile@example.invalid');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-odile', worker('odile'));
+    await run();
+    stub.upsert('c-odile', { ...worker('odile'), organization: null });
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS.slice(1));
+    stub.upsert('c-odile', worker('odile'));
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    await engine.executeRaw('DELETE FROM facts WHERE source=$1 AND fact=$2 AND expired_at IS NULL', [`apple-contacts:${id}`, FACTS[0]!]);
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS.slice(1));
+    stub.upsert('c-odile', { ...worker('odile'), nickname: 'Odie' });
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS.slice(1));
   }, 60_000);
 
   /** Drop one path of the saved state that knows this contact; how many states had it. */

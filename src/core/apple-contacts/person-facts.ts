@@ -361,14 +361,16 @@ async function followRenames(engine: BrainEngine, applied: AppliedFactsByPage, i
  * own. The write journal names every row it took off, in any gbrain version and also in a run that died.
  */
 async function endedBySync(engine: BrainEngine, contactsSourceId: string, since: string): Promise<Map<string, Set<string>>> {
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; fact: string }>(`SELECT f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f
-    WHERE f.source=$1 AND f.source_markdown_slug IS NOT NULL AND f.expired_at > $2::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM facts n WHERE n.source=$1 AND n.source_id=f.source_id AND n.source_markdown_slug=f.source_markdown_slug AND n.id > f.id AND gbrain_fact_fingerprint(n.fact)=gbrain_fact_fingerprint(f.fact))
-      AND (EXISTS (SELECT 1 FROM facts s WHERE s.id=f.superseded_by AND s.source=$1)
-        OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.operation='retire_connector_facts' AND r.source_id=f.source_id AND r.state='committed' AND r.outcome->'fact_ids' @> to_jsonb(f.id)))`,
-  [personFactSource(contactsSourceId), since]);
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; fact: string; own: boolean }>(`SELECT f.source_id, f.source_markdown_slug AS slug, f.fact,
+      EXISTS (SELECT 1 FROM facts s WHERE s.id=f.superseded_by AND s.source=$1) OR EXISTS (SELECT 1 FROM persistence_requests r
+        WHERE r.operation='retire_connector_facts' AND r.source_id=f.source_id AND r.state='committed' AND r.outcome->'fact_ids' @> to_jsonb(f.id)) AS own
+    FROM facts f WHERE f.source=$1 AND f.source_markdown_slug IS NOT NULL AND f.expired_at > $2::timestamptz ORDER BY f.id`, [personFactSource(contactsSourceId), since]);
   const ended = new Map<string, Set<string>>();
-  for (const r of rows) ended.set(pageKey(r), (ended.get(pageKey(r)) ?? new Set<string>()).add(claimKey(r.fact)));
+  for (const r of rows) {
+    const claims = ended.get(pageKey(r)) ?? new Set<string>();
+    if (r.own) claims.add(claimKey(r.fact)); else claims.delete(claimKey(r.fact));
+    ended.set(pageKey(r), claims);
+  }
   return ended;
 }
 
@@ -401,7 +403,16 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
   const { matching, rows, unsure } = view;
   const applied = run.applied ?? await firstAppliedFacts(engine, contactsSourceId, view, run.owed);
   await followRenames(engine, applied, view.ids);
-  const ended = run.applied && run.appliedAt ? await endedBySync(engine, contactsSourceId, run.appliedAt) : new Map<string, Set<string>>();
+  const clock = async () => (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]!.at;
+  const since = run.appliedAt ?? await clock();
+  /** What this sync took off itself since then isn't counted as given any more, so it isn't taken for the owner's doing. */
+  const forgetEnded = async (pages?: ReadonlySet<string>) => {
+    for (const [page, claims] of await endedBySync(engine, contactsSourceId, since)) {
+      const last = applied[page];
+      if (last && (!pages || pages.has(page))) applied[page] = { ...last, claims: last.claims.filter(c => !claims.has(c)) };
+    }
+  };
+  if (run.applied && run.appliedAt) await forgetEnded();
   const record = (page: string, next: AppliedFacts) => { applied[page] = { ...next, page: view.ids.get(page) ?? applied[page]?.page }; };
   /** A deleted page can be restored, and an archived source brought back: what was applied there still counts then. */
   const mayReturn = async (page: string) => (await engine.executeRaw(
@@ -415,10 +426,10 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
       return contact ? saidBy(fieldsOf(appleContactRender(contact).data)).has(claim!) : unsure.has(id!);
     }));
   };
+  let touched = !run.appliedAt;
+  const unfinished = new Set<string>();
   for (const page of new Set([...matching.keys(), ...rows.keys(), ...Object.keys(applied)])) {
-    const have = rows.get(page) ?? [], own = ended.get(page);
-    let last = applied[page];
-    if (last && own) last = { ...last, claims: last.claims.filter(c => !own.has(c)) };
+    const have = rows.get(page) ?? [], last = applied[page];
     if (last?.contact && unsure.has(last.contact)) continue;
     const contacts = matching.get(page) ?? [];
     // Rows nobody is on record for could be those of any contact nothing can be decided about.
@@ -440,13 +451,15 @@ export async function reconcilePersonFacts(engine: BrainEngine, contactsSourceId
     const [source_id, slug] = page.split('\t') as [string, string];
     // Until the page is done: rows it was given count as this contact's, and what it was given before still does.
     if (contact) record(page, { ...next, claims: last?.claims ?? [] });
+    touched = true;
     const stillMatches = async (now: Page) => now.type === 'person' && view.keysOf(now).join() === view.keys.get(page) && (await ownerDecided(engine, contactsSourceId)).as === view.decided;
     try {
       const result = await syncPersonFacts(engine, contactsSourceId, { source_id, slug }, contact?.claims ?? [], run.log, { mayAdd: claim => !given.has(claimKey(claim)), addUntraced: run.recheck, stillMatches });
-      if (result !== 'skipped') record(page, next);
-      else run.log(`[apple-contacts] ${contactsSourceId}: ${slug} changed while its facts were worked out; the next run works them out again`);
+      if (result !== 'skipped') { record(page, next); continue; }
+      run.log(`[apple-contacts] ${contactsSourceId}: ${slug} changed while its facts were worked out; the next run works them out again`);
     } catch (error) { run.failed(slug, error); }
+    unfinished.add(page);
   }
-  const [clock] = await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at');
-  return { applied, appliedAt: clock!.at, ambiguous: view.ambiguous };
+  if (unfinished.size) await forgetEnded(unfinished);
+  return { applied, appliedAt: touched ? await clock() : since, ambiguous: view.ambiguous };
 }
