@@ -12,15 +12,18 @@
  * before a plain rename, which leaves the instant between the two. A program that already has the old file open and writes
  * to it after the comparison writes to a removed file.
  */
-import { lstatSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { lstatSync, renameSync, unlinkSync } from 'node:fs';
 import { hashFile } from './large-file.ts';
 
 /** What the caller checked: the SHA-256 it expects at the path (null: no file), and the error for any other content. */
 export interface CheckedFile { hash: string | null; changed: () => Error }
 
-/** Where the stage trades places with the canonical file, and where a removed file waits. Both follow from a reserved staging name. */
-export const exchangePath = (stage: string): string => `${stage}.swap`;
-export const removalPath = (stage: string): string => `${stage}.gone`;
+/**
+ * Where the stage trades places with the canonical file, and where a removed file waits. Both follow from a reserved staging
+ * name, whose random end makes room for them: a name as long as the filesystem allows gets no longer.
+ */
+export const exchangePath = (stage: string): string => `${stage.slice(0, -5)}.swap`;
+export const removalPath = (stage: string): string => `${stage.slice(0, -5)}.gone`;
 
 type RenameFlag = 'swap' | 'new';
 let native: ((from: string, to: string, flag: RenameFlag) => boolean) | null | undefined;
@@ -74,21 +77,18 @@ export function renameNew(from: string, to: string): boolean {
   renameSync(from, to);
   return true;
 }
-/** Whether the file at `path` holds exactly the bytes of `hash`; anything unreadable does not. */
+/** Whether `path` is a regular file with exactly the bytes of `hash`. A link never is, whatever it points to: gbrain writes no canonical file through one. */
 export function holds(path: string, hash: string): boolean {
-  try { return statSync(path).isFile() && hashFile(path) === hash; } catch { return false; } // silent-read-ok: an unreadable file is not the checked version; the caller puts it back and reports the conflict
+  try { return lstatSync(path).isFile() && hashFile(path) === hash; } catch { return false; } // silent-read-ok: an unreadable file is not the checked version; the caller puts it back and reports the conflict
 }
 
-function isLink(path: string): boolean {
-  try { return lstatSync(path).isSymbolicLink(); } catch { return false; } // silent-read-ok: an absent file is no link; the comparison that follows finds it missing
-}
 function keptAside(path: string, aside: string): void {
   console.warn(`[persistence] ${path} was saved twice while gbrain was replacing it: the later save is at its path, the earlier one is kept at ${aside}`);
 }
 
 /** Puts the prepared file at `stage` (SHA-256 `stageHash`) at `path`, if `path` still is what the caller checked. On a conflict the prepared file is back at `stage`. */
 export function replaceCheckedFile(stage: string, stageHash: string, path: string, checked: CheckedFile): void {
-  const link = isLink(path), aside = exchangePath(stage);
+  const aside = exchangePath(stage);
   replaceFileSeams.before?.(path);
   if (!renameNew(stage, checked.hash === null ? path : aside)) throw checked.changed();
   if (checked.hash === null) return;
@@ -99,7 +99,7 @@ export function replaceCheckedFile(stage: string, stageHash: string, path: strin
     throw checked.changed();
   }
   replaceFileSeams.swapped?.(path);
-  if (isLink(aside) === link && holds(aside, checked.hash)) { unlinkSync(aside); return; }
+  if (holds(aside, checked.hash)) { unlinkSync(aside); return; }
   // Someone saved in that instant. The save goes back, unless a still later one took the place of our file meanwhile.
   if (holds(path, stageHash)) {
     replaceFileSeams.back?.(path);
@@ -113,13 +113,13 @@ export function replaceCheckedFile(stage: string, stageHash: string, path: strin
 
 /** Removes the file at `path`, if it still is what the caller checked. `stage`: any staging name the recovery record reserves. */
 export function removeCheckedFile(path: string, stage: string, checked: CheckedFile): void {
-  const link = isLink(path), aside = removalPath(stage);
+  const aside = removalPath(stage);
   replaceFileSeams.before?.(path);
   if (checked.hash === null) { if (present(path)) throw checked.changed(); return; }
   try { if (!renameNew(path, aside)) throw checked.changed(); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
   replaceFileSeams.swapped?.(path);
-  if (isLink(aside) === link && holds(aside, checked.hash)) { unlinkSync(aside); return; }
+  if (holds(aside, checked.hash)) { unlinkSync(aside); return; }
   if (!renameNew(aside, path)) keptAside(path, aside);
   throw checked.changed();
 }

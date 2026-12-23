@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { atomicWriteFileSync } from '../src/core/atomic-write.ts';
 import { exchangePath, removalPath, removeCheckedFile, replaceCheckedFile, replaceFileSeams, swapFiles } from '../src/core/persistence/replace-file.ts';
-import { cleanupRecoveryStaging, recoveryStagingFile, reservedStage, restoreBeforeStage, undoInterruptedReplacement } from '../src/core/persistence/staging.ts';
+import { cleanupRecoveryStaging, recoveryStagingFile, reservedStage, restoreBeforeStage, undoInterruptedReplacement, type RecoveryStaging } from '../src/core/persistence/staging.ts';
 import { beforeStagePath } from '../src/core/persistence/large-file.ts';
 
 let root: string, path: string, stage: string;
@@ -72,9 +72,19 @@ describe('replaceCheckedFile', () => {
   test('a link to the same bytes that took the place of the page stays a link', () => {
     if (process.platform === 'win32') return;
     writeFileSync(join(root, 'sibling'), 'checked');
-    replaceFileSeams.before = () => { unlinkSync(path); symlinkSync(join(root, 'sibling'), path); };
-    expect(() => replace('checked')).toThrow('changed');
-    expect([lstatSync(path).isSymbolicLink(), read(stage)]).toEqual([true, 'ours']);
+    const link = () => { unlinkSync(path); symlinkSync(join(root, 'sibling'), path); };
+    for (const unsupported of [false, true]) {
+      for (const early of [false, true]) {
+        replaceFileSeams.unsupported = unsupported;
+        for (const run of [() => replace('checked'), () => removeCheckedFile(path, stage, checked('checked'))]) {
+          writeFileSync(join(root, 'page.new'), 'checked'); renameSync(join(root, 'page.new'), path);
+          if (early) link(); else replaceFileSeams.before = link;
+          expect(run).toThrow('changed');
+          replaceFileSeams.before = undefined;
+          expect([lstatSync(path).isSymbolicLink(), read(stage)]).toEqual([true, 'ours']);
+        }
+      }
+    }
   });
 
   test('a pipe that took the place of the page is not read, and stays', () => {
@@ -143,7 +153,7 @@ describe('a crash in between', () => {
   const record = (over: { before?: string | null; after?: string | null; large?: boolean } = {}) => {
     const before = over.before === undefined ? large : over.before, after = over.after === undefined ? 'after' : over.after;
     return { path, root, mode: null, beforeHash: before === null ? null : sha256(before), afterHash: after === null ? null : sha256(after),
-      staging: { ...(after === null ? {} : { publication: recoveryStagingFile(path, after) }),
+      staging: <RecoveryStaging>{ ...(after === null ? {} : { publication: recoveryStagingFile(path, after) }),
         ...(before === null ? {} : over.large ? { before: { path: beforeStagePath(path), hash: sha256(before), bytes: before.length } } : { restoration: recoveryStagingFile(path, before) }) } };
   };
   const stop = () => { throw new Error('stopped'); };
@@ -223,6 +233,35 @@ describe('a crash in between', () => {
     writeFileSync(exchangePath(slot.path), 'after');
     undoInterruptedReplacement(r);
     expect([read(path), read(slot.path), beside()]).toEqual([large, 'after', ['after']]);
+  });
+
+  test('a link to the bytes of our own file is not taken for it', () => {
+    if (process.platform === 'win32') return;
+    writeFileSync(join(root, 'sibling'), 'after');
+    for (const stagedAgain of [false, true]) {
+      const r = record(), slot = r.staging.publication!;
+      writeFileSync(path, large); writeFileSync(slot.path, 'after');
+      replaceFileSeams.before = () => { unlinkSync(path); symlinkSync(join(root, 'sibling'), path); }; replaceFileSeams.swapped = stop;
+      expect(() => replaceCheckedFile(slot.path, slot.hash, path, checked(large))).toThrow('stopped');
+      if (stagedAgain) writeFileSync(slot.path, 'after');
+      undoInterruptedReplacement(r);
+      expect([lstatSync(path).isSymbolicLink(), lstatSync(slot.path).isFile(), beside()]).toEqual([true, true, ['after', 'after']]);
+      unlinkSync(path); unlinkSync(slot.path);
+    }
+  });
+
+  test('a stage from an older gbrain whose name is almost as long as a name can be', () => {
+    const r = record(), name = `${'n'.repeat(210)}.md`.slice(-210), long = join(root, name), slot = `${long}.tmp.00000000-1111-4222-8333-444444444444`;
+    r.path = long; r.staging = { restoration: { ...r.staging.restoration!, path: slot } };
+    writeFileSync(long, 'after'); writeFileSync(slot, large);
+    replaceFileSeams.before = file => writeFileSync(file, 'saved'); replaceFileSeams.swapped = stop;
+    expect(() => replaceCheckedFile(slot, sha256(large), long, checked('after'))).toThrow('stopped');
+    undoInterruptedReplacement(r);
+    expect([read(long), read(slot)]).toEqual(['saved', large]);
+    replaceFileSeams.before = replaceFileSeams.swapped = undefined;
+    replaceCheckedFile(slot, sha256(large), long, checked('saved'));
+    removeCheckedFile(long, reservedStage(r), checked(large));
+    expect(readdirSync(root)).toEqual([]);
   });
 
   test('a file saved after the crash stays, and so does the one from before', () => {

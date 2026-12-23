@@ -20,7 +20,7 @@ import { withFilesystemPublication } from './filesystem-guard.ts';
 import { persistenceFileHash, publishPersistenceFile } from './coordinator.ts';
 import type { EffectRecovery, PersistenceEffect } from './effect-model.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
-import { replaceCheckedFile } from './replace-file.ts';
+import { exchangePath, replaceCheckedFile } from './replace-file.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, discardStreamingStage, publishStreamedStage, recoveryStagingFile, reservedStage, undoInterruptedReplacement, upgradeRecoveryStaging } from './staging.ts';
 import { existsAt, stageStreamedContent, streamingStagePath, type StreamedFileContent } from './large-file.ts';
 import { unreadPageFile } from './page-prepare.ts';
@@ -219,7 +219,7 @@ function stagingReported(error: unknown): boolean {
  */
 async function releaseUnstagedRecord(engine: BrainEngine, effect: PersistenceEffect, hostId: string, record: EffectRecovery): Promise<void> {
   const stage = record.staging?.publication;
-  if (!stage || existsAt(stage.path) || existsAt(streamingStagePath(stage.path)) || persistenceFileHash(record.path) !== record.beforeHash) return;
+  if (!stage || existsAt(stage.path) || existsAt(streamingStagePath(stage.path)) || existsAt(exchangePath(stage.path)) || persistenceFileHash(record.path) !== record.beforeHash) return;
   await engine.transaction(async tx => {
     await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true),set_config('statement_timeout','5s',true)");
     await guardEffectSource(tx, effect, hostId);
