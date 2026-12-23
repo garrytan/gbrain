@@ -995,10 +995,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const before = prior(outcome.day);
       let day: Awaited<ReturnType<typeof redactedDay>>;
       try { day = await redactedDay(engine, sourceId, save, conv.session, { redacted, indexes: slice.indexes, slug: before?.slug, added: before?.ids?.every(id => ids.includes(id)) ? i => !before.ids!.includes(archiveMessageId(raw[i]!)) : undefined, source: 'transcript:' + conv.harness,
-        ...(conv.channel?.cronJob ? { cronHashLabel: 'cron-' + conversationHash8(conv.harness, conv.scopeKey ?? conv.conversationKey) } : {}) });
+        ...(conv.channel?.cronJob ? { cronJob: conv.channel.cronJob, cronHashLabel: 'cron-' + conversationHash8(conv.harness, conv.scopeKey ?? conv.conversationKey) } : {}) });
       } catch (err) { await hold(outcome, { code: 'archive_redaction_failed', message: (err instanceof Error ? err.message : String(err)).slice(0, 300) }, before); continue; }
       const dayInput = {
-        harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
+        harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel && { ...conv.channel, cronJob: day.cronJob }, day: outcome.day, timezone: tz.timezone,
         redacted: day.redacted, slice: { ...slice, messages: day.messages }, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, redactionPatterns: day.redactionPatterns, credentials: day.credentials,
       };
       let rendered = renderArchiveDay(dayInput);

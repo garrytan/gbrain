@@ -52,6 +52,7 @@ import { join } from 'node:path';
 import { DEFAULT_BYTES_WARN } from '../content-sanity.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import type { DanglingForm } from '../secret-scan-labeled.ts';
+import { STORE_MARKER } from '../secret-store/marker-sql.ts';
 import { loadPatterns } from '../skillpack/harvest-lint.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { ensureWellFormed } from '../text-safe.ts';
@@ -346,6 +347,9 @@ export interface RenderSessionResult {
   dateIso: string;
 }
 
+/** What would break an anchor in a label, or a whole secret-store marker, which stays as it is so that `secrets restore` finds it. */
+const LABEL_BREAKERS = new RegExp(`${STORE_MARKER.source}|[()\\n:]`, 'g');
+
 /**
  * Speaker label for the anchor line. Anchor-forming characters are stripped
  * (never escaped — the label sits INSIDE the anchor, so a speaker containing
@@ -355,7 +359,7 @@ export interface RenderSessionResult {
 export function speakerLabel(m: TranscriptMessage): string {
   const raw = m.speaker?.trim();
   if (!raw) return m.role === 'user' ? 'User' : 'Assistant';
-  const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(/[()\n:]/g, ' ').trim();
+  const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(LABEL_BREAKERS, found => (found.length > 1 ? found : ' ')).trim();
   return cleaned || (m.role === 'user' ? 'User' : 'Assistant');
 }
 
@@ -370,7 +374,8 @@ const utf8Bytes = (cp: number): number => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp <
  * One escaped message → 1..N blocks of at most `maxBytes` UTF-8 bytes, each
  * starting with `anchor` (#6388: no message text is dropped). Fragments break
  * at line breaks when a line fits, and inside an over-long line only at a
- * code-point boundary. A cut piece of a line is always a fragment's FIRST
+ * code-point boundary, never inside a secret-store marker (`secrets restore`
+ * finds only a whole one). A cut piece of a line is always a fragment's FIRST
  * line, which sits on the generated anchor line, so every body line is a
  * whole line that neutralizeOutsideText already saw.
  */
@@ -392,12 +397,14 @@ function messageBlocks(anchor: string, text: string, maxBytes: number): string[]
       continue;
     }
     if (current !== null) fragments.push(current);
+    const markers = lineBytes > room ? [...line.matchAll(STORE_MARKER)].map(m => [m.index, m.index + m[0].length] as const) : [];
     let start = 0;
     let bytes = 0;
     for (let i = 0; i < line.length;) {
       const cp = line.codePointAt(i)!;
       const b = utf8Bytes(cp);
       if (bytes + b > room) {
+        i = markers.find(([from, to]) => from > start && from < i && i < to)?.[0] ?? i;
         fragments.push(line.slice(start, i));
         start = i;
         bytes = 0;

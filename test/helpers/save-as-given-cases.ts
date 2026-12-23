@@ -201,6 +201,22 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
     });
   }
 
+  run('archive: a job name that repair secret-spans hid stays recoverable when the day grows', async engine => {
+    await withEnv({ GBRAIN_SECRET_STORE_KEY: Buffer.alloc(32, 9).toString('base64') }, async () => {
+      const cronJob = `sync ${KEY}`;
+      const turns: Turn[] = [['user', '2026-10-01T10:00:00.000Z', 'run it'], ['user', '2026-10-01T10:01:00.000Z', `with ${KEY}`]];
+      const job = async () => (await engine.executeRaw<{ slug: string; job: string }>("SELECT slug, frontmatter->'transcript_archive'->>'cron_job' AS job FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug LIKE 'conversations/claude-code/%'"))[0]!;
+      await withOnWrite(undefined, () => archive(engine, turns, { cronJob }));
+      await repairSecrets(engine, 'conversations', (await job()).slug);
+      const { job: hidden } = await job();
+      const id = /^sync <REDACTED:aws_access_key:(ss_[0-9a-f]{12})>$/.exec(hidden)![1]!;
+      await withOnWrite(undefined, () => archive(engine, [...turns, ['user', '2026-10-01T10:04:00.000Z', 'done']], { cronJob }));
+      expect((await job()).job).toBe(hidden);
+      await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
+      expect((await job()).job).toBe(cronJob);
+    });
+  });
+
   run('archive: a message found later is saved as given, also one that reads like a hidden one or is older than the page', async engine => {
     const first = await withOnWrite('redact', () => archive(engine, day1, { redact: earlier }));
     const found: Turn[] = [['user', '2026-10-01T09:30:00.000Z', `earlier I used ${NEW_KEY}`], ['user', '2026-10-01T09:59:59.000Z', `deploy with ${NEW_KEY}`], ['user', '2026-10-01T10:00:00.000Z', `deploy with ${NEW_KEY}`]];
@@ -212,8 +228,8 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
 
   // ── Chat imports ──────────────────────────────────────────────────────────
   type Message = [role: 'user' | 'assistant', at: string, text: string];
-  const session = (path: string, messages: Message[]) => {
-    writeFileSync(path, [JSON.stringify({ type: 'session', version: 3, id: 'chat-a', timestamp: messages[0]![1], cwd: `/srv/${KEY}` }),
+  const session = (path: string, messages: Message[], folder = KEY) => {
+    writeFileSync(path, [JSON.stringify({ type: 'session', version: 3, id: 'chat-a', timestamp: messages[0]![1], cwd: `/srv/${folder}` }),
       ...messages.map(([role, timestamp, text], i) => JSON.stringify({ type: 'message', id: `m-${i}`, timestamp, message: { role, timestamp, content: [{ type: 'text', text }] } }))].join('\n') + '\n');
     return path;
   };
@@ -280,7 +296,12 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
       const id = /<REDACTED:aws_access_key:(ss_[0-9a-f]{12})>/.exec((await read()).body)![1]!;
       const marker = `<REDACTED:aws_access_key:${id}>`;
       const say = (text: string) => withOnWrite(undefined, () => ingest(engine, session(path, chat.map(([role, at, old]): Message => [role, at, old.replace(`deploy with ${KEY}`, text)]))));
-      expect((await say(`deploy with ${KEY} and then restart`)).body).toContain(`deploy with ${marker} and then restart`);
+      const grown = await say(`deploy with ${KEY} and then restart`);
+      expect(grown.body).toContain(`deploy with ${marker} and then restart`);
+      expect(grown.raw).toContain(`/srv/${marker}`);
+      const moved = await withOnWrite(undefined, () => ingest(engine, session(path, [...chat, ...added as Message[]], NEW_KEY)));
+      expect(moved.raw).toContain(`/srv/${NEW_KEY}`);
+      await withOnWrite(undefined, () => ingest(engine, session(path, chat)));
       const twice = (await say(`please use ${KEY} or ${KEY}`)).body;
       expect(twice).toContain(`please use ${marker} or ${marker}\n`);
       expect(twice.split(marker).length).toBe(3);

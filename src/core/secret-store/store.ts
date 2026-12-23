@@ -13,7 +13,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
-import { pageHoldsSql } from './marker-sql.ts';
+import { pageHoldsSql, STORE_MARKER } from './marker-sql.ts';
 import { readSegmentedBody } from '../page-body/ingest.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
@@ -22,8 +22,7 @@ import { currentKey, keyById, keyIdOf, macKeyOf, SECRET_STORE_KEY_ENV, storeHost
 export type OccurrenceOrigin = 'repair' | 'publish_rebuild' | 'transcript' | 'archive' | 'capture';
 export type EntryStatus = 'active' | 'allowed';
 
-/** A store-backed marker; its rule part is the scanner's rule name. */
-export const STORE_MARKER = /<REDACTED:([a-z0-9_]{1,64}):(ss_[0-9a-f]{12})>/g;
+export { STORE_MARKER };
 export const markerOf = (rule: string, id: string) => `<REDACTED:${rule}:${id}>`;
 export const ENTRY_ID = /^ss_[0-9a-f]{12}$/;
 

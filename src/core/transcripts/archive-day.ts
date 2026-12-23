@@ -22,6 +22,7 @@ import { transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
+import { STORE_MARKER } from '../secret-store/marker-sql.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 
 export type ArchiveChatType = 'direct' | 'group' | 'room';
@@ -86,6 +87,8 @@ function redactCronJob(
   echoValues?: EchoDictionary,
   credentials = true,
 ): string {
+  const markers = raw.match(STORE_MARKER);
+  if (markers) return raw.split(new RegExp(STORE_MARKER.source.replaceAll('(', '(?:'))).map((part, i) => (part && redactCronJob(part, patterns, echoValues, credentials)) + (markers[i] ?? '')).join('');
   let out = credentials ? redactFindings(sanitizeForJsonb(raw), {
     ...TRANSCRIPT_LANE_SCAN_OPTS, labeledEcho: false,
     ...(echoValues?.size ? { echoValues } : {}),

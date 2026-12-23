@@ -70,11 +70,11 @@ export function redactionVersions(rules: string, save: SaveRedaction): { write: 
 
 /** One stored message, or one piece of a message too long for a page. */
 interface SavedBlock { at: number; speaker: string; text: string }
-/** A block that starts a page and equals the one `back` places before it, at the end of the page before. */
-interface RepeatedBlock extends SavedBlock { of: SavedBlock; back: number }
+/** The first block of a page, equal to the last one (`of`) of the page before it. */
+interface RepeatedBlock extends SavedBlock { of: SavedBlock }
 /**
  * `minutes`: the blocks no message has taken yet, in page order. `repeats`: those a page may repeat from the end of the
- * page before it, or equal messages: only one that stands right after the messages it repeats is. `original`: what a secret-store id stands
+ * page before it, or equal messages: only one that stands right after the message it repeats is. `original`: what a secret-store id stands
  * for, null when this host can't read it (throws instead when `must`).
  */
 export interface SavedText { titles: string[]; minutes: Map<number, SavedBlock[]>; repeats: RepeatedBlock[]; original: (id: string, must?: boolean) => string | null; newest: number; cronJob: string | null }
@@ -95,8 +95,8 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
     row.body = `${compiled_truth}\n${timeline}`;
   }
   if (!rows.some(row => row.hides || row.body.includes(HIDDEN))) return null;
-  const saved: SavedText = { titles: rows.map(r => r.title ?? ''), minutes: new Map(), repeats: [], original: await originals(engine, rows.map(row => row.body)), newest: Number.NEGATIVE_INFINITY, cronJob: rows.find(r => r.cron_job)?.cron_job ?? null };
-  // Two equal messages stand on either side of a page break only when both don't fit on one page (render.ts).
+  const saved: SavedText = { titles: rows.map(r => r.title ?? ''), minutes: new Map(), repeats: [], original: await originals(engine, rows.map(row => [row.title, row.cron_job, row.body].join('\n'))), newest: Number.NEGATIVE_INFINITY, cronJob: rows.find(r => r.cron_job)?.cron_job ?? null };
+  // Two equal messages stand on either side of a page break only when both don't fit on one page (render.ts); two pairs never do.
   const largest = Math.max(...rows.map(row => Buffer.byteLength(row.body)));
   let previous: SavedBlock[] = [];
   for (const { body } of rows) {
@@ -110,12 +110,12 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
       } else if (blocks.length) blocks[blocks.length - 1]!.text += `\n${line}`;
     }
     blocks.forEach((block, i) => { block.text = i < blocks.length - 1 ? block.text.replace(/\n$/, '') : block.text.trimEnd(); });
-    const same = (a: SavedBlock, b: SavedBlock) => a.at === b.at && a.speaker === b.speaker && a.text === b.text;
+    const same = (a: SavedBlock, b: SavedBlock) => a.at === b.at && a.speaker === b.speaker && a.text.trimEnd() === b.text.trimEnd();
     let repeated = Math.min(previous.length, blocks.length, OVERLAP_MESSAGES);
     while (repeated > 0 && !blocks.slice(0, repeated).every((block, i) => same(block, previous[previous.length - repeated + i]!))) repeated--;
     for (const [i, block] of blocks.entries()) {
       if (i < repeated) {
-        if (2 * Buffer.byteLength(block.text) + PAGE_ROOM >= largest) saved.repeats.push(Object.assign(block, { of: previous[previous.length - repeated + i]!, back: repeated }));
+        if (repeated === 1 && 2 * Buffer.byteLength(block.text) + PAGE_ROOM >= largest) saved.repeats.push(Object.assign(block, { of: previous[previous.length - 1]! }));
         continue;
       }
       const minute = saved.minutes.get(block.at);
@@ -128,10 +128,10 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
   return saved;
 }
 
-/** Reads what the secret-store ids in `bodies` stand for, one at a time and only when asked. */
-async function originals(engine: BrainEngine, bodies: string[]): Promise<SavedText['original']> {
+/** Reads what the secret-store ids in `texts` stand for, one at a time and only when asked. */
+export async function originals(engine: BrainEngine, texts: string[]): Promise<SavedText['original']> {
   const open = new Map<string, () => string>();
-  for (const id of new Set(bodies.flatMap(body => [...body.matchAll(STORE_MARKER)].map(marker => marker[2]!)))) {
+  for (const id of new Set(texts.flatMap(text => [...text.matchAll(STORE_MARKER)].map(marker => marker[2]!)))) {
     const row = await entryRow(engine, id).catch(error => { if (error?.code === 'not_found') return null; throw error; });
     open.set(id, () => (row ? openEntry(row) : openSpooled(id)?.value ?? ''));
   }
@@ -251,6 +251,14 @@ function occurrences(text: string, value: string): number[] {
   return found;
 }
 
+/** A title, speaker or metadata string: `saves`, or as `stored` hides it when it's the same text. New text follows the setting; when that can't be told, it's hidden the way earlier versions did. */
+function keepHiddenField(saves: string, stored: string, earlier: () => string | undefined, original: SavedText['original']): string | undefined {
+  const read = (id: string) => original(id, true);
+  if (storedSpans(saves, stored, earlier, read)) return stored;
+  const values = (stored.match(MARKER) ?? []).map(marker => storeId(marker)).map(id => (id ? read(id) : null));
+  return values.every(value => value !== null && !saves.includes(value) && !neutralizeOutsideText(saves).includes(value)) ? saves : earlier();
+}
+
 const hiddenCount = (text: string | undefined) => (text ? text.split(HIDDEN).length - 1 : 0);
 
 /**
@@ -281,7 +289,15 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
     const message = messages[i]!;
     messages[i] = { ...message, ...(text === null ? {} : { text: keep(message.text, text) }), ...(speaker === undefined ? {} : { speaker: keep(message.speaker, speaker) }) };
   };
-  const spoken = (block: { speaker: string }) => (block.speaker.includes(HIDDEN) ? block.speaker : undefined);
+  /** The speaker of message `i`, whose stored block (or one of the blocks it may have been) names `labels`. */
+  const spoken = (i: number, labels: string[]) => {
+    const hidden = labels.filter(label => label.includes(HIDDEN));
+    if (!hidden.length) return undefined;
+    const label = speakerLabel(messages[i]!);
+    const before = () => storedSpeaker(speakerLabel(earlier().session.messages[i]!));
+    const kept = keepHiddenField(label, hidden.find(stored => storedSpans(label, stored, before, id => saved.original(id, true))) ?? hidden[0]!, before, saved.original);
+    return kept === label ? undefined : kept;
+  };
   const missing: number[] = [];
   const takenBy = new Map<SavedBlock, number>();
   for (const [place, i] of only.entries()) {
@@ -289,9 +305,9 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
     const { text, rest, before, now } = texts(i);
     const take = (from: SavedBlock[]) => takeBlock(from, speakerLabel(messages[i]!), text, before, saved.original);
     const block = take(saved.minutes.get(minuteOf[i]!) ?? [])
-      ?? take(saved.repeats.filter(({ at, of, back }) => at === minuteOf[i] && takenBy.get(of) === place - back));
+      ?? take(saved.repeats.filter(({ at, of }) => at === minuteOf[i] && takenBy.get(of) === place - 1));
     if (block?.block) takenBy.set(block.block, place);
-    if (block) set(i, block.spans.length ? hide(text, block.spans, now()) + rest : null, spoken(block));
+    if (block) set(i, block.spans.length ? hide(text, block.spans, now()) + rest : null, spoken(i, [block.speaker]));
     else missing.push(i);
   }
   const hides = (block: SavedBlock) => block.text.includes(HIDDEN) || storedSpeaker(block.speaker).includes(HIDDEN);
@@ -304,12 +320,13 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
     const at = (minute ?? []).findIndex(block => hiddenSpans(speakerLabel(messages[i]!), storedSpeaker(block.speaker)) && (grown = grownSpans(text, block.text.trimEnd(), before, saved.original)) !== null);
     if (at >= 0) {
       const [block] = minute!.splice(at, 1);
-      set(i, hide(text, grown!, now()) + rest, spoken({ speaker: storedSpeaker(block!.speaker) }));
+      set(i, hide(text, grown!, now()) + rest, spoken(i, [storedSpeaker(block!.speaker)]));
       continue;
     }
     const other = earlier().session.messages[i]!;
+    const speaker = spoken(i, left.map(block => storedSpeaker(block.speaker))) ?? (left.some(block => storedSpeaker(block.speaker).includes(HIDDEN)) ? undefined : other.speaker);
     const all = hiddenSpans(text, before());
-    if (!all) { set(i, other.text, other.speaker); continue; }
+    if (!all) { set(i, other.text, speaker); continue; }
     const stored = [...new Set(left.flatMap(block => block.text.match(MARKER) ?? []))].flatMap(marker => {
       const id = storeId(marker);
       const value = id ? saved.original(id, true) : null;
@@ -318,23 +335,20 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
     const shown = left.flatMap(block => block.text.split(MARKER));
     const own = now();
     const more = all.filter(({ from, to }) => !own.some(s => s.from < to && from < s.to) && !shown.some(piece => piece.includes(text.slice(from, to))));
-    set(i, hide(text, stored, [...own, ...more]) + rest, other.speaker);
+    set(i, hide(text, stored, [...own, ...more]) + rest, speaker);
   }
   const meta = { ...saves.session.meta };
-  if (meta.title !== undefined && saved.titles.some(title => title.includes(HIDDEN))) {
-    const title = saved.titles.map(stored => stored.replace(/ \(part \d+\)$/, '')).find(stored => stored.includes(HIDDEN) && storedSpans(meta.title!.trim(), stored, () => earlier().session.meta.title?.trim()));
-    meta.title = keep(meta.title, title ?? earlier().session.meta.title!);
-  }
+  const hiddenTitles = saved.titles.map(stored => stored.replace(/ \(part \d+\)$/, '')).filter(stored => stored.includes(HIDDEN));
+  if (meta.title !== undefined && hiddenTitles.length) meta.title = keep(meta.title, keepHiddenField(meta.title.trim(), hiddenTitles[0]!, () => earlier().session.meta.title?.trim(), saved.original)!);
   return { ...saves, session: { meta, messages }, redactionCount };
 }
 
 /** Session metadata as it goes beside the page: a value the stored copy hides stays hidden. */
-export function keepHiddenRaw(saves: Record<string, unknown>, hides: () => Record<string, unknown> | undefined, stored: unknown): Record<string, unknown> {
+export function keepHiddenRaw(saves: Record<string, unknown>, hides: () => Record<string, unknown> | undefined, stored: unknown, original: SavedText['original']): Record<string, unknown> {
   if (!stored || typeof stored !== 'object') return saves;
   const kept = Object.entries(stored).filter(([key, value]) => typeof value === 'string' && value.includes(HIDDEN) && value !== saves[key]);
   if (!kept.length) return saves;
-  const other = hides();
-  const value = (key: string, held: string) => (typeof saves[key] === 'string' && storedSpans(saves[key], held, () => other?.[key] as string | undefined) ? held : other?.[key]);
+  const value = (key: string, held: string) => (typeof saves[key] === 'string' ? keepHiddenField(saves[key], held, () => hides()?.[key] as string | undefined, original) : saves[key]);
   return { ...saves, ...Object.fromEntries(kept.filter(([key]) => key in saves).map(([key, held]) => [key, value(key, held as string)])) };
 }
 
@@ -343,10 +357,10 @@ export function keepHiddenRaw(saves: Record<string, unknown>, hides: () => Recor
  * when a message moves to another page of it, `secrets restore` still finds the marker, and deleting the page it left
  * doesn't delete the original. A marker the store never recorded on this transcript is only text and gets no record.
  */
-export async function recordMovedMarkers(engine: BrainEngine, sourceId: string, baseSlug: string, parts: readonly { slug: string; body: string }[]): Promise<void> {
+export async function recordMovedMarkers(engine: BrainEngine, sourceId: string, baseSlug: string, parts: readonly { slug: string; body: string; frontmatter: Record<string, unknown> }[]): Promise<void> {
   const places = new Map<string, Awaited<ReturnType<typeof occurrencesOf>>>();
-  for (const { slug, body } of parts) {
-    for (const id of new Set([...body.matchAll(STORE_MARKER)].map(marker => marker[2]!))) {
+  for (const { slug, body, frontmatter } of parts) {
+    for (const id of new Set([...`${JSON.stringify(frontmatter)}\n${body}`.matchAll(STORE_MARKER)].map(marker => marker[2]!))) {
       if (!places.has(id)) places.set(id, (await occurrencesOf(engine, id)).filter(o => o.source_id === sourceId && !o.commit_sha && o.slug?.replace(/-p\d+$/, '') === baseSlug.replace(/-p\d+$/, '')));
       const known = places.get(id)!;
       if (known.length && !known.some(o => o.slug === slug)) await recordOccurrence(engine, { entryId: id, sourceId, slug, field: known[0]!.field, origin: known[0]!.origin, createdBy: 'transcript moved to another page' });
@@ -356,20 +370,22 @@ export async function recordMovedMarkers(engine: BrainEngine, sourceId: string, 
 
 /**
  * One archive day as this run saves it: what its stored page (`slug`, from the ledger) hides stays hidden, in its
- * messages, its metadata and its cron job label. `cronHashLabel` is the label a hidden job name gets in the slug.
+ * messages, its metadata and its cron job label. `cronHashLabel` is the label a hidden job name gets in the slug; `cronJob`
+ * in the result is the name as the page hides it.
  */
 export async function redactedDay(engine: BrainEngine, sourceId: string, save: SaveRedaction, session: ParsedSession, day: {
-  redacted: RedactedSession; indexes: readonly number[]; slug?: string; source: string; cronHashLabel?: string; added?: (i: number) => boolean;
-}): Promise<{ redacted: RedactedSession; messages: ParsedSession['messages']; redactionPatterns: ImportRedactionPattern[]; credentials: boolean }> {
+  redacted: RedactedSession; indexes: readonly number[]; slug?: string; source: string; cronJob?: string; cronHashLabel?: string; added?: (i: number) => boolean;
+}): Promise<{ redacted: RedactedSession; messages: ParsedSession['messages']; redactionPatterns: ImportRedactionPattern[]; credentials: boolean; cronJob?: string }> {
   let redacted = day.redacted;
   const saved = day.slug ? await readSavedText(engine, sourceId, day.slug) : null;
   if (saved) redacted = keepHidden(session, redacted, () => save.hidden(session), saved, day.indexes, day.added);
   const hiddenJob = saved?.cronJob?.includes(HIDDEN) === true || (!!day.cronHashLabel && day.slug?.includes(`/${day.cronHashLabel}-`) === true);
+  const cronJob = day.cronJob && saved?.cronJob && storedSpans(day.cronJob, saved.cronJob, () => undefined, id => saved.original(id, true))?.length ? saved.cronJob : day.cronJob;
   if (hiddenJob) redacted = { ...redacted, echoValues: save.hidden(session).echoValues };
   const { raw } = redacted.session.meta;
   if (raw && day.slug) {
     const [stored] = await engine.getRawData(day.slug, day.source, { sourceId });
-    redacted = { ...redacted, session: { ...redacted.session, meta: { ...redacted.session.meta, raw: keepHiddenRaw(raw, () => save.hidden(session).session.meta.raw, stored?.data) } } };
+    redacted = { ...redacted, session: { ...redacted.session, meta: { ...redacted.session.meta, raw: keepHiddenRaw(raw, () => save.hidden(session).session.meta.raw, stored?.data, await originals(engine, [JSON.stringify(stored?.data ?? '')])) } } };
   }
-  return { redacted, messages: day.indexes.map(i => redacted.session.messages[i]!), redactionPatterns: hiddenJob ? save.hiddenPatterns : save.patterns, credentials: save.on || hiddenJob };
+  return { redacted, messages: day.indexes.map(i => redacted.session.messages[i]!), redactionPatterns: hiddenJob ? save.hiddenPatterns : save.patterns, credentials: save.on || hiddenJob, cronJob };
 }

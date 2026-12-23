@@ -1,3 +1,6 @@
+/** A store-backed marker; its rule part is the scanner's rule name. */
+export const STORE_MARKER = /<REDACTED:([a-z0-9_]{1,64}):(ss_[0-9a-f]{12})>/g;
+
 /**
  * SQL that is true when page `p` (an alias over pages) holds a store marker for entry `idExpr` (a SQL text expression
  * naming an `ss_` id): `<REDACTED:<rule>:<id>>` in its inline columns, its raw data, timeline entries, takes, outgoing

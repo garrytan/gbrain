@@ -69,7 +69,7 @@ import {
   type RenderSessionResult,
   type TranscriptLayout,
 } from './render.ts';
-import { keepHidden, keepHiddenRaw, readSavedText, recordMovedMarkers, saveRedaction } from './saved-redaction.ts';
+import { keepHidden, keepHiddenRaw, originals, readSavedText, recordMovedMarkers, saveRedaction } from './saved-redaction.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
@@ -506,7 +506,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
     // includeDeleted), and a resurrected page takes a fresh row.
     const existing = hides || allSkipped
       ? await engine.getRawData(resolvedBaseSlug, sourceKind, { sourceId: opts.sourceId }) : [];
-    const raw = hides ? keepHiddenRaw(redacted.session.meta.raw, hides, existing[0]?.data) : redacted.session.meta.raw;
+    const raw = hides ? keepHiddenRaw(redacted.session.meta.raw, hides, existing[0]?.data, await originals(engine, [JSON.stringify(existing[0]?.data ?? '')])) : redacted.session.meta.raw;
     // Key-order-insensitive compare: JSONB hands keys back in
     // its own canonical order, so a plain JSON.stringify never
     // matched the freshly built object and every healthy re-run

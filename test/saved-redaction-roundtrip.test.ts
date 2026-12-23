@@ -6,7 +6,7 @@
 import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { loadImportRedactionPatterns, redactSession, renderSessionParts, type RedactedSession } from '../src/core/transcripts/render.ts';
-import { keepHidden, readSavedText } from '../src/core/transcripts/saved-redaction.ts';
+import { keepHidden, keepHiddenRaw, readSavedText } from '../src/core/transcripts/saved-redaction.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 
 const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
@@ -66,4 +66,65 @@ test('a message added in the same minute as one that two pages hold is saved as 
   const kept = keepHidden(grown, redactSession(grown, { patterns: [], credentials: false }), () => redactSession(grown, { patterns, labeledEcho: true }), read!);
   expect(kept.session.messages[1]!.text).toBe(`${long}<REDACTED:aws_access_key>`);
   expect(kept.session.messages[3]!.text).toBe(added);
+});
+
+test('messages added in the same minute as two that a page repeats from the page before it are saved as given', async () => {
+  const say = (second: number, text: string) => ({ role: 'user' as const, timestamp: new Date(Date.UTC(2026, 9, 1, 10, 0, second)).toISOString(), text });
+  const long = 'the staging host takes this one '.repeat(10);
+  const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title: 'about work' }, messages: [say(0, 'filler '.repeat(33)), say(1, 'and now'), say(2, `${long}${KEY}`), say(3, 'fine '.repeat(20))] };
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const stored = renderSessionParts(redactSession(session, { patterns, labeledEcho: true }), { sourcePath: '', layout: 'split', partTargetBytes: 800 }).parts.map(p => p.body);
+  expect(stored.map(body => body.split('and now').length - 1)).toEqual([1, 1]);
+  const read = await readSavedText({ executeRaw: async () => stored.map((body, id) => ({ id, title: 'about work', body, segmented: false, cron_job: null, hides: true })) } as unknown as BrainEngine, 'default', 'chat');
+  const added = `${long}${['AKIA', 'QRSTUVWXYZABCDEF'].join('')}`;
+  const grown = { ...session, messages: [...session.messages, say(4, added)] };
+  const kept = keepHidden(grown, redactSession(grown, { patterns: [], credentials: false }), () => redactSession(grown, { patterns, labeledEcho: true }), read!);
+  expect(kept.session.messages[2]!.text).toBe(`${long}<REDACTED:aws_access_key>`);
+  expect(kept.session.messages[4]!.text).toBe(added);
+  const between = { ...session, messages: [...session.messages.slice(0, 3), say(2, added), session.messages[3]!] };
+  const inside = keepHidden(between, redactSession(between, { patterns: [], credentials: false }), () => redactSession(between, { patterns, labeledEcho: true }), read!);
+  expect(inside.session.messages[3]!.text).toBe(added);
+});
+
+test('a title or metadata value keeps its secret-store marker only while it is the value the marker stands for', () => {
+  const id = 'ss_0123456789ab';
+  const marker = `<REDACTED:aws_access_key:${id}>`;
+  const other = ['AKIA', 'QRSTUVWXYZABCDEF'].join('');
+  const saved = (original: () => string | null) => ({ titles: [`about ${marker}`], minutes: new Map(), repeats: [], original, newest: 0, cronJob: null });
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const both = (key: string, original: () => string | null) => {
+    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title: `about ${key}`, raw: { cwd: `/srv/${key}` } }, messages: [] };
+    const plain = redactSession(session, { patterns: [], credentials: false });
+    const earlier = () => redactSession(session, { patterns, labeledEcho: true });
+    return [keepHidden(session, plain, earlier, saved(original)).session.meta.title, keepHiddenRaw({ cwd: `/srv/${key}` }, () => earlier().session.meta.raw, { cwd: `/srv/${marker}` }, original).cwd];
+  };
+  expect(both(KEY, () => KEY)).toEqual([`about ${marker}`, `/srv/${marker}`]);
+  expect(both(other, () => KEY)).toEqual([`about ${other}`, `/srv/${other}`]);
+  expect(() => both(KEY, () => { throw new Error('no key'); })).toThrow('no key');
+});
+
+test('a message too long for a page is never cut inside a secret-store marker', () => {
+  const marker = '<REDACTED:aws_access_key:ss_0123456789ab>';
+  for (let before = 480; before < 600; before++) {
+    const text = `${'x'.repeat(before)}${marker}${marker}${'y'.repeat(700)}`;
+    const session = { meta: { harness: 'openclaw' as const, sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z' }, messages: [{ role: 'user' as const, timestamp: '2026-10-01T10:00:00.000Z', text }] };
+    const { parts } = renderSessionParts(redactSession(session, { patterns: [], credentials: false }), { sourcePath: '', layout: 'split', partTargetBytes: 600 });
+    expect(parts.map(p => p.body.split(marker).length - 1).reduce((a, b) => a + b, 0), `${before}`).toBe(2);
+    expect(parts.map(p => p.body.replace(/^\*\*[^*]*\*\* \([^)]*\): /, '').trimEnd()).join('')).toBe(text);
+  }
+});
+
+test('a speaker name keeps its whole secret-store marker, and only while it is the name the marker stands for', async () => {
+  const marker = '<REDACTED:aws_access_key:ss_0123456789ab>';
+  const other = ['AKIA', 'QRSTUVWXYZABCDEF'].join('');
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const chat = (key: string, text: string): ParsedSession => ({ meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z' }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', speaker: `bob ${key}`, text }] });
+  const read = await readSavedText({ executeRaw: async () => [{ id: 1, title: 'about work', body: `**bob ${marker}** (2026-10-01 10:00 AM): hello there`, segmented: false, cron_job: null, hides: true }] } as unknown as BrainEngine, 'default', 'chat');
+  const saveAgain = (session: ParsedSession) => {
+    const kept = keepHidden(session, redactSession(session, { patterns: [], credentials: false }), () => redactSession(session, { patterns, labeledEcho: true }), { ...structuredClone({ ...read!, original: undefined }), original: () => KEY });
+    return renderSessionParts(kept, { sourcePath: '', layout: 'single' }).parts[0]!.body.trimEnd();
+  };
+  expect(saveAgain(chat(KEY, 'hello there'))).toBe(`**bob ${marker}** (2026-10-01 10:00 AM): hello there`);
+  expect(saveAgain(chat(KEY, 'hello again, all of you'))).toBe(`**bob ${marker}** (2026-10-01 10:00 AM): hello again, all of you`);
+  expect(saveAgain(chat(other, 'hello there'))).toBe(renderSessionParts(redactSession(chat(other, 'hello there'), { patterns: [], credentials: false }), { sourcePath: '', layout: 'single' }).parts[0]!.body.trimEnd());
 });
