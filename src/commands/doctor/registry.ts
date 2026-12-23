@@ -38,6 +38,7 @@ import {
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
+import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -255,6 +256,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
   mountPathBoundaryEntry,
+  relayParentCardsEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
   providerConsentEntry,
