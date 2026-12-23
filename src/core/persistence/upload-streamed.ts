@@ -26,6 +26,11 @@ import type { WriteTrust } from '../trust/tier.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
+import { stripNul } from '../batch-rows.ts';
+import { frontmatterBodyOffset } from '../markdown.ts';
+import { fenceTranscriptText, holdsReadQuote } from '../search/transcript-quote.ts';
+import { unquotedPutContent, withoutReadQuotes } from './page-mutations.ts';
+import { assertToolCallsKept, decoded } from './read-quote-guard.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
@@ -44,7 +49,7 @@ import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } f
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
+import { authorizePageVisibility, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
@@ -98,6 +103,36 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
     { reason, docs: 'docs/guides/write-refusals.md#upload_protected_content' });
 }
 
+/**
+ * #13054: a smaller upload has a read's quote fences taken off (unquotedPutContent) and is refused when it puts a tool
+ * call's summary in place of the call. A streamed one is stored as sent, so it is refused for either. Whether a fence is
+ * the read's or the page's own is that function's answer, asked for the frontmatter (or a text that starts with the fence)
+ * and for the body apart, since a page can quote itself in one and not the other.
+ */
+async function assertNoReadText(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null, path: string, headText: string): Promise<void> {
+  const head = stripNul(headText);
+  const body = async function* () {
+    const file = await open(path);
+    try {
+      for await (const chunk of decoded(file.createReadStream({ start: Buffer.byteLength(headText.slice(0, frontmatterBodyOffset(headText))), highWaterMark: 1024 * 1024, autoClose: false }))) yield stripNul(chunk);
+    } finally { await file.close(); }
+  };
+  // The head can end inside a line, which could then read as the end of a quote.
+  const lines = Buffer.byteLength(headText) < FRONTMATTER_HEAD_MAX_BYTES ? head : head.slice(0, head.lastIndexOf('\n') + 1);
+  const front = lines.slice(0, frontmatterBodyOffset(lines)) || lines;
+  const plain = withoutReadQuotes(row.slug, front);
+  const samples = [...(plain !== front ? [front] : []),
+    ...(await holdsReadQuote(row.slug, body()) ? [`${front === lines ? '' : plain}\n${fenceTranscriptText('', row.slug)}\n`] : [])];
+  for (const sample of samples) {
+    if (await unquotedPutContent(engine, row.source_id, row.slug, sample, 'commit_page_upload') !== sample) {
+      await authorizePageVisibility(engine, row.authority, row.slug);
+      throw opError('invalid_params', `commit_page_upload: this content has a quote fence that a read of ${row.slug} added; storing it would replace the page with a quoted copy of itself, so nothing was written.`,
+        `Remove the "[quoted conversation excerpt from ${row.slug}; …]" lines and their code fences, then upload again. An upload of at most ${PAGE_MAX_BYTES} bytes, put_page, edit_page and append_page take them off themselves.`);
+    }
+  }
+  await assertToolCallsKept(engine, row, snapshot?.page, 'commit_page_upload', body);
+}
+
 export async function prepareStreamedUpload(engine: BrainEngine, row: WriteRequest, ref: StagingBodyRef): Promise<PreparedMutation> {
   const p = row.intent as Record<string, unknown>;
   const policy = await readPageBodyPolicy(engine);
@@ -138,6 +173,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
     headText = Buffer.concat(head).toString('utf8');
     const stat = await lstat(path);
     if (stat.size !== ref.bytes) throw bodyStagingGoneError(row.slug, ref.staging_id, null);
+    if (remote) await assertNoReadText(engine, row, snapshot, path, headText);
     stagedUploadWork.streamed++;
     result = await importStreamedMarkdownFile(engine, path, `${row.slug}.md`, { sourceId: row.source_id, noEmbed: true, inferFrontmatter: false,
       // GST-4037 D: a remote replace keeps the stored page's first-ingest record, as edit_page does (#10330). GST-4056: the

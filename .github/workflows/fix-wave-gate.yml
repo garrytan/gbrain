@@ -15,16 +15,20 @@ name: Fix-wave gate
 on:
   pull_request_target:
     branches: [master]
-    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+    types: [opened, edited, reopened, synchronize]
 
 permissions: {}
 
+# A title or description edit changes nothing this check reads, so it starts no
+# job, cancels no running one and reports under another name (docs/ci-event-parity.md#description-edits).
 concurrency:
-  group: fix-wave-gate-${{ github.event.pull_request.number }}
+  group: fix-wave-gate-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   contributor-gate:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'contributor-gate (text edit, not run)' || 'contributor-gate' }}
+    if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
