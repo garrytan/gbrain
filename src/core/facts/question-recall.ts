@@ -236,7 +236,7 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
   try {
     if (input.entity) {
       const { resolveEntitySlug } = await import('../entities/resolve.ts');
-      filters.entities = await Promise.all(input.factSources.map(async src => ({ sourceId: src, slug: (await resolveEntitySlug(ctx.engine, src, input.entity!)) ?? input.entity! })));
+      filters.entities = await Promise.all(input.factSources.map(async src => ({ sourceId: src, slug: (await resolveEntitySlug(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate })) ?? input.entity! })));
       const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [await poolEntityPairs(ctx.engine, scope, filters)]));
       if (split.ambiguousEntity) return empty(undefined, split.ambiguousEntity);
       if (split.mergedSources) mergedSources = split.mergedSources;

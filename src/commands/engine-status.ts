@@ -366,6 +366,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
           engine: mount.engine,
           database_url: mount.database_url,
           database_path: mount.database_path,
+          mounted: true,
         }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
       }
     }
