@@ -70,11 +70,14 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
   const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
-  const pages = parts.map(part => withoutAddedText(part, ids ? [] : [...now.map(m => turnOf(m, m.text)), ...leftOut], own));
-  const cut = ids
-    ? cutByLedger(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, pages.flat())
-    : (turn: SavedTurn) => endOf(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text)) || turn.text.length;
-  parts.forEach((part, i) => { if (part.edited) pages[i] = pages[i]!.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })); });
+  // A left-out reply that the page shows redacted, in the page's words.
+  const redacted = parts.flatMap(part => part.turns).filter(turn => turn.text.includes('<REDACTED:')).map(turn => ({ ...turn,
+    text: turn.text.slice(0, endOf(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text))) })).filter(turn => turn.text);
+  const pages = parts.map(part => withoutAddedText(part, ids ? [] : [...now.map(m => turnOf(m, m.text)), ...leftOut, ...redacted], own));
+  if (ids) {
+    const cut = cutByLedger(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, pages.flat());
+    parts.forEach((part, i) => { if (part.edited) pages[i] = pages[i]!.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })); });
+  }
   return {
     turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
     ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),

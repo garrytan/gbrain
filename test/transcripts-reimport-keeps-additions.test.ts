@@ -274,6 +274,32 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   }, 180_000);
 
+  for (const [what, short] of [['', 'Yes.'], [' with a secret', 'DB_PASSWORD=hunter2horse9staple is the one.']] as const) test(`a longer reply${what} stays whole when a left-out reply of the same minute begins it`, async () => {
+    const long = `${short}\nDo not deploy until Friday.`;
+    const excerpt = fenceLibraryExcerpt({ librarySlug: 'lib-a', citationId: 'cit:v1:lib-a:0123456789abcdef:doc:p1#raw_bytes=0-9;slice=0123456789abcdef', text: 'Synthetic report of tents.' });
+    const read = [{ type: 'function_call', name: 'mcp__gbrain__query', call_id: 'c', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: JSON.stringify({ content: [{ type: 'text', text: excerpt }] }) }];
+    const [first, second, asked, answered, next]: Said[] = [[0, 'user', 'Should we deploy?'], [1, 'assistant', long], [1, 'user', 'Confirmed?'], [1, 'assistant', short], [10, 'user', 'Next step?']];
+    /** `before`, then a library lookup, then `after`. */
+    const chat = (before: Said[], after: Said[]) => {
+      write([...before, ...after]);
+      const rows = readFileSync(file, 'utf8').trim().split('\n');
+      rows.splice(1 + before.length, 0, ...read.map(payload => JSON.stringify({ timestamp: at(1), type: 'response_item', payload })));
+      writeFileSync(file, rows.join('\n') + '\n');
+      return ingestFile();
+    };
+    await chat([first!, second!, asked!], [answered!]);
+    await annotate('default');
+    const shown = (await page('default')).text;
+    expect(shown).toContain('Do not deploy until Friday.');
+    for (const before of [[first!, second!, asked!], [second!, asked!], [asked!]]) {
+      await chat(before, [answered!, next!]);
+      const { text } = await page('default');
+      expect(text.split('Do not deploy until Friday.')).toHaveLength(2);
+      expect(text.match(/^\*\*(?:User|Assistant)\*\* /gm)).toHaveLength(5);
+      expect(text.slice(0, text.indexOf('**User**')).trim()).toBe(NOTE);
+    }
+  }, 180_000);
+
   test('what gbrain records of a page holds none of its words', async () => {
     await ingest(FIRST);
     const rows = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
