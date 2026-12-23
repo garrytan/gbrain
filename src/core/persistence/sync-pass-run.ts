@@ -1056,7 +1056,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         await writeLegacyMarkers(engine, level);
         value.obligations.legacy_markers_at = new Date().toISOString();
       }
-      const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
+      const roundInput = { passId, observedAt: startedAt, remote, admission, configured, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions };
       await applyPassRound(engine, level, roundInput, applied);
       assertActive();
       if (!remote && applied.passed !== null) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;

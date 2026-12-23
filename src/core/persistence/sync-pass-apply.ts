@@ -34,7 +34,7 @@ import { committedSymlinks, danglingLink, keepCommittedLinks } from './sync-entr
 import { VERSION } from '../../version.ts';
 import type { BrainEngine } from '../engine.ts';
 import { resolveSlugForPath } from '../sync.ts';
-import { MASS_RECONCILE_MIN_PAGES, massReconcileAllowed, pagesBeforeArrivals, planReconcileDeletes, readSyncDeleteCaps, syncDeleteTrip } from '../sync-reconcile.ts';
+import { MASS_RECONCILE_MIN_PAGES, massReconcileAllowed, pagesBeforeArrivals, planReconcileDeletes, readSyncDeleteCaps, syncDeleteTripOf } from '../sync-reconcile.ts';
 import { filterYielding, loopYield } from './sync-yield.ts';
 import { admitKeepDbReconcile, driftSkippedSlugs, freezeKeepDbReconcile, releaseMatchedDriftSkips } from '../repair/keep-db-policy.ts';
 
@@ -87,14 +87,16 @@ export interface PassApplyState {
    * with, so a later round with no other new file does not wait for a batch to say it again.
    */
   unpaired: { head: string; paths: Set<string>; arrivals: Set<string> };
-  /** #13107: the deletes the pass let through (path to slug). Those whose page is gone count towards a later round's caps. */
-  letThrough: Map<string, string>;
+  /** #13107: the deletes the pass let through, by path. Those whose page is gone count towards a later round's caps. */
+  letThrough: Map<string, { slug: string; pageId: number | null }>;
   /** `paths`: what this pass screened, so a later round of the pass never screens a page again (#7189). */
   swept: { screened: number; recorded: number; paths: Set<string> };
   /** The first full round of the incarnation swept every legacy page (the pass records it in `obligations.legacy_sweep`). */
   sweptAll: boolean;
   /** #13107: the source's file-backed pages when the pass started, before it imported anything. */
   pagesAtStart?: number;
+  /** #13107: the newest page of that time; a page with a higher id came in since. */
+  newestPage?: number;
   withheld: DeletesWithheld | null;
   /** `obligations.deletes_withheld` hash before this pass ran, for computing `newly_withheld`. */
   priorWithheld: string | null;
@@ -130,6 +132,8 @@ export interface PassApplyInput {
   observedAt: string;
   remote: boolean;
   admission: SyncAdmission;
+  /** The pass reads the selection the source is configured with, not a narrower one from flags. */
+  configured: boolean;
   /** The round reads every path (a full pass); marker retirement runs only then. */
   fullRound: boolean;
   /** The pass row's obligations as pinned (`mismatch`, `legacy_sweep`). */
@@ -252,6 +256,20 @@ function knownUnpaired(level: ShadowLevel, state: PassApplyState, arrivals: Read
   return state.unpaired.head === level.head && [...arrivals].every(arrival => state.unpaired.arrivals.has(arrival)) ? state.unpaired.paths : new Set();
 }
 
+/** #13107: the source's pages before new files came in: when the pass started, or when a pass first withheld deletions. */
+async function pagesAtStart(level: ShadowLevel, state: PassApplyState, record: DeletesWithheld | null): Promise<{ pages: number; newest: number }> {
+  if (state.newestPage === undefined) {
+    let newest = 0;
+    const step = loopYield();
+    for (const entry of level.paths) { if (step.due()) await step.pause(); if (entry.pageId !== null && entry.pageId > newest) newest = entry.pageId; }
+    state.newestPage = Math.min(newest, record?.newest_page ?? newest);
+    state.pagesAtStart = level.reconcilable;
+  }
+  // A record of a source too small for the 50% valve (a cap withheld there) says nothing about it once it has grown.
+  if (record && !record.scoped && record.reconcilable > MASS_RECONCILE_MIN_PAGES) state.pagesAtStart = Math.min(state.pagesAtStart!, record.reconcilable);
+  return { pages: state.pagesAtStart!, newest: state.newestPage };
+}
+
 /**
  * Design §2.6: the round's deletes through #2828's valve; a trip withholds them all under one source-level record.
  * GBRA-133 rename storm: a delete whose recorded bytes arrive at a new path in the same round is a rename (batchEntries pairs
@@ -263,17 +281,21 @@ function knownUnpaired(level: ShadowLevel, state: PassApplyState, arrivals: Read
  * withheld them. The record keeps that count until the trip clears, so a remote pass writes it too (it only ever keeps pages).
  */
 async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: PassApplyInput, state: PassApplyState, carried?: ReadonlySet<ShadowPath>): Promise<void> {
-  state.pagesAtStart ??= level.reconcilable;
+  const record = await readDeletesWithheld(engine, level.sourceId, level.incarnation);
+  const start = await pagesAtStart(level, state, record), old = (page: { pageId: number | null }) => page.pageId === null || page.pageId <= start.newest;
   const arriving = new Map<string, number>();
   for (const entry of await filterYielding(level.paths, entry => entry.result.action === 'import' && !entry.state.page && !!entry.state.level)) {
     arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
   }
+  let moves = 0;
+  const scoped = !input.configured && !input.remote;
   const fresh = await batchArrivals(level), known = knownUnpaired(level, state, fresh);
   const moving = (entry: ShadowPath) => {
     if (known.has(entry.path)) return false;
     const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
+    moves++;
     return true;
   };
   const deletes = await filterYielding(level.paths, entry => carried ? carried.has(entry) || entry.result.withheld === true
@@ -284,16 +306,16 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
     const deleting = new Set(deletes.map(entry => entry.path));
     const live = await filterYielding(level.paths, entry => (isCompactMatched(entry) || entry.state.page?.live === true) && !!entry.slug);
     for (const entry of earlier.size ? live : []) earlier.delete(entry.path);
-    return planReconcileDeletes([...live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), ...[...earlier].map(([path, slug]) => ({ slug, source_path: path }))],
+    const all = planReconcileDeletes([...live.map(entry => ({ slug: entry.slug!, source_path: entry.path })), ...[...earlier].map(([path, page]) => ({ slug: page.slug, source_path: path }))],
       live.filter(entry => !deleting.has(entry.path)).map(entry => entry.path), () => true);
+    const gone = [...earlier.values()].filter(old).length;
+    return { all: { deletes: all.staleSlugs.length, pages: all.reconcilableCount },
+      old: { deletes: deletes.filter(old).length + gone, pages: Math.min(start.pages, (await filterYielding(live, old)).length + gone) } };
   })() : null;
   // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) withhold too, below the 50% valve.
   const caps = plan ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  // A record of a source too small for the 50% valve (a cap withheld there) says nothing about it once it has grown.
-  const recorded = plan ? (await readDeletesWithheld(engine, level.sourceId, level.incarnation))?.reconcilable ?? 0 : 0;
-  const before = recorded > MASS_RECONCILE_MIN_PAGES ? Math.min(state.pagesAtStart, recorded) : state.pagesAtStart;
-  const population = plan ? pagesBeforeArrivals(plan.reconcilableCount, before) : 0;
-  const trip = plan && caps ? syncDeleteTrip(plan.staleSlugs.length, population, caps) : null;
+  const population = plan ? pagesBeforeArrivals(plan.all.pages, plan.old.pages) : 0;
+  const trip = plan && caps ? syncDeleteTripOf(plan.all, plan.old, caps) : null;
   const tripped = trip !== null && (input.remote || !massReconcileAllowed());
   const waits = tripped && !carried && input.admission === 'normal' && fresh.size > 0 && deletes.some(entry => !known.has(entry.path));
   state.passed = waits ? null : tripped ? 0 : deletes.length;
@@ -305,14 +327,19 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
     await engine.transaction(async tx => {
       await assertDrainLease(tx, level.sourceId);
       const withheld = await writeDeletesWithheld(tx, { sourceId: level.sourceId, incarnation: level.incarnation, target: level.head, count: deletes.length,
-        reconcilable: population, ratio: population ? deletes.length / population : 1, set_hash: deleteSetHash(paths), samples: paths, trip: trip!, caps: caps! });
+        reconcilable: scoped && record && !record.scoped ? record.reconcilable : population, ratio: population ? deletes.length / population : 1, set_hash: deleteSetHash(paths), samples: paths, trip: trip!, caps: caps!,
+        newest_page: start.newest, scoped: scoped && (record === null || record.scoped === true) });
       if (!input.remote) state.withheld = withheld;
     });
     return;
   }
-  if (input.remote || !await readDeletesWithheld(engine, level.sourceId, level.incarnation)) return;
-  await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });
+  if (input.remote) return;
+  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left. A pass over
+  // a narrower selection doesn't see every missing file, so it leaves the record to one that does.
+  if (record && (carried || moves > 0 || scoped)) { state.withheld = record; return; }
   state.withheld = null;
+  if (!record) return;
+  await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });
 }
 
 /**
@@ -331,7 +358,7 @@ export async function judgeBatchDeletes<B extends { entries: Array<{ action: str
     if (!input.remote) input.obligations.deletes_withheld = state.withheld?.set_hash ?? null;
     if (state.withheldCount) { batch.entries = batch.entries.filter(entry => entry.action !== 'delete'); return batch; }
   }
-  for (const entry of carried) if (entry.slug) state.letThrough.set(entry.path, entry.slug);
+  for (const entry of carried) if (entry.slug) state.letThrough.set(entry.path, { slug: entry.slug, pageId: entry.pageId });
   return batch;
 }
 

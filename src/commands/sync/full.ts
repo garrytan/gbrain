@@ -51,7 +51,7 @@ import {
   massReconcileAllowed,
   pagesBeforeArrivals,
   readSyncDeleteCaps,
-  syncDeleteTrip,
+  syncDeleteTripOf,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
 import { countMovedPages, readDeleteBaseline, type DeleteBaseline } from '../../core/sync-delete-baseline.ts';
@@ -111,7 +111,7 @@ export async function performFullSync(
   // sync and the jobs handler.
   const FULL_SYNC_LARGE_MARKER = Number.MAX_SAFE_INTEGER;
   const fullConcurrency = autoConcurrency(engine, FULL_SYNC_LARGE_MARKER, opts.concurrency);
-  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, `full:${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`) : null;
+  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, 'full', `${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`, !!opts.exclude?.length) : null;
   await baseline?.keep();
   slog(`Running full import of ${syncScopeRoot}${fullConcurrency > 1 ? ` (${fullConcurrency} workers)` : ''}...`);
   const { runImport, ImportAbortError } = await import('../import.ts');
@@ -644,14 +644,19 @@ async function reconcileFullSyncDeletes(
         sid, rowRoot, gitContextRoot, staleSlugs, pathBySlug: pathBySlugAll, holds,
       });
     }
-    // #13107: the limits count the pages there were before this sync's new files (or before those of the sync that first
-    // withheld), so new files never make missing ones look few. A file that only moved is not missing.
-    const reconcilableCount = pagesBeforeArrivals(rawPlan.reconcilableCount, rows.filter(row => Number(row.id) <= baseline.newestPage && inScope(row.source_path!.replace(/\\/g, '/'))).length);
-    const moved = staleSlugs.length > 0 && reconcilableCount < rawPlan.reconcilableCount ? await countMovedPages(engine, sid, staleSlugs, baseline.newestPage) : 0;
+    // #13107: the limits also count the missing pages out of the pages there were before this sync's new files (or before those of
+    // the sync that first withheld), so new files never make missing ones look few. There a file that only moved is not missing.
+    const old = new Set(rows.filter(row => Number(row.id) <= baseline.newestPage && !baseline.wereDeleted.has(Number(row.id)) && inScope(row.source_path!.replace(/\\/g, '/'))).map(row => row.slug));
+    const all = rawPlan.reconcilableCount, before = pagesBeforeArrivals(all, Math.min(old.size, baseline.pages));
+    const missing = async (slugs: string[]) => {
+      const gone = slugs.filter(slug => old.has(slug));
+      return { deletes: gone.length - (before < all ? await countMovedPages(engine, sid, gone, baseline) : 0), pages: before };
+    };
+    const overHalf = (gone: { deletes: number; pages: number }) => gone.pages > MASS_RECONCILE_MIN_PAGES && gone.deletes > gone.pages * MASS_RECONCILE_RATIO;
     const plan = {
       staleSlugs,
-      reconcilableCount,
-      massDelete: reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length - moved > reconcilableCount * MASS_RECONCILE_RATIO,
+      reconcilableCount: before,
+      massDelete: overHalf({ deletes: staleSlugs.length, pages: all }) || overHalf(await missing(staleSlugs)),
     };
     let withheld = false;
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
@@ -703,7 +708,7 @@ async function reconcileFullSyncDeletes(
       }
       // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) brake a full reconcile below the 50% valve too.
       const caps = await readSyncDeleteCaps(engine, sid);
-      const trip = syncDeleteTrip(Math.max(0, deletableSlugs.length - moved), plan.reconcilableCount, caps);
+      const trip = syncDeleteTripOf({ deletes: deletableSlugs.length, pages: all }, await missing(deletableSlugs), caps);
       if (trip && !massReconcileAllowed()) {
         serr(`\n  WARNING: refusing to reconcile-delete ${deletableSlugs.length} of ${plan.reconcilableCount} file-backed page(s) for source '${sid}' (${syncDeleteTripText(trip, caps)}). ` +
           `No pages were deleted. Check the checkout first; if the removal is intended, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>) or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1.`);
@@ -786,7 +791,8 @@ async function reconcileFullSyncDeletes(
         }
       }
     }
-    if (!withheld && uncheckable.length === 0) await baseline.clear();
+    if (withheld) await baseline.keep(true);
+    else if (uncheckable.length === 0) await baseline.clear();
   }
   return { deleted: reconciledDeletes, reexportFailures, uncheckable };
 }

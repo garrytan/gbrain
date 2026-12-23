@@ -6,7 +6,8 @@
  *    moves: same id, new content, no duplicate, however many move together.
  * 2. Fails when: such a sync leaves old copies beside the new pages, drops the edits, replaces the pages (new ids), or when
  *    a deletion escapes the valve because other files moved, new unrelated files arrived, or its new file did not land, or
- *    because it came in a later round of the same sync; or when a withheld deletion keeps the sync from finishing.
+ *    because it came in a later round of the same sync, or because another kind of sync (`--full` after `--working-tree`) ran
+ *    next; or when a withheld deletion keeps the sync from finishing.
  * 3. Existing coverage: test/sync-inexact-rename-6729.test.ts pins which edited renames are confirmed; exact renames and
  *    plain mass deletions have their own suites (sync-pass-completion-6712, sync-reconcile-mass-delete).
  * 4. Real seams: performSync on a managed Git checkout, PGLite and Postgres.
@@ -20,6 +21,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { dryRunConvergence } from '../src/core/persistence/sync-pass.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import type { OperationContext } from '../src/core/operations.ts';
@@ -47,6 +49,12 @@ const atRoundTwo = async <T>(change: () => void, run: () => Promise<T>): Promise
   installFaultHook(async (point, detail) => { if (point === 'sync:round_start' && (detail as { round?: number }).round === 2 && !seen) { seen = true; change(); } });
   try { return await run(); } finally { installFaultHook(undefined); expect(seen).toBe(true); }
 };
+/** A `sync --full` stopped as its import begins. */
+const stopImport = async (engine: BrainEngine, root: string) => {
+  const stop = new AbortController();
+  await sync(engine, root, { full: true, signal: stop.signal, onProgress: (event: { phase: string }) => { if (event.phase === 'full_import') stop.abort(); } }).catch(() => undefined);
+  expect(await engine.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = 'sync-deletes-withheld'`)).toHaveLength(1);
+};
 const unrelated = (root: string, i: number) => writeFileSync(file(root, `other-${i}.md`), `---\ntitle: Other ${i}\ntype: note\n---\nSomething else entirely about fund-a, number ${i}.\n`);
 const commit = (root: string) => { git(root, 'add', '-A'); git(root, 'commit', '-qm', 'change'); };
 
@@ -66,7 +74,7 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
   } });
 
   /** 30 synced notes in a brain without managed writes. */
-  const withoutManagedWrites = async (run: (b: { engine: BrainEngine; root: string }) => Promise<void>, stopFirst = false) => {
+  const withoutManagedWrites = async (run: (b: { engine: BrainEngine; root: string }) => Promise<void>, stopFirst = false, count = 30) => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-13107-'));
     try {
       await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -74,12 +82,15 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
         try {
           const root = join(home, 'content');
           mkdirSync(join(root, 'notes'), { recursive: true });
-          for (let i = 0; i < 30; i++) writeFileSync(file(root, `Note${i}.md`), body(i));
+          for (let i = 0; i < count; i++) writeFileSync(file(root, `Note${i}.md`), body(i));
           git(root, 'init', '-q'); commit(root);
           await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [root]);
-          if (stopFirst) await expect(sync(engine, root, { full: true, signal: AbortSignal.abort() })).resolves.toMatchObject({ status: 'partial' });
+          if (stopFirst) {
+            await stopImport(engine, root);
+            expect((await pages(engine)).length).toBe(0);
+          }
           await sync(engine, root);
-          expect((await pages(engine)).length).toBe(30);
+          expect((await pages(engine)).length).toBe(count);
           await run({ engine, root });
         } finally { await close(); }
       });
@@ -229,13 +240,109 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect((await pages(engine)).length).toBe(50);
   }, true), 240_000);
 
-  test('without managed writes, sync --full still takes renamed files for renames', () => withoutManagedWrites(async ({ engine, root }) => {
-    for (let i = 0; i < 20; i++) renameSync(file(root, `Note${i}.md`), file(root, `moved-${i}.md`));
+  test.each(['unchanged', 'with an edit', 'unchanged into a folder of another type', 'unchanged with no title of their own'])('without managed writes, sync --full takes files renamed %s for renames, and leaves no copies', how => withoutManagedWrites(async ({ engine, root }) => {
+    const untitled = (i: number) => `Only file ${i} says this about acme-example. ${'Some text. '.repeat(30)}\n`;
+    if (how.endsWith('of their own')) {
+      for (let i = 0; i < 20; i++) writeFileSync(file(root, `Note${i}.md`), untitled(i));
+      commit(root); await sync(engine, root);
+    }
+    if (how.includes('folder')) {
+      for (let i = 0; i < 20; i++) writeFileSync(file(root, `Note${i}.md`), untitled(i));
+      commit(root); await sync(engine, root);
+      mkdirSync(join(root, 'people'));
+    }
+    for (let i = 0; i < 20; i++) {
+      if (how === 'with an edit') move(root, `Note${i}.md`, `moved-${i}.md`);
+      else renameSync(file(root, `Note${i}.md`), how.includes('folder') ? join(root, 'people', `Note${i}.md`) : file(root, `moved-${i}.md`));
+    }
     commit(root);
     await sync(engine, root, { full: true });
-    expect((await pages(engine)).map(p => p.slug).filter(slug => slug.startsWith('notes/moved-')).length).toBe(20);
-    expect((await pages(engine)).length).toBe(30);
+    const live = (await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id = 'default' AND deleted_at IS NULL`)).map(p => p.slug);
+    expect(live.filter(slug => /^notes\/moved-|^people\//.test(slug)).length).toBe(20);
+    expect(live.length).toBe(30);
+    expect((await pages(engine)).filter(p => p.edited).length).toBe(how === 'with an edit' ? 20 : 0);
     expect(await engine.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = 'sync-deletes-withheld'`)).toHaveLength(0);
+  }), 240_000);
+
+  test('without managed writes, a file that moved before Git ever had it does not pay for one that is missing', () => withoutManagedWrites(async ({ engine, root }) => {
+    await engine.setConfig('sync.max_deletes', '0');
+    unrelated(root, 0);
+    await sync(engine, root, { full: true });
+    renameSync(file(root, 'other-0.md'), file(root, 'other-1.md')); rmSync(file(root, 'Note0.md')); commit(root);
+    await sync(engine, root, { full: true });
+    expect((await pages(engine)).map(p => p.slug)).toContain('notes/note0');
+  }), 240_000);
+
+  test('without managed writes, what sync --working-tree withheld stays withheld for sync --full', () => withoutManagedWrites(async ({ engine, root }) => {
+    for (let i = 0; i < 20; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
+    for (const flags of [{ workingTree: true }, { full: true }, { workingTree: true }, { full: true, exclude: ['notes/Note*'] }, { full: true }]) {
+      await sync(engine, root, flags);
+      expect((await pages(engine)).length).toBe(50);
+    }
+    git(root, 'checkout', '-q', '--', '.');
+    await sync(engine, root, { full: true });
+    expect((await pages(engine)).length).toBe(50);
+    expect(await engine.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = 'sync-deletes-withheld'`)).toHaveLength(0);
+  }), 240_000);
+
+  test('without managed writes, files that come back do not make missing ones look few', () => withoutManagedWrites(async ({ engine, root }) => {
+    for (let i = 0; i < 20; i++) rmSync(file(root, `Note${i}.md`));
+    commit(root); await sync(engine, root);
+    expect((await pages(engine)).length).toBe(30);
+    for (let i = 0; i < 20; i++) { writeFileSync(file(root, `Note${i}.md`), body(i)); rmSync(file(root, `Note${i + 20}.md`)); }
+    commit(root);
+    for (let run = 0; run < 2; run++) {
+      await sync(engine, root, { full: true });
+      expect((await pages(engine)).length).toBe(50);
+    }
+  }, false, 50), 240_000);
+
+  test('without managed writes, a sync --full that was stopped long ago does not hold ordinary deletions back', () => withoutManagedWrites(async ({ engine, root }) => {
+    await stopImport(engine, root);
+    for (let i = 0; i < 100; i++) unrelated(root, i);
+    commit(root); await sync(engine, root);
+    for (let i = 0; i < 16; i++) rmSync(file(root, `Note${i}.md`));
+    commit(root); await sync(engine, root, { full: true });
+    expect((await pages(engine)).length).toBe(114);
+  }), 240_000);
+
+  test('without managed writes, sync --working-tree keeps the pages of a small source on every try', () => withoutManagedWrites(async ({ engine, root }) => {
+    for (let i = 0; i < 12; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
+    for (let run = 0; run < 3; run++) {
+      await sync(engine, root, { workingTree: true });
+      expect((await pages(engine)).length).toBe(32);
+    }
+  }, false, 20), 240_000);
+
+  test('a missing file that comes back under a taken name does not release the ones that were withheld', () => brain(30, async ({ engine, root }) => {
+    const before = await ids(engine), text = readFileSync(file(root, 'Note0.md'), 'utf8');
+    for (let i = 0; i < 16; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
+    commit(root);
+    expect(await sync(engine, root)).toMatchObject({ deleted: 0, deletes_withheld: { count: 16 } });
+    expect(await dryRunConvergence(engine, { sourceId: 'default', full: false, redactPaths: false, noEmbed: true, noExtract: true, noSchemaPack: true })).toMatchObject({ deletes_withheld: { count: 16, ratio: 0.533 } });
+    writeFileSync(file(root, 'other--0.md'), text); commit(root);
+    expect(await sync(engine, root)).toMatchObject({ deleted: 0, deletes_withheld: { count: 16 } });
+    expect(await ids(engine)).toEqual(expect.arrayContaining(before));
+  }), 240_000);
+
+  test('a sync of only some files does not forget what was withheld', () => brain(30, async ({ engine, root }) => {
+    for (let i = 0; i < 20; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
+    commit(root);
+    expect(await sync(engine, root)).toMatchObject({ deleted: 0, deletes_withheld: { count: 20 } });
+    for (const [i, flags] of [{ exclude: ['notes/Note*'] }, { strategy: 'code' }, { exclude: ['notes/other*'] }].entries()) {
+      await sync(engine, root, flags);
+      unrelated(root, 20 + i); commit(root);
+      expect(await sync(engine, root)).toMatchObject({ deleted: 0, deletes_withheld: { count: 20 } });
+    }
+  }), 240_000);
+
+  test('new files that go again while the sync runs are not measured against the pages from before', () => brain(30, async ({ engine, root }) => {
+    for (let i = 0; i < 100; i++) unrelated(root, i);
+    commit(root);
+    const result = await atRoundTwo(() => { for (let i = 0; i < 16; i++) rmSync(file(root, `other-${i}.md`)); commit(root); }, () => sync(engine, root));
+    expect(result.deletes_withheld).toBeUndefined();
+    await sync(engine, root);
+    expect((await pages(engine)).length).toBe(114);
   }), 240_000);
 
   test('the caps hold for the whole sync, not for each of its rounds', () => brain(8, async ({ engine, root }) => {

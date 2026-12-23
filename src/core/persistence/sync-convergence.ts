@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { readDeletesWithheld } from './sync-markers.ts';
-import { massReconcileAllowed, pagesBeforeArrivals, readSyncDeleteCaps, syncDeleteTrip, type SyncDeleteCaps, type SyncDeleteTrip } from '../sync-reconcile.ts';
+import { massReconcileAllowed, pagesBeforeArrivals, readSyncDeleteCaps, syncDeleteTripOf, type SyncDeleteCaps, type SyncDeleteTrip } from '../sync-reconcile.ts';
 import { syncClassAction, type SyncClass, type SyncClassAction } from './sync-classify.ts';
 import { readBlobs } from './sync-git-stream.ts';
 import type { ShadowLevel, ShadowPath } from './sync-pass.ts';
@@ -95,12 +95,15 @@ export async function buildConvergenceReceipt(engine: BrainEngine, level: Shadow
   const keyed: Array<{ entry: ShadowPath; key: ConvergenceClassKey; action: SyncClassAction }> = [];
   let keepDbSeen = 0;
   const deletes = level.paths.filter(entry => entry.result.cls === 'delete' && !entry.result.inFlight);
-  const ratio = level.reconcilable ? deletes.length / level.reconcilable : 0;
   // #7130: the same limits the pass applies (sync-pass-apply.ts): the 50% valve and the absolute caps.
   const caps = deletes.length ? await readSyncDeleteCaps(engine, level.sourceId) : null;
   // #13107: a set the last pass withheld is judged against the pages of that time, as the pass does.
-  const before = deletes.length ? (await readDeletesWithheld(engine, level.sourceId, level.incarnation))?.reconcilable : undefined;
-  const trip = caps ? syncDeleteTrip(deletes.length, pagesBeforeArrivals(level.reconcilable, before ?? level.reconcilable), caps) : null;
+  const record = deletes.length ? await readDeletesWithheld(engine, level.sourceId, level.incarnation) : null;
+  const old = (entry: ShadowPath) => entry.pageId === null || entry.pageId <= (record?.newest_page ?? Infinity);
+  const before = !record ? level.reconcilable : record.scoped ? level.paths.filter(entry => entry.pageId !== null && old(entry)).length : record.reconcilable;
+  const population = pagesBeforeArrivals(level.reconcilable, before);
+  const ratio = population ? deletes.length / population : 0;
+  const trip = caps ? syncDeleteTripOf({ deletes: deletes.length, pages: level.reconcilable }, { deletes: deletes.filter(old).length, pages: before }, caps) : null;
   const tripped = trip !== null;
   const verdict = !tripped ? 'apply' : massReconcileAllowed() ? 'allowed_by_env' : 'withheld';
   for (const entry of level.paths) {

@@ -39,7 +39,7 @@ import {
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { readDeleteBaseline } from '../../core/sync-delete-baseline.ts';
-import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, pagesBeforeArrivals, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -1279,33 +1279,34 @@ async function computeFilteredDelta(
   // modifies still import, and committing the deletions (or
   // GBRAIN_ALLOW_MASS_RECONCILE=1) re-enables them.
   // #13107: files that came in since the deletions were first withheld do not make them look few.
-  const baseline = importWorkingTree ? await readDeleteBaseline(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, `working-tree:${opts.strategy ?? 'markdown'}:${syncScopeRelPath}`) : null;
+  const baseline = importWorkingTree ? await readDeleteBaseline(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, 'working-tree', `${opts.strategy ?? 'markdown'}:${syncScopeRelPath}`, !!opts.exclude?.length) : null;
   let withheld: boolean | null = false;
   if (baseline && filtered.deleted.length > 0 && !massReconcileAllowed()) {
     // #7130: the ratio is of the source's file-backed pages (the pages a missing file can delete). A failed read of the
     // count or the caps withholds every deletion: the brake cannot be checked, so nothing is deleted.
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
     const read = await Promise.all([
-      engine.executeRaw<{ count: number; before: number }>(`SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid, baseline.newestPage]),
+      engine.executeRaw<{ count: number; before: number; gone: number }>(`SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before, (count(*) FILTER (WHERE id <= $2 AND source_path = ANY($3::text[])))::int AS gone
+        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid, baseline.newestPage, filtered.deleted]),
       readSyncDeleteCaps(engine, sid),
-    ]).then(([rows, caps]) => ({ pageCount: pagesBeforeArrivals(Number(rows[0]?.count ?? 0), Number(rows[0]?.before ?? 0)), caps }), (error: unknown) => ({ error }));
+    ]).then(([[row], caps]) => ({ all: { deletes: filtered.deleted.length, pages: Number(row?.count ?? 0) }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) }, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];
       withheld = null;
     }
-    const { pageCount, caps } = 'error' in read ? { pageCount: 0, caps: null } : read;
+    const none = { deletes: 0, pages: 0 }, { all, old, caps } = 'error' in read ? { all: none, old: none, caps: null } : read;
     // The absolute caps apply on a detached HEAD too.
-    const trip = caps ? syncDeleteTrip(filtered.deleted.length, pageCount, caps) : null;
+    const trip = caps ? syncDeleteTripOf(all, old, caps) : null;
     if (trip && caps) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync (${syncDeleteTripText(trip, caps)}). ` +
         `Commit the deletions and sync again, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>), or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`);
       filtered.deleted = [];
       withheld = true;
-    } else if (!detachedHead && filtered.deleted.length >= 10 && pageCount > 0 && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO) {
+    } else if (!detachedHead && [all, old].some(({ deletes, pages }) => deletes >= 10 && pages > 0 && deletes > pages * MASS_RECONCILE_RATIO)) {
       serr(
         `\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree ` +
-        `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${pageCount} file-backed page(s)). An uncommitted ` +
+        `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${old.pages} file-backed page(s)). An uncommitted ` +
         `tree deleting this much is almost always transient (mid-rebase, accidental rm) — commit the ` +
         `deletions to apply them, or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`,
       );
@@ -1313,7 +1314,7 @@ async function computeFilteredDelta(
       withheld = true;
     }
   }
-  if (!opts.dryRun && withheld !== null) await (withheld ? baseline?.keep() : baseline?.clear());
+  if (!opts.dryRun && withheld !== null) await (withheld ? baseline?.keep(true) : baseline?.clear());
 
   // NAV-4: warn when --exclude filtered out every candidate change — almost
   // always a mistyped pattern, and otherwise indistinguishable from
