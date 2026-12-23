@@ -5,7 +5,6 @@ import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { isSyncMetafile, matchesAnyGlob } from '../sync.ts';
 import { syncExcludePatterns } from './sync-discovery.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -112,7 +111,8 @@ import { labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } fro
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
-import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
+import { leftFile, originCommitted, readDeletesWithheld, recordsOwnFile, unimportedBySync } from './sync-markers.ts';
+import { probeBytePathGone } from '../sync-byte-paths.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
@@ -790,14 +790,6 @@ function sharedTombstoneChanged(row: WriteRequest, what: string): OperationError
     `Page ${row.slug}'s file in source ${row.source_id} was recorded by another live page when this retention purge was prepared.`, pageFix(row.source_id, row.slug));
 }
 
-/**
- * #7613: whether sync never imports the file at `rel` (source-relative, `/`-separated): it is under sync.exclude, or it is a
- * sync metafile at the source root, which is scaffolding in every `sync.metafile_pages` mode. A nested metafile can be a page.
- */
-function unimportedBySync(rel: string, exclude: string[]): boolean {
-  return (!rel.includes('/') && isSyncMetafile(rel)) || matchesAnyGlob(rel, exclude);
-}
-
 async function assertStillSyncExcluded(tx: BrainEngine, row: WriteRequest, excludedPath: string): Promise<void> {
   if (unimportedBySync(excludedPath, await syncExcludePatterns(tx))) return;
   throw pageRefusal('source_changed', 'sync.exclude changed while the purge was prepared.', row,
@@ -821,7 +813,8 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // Tombstones still own their recorded artifact. Purge always attempts its
   // removal before the guarded hard-delete and receipt commit; failure rolls
   // back to the prior row, and replay survives the eventual absence of that row.
-  const { file, excludedPath, shared, verifyAbsentOverlong } = await prepareDeleteFileTarget(engine, row, snapshot, purge, { allowMissing: purge || options.allowMissingFile, deleting: true, activePack: options.activePack, remote: row.authority.remote });
+  // #13019: a retention purge writes no file, so a code page, whose own file is never a write's target, has none to compare here.
+  const { file, excludedPath, shared, verifyAbsentOverlong } = purge && p.retention === true && recordsOwnFile(snapshot.page) ? { file: undefined, excludedPath: null, shared: null, verifyAbsentOverlong: null } : await prepareDeleteFileTarget(engine, row, snapshot, purge, { allowMissing: purge || options.allowMissingFile, deleting: true, activePack: options.activePack, remote: row.authority.remote });
   // #6517: an owner purge tombstones content hashes source-wide, so a page whose file another live page records is only
   // soft-deleted. #7311: the retention purge of such a tombstone tombstones nothing, so it removes the row database-only.
   const sharedRetention = shared !== null && purge && p.retention === true && snapshot.page.deleted_at != null;
@@ -834,27 +827,25 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     error.detail = 'shared_origin';
     throw error;
   }
-  // GST-2201: a retention purge never removes a file committed at the source's last commit or at HEAD. A tombstone sync made
-  // from the file's absence waits for the sync that restores it; a person's tombstone is removed database-only and the file stays.
-  // A person's delete that made this tombstone and never removed its file (`write_through.written: false`: another live page
-  // shared it, the source was unbound, ...) still has the purge finish that removal. Publication re-checks, so a commit made after preparation is kept too.
+  // #13019: the 72 h retention purge removes the database record and never a file: a receipt cannot tell a file the delete left
+  // from one put back since. A concept rebuild's purge is one too: its fresh page is written beside the file.
+  // GST-2201: a tombstone sync made from the file's absence waits for the sync that restores it once the file is committed again.
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
-  const committedNow = async (exec: BrainEngine) => await originCommitted(exec, row.source_id, snapshot.page.source_path)
-    && (await exec.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id=$3 WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3)
-      AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${syncDeleteOrigin('p')}
-      AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=r.source_id AND l.slug=r.slug AND l.state='committed' AND l.sequence > r.sequence
-        AND l.operation IN ('restore_page', 'delete_page')) LIMIT 1`, [row.source_id, row.slug, snapshot.page.id])).length === 0;
-  const committedFile = retentionFile && await committedNow(engine);
-  let keepOrigin = false;
-  if (committedFile) {
-    const [made] = await engine.executeRaw<{ sync: boolean }>(`SELECT ${syncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [snapshot.page.id]);
-    // Only a file on disk can come back through sync: one off disk in working-tree mode is purged database-only instead.
-    if (made?.sync && file && existsSync(file.path)) throw pageRefusal('revision_conflict', 'The file of this sync-deleted page is committed again, so the retention purge left the page and the file alone; the next sync restores the page.', row,
-      `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
-    keepOrigin = made?.sync === true;
-  }
+  const retentionPurge = purge && p.retention === true && snapshot.page.deleted_at != null && !shared;
+  const left = retentionPurge ? await leftFile(engine, row.source_id, snapshot.page, file, excludedPath, await syncExcludePatterns(engine)) : null, origin = left?.origin ?? snapshot.page.source_path ?? null;
+  const committedNow = (exec: BrainEngine) => originCommitted(exec, row.source_id, origin);
+  const committedFile = retentionFile && await committedNow(engine), target = retentionFile ? undefined : file;
+  const syncMade = retentionPurge && (await engine.executeRaw<{ sync: boolean }>(`SELECT ${syncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [snapshot.page.id]))[0]?.sync === true;
+  // Only a file on disk can come back through sync: one off disk in working-tree mode is purged database-only instead.
+  const comesBack = async (exec: BrainEngine) => syncMade && left !== null && left.imported && existsSync(left.path) && await committedNow(exec);
+  if (await comesBack(engine)) throw pageRefusal('revision_conflict', 'The file of this sync-deleted page is committed again, so the retention purge left the page and the file alone; the next sync restores the page.', row,
+    `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
+  const deleted = retentionPurge && !syncMade ? (await (await import('./sync-pass.ts')).readPageDeletes(engine, row.source_id, [{ path: '', slug: row.slug, pageId: Number(snapshot.page.id) }])).get('') : undefined;
+  // A strict source's sync imports bytes its marker does not name, and no reading here says which ones a restore will commit, so there it always asks.
+  const askOnReturn = retentionPurge && !syncMade && (await sourceCanonicalGit(engine, row.source_id)
+    || (deleted?.written !== 'true' && !(deleted?.written === 'false' && deleted.skipped !== null && deleted.skipped !== 'db_only')));
   // #6511: the purge's journal sweep runs here, under the preparation budget, never inside the 5 s publication transaction.
-  const preparedPurge: PreparedPagePurge | null = purge ? { ...await preparePagePurge(engine, row, snapshot, clock), ...(keepOrigin ? { keepOrigin } : {}) } : null;
+  const preparedPurge: PreparedPagePurge | null = purge ? { ...await preparePagePurge(engine, row, snapshot, clock), origin: shared || syncMade ? null : origin, ...(askOnReturn ? { askOnReturn } : {}) } : null;
   // #6948: a page merged into its duplicate holds that page's body, so an owner purge would tombstone the survivor's content.
   if (preparedPurge && !preparedPurge.retention && await isOriginTwinPage(engine, row.source_id, row.slug)) {
     const error = pageRefusal('source_changed', 'The page was merged into a duplicate that holds the same content, so a purge (which tombstones its content source-wide) was refused and nothing was removed, tombstoned or redacted. '
@@ -867,10 +858,10 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const rawHoldBinding = !shared && !committedFile && hostId ? await getWorktreeBinding(engine, row.source_id, hostId) : null;
   const verifiedBinding = rawHoldBinding && rawHoldBinding.local_path && rawHoldBinding.owner_host_id === hostId && rawHoldBinding.state === 'active'
     ? rawHoldBinding : null;
-  const fileRemoved = !committedFile && file !== undefined && !noop;
-  const holdRoot = file?.root ?? (verifiedBinding ? join(verifiedBinding.local_path!, verifiedBinding.relative_path) : null);
+  const fileRemoved = (target !== undefined && !noop) || (syncMade && !!left?.imported); // a sync-made tombstone's hold goes with it, so its kept file still comes back by itself
+  const holdRoot = file?.root ?? left?.root ?? (verifiedBinding ? join(verifiedBinding.local_path!, verifiedBinding.relative_path) : null);
   const holdGitRoot = verifiedBinding?.local_path ?? null;
-  const removedPath = fileRemoved && file ? relative(file.root, file.path).split(sep).join('/') : null;
+  const removed = left ?? file, removedPath = fileRemoved && removed ? relative(removed.root, removed.path).split(sep).join('/') : null;
   const relScope = verifiedBinding?.relative_path ? `${verifiedBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
   const holdPaths = [...new Set([removedPath, excludedPath, snapshot.page.source_path, snapshot.page.withheld_source_path,
     ...(relScope && snapshot.page.source_path?.startsWith(relScope) ? [snapshot.page.source_path.slice(relScope.length)] : []),
@@ -882,16 +873,16 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, gitRoot: holdGitRoot, fileRemoved, removedPath });
   };
   const purgeHooks = deletePagePurgeHooks(engine, row, preparedPurge);
-  const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
+  const prepared: PreparedMutation = { observedRevision, noop, file: target, ...await pageDatabaseOnlyPublication(engine, row, target),
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
     ...purgeHooks,
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),
     ...(committedFile ? { databaseOnlyReason: 'committed_file' as const } : {}),
-    ...(shared || (retentionFile && !committedFile) || verifyAbsentOverlong || purgeHooks.validate ? { validate: async (tx: BrainEngine) => {
+    ...(shared || syncMade || verifyAbsentOverlong || purgeHooks.validate ? { validate: async (tx: BrainEngine) => {
       await purgeHooks.validate?.(tx);
       if (shared) prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention);
       if (verifyAbsentOverlong && !(await verifyAbsentOverlong(tx))) throw pageRefusal('revision_conflict', 'The overlong file or its claimants changed before publication, so the purge left the page alone; retry after checking the file.', row, `Page ${row.slug}'s overlong target changed in source ${row.source_id}.`, pageFix(row.source_id, row.slug));
-      if (retentionFile && !committedFile && await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
+      if (await comesBack(tx)) throw pageRefusal('revision_conflict', 'The page\'s committed file came back while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row, `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
     } } : {}),
     apply: async tx => {
       if (row.authority.remote) await refuseRemoteGuestDelete(tx, row.source_id, row.slug, requestPrincipal(row));
@@ -903,7 +894,11 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
         `Page ${row.slug} of source ${row.source_id} changed after concept synthesis read it.`, pageFix(row.source_id, row.slug));
       // #7311: the tombstone forgets the survivor's file, as an origin_twin page has, so its purge writes no deletion marker for it.
       if (preparedPurge && sharedRetention) return purgePageInTransaction(tx, row, { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page }, preparedPurge);
-      if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
+      if (preparedPurge) {
+        const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx);
+        const kept = left && purged.status === 'purged' ? relative(left.root, left.path).split(sep).join('/') : null;
+        return kept && probeBytePathGone(left!.root, Buffer.from(kept)) !== 'gone' ? { ...purged, kept_file: kept } : purged;
+      }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
       if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));
@@ -1426,7 +1421,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
     return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
       ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
-      status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated',
+      status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated', ...(targetDeleted && !noop ? { deleted: true } : {}),
       slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(projectionPending ? { projection: 'pending' } : {}),
       // Wave B: whether search sees a segmented write at commit; a pending one is re-read whenever its receipt is served (searchable.ts).
       ...(segmentedWrite ? { searchable: isQuarantined(ready.parsedPage.frontmatter) ? false : projectionPending ? 'pending' : true } : projectionPending ? { searchable: 'pending' } : {}),

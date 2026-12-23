@@ -5,7 +5,8 @@
  *
  * - `sync-origin-deleted`, fingerprint `<source>:<incarnation>:<origin>`: written by `writeOriginDeletedMarker` in
  *   the transaction of every page-row deletion of a managed Git source (`page-purge.ts`, the belief purge-mirror
- *   replay), only when it can matter: the origin is in the source's `last_commit` tree or a file backs it on disk.
+ *   replay), only when it can matter: the origin is in the source's `last_commit` tree or a file backs it on disk, or
+ *   the 72-hour retention purge runs and its file may return before the next sync (#13019).
  *   The classifier reads it (`sync-pass.ts` `readMarkers`: `kind`, `blob_oids`), so a purged page's file is never
  *   imported as a new page without the user: a changed one, or (LC-1) its unchanged bytes back in the checkout, is held
  *   for the file-drift preview; a removal not committed yet settles `deleted_same`. A full round retires it by
@@ -15,7 +16,7 @@
  *   refreshed each pass while the trip lasts and cleared when it clears.
  */
 import { realpathSync } from 'node:fs';
-import { relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { companyBrainProfile } from '../company-brain/policy.ts';
@@ -28,6 +29,15 @@ import { syncOriginPath } from './sync-origin.ts';
 import type { SyncDeleteCaps, SyncDeleteTrip } from '../sync-reconcile.ts';
 import { SYNC_DELETES_WITHHELD_OP, SYNC_ORIGIN_DELETED_OP, passFingerprint } from './sync-pass-row.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { recordedPathFromFileUri, scannerSlugRootMode } from '../write-through.ts';
+import { resolveRecordedSourceFilePath, sourceGitScope } from '../markdown.ts';
+import { existingHostIdFor } from './identity.ts';
+import { isMirrorOnlyPage } from './mirror-read-only.ts';
+import { isOriginTwinPage } from './origin-twins.ts';
+import { slugPathFile } from './unbound-pages.ts';
+import { isUnboundSourcePage } from './unbound-source.ts';
+import { isOpPageSlug } from '../page-slug-grammar.ts';
+import { isSyncMetafile, matchesAnyGlob } from '../sync.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -104,13 +114,65 @@ export async function originCommitted(engine: BrainEngine, sourceId: string, sou
 }
 
 /**
+ * #7613: whether sync never imports the file at `rel` (source-relative, `/`-separated): it is under sync.exclude, or it is a
+ * sync metafile at the source root, which is scaffolding in every `sync.metafile_pages` mode. A nested metafile can be a page.
+ */
+export function unimportedBySync(rel: string, exclude: string[]): boolean {
+  return (!rel.includes('/') && isSyncMetafile(rel)) || matchesAnyGlob(rel, exclude);
+}
+
+/**
+ * The file a retention purge leaves, whether or not it is on disk. `origin` is the path sync scans it at, which is where its
+ * deletion marker has to be; `imported` is false for a file sync may never import again (a code file, whose sync strategy can
+ * change, or an excluded one), so a purge never waits for its return.
+ */
+export interface LeftFile { root: string; path: string; origin: string; imported: boolean }
+
+/** Whether the page's own file is one no page write targets: a code or image page records a path that is not Markdown. */
+export const recordsOwnFile = (page: { source_path?: string | null; withheld_source_path?: string | null }): boolean => {
+  const recorded = page.source_path || page.withheld_source_path;
+  return !!recorded && !/\.mdx?$/i.test(recorded.trim());
+};
+
+/**
+ * #13019: the file a retention purge of `page` leaves in this host's checkout, or null when the page has none here. It is the
+ * file the page records, which can differ from where a write would publish (`file`): a code page records its own file, and
+ * with write-through off nothing publishes at all. A page that records no path has the file its captured URI or slug names,
+ * except where prepareFileTarget says that file is not the page's.
+ */
+export async function leftFile(engine: BrainEngine, sourceId: string, page: { slug: string; source_path?: string | null; withheld_source_path?: string | null; source_uri?: string | null },
+  file: { root: string; path: string } | undefined, excludedPath: string | null, excludePatterns: string[]): Promise<LeftFile | null> {
+  const root = file?.root ?? await ownedRoot(engine, sourceId);
+  if (!root) return null;
+  const { slug } = page, mode = await scannerSlugRootMode(engine, sourceId, root), recorded = page.source_path || page.withheld_source_path || null;
+  let path: string | null = null;
+  if (excludedPath !== null) path = join(root, excludedPath);
+  else if (file) path = file.path;
+  else if (recorded) path = resolveRecordedSourceFilePath(root, recorded, slug, mode);
+  else if (isOpPageSlug(slug) && !await isMirrorOnlyPage(engine, sourceId, slug) && !await isUnboundSourcePage(engine, sourceId, slug) && !await isOriginTwinPage(engine, sourceId, slug)) {
+    const captured = recordedPathFromFileUri(page.source_uri, root);
+    path = captured ? join(root, captured) : slugPathFile(root, slug, mode);
+  }
+  if (path === null) return null;
+  const scope = mode === 'source-root' ? null : sourceGitScope(root), rel = relative(root, path).split(sep).join('/');
+  return { root, path, origin: [...scope ?? [], rel].join('/'), imported: !recordsOwnFile(page) && !unimportedBySync(rel, excludePatterns) };
+}
+
+async function ownedRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  const hostId = (() => { try { return existingHostIdFor(engine); } catch { return null; } })(); // silent-read-ok: a host that never wrote here holds no checkout
+  const binding = hostId ? await getWorktreeBinding(engine, sourceId, hostId) : null;
+  return binding?.local_path && binding.owner_host_id === hostId && binding.state === 'active' ? join(binding.local_path, binding.relative_path) : null;
+}
+
+/**
  * Writes the deletion marker of `page`'s origin inside `tx`, the transaction that deletes the page row (call it before
  * the delete). Writes nothing on an unmanaged brain, for a page without an origin, while another live page records the
  * origin (a shared origin, #6517: the live page owns it), for a source without a worktree binding or a company-brain
- * source (its frozen manifest decides), or when the origin left both `last_commit` and the disk. Returns the marker
- * written, or null.
+ * source (its frozen manifest decides), or when the origin left both `last_commit` and the disk. A retention purge skips
+ * that last test: its file can return right after the test (#13019), and the next full round retires a marker nobody needs.
+ * Returns the marker written, or null.
  */
-export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null } }):
+export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean; retention?: boolean }):
   Promise<OriginDeletedMarker | null> {
   const { sourceId, page } = input;
   if (!page.source_path) return null;
@@ -127,8 +189,9 @@ export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceI
   if (!binding) return null;
   const root = binding.local_path ? resolve(binding.local_path, binding.relative_path) : null;
   const slugMode = typeof source.config?.slug_root_mode === 'string' ? source.config.slug_root_mode : null;
-  if (!originStillBacked(root, source.last_commit, slugMode, page.source_path)) return null;
-  const record = await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
+  if (!input.retention && !originStillBacked(root, source.last_commit, slugMode, page.source_path)) return null;
+  // #13019: with no blob ids every level differs, so sync asks before it imports the file.
+  const record = input.ask ? null : await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
   const marker: OriginDeletedMarker = {
     source_id: sourceId, incarnation: source.incarnation, kind: 'deleted',
     blob_oids: [...new Set([record?.blob_oid, record?.disk_blob_oid].filter((oid): oid is string => typeof oid === 'string' && oid.length > 0))],

@@ -36,6 +36,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import type { PageMutationFile } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
+import { committedBlob } from './pending-import.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { gitIgnoresUntracked } from './sync-origin-evidence.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
@@ -243,7 +244,10 @@ export async function declareStrictPublication(tx: BrainEngine, row: WriteReques
   const root = join(binding.local_path, binding.relative_path ?? '');
   const page = final.page;
   const remote = row.authority?.remote === true;
-  if (prepared.file && prepared.file.content !== null) {
+  // #13019: a trusted file repair that imports a held file as it is writes no file; HEAD already holding those bytes is its Git home.
+  const repairPath = row.operation === 'put_page' && row.intent?.kind === 'managed_file_repair' && !prepared.file ? row.intent.path : undefined;
+  const inGit = typeof repairPath === 'string' && await committedBlob(root, join(root, repairPath)) !== null;
+  if (inGit || (prepared.file && prepared.file.content !== null)) {
     const declared = await strictPageClass(tx, row.source_id, root, page, before?.page ?? null);
     if (isPrivacyClass(declared)) throw privateCommitRefused(row, declared, remote);
     if (declared) throw gitHomeRequired(row, 'declared_target', remote, declared);

@@ -99,13 +99,19 @@ export async function state(engine: BrainEngine) {
     (SELECT count(*)::int FROM persistence_requests WHERE intent::text LIKE '%' || $2 || '%') AS old_journal`, [CONCEPT, OLD]);
   return row!;
 }
-/** A concept built from atoms 0 to 4 and rebuilt from 1 to 5; a note links to it; atom 0's purge hides it. */
+/**
+ * A concept built from atoms 0 to 4 and rebuilt from 1 to 5; a note links to it; atom 0's purge hides it.
+ * The pages' Git commits land before `synthesize` and `age` stop the consumer: a commit it interrupts is retried only
+ * after 30 seconds, the whole wait of `settleManagedGitEffects`.
+ */
 export async function heldConcept(engine: BrainEngine, ctx: OperationContext, root: string, live?: () => Promise<void>): Promise<number> {
   await engine.setConfig('models.dream.synthesize', MODEL);
   for (const i of [0, 1, 2, 3, 4, 5]) await put(ctx, atom(i), `Atom ${i} about storage.`);
+  await settleManagedGitEffects(engine);
   await synthesize(engine, root, [0, 1, 2, 3, 4]);
   await put(ctx, 'notes/storage-ref', 'See [[concepts/storage-example]] for the overview.', 'note');
   await deletePage(engine, ctx, atom(0));
+  await settleManagedGitEffects(engine);
   await age(engine, atom(0));
   await synthesize(engine, root, [1, 2, 3, 4, 5]);
   await live?.();

@@ -192,10 +192,13 @@ export interface PreparedPagePurge {
   needles: string[]; sweep: JournalSweep; slugIndex: RequestIndexState['state'];
   /** Retention removal of an expired tombstone (`gbrain pages purge-deleted`): no content tombstone, no ledger redaction, `page.expired`. */
   retention: boolean;
+  /** The path the deletion marker is written at; null writes none (GST-2201: the return of the file of a sync-made tombstone imports it). */
+  origin?: string | null;
+  /** #13019: no receipt says whether the delete removed the page's file, or the source is strict (its sync imports any other bytes over a
+   * deletion), so the deletion marker names no bytes and sync asks before a file at the path is imported. */
+  askOnReturn?: boolean;
   /** #13009: page id to lock FOR UPDATE and re-verify before an automatic retention purge of an unprefixed phantom tombstone. */
   automaticPhantomPageId?: number;
-  /** GST-2201: a sync-made tombstone purged database-only beside its committed file: the file's return imports it, so no deletion marker. */
-  keepOrigin?: boolean;
   /**
    * The belief streams locked with the page: those of the rows the derivation walk would hide (their `derived.hidden`
    * events append under their keys) and those of the links the delete cascades away (their `link.retracted`).
@@ -518,11 +521,11 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
  * for the slug, and its owed-purge record (GST-2766), in the purge's transaction, right after the origin's deletion marker (none
  * when `origin` is null: a purge that keeps its file).
  */
-export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null } | null; present?: ReadonlySet<string> }):
+export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: string; slug: string; pageId: number; claims: readonly string[]; origin: { source_path?: string | null; ask?: boolean; retention?: boolean } | null; present?: ReadonlySet<string> }):
   Promise<{ shas: string[]; removed: Record<string, number> }> {
   const { sourceId, slug, pageId } = input;
   const has = (store: SweptStore) => !input.present || input.present.has(store);
-  if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path } });
+  if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path }, ask: input.origin.ask, retention: input.origin.retention });
   const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims);
   if (has('retrieval_event_pages')) Object.assign(removed, await scrubPurgedSlugs(tx, sourceId, [slug]));
   if (has('mention_gazetteer_entries')) Object.assign(removed, await scrubPurgedNameStores(tx, sourceId, [slug]));
@@ -656,7 +659,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   Object.assign(removed, { content_chunks: cascade?.chunks ?? 0, page_versions: cascade?.versions ?? 0, takes: cascade?.takes ?? 0, timeline_entries: cascade?.timeline ?? 0, pages: 1 });
   const versions = await tx.executeRaw<{ source_path: string | null }>('SELECT DISTINCT source_path FROM page_versions WHERE page_id=$1 AND source_path IS NOT NULL LIMIT 64', [page.id]);
   const paths = [...new Set([page.source_path, ...versions.map(v => v.source_path)].filter((p): p is string => !!p))].slice(0, 64);
-  const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: prepared.keepOrigin ? null : { source_path: page.source_path } });
+  const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: { source_path: prepared.origin === undefined ? page.source_path : prepared.origin, ask: prepared.askOnReturn, retention } });
   Object.assign(removed, deleted);
   const ledger: LedgerPurgeReport | null = ledgerPresent ? await lookup('ledger_redaction', async () => ({
     purged_events: await redactPurgedKeys(tx, { sourceId, claimFps: inventory.fps, lifetimes }),

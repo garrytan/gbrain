@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
 import { loadConfig } from '../config.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { requireConsent, type ConsentRequest } from '../consent.ts';
-import { managedPersistenceEnabled } from './ownership.ts';
+import { existingHostIdFor } from './identity.ts';
+import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
+import { probeBytePathGone } from '../sync-byte-paths.ts';
 import { admitPageMutation, awaitPageMutation, requestPrincipalForContext, submitPageMutation, type AdmittedPageMutation, type PageMutationInput } from './page-mutations.ts';
 import { getWriteRequest, readOutstandingRoom } from './journal.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
@@ -73,9 +76,38 @@ const DEFERRAL_CODES = new Set(['revision_conflict', 'page_not_found', 'page_ide
 const pendingPurgeReason = (requestId: string) =>
   `Accepted and still pending after the publish wait (request_id ${requestId}); it commits on its own, so it is not a failure (${writeStatusCommand(requestId)}).`;
 
+/** #13019: a purged page's file still on disk: the retention purge removes the database record and never the file. */
+export interface KeptPageFile { source_id: string; slug: string; path: string }
+
+/**
+ * The files earlier retention purges left (`kept_file` on their receipts) that are still in this host's checkout and that no
+ * live page records as its own, so their text can be found after the run that named them.
+ */
+export async function readKeptFiles(engine: BrainEngine): Promise<KeptPageFile[]> {
+  const hostId = await managedPersistenceEnabled(engine) ? (() => { try { return existingHostIdFor(engine); } catch { return null; } })() : null; // silent-read-ok: a host that never wrote here holds no checkout to list
+  if (!hostId) return [];
+  const kept = new Map<string, KeptPageFile[]>();
+  for (const row of await engine.executeRaw<KeptPageFile>(`SELECT DISTINCT ON (r.source_id, r.outcome->>'kept_file') r.source_id, r.slug, r.outcome->>'kept_file' AS path
+    FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation
+    WHERE r.state='committed' AND r.operation IN ('delete_page','submit_job') AND r.outcome->>'kept_file' IS NOT NULL
+    ORDER BY r.source_id, r.outcome->>'kept_file', r.sequence DESC`)) kept.set(row.source_id, [...kept.get(row.source_id) ?? [], row]);
+  const left: KeptPageFile[] = [];
+  for (const [sourceId, files] of kept) {
+    const binding = await getWorktreeBinding(engine, sourceId, hostId);
+    if (!binding?.local_path || binding.owner_host_id !== hostId) continue;
+    const root = join(binding.local_path, binding.relative_path), scope = binding.relative_path ? `${binding.relative_path}/` : '';
+    const live = new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[])',
+      [sourceId, files.flatMap(f => [f.path, scope + f.path])])).map(page => page.source_path));
+    left.push(...files.filter(f => !live.has(f.path) && !live.has(scope + f.path) && probeBytePathGone(root, Buffer.from(f.path)) !== 'gone'));
+  }
+  return left;
+}
+
 export interface DeletedPagePurge {
   slugs: string[];
   count: number;
+  /** Purged pages whose file the purge left in the checkout (managed brains; absent when there are none). */
+  kept_files?: KeptPageFile[];
   /** Every expired tombstone not purged this run, with its reason. On an unmanaged brain: the belief-ledger expiry's failed and parked tombstones. */
   blocked: Array<{ source_id: string; slug: string; reason: string; code: string | null; binding_state?: string }>;
   /**
@@ -156,7 +188,7 @@ export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanH
     }
     throw e;
   }
-  return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(result.blocked.length ? { blocked: result.blocked } : {}),
+  return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(result.kept_files ? { kept_files: result.kept_files } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}),
     ...(approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {}) };
 }
 
@@ -612,7 +644,7 @@ export function purgePhaseStatus(result: DeletedPagePurge): 'ok' | 'warn' | 'fai
 
 /** The purge phase summary's note on the pages it did not submit (empty when there are none). */
 export function purgePhaseNote(result: DeletedPagePurge): string {
-  const parts = [result.inactive ? `${result.inactive} waiting on a writer in recovery` : '', !result.error && result.failed ? `${result.failed} failed (see details)` : '',
+  const parts = [result.kept_files ? `${result.kept_files.length} left a file in the checkout (see details, or gbrain pages purge-deleted --dry-run)` : '', result.inactive ? `${result.inactive} waiting on a writer in recovery` : '', !result.error && result.failed ? `${result.failed} failed (see details)` : '',
     result.parked ? `${result.parked} parked (gbrain doctor: purge_parked_pages)` : '',
     result.capacity_deferred ? `${result.capacity_deferred} deferred to the next run (write capacity in use)` : '',
     result.held ? `${result.held} deleted by a managed sync held for review (gbrain pages purge-deleted --dry-run; purge with --yes or restore each)` : '',
@@ -794,10 +826,14 @@ async function runCoordinatedPurgeWaves(
   deferral: Awaited<ReturnType<typeof DreamWriteDeferralPass.start>>,
   reconciledFailures: ReadonlySet<string>,
   opts: { automatic?: boolean; olderThanHours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number> },
-  acc: { slugs: string[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number; phantomResidueHeld: number },
+  acc: { slugs: string[]; kept: KeptPageFile[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number; phantomResidueHeld: number },
 ): Promise<void> {
   const share = resolveAdmissionOrigin() === 'background' ? await readBackgroundPauseShare(engine) : 1;
   let principal: Awaited<ReturnType<typeof requestPrincipalForContext>> | undefined;
+  const recordPurged = (row: PurgeSelection['candidates'][number], outcome: Record<string, unknown> | null) => {
+    acc.slugs.push(row.slug);
+    if (typeof outcome?.kept_file === 'string') acc.kept.push({ source_id: row.source_id, slug: row.slug, path: outcome.kept_file });
+  };
   const deferFrom = (startIndex: number, reason: string) => {
     for (const rest of selection.candidates.slice(startIndex)) acc.blocked.push({ source_id: rest.source_id, slug: rest.slug, code: 'write_capacity_deferred', reason });
     acc.capacityDeferred = selection.candidates.length - startIndex;
@@ -916,7 +952,7 @@ async function runCoordinatedPurgeWaves(
           acc.reparked.push(...await readDerivedOriginParks(engine).then(parks => parks.filter(park => park.page_id === item.pageId)));
           continue;
         }
-        acc.slugs.push(item.row.slug);
+        recordPurged(item.row, purged);
         if (item.row.park) await clearPurgePark(engine, item.row.key);
       } catch (error) {
         const trailing = wave.slice(wi + 1);
@@ -936,7 +972,7 @@ async function runCoordinatedPurgeWaves(
             if (outcome?.purge_held?.code === DERIVED_ORIGIN_PARKED_CODE) {
               acc.reparked.push(...await readDerivedOriginParks(engine).then(parks => parks.filter(park => park.page_id === t.pageId)));
             } else {
-              acc.slugs.push(t.row.slug);
+              recordPurged(t.row, current.outcome);
               if (t.row.park) await clearPurgePark(engine, t.row.key);
             }
           } else if (current && isTerminal(current)) {
@@ -1237,7 +1273,8 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     failed++;
     if (candidate) await recordPurgeFailure(engine, { source_id: candidate.source_id, slug: candidate.slug, deleted_us: candidate.deleted_us, code: entry.code, reason: entry.message });
   }
-  const acc = { slugs, blocked, reparked, deferred, failed, capacityDeferred, phantomResidueHeld: reconciledPhantomHeld };
+  const kept: KeptPageFile[] = [];
+  const acc = { slugs, kept, blocked, reparked, deferred, failed, capacityDeferred, phantomResidueHeld: reconciledPhantomHeld };
   await runCoordinatedPurgeWaves(engine, config, selection, deferral, reconciledFailures, { automatic: opts.automatic, olderThanHours, deleteOnly, owed: opts.owed }, acc);
   ({ deferred, failed, capacityDeferred } = acc);
   const failures = blocked.filter(b => !b.code || !DEFERRAL_CODES.has(b.code) && b.code !== 'writer_not_active' && b.code !== 'purge_parked' && b.code !== 'write_capacity_deferred' && b.code !== 'sync_delete_unreviewed' && b.code !== PHANTOM_RESIDUE_HELD_CODE && b.code !== DREAM_WRITE_DEFERRED_CODE && b.code !== 'write_pending');
@@ -1245,7 +1282,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     message: `${failed} expired page(s) could not be purged through the coordinator: ${failures.slice(0, 3)
       .map(b => `${b.source_id}/${b.slug}: ${b.reason}`).join('; ')}` } : undefined;
   const parked = selection.parked.filter(park => !park.retried).length;
-  return { slugs, count: slugs.length, blocked: [...originParked(reparked), ...blocked], deferred, failed, inactive: selection.inactive, parked, capacity_deferred: capacityDeferred, held: selection.held,
+  return { slugs, count: slugs.length, ...(kept.length ? { kept_files: kept } : {}), blocked: [...originParked(reparked), ...blocked], deferred, failed, inactive: selection.inactive, parked, capacity_deferred: capacityDeferred, held: selection.held,
     ...(acc.phantomResidueHeld ? { phantom_residue_held: acc.phantomResidueHeld } : {}),
     ...(reparked.length ? { origin_parked: reparked.length } : {}), ...(deferral ? { write_deferred: deferral.skipped, deferral } : {}), ...(error ? { error } : {}) };
 }

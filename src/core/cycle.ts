@@ -1835,7 +1835,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
         purged_orphan_clones_count: purgedClones.count,
         purged_orphan_clone_names: purgedClones.names,
         purged_sources: purgedSources,
-        purged_page_slugs: purgedPages.slugs,
+        purged_page_slugs: purgedPages.slugs, ...(purgedPages.kept_files ? { purged_pages_kept_files: purgedPages.kept_files } : {}),
         ...(rebuild.held.length ? { purged_pages_kept_for_rebuild: rebuild.held, kept_hidden: rebuild.kept } : {}),
         ...(purgedMcpLog > 0 ? { purged_mcp_request_log_count: purgedMcpLog } : {}),
       },

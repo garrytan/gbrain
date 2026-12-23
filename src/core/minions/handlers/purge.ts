@@ -1,6 +1,7 @@
 /**
  * `purge` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import type { KeptPageFile } from '../../persistence/purge-deleted.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 
@@ -16,7 +17,7 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     const dryRun = !!job.data.dryRun;
     let pagesPurged = 0;
     let pagesBlocked: Array<{ source_id: string; slug: string; reason: string }> = [];
-    let pagesError: string | undefined;
+    let pagesError: string | undefined, pagesKept: KeptPageFile[] | undefined;
     let sourcesPurged: string[] = [];
     if (dryRun) {
       let sourcesBlockedPreview: Array<{ id: string; reason: string }> = [];
@@ -46,7 +47,7 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
       // Never trust caller-supplied payload overrides; only owner-approved APPROVED_PURGE_JOB bound to purge_targets bypasses the breaker.
       const allowBulkPurge = job.name === APPROVED_PURGE_JOB;
       const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(allowBulkPurge ? { allowBulkPurge: true } : {}), ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
-      pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message;
+      pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message; pagesKept = result.kept_files;
     }
     let sourcesBlocked: Array<{ id: string; reason: string }> = [];
     if (scope === 'sources' || scope === 'all') {
@@ -60,6 +61,6 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     const checkpointsPurged = await purgeStaleCheckpoints(engine, 7);
     // #5405: a coordinated purge failure fails the job after the other purges ran.
     if (pagesError) throw new Error(pagesError);
-    return { pagesPurged, pagesBlocked, sourcesPurged, sourcesBlocked, checkpointsPurged, dryRun };
+    return { pagesPurged, pagesBlocked, ...(pagesKept ? { pagesKeptFiles: pagesKept } : {}), sourcesPurged, sourcesBlocked, checkpointsPurged, dryRun };
   };
 }
