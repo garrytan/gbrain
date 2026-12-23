@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import postgres from '#postgres';
+import { loadGbrainEnvFile } from '../src/core/gbrain-env-file.ts';
 import { atKeptAddress, keepAddress } from '../src/core/pg-address.ts';
 import { withPgTls } from '../src/core/pg-tls.ts';
 import { assertSameAddress, rememberAddress, rememberedAddress } from '../src/core/postgres-engine/remembered-address.ts';
@@ -11,11 +15,15 @@ const later = { PGHOST: 'later.example.com,other.example.com', PGPORT: '6002', P
 async function reconnected(url: string, before: Record<string, string> = first) {
   const config = await withEnv(before, async () => { keepAddress(url, postgres(url)); return rememberAddress({ database_url: url }, postgres(url)); });
   return withEnv(later, async () => {
-    const [engine, anyone] = [rememberedAddress(config), withPgTls(url, {})].map(opts => {
+    const [engine, beside] = [rememberedAddress(config), withPgTls(url, atKeptAddress(url, {}))].map(opts => {
       const { host, port, database, path, user } = postgres(url, opts as never).options as unknown as Record<string, unknown>;
       return { host, port, database, path, user };
     });
-    expect(anyone).toEqual(engine!);
+    expect(beside).toEqual(engine!);
+    const anyone = () => withPgTls(url, {});
+    const moved = (postgres(url).options as unknown as Record<string, unknown>);
+    if (JSON.stringify([moved.host, moved.port, moved.database, moved.path, moved.user]) === JSON.stringify([engine!.host, engine!.port, engine!.database, engine!.path, engine!.user])) expect(anyone).not.toThrow();
+    else expect(anyone).toThrow("the brain's address first connected to");
     return engine!;
   });
 }
@@ -93,18 +101,18 @@ describe('keepAddress', () => {
   test('a new password belongs to the same address, and is the one used', async () => {
     const at = (password: string) => `postgresql://example:${password}@db.example.com/?application_name=password`;
     await withEnv(first, async () => keepAddress(at('old'), postgres(at('old'))));
-    const { database, pass } = (await withEnv(later, async () => postgres(at('new'), withPgTls(at('new'), {}) as never))).options as unknown as Record<string, unknown>;
+    const { database, pass } = (await withEnv(later, async () => postgres(at('new'), withPgTls(at('new'), atKeptAddress(at('new'), {})) as never))).options as unknown as Record<string, unknown>;
     expect([database, pass]).toEqual(['first', 'new']);
     const bare = 'postgresql:///?application_name=password';
     await withEnv({ ...first, PGPASSWORD: 'old' }, async () => keepAddress(bare, postgres(bare)));
-    const again = (await withEnv({ ...later, PGPASSWORD: 'new' }, async () => postgres(bare, withPgTls(bare, {}) as never))).options as unknown as Record<string, unknown>;
+    const again = (await withEnv({ ...later, PGPASSWORD: 'new' }, async () => postgres(bare, withPgTls(bare, atKeptAddress(bare, {})) as never))).options as unknown as Record<string, unknown>;
     expect([again.database, again.user, again.pass]).toEqual(['first', 'first-user', 'new']);
   });
 
   test('an address without a host and one that names a host stay apart', async () => {
     const [bare, named] = ['postgres:/apart', 'postgresql://postgres:/apart'];
     await withEnv(first, async () => keepAddress(bare, postgres(bare)));
-    const at = (url: string) => withEnv(later, async () => (postgres(url, withPgTls(url, {}) as never)).options.host);
+    const at = (url: string) => withEnv(later, async () => (postgres(url, withPgTls(url, atKeptAddress(url, {})) as never)).options.host);
     expect(await at(named)).toEqual(['postgres']);
     expect(await at(bare)).toEqual(['first.example.com']);
   });
@@ -112,7 +120,44 @@ describe('keepAddress', () => {
   test('the TLS default follows the host that connected first', async () => {
     const url = 'postgresql:///?application_name=tls';
     await withEnv({ ...first, PGHOST: 'db.example.com' }, async () => keepAddress(url, postgres(url)));
-    expect(await withEnv({ ...later, PGHOST: 'localhost' }, async () => (withPgTls(url, {}) as { ssl?: unknown }).ssl)).toBe('require');
+    expect(await withEnv({ ...later, PGHOST: 'localhost' }, async () => (withPgTls(url, atKeptAddress(url, {})) as { ssl?: unknown }).ssl)).toBe('require');
+  });
+
+  test('an address that leads elsewhere after a program changed a variable is refused, and named without a password', async () => {
+    const url = 'postgresql://example:secret@db.example.com/?application_name=changed';
+    await withEnv({ ...first, PGPASSWORD: 'secret' }, async () => keepAddress(url, postgres(url)));
+    const open = (env: Record<string, string | undefined>) => withEnv(env, async () => (postgres(url, withPgTls(url, {}) as never)).options.database);
+    expect(await open({ ...first, PGUSER: 'later-user', PGHOST: 'later.example.com' })).toBe('first');
+    for (const env of [{ ...first, PGDATABASE: 'later' }, { ...first, PGDATABASE: undefined }, { ...first, PGPORT: '6002' }]) {
+      const error = await open(env).then(() => null, error => error as Error & { reason?: string });
+      expect(error?.reason).toBe('database_url_mismatch');
+      expect(error?.message).toContain('db.example.com:6001/first as example');
+      expect(error?.message).not.toContain('secret');
+    }
+  });
+
+  test("a variable that gbrain's .env file set later is no change, until a program changes it", async () => {
+    const url = 'postgresql://example@db.example.com/?application_name=env-file';
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-env-file-'));
+    writeFileSync(join(dir, '.env'), 'PGDATABASE=from-file\n');
+    const database = (address: string) => (postgres(address, withPgTls(address, {}) as never)).options.database;
+    try {
+      await withEnv({ ...first, PGDATABASE: undefined }, async () => {
+        keepAddress(url, postgres(url));
+        loadGbrainEnvFile(() => dir);
+        expect(process.env.PGDATABASE).toBe('from-file');
+        expect(database(url)).toBe('example');
+        expect(process.env.PGDATABASE).toBe('from-file');
+        const other = `${url}-other`;
+        expect(database(other)).toBe('from-file');
+        keepAddress(other, postgres(other));
+        expect(database(other)).toBe('from-file');
+        process.env.PGDATABASE = 'later';
+        for (const address of [url, other]) expect(() => database(address)).toThrow("the brain's address first connected to");
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('refuses a second first connection that led elsewhere', async () => {

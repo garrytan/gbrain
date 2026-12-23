@@ -12,6 +12,15 @@ export type Place = Record<string, unknown>;
  */
 const kept = new Map<string, { place: Place; beside: Map<string, Place> }>();
 
+/** Variables the driver reads for the parts an address leaves out, and the value gbrain itself gave them from its `.env`. */
+const PLACE_VARIABLES = ['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGUSERNAME'];
+const fromEnvFile = new Map<string, string>();
+
+/** gbrain set a variable from its `.env` file. That can happen after a brain opened, and doesn't move it. */
+export function setFromEnvFile(key: string, value: string): void {
+  if (PLACE_VARIABLES.includes(key)) fromEnvFile.set(key, value);
+}
+
 const NAMES_A_PLACE = ['host', 'hostname', 'port', 'path', 'database', 'db', 'user', 'username'];
 
 /**
@@ -49,14 +58,53 @@ export function keepAddress(url: string, pool: Pool, beside: Map<string, Place> 
 }
 
 /**
- * `opts` with the place this address connected first. A direct address that never connected goes where it led when its
- * `main` address did. Options that name a place themselves stay as they are.
+ * `opts` with the place this address connected first, for a connection that belongs to a brain already open. A direct
+ * address that never connected goes where it led when its `main` address did. Options that name a place themselves stay
+ * as they are.
  */
 export function atKeptAddress<T extends Record<string, unknown>>(url: string, opts: T, main?: string): T {
-  if (NAMES_A_PLACE.some(name => opts[name])) return opts;
+  if (namesAPlace(opts)) return opts;
   const key = addressKey(url);
   const place = kept.get(key)?.place ?? (main === undefined ? undefined : kept.get(addressKey(main))?.beside.get(key));
   return place ? { ...opts, ...place } : opts;
+}
+
+const namesAPlace = (opts: Record<string, unknown>): boolean => NAMES_A_PLACE.some(name => opts[name]);
+
+/**
+ * `opts` for a connection opened from its address alone. If the address already connected in this process and `now()`,
+ * read with today's PG variables in `env`, leads somewhere else, it's unclear which brain is meant, so neither is
+ * opened. A variable that only gbrain's `.env` file set doesn't count as a change.
+ */
+export function atUnchangedAddress<T extends Record<string, unknown>>(url: string, opts: T, now: () => Pool, env: Record<string, string | undefined>): T {
+  for (const [key, value] of fromEnvFile) if (env[key] !== value) fromEnvFile.delete(key);
+  const place = namesAPlace(opts) ? undefined : kept.get(addressKey(url))?.place;
+  if (!place) return opts;
+  const same = (other: Place) => JSON.stringify(other) === JSON.stringify(place);
+  const today = addressOf(now());
+  if (!same(today) && !same(withoutEnvFile(env, () => addressOf(now())))) throw addressChangedError(place, today);
+  return { ...opts, ...place };
+}
+
+function withoutEnvFile<T>(env: Record<string, string | undefined>, read: () => T): T {
+  for (const key of fromEnvFile.keys()) delete env[key];
+  try { return read(); } finally { Object.assign(env, Object.fromEntries(fromEnvFile)); }
+}
+
+/** `host:port/database as user`, without a password. */
+function written({ host, port, path, database, user }: Place): string {
+  const hosts = [host].flat().map((name, i) => `${name || 'localhost'}:${[port].flat()[i] ?? [port].flat()[0]}`);
+  return `${path || hosts.join(',')}/${database} as ${user}`;
+}
+
+function addressChangedError(before: Place, now: Place): GBrainError {
+  return new GBrainError(
+    'Database connection address mismatch',
+    `the brain's address first connected to ${written(before)}, and now leads to ${written(now)}, because it leaves a part out and a PG variable changed`,
+    'Put the host, port, database and user in the address of each brain. To move this brain instead, restart gbrain',
+    undefined,
+    'database_url_mismatch',
+  );
 }
 
 /**

@@ -20,6 +20,8 @@ describeDb('the first connection to an address decides where it leads', () => {
   const [a, b] = [`gbrain_test_kept_a_${id}`, `gbrain_test_kept_b_${id}`];
   let admin: ReturnType<typeof postgres>;
   let next = 0;
+  const refused = { reason: 'database_url_mismatch' };
+  const changed = { ...refused, cause_description: expect.stringContaining("the brain's address first connected to") };
   /** An address of its own that names no database. */
   const address = (login?: { user: string; password?: string }) => {
     const url = new URL(DATABASE_URL!);
@@ -49,6 +51,37 @@ describeDb('the first connection to an address decides where it leads', () => {
     await admin.end();
   });
 
+  for (const [name, poolSize] of [['named brains', 1], ['the main connection', undefined]] as const) for (const same of [false, true]) {
+    test(`a program that changes PGDATABASE between two connects never writes to the first database unasked: ${name}, ${same ? 'one engine' : 'two engines'}`, async () => {
+      const url = address();
+      const save = (engine: PostgresEngine, slug: string) => engine.executeRaw('INSERT INTO saved (slug) VALUES ($1)', [slug]);
+      const saved = async (database: string) => {
+        const pool = postgres(named(database), { max: 1 });
+        try { return (await pool`SELECT slug FROM saved`).map(row => row.slug); } finally { await pool.end(); }
+      };
+      for (const database of [a, b]) await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`).then(() => admin.unsafe(`CREATE DATABASE ${database}`));
+      for (const database of [a, b]) {
+        const pool = postgres(named(database), { max: 1 });
+        await pool`CREATE TABLE saved (slug text)`;
+        await pool.end();
+      }
+      const first = await openAt(url, a, poolSize);
+      await save(first, 'for-a');
+      if (same || !poolSize) await first.disconnect();
+      const second = same ? first : new PostgresEngine();
+      const error = await inDatabase(b, () => second.connect({ database_url: url, poolSize })).then(() => save(second, 'for-b')).then(() => null, error => error as Error);
+      expect({ [a]: await saved(a), [b]: await saved(b) }).toEqual({ [a]: ['for-a'], [b]: [] });
+      expect(error).toMatchObject(changed);
+      for (const database of [a, b]) expect(error!.message).toContain(`/${database} as `);
+      expect(error!.message).toContain('Put the host, port, database and user in the address of each brain');
+      await first.disconnect();
+      const [own, other] = [await openAt(url, a, poolSize), new PostgresEngine()];
+      await other.connect({ database_url: named(b), poolSize: 1 });
+      expect([await databaseOf(own), await databaseOf(other)]).toEqual([a, b]);
+      for (const engine of [own, other]) await engine.disconnect();
+    }, 60_000);
+  }
+
   test('a password with @ in it is not part of the address, a user name with @ is', async () => {
     const [short, long] = [`gbrain_test_${id}`, `gbrain_test_${id}@team`];
     for (const role of [short, long]) await admin.unsafe(`CREATE ROLE "${role}" LOGIN PASSWORD 'pw@team'`);
@@ -59,7 +92,8 @@ describeDb('the first connection to an address decides where it leads', () => {
       const other = new PostgresEngine();
       await inDatabase(b, () => other.connect({ database_url: written(long), poolSize: 1 }), { PGPASSWORD: 'pw@team' });
       expect(await other.executeRaw('SELECT current_database() AS name, current_user AS login')).toMatchObject([{ name: b, login: long }]);
-      const again = await openAt(written(`${short}:pw%40team`), b, 1);
+      await expect(openAt(written(`${short}:pw%40team`), b, 1)).rejects.toMatchObject(changed);
+      const again = await openAt(written(`${short}:pw%40team`), a, 1);
       expect(await databaseOf(again)).toBe(a);
       for (const engine of [first, other, again]) await engine.disconnect();
     } finally {
@@ -168,7 +202,6 @@ describeDb('the first connection to an address decides where it leads', () => {
     }, 60_000);
   }
 
-  const refused = { reason: 'database_url_mismatch' };
   const onA = async (engine: PostgresEngine) => {
     expect(await databaseOf(engine)).toBe(a);
     const ddl = await engine.connectionManager!.openDedicatedDdlClient();
@@ -363,9 +396,11 @@ describeDb('the first connection to an address decides where it leads', () => {
         const [row] = await (await main.connectionManager!.ddl())`SELECT current_database() AS name`;
         expect(row?.name).toBe(a);
       });
-      const brain = await openAt(direct, b, 1);
-      expect(await databaseOf(brain)).toBe(a);
-      await brain.disconnect();
+      await inDatabase(b, async () => {
+        const [row] = await (await main.connectionManager!.ddl())`SELECT current_database() AS name`;
+        expect(row?.name).toBe(a);
+      });
+      await expect(openAt(direct, b, 1)).rejects.toMatchObject(changed);
     } finally {
       await main.disconnect();
     }
@@ -407,11 +442,12 @@ describeDb('the first connection to an address decides where it leads', () => {
     }
   }, 60_000);
 
-  test('a checked migration target stays the target', async () => {
+  test('a checked migration target that leads elsewhere when it opens is refused', async () => {
     const url = address();
     const probe = await inDatabase(a, () => probeTarget(resolveTargetRoutes({ url })));
     expect(probe.reachable).toBe(true);
-    const target = await openAt(url, b, 1);
+    await expect(openAt(url, b, 1)).rejects.toMatchObject(changed);
+    const target = await openAt(url, a, 1);
     expect(await databaseOf(target)).toBe(a);
     await target.disconnect();
   }, 60_000);

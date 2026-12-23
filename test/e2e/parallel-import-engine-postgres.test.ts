@@ -12,6 +12,7 @@ import { performSync } from '../../src/commands/sync.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import * as db from '../../src/core/db.ts';
+import { loadGbrainEnvFile } from '../../src/core/gbrain-env-file.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { runCli } from '../helpers/cli-spawn.ts';
@@ -234,7 +235,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     }), 180_000);
   }
 
-  test('the main connection opened again leads to the database it reached first', () => asOwnComputer(async () => {
+  test('the main connection refuses one that was opened again on another database', () => asOwnComputer(async () => {
     const address = new URL(teamUrl);
     const teamName = address.pathname.slice(1);
     address.pathname = '/';
@@ -242,15 +243,20 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     try {
       await withEnv({ PGDATABASE: teamName }, () => team.connect({ database_url: address.toString() }));
       await db.disconnect();
-      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, () => other.connect({ database_url: address.toString() }));
+      await expect(withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, () => other.connect({ database_url: address.toString() }))).rejects.toThrow('Database connection address mismatch');
+      await db.connect({ database_url: ownUrl });
+      await expect(team.executeRaw('SELECT 1')).rejects.toThrow('Database connection address mismatch');
+      await expect(team.reconnect()).rejects.toThrow('Database connection URL mismatch');
+      await db.disconnect();
+      await withEnv({ PGDATABASE: teamName }, () => other.connect({ database_url: address.toString() }));
       await team.reconnect();
-      for (const engine of [team, other]) expect(await databaseOf(engine)).toBe(teamName);
+      expect((await team.executeRaw<{ name: string }>('SELECT current_database() AS name'))[0]?.name).toBe(teamName);
     } finally {
       await db.disconnect();
     }
   }), 60_000);
 
-  test('an engine that joins the main connection after PGDATABASE changed reaches the same database, and so do direct transactions', () => asOwnComputer(async () => {
+  test('the main connection refuses an engine that PGDATABASE sends elsewhere, and direct transactions stay', () => asOwnComputer(async () => {
     const address = new URL(teamUrl);
     const teamName = address.pathname.slice(1);
     address.pathname = '/';
@@ -259,9 +265,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
     try {
       await withEnv({ PGDATABASE: teamName, GBRAIN_DIRECT_DATABASE_URL: url }, () => team.connect({ database_url: url }));
       await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1) }, async () => {
-        const joined = new PostgresEngine();
-        await joined.connect({ database_url: url });
-        expect(await databaseOf(joined)).toBe(teamName);
+        await expect(new PostgresEngine().connect({ database_url: url })).rejects.toThrow('Database connection address mismatch');
         const reached = await team.transactionDirect(tx => tx.executeRaw<{ name: string }>('SELECT current_database() AS name'));
         expect(reached[0]?.name).toBe(teamName);
       });
@@ -271,28 +275,38 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
   }), 60_000);
 
   for (const [name, poolSize] of [['a named brain', 2], ['the main connection', undefined]] as const) {
-    test(`${name} closed and opened again saves to the database it reached first`, () => asOwnComputer(async () => {
+    test(`${name} closed and opened again: refused when a program changed PGDATABASE, the same database when gbrain's .env set it`, () => asOwnComputer(async () => {
+      const teamName = new URL(teamUrl).pathname.slice(1);
+      const ownName = new URL(ownUrl).pathname.slice(1);
+      await admin.unsafe(`CREATE ROLE ${teamName} LOGIN SUPERUSER PASSWORD 'example'`);
       const address = new URL(teamUrl);
-      const teamName = address.pathname.slice(1);
-      address.pathname = '/';
-      const url = address.toString();
+      Object.assign(address, { pathname: '/', username: teamName, password: 'example' });
+      const open = { database_url: address.toString(), poolSize };
       const close = async (engine: PostgresEngine) => { await engine.disconnect(); if (!poolSize) await db.disconnect(); };
       const [team, again] = [new PostgresEngine(), new PostgresEngine()];
-      await withEnv({ PGDATABASE: teamName }, () => team.connect({ database_url: url, poolSize }));
-      for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
-      await close(team);
-      await withEnv({ PGDATABASE: new URL(ownUrl).pathname.slice(1), PGHOST: '127.0.0.1', PGPORT: '1' }, async () => {
-        await again.connect({ database_url: url, poolSize });
-        try {
-          const imported = notes(join(root, 'notes'), 'imported', 4);
-          await runImport(again, [join(root, 'notes'), '--no-embed', '--workers', '2']);
-          expect(await slugs(own)).toEqual([]);
-          expect(await slugs(again)).toEqual(imported);
-          expect(await databaseOf(again)).toBe(teamName);
-        } finally {
-          await close(again);
-        }
-      });
+      try {
+        await withEnv({ PGDATABASE: undefined }, async () => {
+          await team.connect(open);
+          for (const engine of [own, team]) await engine.executeRaw('DELETE FROM pages');
+          await close(team);
+          await expect(withEnv({ PGDATABASE: ownName }, () => again.connect(open))).rejects.toThrow('Database connection address mismatch');
+          writeFileSync(join(root, '.env'), `PGDATABASE=${ownName}\n`);
+          loadGbrainEnvFile(() => root);
+          expect(process.env.PGDATABASE).toBe(ownName);
+          await again.connect(open);
+          try {
+            const imported = notes(join(root, 'notes'), 'imported', 4);
+            await runImport(again, [join(root, 'notes'), '--no-embed', '--workers', '2']);
+            expect(await slugs(own)).toEqual([]);
+            expect(await slugs(again)).toEqual(imported);
+            expect(await databaseOf(again)).toBe(teamName);
+          } finally {
+            await close(again);
+          }
+        });
+      } finally {
+        await admin.unsafe(`DROP ROLE ${teamName}`);
+      }
     }), 180_000);
   }
 

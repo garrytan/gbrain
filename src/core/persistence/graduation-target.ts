@@ -91,7 +91,8 @@ function classifyConnectError(error: unknown): { reachable: boolean; auth: boole
 }
 
 function probeClient(url: string, timeoutSeconds: number, main?: string) {
-  return postgres(url, withPgTls(url, atKeptAddress(url, { max: 1, prepare: false, connect_timeout: timeoutSeconds, idle_timeout: 1, onnotice: () => {} }, main)));
+  const opts = { max: 1, prepare: false, connect_timeout: timeoutSeconds, idle_timeout: 1, onnotice: () => {} };
+  return postgres(url, withPgTls(url, main === undefined ? opts : atKeptAddress(url, opts, main)));
 }
 
 function versionAtLeast(version: string | null, min: string): boolean {

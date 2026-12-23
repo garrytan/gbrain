@@ -1,7 +1,7 @@
 import { connect as netConnect, isIP } from 'node:net';
 import tls from 'node:tls';
 import postgres from '#postgres';
-import { atKeptAddress } from './pg-address.ts';
+import { atKeptAddress, atUnchangedAddress } from './pg-address.ts';
 import { getSupabaseMergedCaCerts } from './pg-tls-roots.ts';
 import type { OperationError } from './ops/contract.ts';
 
@@ -157,10 +157,16 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
   return { source, mode, caSource, ...policy };
 }
 
-/** The options every pool is opened with: where its address connected first in this process, and the TLS default for that host. */
+/** Leaves an address as the driver reads it. */
+const AS_WRITTEN = Object.defineProperty({}, GBRAIN_PG_TLS_META, { value: {} });
+
+/**
+ * The options every pool is opened with: the TLS default for its host, and where it connects. An address that connected
+ * before in this process and leads somewhere else now is refused, unless `given` says where to connect.
+ */
 export function withPgTls<T extends Record<string, unknown>>(url: string, given: T, env: Env = processEnv()): T {
   if ((given as GeneratedTlsMeta)[GBRAIN_PG_TLS_META]) return given;
-  const opts = atKeptAddress(url, given);
+  const opts = atUnchangedAddress(url, given, () => postgres(url, withPgTls(url, AS_WRITTEN)), processEnv());
   if ((opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]
     || typeof opts.ssl_for_host === 'function') return opts;
   const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
