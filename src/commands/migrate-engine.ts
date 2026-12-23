@@ -34,7 +34,7 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
-import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+import { copyMigrationEventTimeline, copyMigrationNeedsRederive, makeManifestKey } from './migrate-needs-rederive.ts';
 import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
 import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
@@ -127,10 +127,6 @@ function newManifest(targetEngine: string, targetId: string, purges: string): Mi
 
 export function manifestMatchesTarget(manifest: MigrateManifest, targetId: string): boolean {
   return manifest.schema_version === 3 && manifest.target_id === targetId;
-}
-
-function makeManifestKey(sourceId: string, slug: string): string {
-  return sourceId === 'default' ? slug : `${sourceId}::${slug}`;
 }
 
 function loadManifest(): MigrateManifest | null {

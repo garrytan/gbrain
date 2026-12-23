@@ -238,6 +238,16 @@ test('a target that has only deleted pages is not empty', async () => {
   expect(output.join('\n')).toContain('its pages table has rows, though no live pages');
 }, 180_000);
 
+test.each([['in one run', ''], ['after an interrupted run', 'notes/stops-here']])('two pages whose source and name read the same when joined both move, %s', async (_when, stop) => {
+  await source.executeRaw("INSERT INTO sources (id, name) VALUES ('team', 'team')");
+  for (const slug of ['notes/stops-here', 'team::plan']) await source.putPage(slug, note());
+  await source.putPage('plan', { ...note({ visibility: 'private' }), title: 'Another' }, { sourceId: 'team' });
+  const pages = (engine: PGLiteEngine) => engine.executeRaw('SELECT source_id, slug, title, frontmatter FROM pages ORDER BY source_id, slug');
+  if (stop) await interruptedAt(stop);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(pages)).toEqual(await pages(source));
+}, 180_000);
+
 test('a brain with folder rules is refused before anything is copied', async () => {
   await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING");
   await source.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'r1', 'partners/', ARRAY['member:bob-example'], 1)");

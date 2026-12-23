@@ -140,8 +140,9 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
   return typeof target.transaction === 'function' ? target.transaction(writeTarget) : writeTarget(target);
 }
 
-function makeManifestKey(sourceId: string, slug: string): string {
-  return sourceId === 'default' ? slug : `${sourceId}::${slug}`;
+/** One key per page. A source id never has a colon, so only a default-source slug that has `::` needs its source spelled out. */
+export function makeManifestKey(sourceId: string, slug: string): string {
+  return sourceId === 'default' && !slug.includes('::') ? slug : `${sourceId}::${slug}`;
 }
 
 /**
