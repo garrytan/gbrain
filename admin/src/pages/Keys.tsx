@@ -8,7 +8,7 @@ interface SavedKey {
   connected_at: string | null; grant_generation: number; status: string; scopes: string[]; mutating: boolean; offline_capable: boolean;
 }
 interface Provider { provider: string; display_name: string; saved_key: string; saved_key_note: string | null; saved_key_used: boolean }
-interface KeyList { connections: SavedKey[]; providers: Provider[]; can_show_keys: boolean; csrf_token: string }
+interface KeyList { connections: SavedKey[]; providers: Provider[]; can_show_keys: boolean; keys_encrypted: boolean | null; csrf_token: string }
 
 const KNOWN: ReadonlyArray<[string, string]> = [['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['gemini', 'Gemini'], ['voyage', 'Voyage'], ['exa', 'Exa'], ['github', 'GitHub']];
 const SHOWN_SECONDS = 30;
@@ -64,6 +64,7 @@ export function KeysPage() {
     {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: 16 }}>{error} <button type="button" className="btn btn-secondary" onClick={() => void load()}>Try again</button></p>}
     {notice && <p role="status" style={{ marginBottom: 16 }}>{notice}</p>}
     {!list && !error && <p role="status">Loading saved keys…</p>}
+    {list?.keys_encrypted === false && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>These keys are kept as plain text on that computer until you confirm a recovery key. Then GBrain encrypts them. Ask your agent to set up encrypted credentials for GBrain, or <a href="https://github.com/garrytan/gbrain/blob/master/docs/guides/credential-vault.md#encryption" target="_blank" rel="noreferrer">follow the steps</a>.</p>}
     {list && !list.can_show_keys && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>You can save keys here, but not look at them, because this address is public. Open this page over your private network to see a key.</p>}
     {list && keys.length === 0 && <p>No saved keys yet.</p>}
     {keys.length > 0 && <div style={{ overflowX: 'auto' }}><table className="keys-table">

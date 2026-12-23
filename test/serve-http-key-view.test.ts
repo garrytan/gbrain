@@ -17,6 +17,7 @@ import { mayShowKeys } from '../src/commands/serve-http-key-view.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { AUDIT_LOG_OPERATIONS } from '../src/core/mcp-usage.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { cleanMachines, machine, piped } from './helpers/custody-home.ts';
 
 const KEY = 'fake shown key $1 "quoted" 0000';
 const REPLACED = 'fake-shown-key-replacement-1111';
@@ -50,7 +51,7 @@ beforeEach(async () => {
   await engine.executeRaw('DELETE FROM mcp_request_log');
   await open();
 });
-afterEach(async () => { await close(); rmSync(home, { recursive: true, force: true }); });
+afterEach(async () => { await close(); rmSync(home, { recursive: true, force: true }); cleanMachines(); });
 
 const csrf = async (): Promise<string> => ((await (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).json()) as { csrf_token: string }).csrf_token;
 const post = async (path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, any>; text: string; headers: Headers }> => {
@@ -113,6 +114,23 @@ describe('showing a saved key', () => {
       expect(res.body.code).toBe('KEY_VIEW_NOT_LOGGED');
       expect(res.text + logs.join('\n')).not.toMatch(/fake shown key|db-password/);
     } finally { broken.mockRestore(); }
+  });
+
+  test('the list says whether the keys are encrypted', async () => {
+    const own = machine();
+    await close();
+    home = own.home;
+    await open();
+    const encrypted = async () => ((await (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).json()) as { keys_encrypted: boolean }).keys_encrypted;
+    expect(await encrypted()).toBe(false);
+    await save('router:default', KEY);
+    expect(await encrypted()).toBe(false);
+    const { key, keyFile } = await own.init();
+    expect(await encrypted()).toBe(false);
+    rmSync(keyFile);
+    expect((await own.run(['recovery', 'confirm', '--recovery-key-stdin'], piped(key))).json).toMatchObject({ confirmed: true });
+    expect(await encrypted()).toBe(true);
+    expect((await post('router:default/show')).body.secret).toBe(KEY);
   });
 
   test('refuses at a public address and through Tailscale Funnel, unless the owner allows it', async () => {

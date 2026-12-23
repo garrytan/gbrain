@@ -301,6 +301,11 @@ export class ConnectionsService {
     }
   }
 
+  /** Null when the keys aren't in the file of this computer. */
+  async keysEncrypted(): Promise<boolean | null> {
+    return this.vault instanceof FileVaultBackend ? this.vault.encrypted() : null;
+  }
+
   async listConnections(filter?: { provider?: string; store?: ConnectionStore }): Promise<ConnectionRecord[]> {
     const nowMs = this.now();
     const out: ConnectionRecord[] = [];

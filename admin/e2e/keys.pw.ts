@@ -159,3 +159,20 @@ test('replacing a key keeps what was saved about it', async ({ page, brain }) =>
   const list = await page.evaluate(async () => (await fetch('/admin/api/v1/connections?store=vault')).json());
   expect(list.connections.find((row: { credential_id: string }) => row.credential_id === 'router:default')).toMatchObject(details);
 });
+
+test('the page says that keys are kept as plain text until a recovery key is confirmed', async ({ page, brain }) => {
+  let encrypted = false;
+  await page.route('**/admin/api/v1/connections?store=vault', async route => {
+    const body = await (await route.fetch()).json();
+    expect(body.keys_encrypted).toBe(false);
+    await route.fulfill({ json: { ...body, keys_encrypted: encrypted } });
+  });
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  const line = page.getByText('These keys are kept as plain text on that computer until you confirm a recovery key.');
+  await expect(line).toBeVisible();
+  encrypted = true;
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Save a key', exact: true })).toBeEnabled();
+  await expect(line).toHaveCount(0);
+});
