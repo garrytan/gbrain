@@ -173,6 +173,29 @@ describe('a Gemini CLI chat that compressed itself', () => {
     }
   });
 
+  test('two messages sent as one are not taken for an older, shortened message, so a rewind to them removes nothing', async () => {
+    const chat = [say('m1', 1, 'user', 'Summarize the roadmap. In one line.'), say('m2', 2, 'gemini', 'May.'), say('m7', 7, 'user', 'Summarize the roadmap.'), say('m8', 8, 'user', 'In one line.'),
+      say('m9', 9, 'gemini', 'Do not ship in May.'), say('m10', 10, 'gemini', 'Ship in June.')];
+    const copies = [summary('s1', 20), ack('a1', 20), say('c7', 20, 'user', 'Summarize the roadmap.\nIn one line.'), say('c9', 20, 'gemini', 'Do not ship in May.\nShip in June.')];
+    for (const compress of [swap(chat.map(m => m.id), copies, 20), [{ $set: { messages: copies } }]]) {
+      const log = [...live(chat), { $patch: { updates: [{ id: 'm1', content: 'Summarize …' }, { id: 'm7', content: 'Summarize …' }] } }, ...compress, { $rewindTo: 'c7' }, ...live(next)];
+      const parsed = await parse(log);
+      for (const turn of (await parse(live(chat))).messages) {
+        expect(parsed.messages.map(m => m.text)).toContain(turn.text);
+        expect(parsed.filteredMessageIds ?? []).not.toContain(archiveMessageId(turn));
+      }
+      expect(await unclear(log)).toBe(1);
+    }
+  });
+
+  test('a history written again whole is the same turns, whether the copies are shortened or not', async () => {
+    for (const text of ['Summarize …', (early[0]!.content as Array<{ text: string }>)[0]!.text]) {
+      const copies = early.map((m, i) => ({ ...m, id: `c${i}`, timestamp: at(20), ...(i ? {} : { content: [{ text }] }) }));
+      const log = [...live(early), { $patch: { id: 'm1', content: 'Summarize …' } }, ...swap(early.map(m => m.id), copies, 20), ...live(next)];
+      expect(await turns(log)).toEqual(said([...early, ...next]));
+    }
+  });
+
   test('the copies of a long history are not turns, though each is written a moment after the one before', async () => {
     const chat = Array.from({ length: 200 }, (_, i) => ({ ...say(`l${i}`, 1, i % 2 ? 'gemini' : 'user', `${i % 2 ? 'Answer' : 'Question'} ${i}`), timestamp: new Date(Date.parse(at(1)) + i * 5_000).toISOString() }));
     const again = (of: Message[], from: number) => of.map((m, i) => ({ ...m, id: `c-${m.id}`, timestamp: new Date(Date.parse(at(40)) + (from + i) * 2).toISOString() }));
