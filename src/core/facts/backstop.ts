@@ -60,7 +60,7 @@ import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capture-sources.ts';
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
-import { inferenceNote, inferMissingSubjects } from './subject-infer-write.ts';
+import { inferenceNote, inferMissingSubjects, withoutOwnPageFacts } from './subject-infer-write.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import type { FactNotabilityFilter } from './notability-filter.ts';
 import { intentContentOrigin } from '../trust/channel.ts';
@@ -237,6 +237,8 @@ export type FactsBackstopResult =
       dedup_vetoed?: number;
       /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
       withdrawn_skipped?: number;
+      /** Facts not saved because they are about the page they were read from. */
+      own_page_skipped?: number;
       /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
       refused?: ManagedFactsRefusal[];
       /** Large pages A7: the extractor read only part of the page (also stored in page_extraction_state). */
@@ -262,7 +264,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; own_page_skipped?: number; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -818,7 +820,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
-    withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
+    withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), own_page_skipped: sum(a.own_page_skipped, b.own_page_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
     refused_fences: a.refused_fences || b.refused_fences ? [...a.refused_fences ?? [], ...b.refused_fences ?? []] : undefined,
     refused_gone: a.refused_gone || b.refused_gone ? [...a.refused_gone ?? [], ...b.refused_gone ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
@@ -879,7 +881,7 @@ async function runPipelineWithBody(
 }
 
 /** The unmanaged pipeline's running counters; `withdrawn_skipped` rides along only once a forgotten claim was skipped. */
-interface PipelineCounts { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; withdrawn_skipped?: number }
+interface PipelineCounts { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; withdrawn_skipped?: number; own_page_skipped?: number }
 
 /** #6506: the unmanaged pipeline counts a skipped forgotten claim the way the managed publisher does (B-10 kept it silent). */
 function countWithdrawnSkip(counts: PipelineCounts): void {
@@ -1082,6 +1084,8 @@ async function prepareOriginBinding(
   binding: OriginBinding;
   facts: ExtractedFact[];
   dropped: number[];
+  /** Set when facts about the page itself were left out (withoutOwnPageFacts). */
+  ownPage: { own_page_skipped?: number };
   resolveForRun: typeof resolveEntitySlugWithSource;
 }> {
   const { resolveDefaultVisibility, originAccessRestricted } = await import('./visibility.ts');
@@ -1091,12 +1095,14 @@ async function prepareOriginBinding(
     ? await originAccessRestricted(ctx.engine, ctx.sourceId, originSlug, input.pageSlug ? input.pageFrontmatter : undefined)
     : false;
   const visibility = restricted ? 'private' : (ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine)));
-  const normalized = normalizeBackstopAttribution(rawFacts, ctx, input.pageSlug);
+  const attributed = normalizeBackstopAttribution(rawFacts, ctx, input.pageSlug);
+  const { facts: normalized, skipped } = input.pageSlug ? await withoutOwnPageFacts(ctx, attributed, input.pageSlug, resolveEntitySlugWithSource) : { facts: attributed, skipped: 0 };
+  const ownPage = skipped ? { own_page_skipped: skipped } : {};
   const originalSubjects = new Map<ExtractedFact, string>();
   if (!restricted) {
     const inferred = await inferMissingSubjects(ctx, normalized, visibility, input.pageSlug, managed);
     const { facts, dropped } = await dedupCapturedFacts(ctx, inferred, visibility, resolveEntitySlugWithSource);
-    return { binding: { visibility, fenceable: true, originalSubjects }, facts, dropped, resolveForRun: resolveEntitySlugWithSource };
+    return { binding: { visibility, fenceable: true, originalSubjects }, facts, dropped, ownPage, resolveForRun: resolveEntitySlugWithSource };
   }
   const snap = await ctx.engine.readPageSnapshot(originSlug!, { sourceId: ctx.sourceId, includeDeleted: true });
   const boundSlug = snap?.page.slug ?? originSlug!;
@@ -1123,7 +1129,7 @@ async function prepareOriginBinding(
   }
   const resolveForRun: typeof resolveEntitySlugWithSource = async () => ({ slug: boundSlug, source: 'exact_page' as const });
   const { facts, dropped } = await dedupCapturedFacts(ctx, bound, visibility, resolveForRun);
-  return { binding: { visibility, fenceable, originalSubjects }, facts, dropped, resolveForRun };
+  return { binding: { visibility, fenceable, originalSubjects }, facts, dropped, ownPage, resolveForRun };
 }
 
 function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']) {
@@ -1213,15 +1219,15 @@ async function runPipelineBodyInner(
   }
 
   // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
-  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const { binding, facts, dropped, ownPage, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
   const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) {
-    return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
-      visibility, input.pageSlug, { withdrawn: 'skip', originalSubjects: binding.originalSubjects }) : null);
+    return { ...withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts,
+      visibility, input.pageSlug, { withdrawn: 'skip', originalSubjects: binding.originalSubjects }) : null), ...ownPage };
   }
 
-  const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
+  const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped], ...ownPage };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);

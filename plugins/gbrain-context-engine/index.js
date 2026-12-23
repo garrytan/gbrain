@@ -7703,6 +7703,7 @@ var init_config = __esm(() => {
     "models.dream.synthesize",
     "models.dream.extract_atoms",
     "cycle.extract_atoms.budget_usd",
+    "cycle.synthesize_concepts.enabled",
     "cycle.synthesize_concepts.budget_usd",
     "cycle.extract_atoms.max_source_chars",
     "cycle.extract_atoms.page_discovery_budget",

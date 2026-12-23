@@ -34,7 +34,12 @@ Atom + concept content-creator lifecycle. Drives two cycle phases:
 - `synthesize_concepts` — globally aggregates atoms by frontmatter
   `concepts:` ref. Tier by count: T1 ≥10, T2 ≥5, T3 ≥2. T1/T2 get
   Sonnet narratives; T3 falls back to a deterministic stub. Writes
-  `concepts/{slug}` pages. Budget cap $1.50/run.
+  `concepts/{slug}` pages. Budget cap $1.50/run. Off by default, whether
+  the pack is named in the database, `~/.gbrain/config.json` or
+  `GBRAIN_SCHEMA_PACK`, because it can replace text already on a concept
+  page ([#13355](https://github.com/garrytan/gbrain/issues/13355)). Existing
+  concept pages stay as they are. Turn it on with
+  `gbrain config set cycle.synthesize_concepts.enabled true`.
 
 One calibration domain: `concept_themes` / cluster_summary / [concept]
 — tier histogram + page count, not Brier (concepts don't have binary

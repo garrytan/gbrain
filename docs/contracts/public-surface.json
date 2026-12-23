@@ -2464,6 +2464,7 @@
     "cycle.propose_takes.types",
     "cycle.purge.mcp_request_log_retention_days",
     "cycle.synthesize_concepts.budget_usd",
+    "cycle.synthesize_concepts.enabled",
     "cycle.timezone",
     "dashscope_api_key",
     "database_path",

@@ -106,6 +106,7 @@ test('runCycle: a refused synthesize_concepts no longer kills the job; the next 
       // Write-through on with a filesystem root and no canonical owner: the
       // managed maintenance preflight refuses before any model work.
       await engine.setConfig('sync.write_through', 'true');
+      await engine.setConfig('cycle.synthesize_concepts.enabled', 'true');
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       const report = await runCycle(engine, { brainDir: root, sourceId, phases: ['synthesize_concepts', 'purge'] });
       const concepts = report.phases.find(p => p.phase === 'synthesize_concepts');

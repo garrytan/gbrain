@@ -28,8 +28,9 @@ page) stay unattributed. The response says what happened: `entity_inferred:
 "mention"` when it linked, or `warnings: ["NO_ENTITY"]` with a hint when it did
 not. Pass `infer_entity: false` to skip inference for one call.
 
-Page imports work the same way, and a fact extracted from an entity page with
-no other name in it belongs to that page.
+Page imports work the same way, with one difference: a fact about the page it
+is read from is not saved, because it would only repeat that page. That includes
+a fact read from an entity page with no other name in it.
 
 ### CJK subjects need a literal slug or a delimiter
 

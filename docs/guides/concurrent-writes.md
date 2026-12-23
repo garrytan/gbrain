@@ -600,6 +600,13 @@ page revision and current writer grant. Confined writers, unchanged pages,
 disabled extraction, dream-generated content and pages whose frontmatter sets
 `facts_backstop: false` (`skipped: "opted_out"`, #6232) do not enqueue work.
 Removing that line queues extraction again, even with an unchanged body.
+Pages that `gbrain brainstorm` or `gbrain lsd` saved are skipped too
+(`skipped: "saved_idea"`, #14208), because a model invented their ideas; a note
+a person wrote under `wiki/ideas/` is still read. A fact about the page it is
+read from is not saved, because the page already says it. Facts that `remember`,
+an `extract_facts` call or a `## Facts` table state about a page are saved as
+before. `gbrain facts leftovers` lists the facts earlier versions saved from such
+ideas, each with the `gbrain forget` line that withdraws it, and changes nothing.
 Extraction reads only `compiled_truth`, so a write that leaves extractable
 content unchanged on a live, already-covered page records
 `facts_backstop: { skipped: "body_unchanged" }` and queues nothing. Durable

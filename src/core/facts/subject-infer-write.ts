@@ -30,6 +30,24 @@ export function inferenceNote(via: InferredVia): string {
   return `entity inferred from ${via}`;
 }
 
+/**
+ * The facts about something other than the page they were read from. A fact whose subject resolves to that page only
+ * repeats the page's own text, so it is not saved; `skipped` counts them. The subject is the name the extractor gave, or
+ * else the one inferFactSubject proves (unless `facts.entity_inference` is off); an unproven one is kept, unattributed.
+ * Only for text read from `pageSlug` itself: a turn that merely names a page can say what the page does not.
+ */
+export async function withoutOwnPageFacts(ctx: Pick<FactsBackstopCtx, 'engine' | 'sourceId'>, facts: ExtractedFact[], pageSlug: string,
+  resolve: typeof import('../entities/resolve.ts').resolveEntitySlugWithSource): Promise<{ facts: ExtractedFact[]; skipped: number }> {
+  const infer = await isEntityInferenceEnabled(ctx.engine);
+  const kept: ExtractedFact[] = [];
+  for (const f of facts) {
+    const subject = !isNullLikeEntity(f.entity_slug) ? (await resolve(ctx.engine, ctx.sourceId, f.entity_slug!))?.slug
+      : infer ? (await inferFactSubject(ctx.engine, ctx.sourceId, { fact: f.fact, pageSlug, mode: 'write' })).slug : null;
+    if (subject !== pageSlug) kept.push(f);
+  }
+  return { facts: kept, skipped: facts.length - kept.length };
+}
+
 export async function inferMissingSubjects(ctx: FactsBackstopCtx, facts: ExtractedFact[], visibility: 'private' | 'world',
   pageSlug: string | undefined, managed: ManagedFactsSession | null): Promise<ExtractedFact[]> {
   const engine = ctx.engine;
