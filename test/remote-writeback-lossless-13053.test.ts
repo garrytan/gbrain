@@ -344,7 +344,7 @@ for (const backend of testBackends()) {
         for (const { slug } of Object.values(LEGACY_PAGES)) {
           const page = await read(slug);
           expect(page.content).not.toContain('Hidden prose');
-          await refused(slug, () => call('put_page', { slug, content: page.content.replace('# Legacy', '# Edited'), expected_revision: page.revision, wait_ms: 25_000 }), /Remote reads can leave out/);
+          await refused(slug, () => call('put_page', { slug, content: page.content.replace('# Legacy', '# Edited'), expected_revision: page.revision, wait_ms: 25_000 }), /Remote reads can leave out|"reason": "target_fence_malformed"/);
         }
       }, 90_000);
 
@@ -583,6 +583,31 @@ for (const backend of testBackends()) {
         }
       }, 120_000);
 
+      test('a refused save says that a facts table below a marker with no partner, or beside a quoted example, is damaged, and nothing else about it', async () => {
+        const damaged = facts(factRow(1, 'Public row'), factRow(2, 'Hidden row', 'private'), factRow(3, 'Likes tea').replace('1.0', 'very'));
+        const pages: Record<string, string> = {
+          marker: paragraphs('Intro.', `Facts open with ${BEGIN}.`, 'Hidden prose.', '## Facts', damaged),
+          example: paragraphs('Intro.', HIDDEN_EXAMPLE, '## Facts', damaged),
+          healthy: paragraphs('Intro.', `Facts open with ${BEGIN}.`, 'Hidden prose.', '## Facts', facts(factRow(1, 'Public row'), factRow(2, 'Hidden row', 'private'))),
+          deleted: paragraphs('Intro.', `Facts open with ${BEGIN}.`, 'Hidden prose.', '## Facts', damaged),
+        };
+        const words: Record<string, RegExp> = { marker: /gbrain cannot read the Facts table/, example: /gbrain cannot read the Facts table/, healthy: /Remote reads can leave out/, deleted: /Restore it with restore_page/ };
+        for (const [name, body] of Object.entries(pages)) {
+          const slug = `notes/damaged-${name}-example`;
+          await importFromContent(engine, slug, doc(body), { sourceId: 'default', noEmbed: true });
+          const { content, revision: shown } = await read(slug);
+          if (name === 'deleted') await succeed('delete_page', { slug, expected_revision: shown });
+          const expected_revision = (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!.revision;
+          const text = content.replace('Intro.', 'Edited.');
+          for (const op of name === 'deleted' ? ['put_page'] : ['put_page', 'commit_page_upload']) {
+            const write = async () => (op === 'put_page' ? call(op, { slug, content: text, expected_revision, wait_ms: 25_000 }) : upload(slug, text));
+            const out = name === 'deleted' ? await write() : await refused(slug, write, 'invalid_params');
+            expect({ name, op, ok: out.ok, said: words[name]!.test(out.text) }).toEqual({ name, op, ok: false, said: true });
+            expect(out.text).not.toMatch(/Hidden row|Hidden prose|Likes tea|row 3|confidence|line \d/);
+          }
+        }
+      }, 120_000);
+
       test('a page whose facts table also holds typed text is saved when the table comes back as it was read, and keeps that text', async () => {
         const table = facts(factRow(1, 'Public row'), 'Typed line.', factRow(2, 'Hidden row', 'private'));
         const entries = paragraphs('<!-- timeline -->', '- **2026-01-10** | note — First.');
@@ -779,7 +804,7 @@ for (const backend of testBackends()) {
         await engine.setConfig('fences.normalize', 'false');
         try {
           await importFromContent(engine, malformed, doc(paragraphs('# Live', facts(factRow(1, 'Public')), `${FACTS_FENCE_BEGIN}\n| broken header`), 'person'), { sourceId: 'default', noEmbed: true });
-          await refused(malformed, async () => call('put_page', { slug: malformed, expected_revision: await revision(malformed), content: doc(paragraphs('# Live', facts(factRow(1, 'Public'))), 'person'), wait_ms: 25_000 }), /Remote reads can leave out/);
+          await refused(malformed, async () => call('put_page', { slug: malformed, expected_revision: await revision(malformed), content: doc(paragraphs('# Live', facts(factRow(1, 'Public'))), 'person'), wait_ms: 25_000 }), /"reason": "target_fence_malformed"/);
           await refused(malformed, async () => call('edit_page', { slug: malformed, expected_revision: await revision(malformed), edits: [{ old_text: '# Live', new_text: '# Edited' }] }), /malformed/);
         } finally { await engine.setConfig('fences.normalize', 'true'); }
       }, 90_000);

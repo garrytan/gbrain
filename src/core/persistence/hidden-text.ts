@@ -306,17 +306,20 @@ export async function keepHiddenText(engine: BrainEngine, row: WriterRow, snapsh
   };
   if (keeps(kept)) return result;
   // Below a marker with no partner a live facts table is left out whole, and the import puts its hidden rows back.
-  const merged = !edits && pieces.flat().some(piece => piece.tail) ? await withLiveRows(engine, row, snapshot!.page, result) : null;
-  if (!merged || !keeps(merged)) throw hiddenTextRefusal(row.slug, deleted);
+  const merged = edits ? null : await withLiveRows(engine, row, snapshot!.page, result);
+  if (!merged || !pieces.flat().some(piece => piece.tail) || !keeps(merged)) throw hiddenTextRefusal(row.slug, deleted);
   return result;
 }
 
-/** The sections as the import stores them with the hidden rows of the live facts tables put back; null when it cannot. */
+/**
+ * The sections as the import stores them with the hidden rows of the live facts tables put back. When it cannot, its own
+ * refusal says why, such as a damaged table; null over a deleted page, which has to be restored first.
+ */
 async function withLiveRows(engine: BrainEngine, row: WriterRow, page: Page, sent: { compiled_truth: string; timeline: string }): Promise<Sections | null> {
   const merged = { ...sent };
   const { restoreHeldRows, ownerRemoteWriter } = await remoteFactsPreservationOptions(engine, row, isSegmentedPage(page), row.intent?.keep_hidden_rows === true);
   try { await mergeHiddenFactRows(engine, row.slug, merged, page, restoreHeldRows, ownerRemoteWriter); }
-  catch (error) { if (error instanceof OperationError) return null; throw error; }
+  catch (error) { if (error instanceof OperationError && page.deleted_at != null) return null; throw error; }
   return sectionsOf(merged);
 }
 
