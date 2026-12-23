@@ -269,7 +269,7 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     const privilegeDenied = Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
     const pool = (sysid: string | null) => {
       const query = (async (strings: TemplateStringsArray) => {
-        if (!strings.join(' ').includes('pg_control_system')) return [{ db: 'gbrain' }];
+        if (!strings.join(' ').includes('pg_control_system')) return [{ db: 'gbrain', started: '1.5' }];
         if (sysid === null) throw privilegeDenied;
         return [{ sysid }];
       }) as unknown as ReturnType<typeof postgres>;
@@ -281,6 +281,26 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     }
     await expect(verifyPoolsReachSameDatabase(pool('111'), pool('111'), labels)).resolves.toBeUndefined();
   });
+
+  for (const denied of ['current_database(', 'pg_backend_pid(', 'pg_locks']) {
+    test(`a copy of the brain on another server is refused for a role that may not use ${denied.replace('(', '()')}`, async () => {
+      // A restored backup or promoted standby keeps the database name and the system_identifier; the lock and the start time tell them apart.
+      const pool = (seen: boolean, started: string | null) => {
+        const query = (async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes(denied)) throw Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
+          if (sql.includes('pg_control_system')) return [{ sysid: '111' }];
+          if (sql.includes('pg_postmaster_start_time')) return [{ started }];
+          return [{ pid: 42, db: 'gbrain', seen }];
+        }) as unknown as ReturnType<typeof postgres>;
+        return Object.assign(query, { begin: async (_mode: string, cb: (tx: unknown) => Promise<unknown>) => cb(query) }) as unknown as ReturnType<typeof postgres>;
+      };
+      const labels = { mainTarget: 'a/gbrain', directTarget: 'b/gbrain', requireServerProof: true };
+      await expect(verifyPoolsReachSameDatabase(pool(true, '1.5'), pool(true, '1.5'), labels)).resolves.toBeUndefined();
+      await expect(verifyPoolsReachSameDatabase(pool(false, '1.5'), pool(false, '2.5'), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+      if (denied === 'pg_locks') for (const [main, direct] of [[null, null], ['1.5', null], [null, '1.5']] as const) await expect(verifyPoolsReachSameDatabase(pool(false, main), pool(false, direct), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+    });
+  }
 });
 
 const HAVE_PG = Boolean(process.env.DATABASE_URL);
@@ -594,5 +614,26 @@ describePg('GBRAIN_DIRECT_DATABASE_URL live Postgres route cross-check', () => {
       expect(deep.status).toBe(200);
     });
     await engine.disconnect();
+  }, 60_000);
+
+  test('a direct login that may not run current_database() is accepted on the same database and refused on another one', async () => {
+    const role = `gbrain_test_noname_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const pools: ReturnType<typeof postgres>[] = [];
+    const open = (url: string) => { const p = postgres(url, { max: 1, prepare: false, onnotice: () => undefined }); pools.push(p); return p; };
+    const as = (url: string) => { const u = new URL(url); u.username = role; u.password = 'gbtest'; return u.toString(); };
+    await admin.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD 'gbtest'`);
+    try {
+      const main = open(newUrl);
+      for (const owner of [main, open(oldUrl)]) await owner.unsafe('REVOKE EXECUTE ON FUNCTION pg_catalog.current_database() FROM PUBLIC');
+      const [same, other] = [open(as(newUrl)), open(as(oldUrl))];
+      const labels = { mainTarget: 'a/new', directTarget: 'b/direct', requireServerProof: true };
+      for (const p of [same, other]) await expect(p`SELECT current_database()`.then(() => 'allowed')).rejects.toMatchObject({ code: '42501' });
+      await expect(verifyPoolsReachSameDatabase(main, same, labels)).resolves.toBeUndefined();
+      await expect(verifyPoolsReachSameDatabase(main, other, labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+    } finally {
+      for (const url of [newUrl, oldUrl]) await open(url).unsafe('GRANT EXECUTE ON FUNCTION pg_catalog.current_database() TO PUBLIC').catch(() => undefined);
+      await Promise.all(pools.map((p) => p.end({ timeout: 5 })));
+      await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+    }
   }, 60_000);
 });
