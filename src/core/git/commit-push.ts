@@ -995,15 +995,15 @@ const MAX_SUPERSEDED_HISTORY = 200;
  * Content conflicts where the remote's blob is one this checkout held at the same path and then replaced with
  * another blob (a stale clone or writer brought an old copy back): the remote's version is history this side
  * already moved past, so these resolve to ours. Reads the last MAX_SUPERSEDED_HISTORY commits of `ours` that touch
- * the path. A blob ours never held there, a remote deletion, a structural conflict, a file of a copied commit (the
- * remote may have reverted it) and a path the caller resolves explicitly stay conflicts.
+ * the path. A blob ours never held there, a remote deletion, a structural conflict, a file the remote reverted
+ * a commit in or that a copied commit changed, and a path the caller resolves explicitly stay conflicts.
  */
 function supersededPaths(root: string, ours: string, theirs: string, merged: Integration, explicit?: Map<string, Resolution>): string[] {
   const base = git(root, ['merge-base', ours, theirs]).stdout.trim();
   return merged.conflicts.filter(path => {
     if (explicit?.has(path) || merged.copied?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
     const remote = treeEntry(root, theirs, path);
-    if (!remote) return false;
+    if (!remote || git(root, ['log', '-1', '--full-history', '--grep=^This reverts commit ', '--format=%H', `${ours}..${theirs}`, '--', ...literalPathspecs([path])]).stdout.trim()) return false;
     const commits = git(root, ['log', '--format=%H', '-n', String(MAX_SUPERSEDED_HISTORY), ours, '--', ...literalPathspecs([path])]).stdout.split('\n').filter(Boolean);
     const blobs = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: commits.map(c => `${c}:${path}\n`).join('') })
       .stdout.split('\n').slice(0, commits.length).map(line => (line.endsWith(' blob') ? line.split(' ')[0] : null));

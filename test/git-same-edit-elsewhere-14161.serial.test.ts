@@ -38,9 +38,12 @@ const done = (day: number, chore = 'pay the bills') => (text: string) => editDay
 const say = (from: string, to: string) => (text: string) => text.replace(`status: ${from}`, `status: ${to}`);
 
 const write = (dir: string, change: (text: string) => string) => writeFileSync(note(dir), change(read(dir)));
-const commit = (dir: string, message: string) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', message); return git(dir, 'rev-parse', 'HEAD').trim(); };
+let written = 0;
+/** Written some time ago, so taking a commit over later changes its commit date, as in real life. */
+const commit = (dir: string, message: string) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', message, '--date', `${1_760_000_000 + written++} +0000`); return git(dir, 'rev-parse', 'HEAD').trim(); };
 const push = (dir: string) => git(dir, 'push', '-q', 'origin', 'main');
 const editThere = (change: (text: string) => string) => { write(there, change); commit(there, 'there'); push(there); };
+const shareAttributes = (text: string) => { writeFileSync(join(here, '.gitattributes'), text); commit(here, 'attributes'); push(here); git(there, 'pull', '-q', '--ff-only'); };
 /** Takes a commit made here over to the other computer, as a new commit. */
 const copyThere = (sha: string) => { git(there, 'fetch', '-q', here, 'main'); git(there, 'cherry-pick', sha); };
 
@@ -155,9 +158,10 @@ describe('the same edit elsewhere in the file is not a copy', () => {
     expect(onRemote()).toBe(theirs);
   });
 
-  test('days with the same heading: an edit two ways of merging place differently stops as a conflict', () => {
+  for (const attributes of ['', '*.md merge\n', '*.md merge=text\n']) test(`days with the same heading: an edit two ways of merging place differently stops as a conflict (${attributes.trim() || 'no attributes'})`, () => {
     const alike = PLAN.replace(/^# .*$/gm, '# Day'), begun = (day: number, chore: string) => (text: string) => editDay(text, day, chore, line => line.replace('[ ]', '[~]'));
     start(alike);
+    if (attributes) shareAttributes(attributes);
     write(here, done(2, 'feed the cat')); const sha = commit(here, 'cat');
     write(here, done(1, 'open the post')); commit(here, 'post');
     write(there, begun(0, 'water the garden')); commit(there, 'garden');
@@ -167,13 +171,38 @@ describe('the same edit elsewhere in the file is not a copy', () => {
     stops();
   });
 
-  test('a second list of the same chores put above the first there, one ticked in each: stops as a conflict', () => {
+  for (const cron of [false, true]) test(`a second list of the same chores put above the first there, one ticked in each: stops as a conflict${cron ? ', also with the same author, second and message' : ''}`, () => {
     const list = `# Chores\n\n${CHORES.map(chore => `- [ ] ${chore}\n`).join('')}\n`;
     start(list);
-    write(here, done(0)); commit(here, 'here');
+    const sync = (dir: string) => {
+      write(dir, done(0));
+      if (cron) execFileSync('git', ['-C', dir, 'commit', '-qam', 'sync notes'], { env: { ...process.env, GIT_AUTHOR_DATE: '1760000000 +0000', GIT_COMMITTER_DATE: '1760000000 +0000' } });
+      else commit(dir, dir);
+    };
+    sync(here);
     write(there, text => list + text); commit(there, 'new list');
-    editThere(done(0));
+    sync(there); push(there);
     stops();
+  });
+
+  test('a commit taken over with -x and moved to another day there: stops as a conflict', () => {
+    start(PLAN);
+    write(here, done(0)); const sha = commit(here, 'here');
+    git(there, 'fetch', '-q', here, 'main'); git(there, 'cherry-pick', '-x', sha);
+    write(there, () => done(1)(PLAN)); git(there, 'commit', '-qa', '--amend', '--no-edit'); push(there);
+    stops();
+  });
+
+  test('a file merged with merge=union keeps the lines of both next to a copy', () => {
+    start('one\n');
+    shareAttributes('*.md merge=union\n');
+    writeFileSync(join(here, 'other.md'), 'mine\n'); const sha = commit(here, 'other');
+    write(here, text => `${text}here\n`); commit(here, 'here');
+    write(there, text => `${text}there\n`); commit(there, 'there');
+    copyThere(sha); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+    expect(commitAndPush({ repo: here, pushOnly: true, cwd: here }).outcome).toBe('pushed');
+    expect(onRemote().split('\n').sort()).toEqual(['', 'here', 'one', 'there']);
+    expect(onRemote('other.md')).toBe('other\n');
   });
 
   test('with an older Git the same edit elsewhere stops as a conflict and changes nothing', () => {
@@ -204,16 +233,33 @@ for (const older of [false, true]) {
     });
 
     for (const args of [[], ['-x']]) {
-      test(`the last of a removal, its return and a second removal taken over ${args.length ? 'with -x' : 'as is'}, then reverted: the line stays`, () => {
+      test(`the last of a removal, its return and a second removal taken over ${args.length ? 'with -x' : 'as is'}, then reverted: stops instead of removing the line again`, () => {
         const keep = '# Project\nKeep this note.\n', drop = '# Project\n';
         start(keep);
         for (const [text, message] of [[drop, 'remove'], [keep, 'return'], [drop, 'remove again']] as const) { write(here, () => text); commit(here, message); }
         git(there, 'fetch', '-q', here, 'main'); git(there, 'cherry-pick', ...args, 'FETCH_HEAD'); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
-        pushOnly();
-        expect(onRemote()).toBe(keep);
-        expect(read(here)).toBe(keep);
+        stops();
       });
     }
+
+    test('two commits taken over in the other order, one reworded and reverted: it does not come back', () => {
+      start(PLAN);
+      write(here, done(1)); const sha = commit(here, 'chore');
+      writeFileSync(join(here, 'other.md'), 'mine\n'); const other = commit(here, 'other');
+      copyThere(other); git(there, 'cherry-pick', sha); git(there, 'commit', '-q', '--amend', '-m', 'reworded'); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+      pushOnly();
+      expect(onRemote()).toBe(PLAN);
+      expect(read(here)).toBe(PLAN);
+      expect(onRemote('other.md')).toBe('mine\n');
+    });
+
+    test('a pushed commit reverted there, with a later edit of the next line here: stops instead of bringing it back', () => {
+      start(PLAN);
+      write(here, done(1)); commit(here, 'here'); push(here);
+      git(there, 'pull', '-q', '--ff-only'); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+      write(here, done(1, 'water the garden')); commit(here, 'next line');
+      stops();
+    });
 
     test('taken over next to a line indented there, then reverted, with patch ids set to count whitespace: it does not come back', () => {
       const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}\n`).join('');

@@ -448,7 +448,7 @@ files it changed, and changes nothing:
 ```bash
 BRAIN=/path/to/brain-checkout
 git -C "$BRAIN" log --grep='^Left out [0-9]* local commit' --format=%B |
-  sed -n 's/^Left out .* already has: //p' | tr ' ' '\n' | grep -v '^\.\.\.$' |
+  sed -n 's/^Left out .* already has: //p' | tr ' ' '\n' | grep -v '^\.*$' |
 while read -r c; do git -C "$BRAIN" show --stat --format='%n%h (%an, %ci) %s' "$c"; done
 ```
 
@@ -542,11 +542,11 @@ this checkout already moved past. It looks at the last 200 commits that
 changed the file. The push lists those files in `superseded_remote_paths`
 (`--json`) and a `[gbrain notice]` line, and the merge commit message names
 them. A version this checkout never had, a file the remote deleted, a file
-changed by a local commit the remote took over (its older version can be a
-revert), and a file you name with `--resolve` stay ordinary conflicts. When both kinds meet in one
-push, the error lists only the real conflicts (its `detail.superseded` names
-the others), and the `--resolve` run keeps this machine's version of the
-superseded files. `--pull` still reports them as conflicts; a
+in which the remote ran `git revert` or that a local commit it took over
+changed, and a file you name with `--resolve` stay ordinary conflicts. When
+both kinds meet in one push, the error lists only the real conflicts (its
+`detail.superseded` names the others), and the `--resolve` run keeps this
+machine's version of the superseded files. `--pull` still reports them as conflicts; a
 `gbrain git commit-push --push-only` settles them.
 
 To resolve:

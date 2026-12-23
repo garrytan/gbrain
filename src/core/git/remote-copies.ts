@@ -53,24 +53,28 @@ function madeTo(root: string, change: FileChange, at: string): string | null {
 /**
  * Files where replaying `commit` onto `onto` gave `result` without a conflict, but making the change by itself gives another file
  * or a conflict. In a file whose parts are all alike, headings included, `git merge-tree` can take an edit for the same one in
- * another part and drop it. A file with its own merge driver (`merge=union`) is merged as the owner asked.
+ * another part and drop it. A file with a merge driver other than text (`merge=union`) is merged as the owner asked.
  */
 export function uncertainFiles(root: string, commit: string, parent: string, onto: string, result: string): string[] {
   const at = new Map(filesBetween(root, parent, onto).map(c => [c.path, c.newBlob])), after = new Map(filesBetween(root, onto, result).map(c => [c.path, c.newBlob]));
   return filesBetween(root, parent, commit).filter(change => {
     const theirs = at.get(change.path), blob = theirs === undefined ? null : madeTo(root, change, theirs);
     return blob !== null && blob !== (after.get(change.path) ?? theirs)
-      && git(root, ['check-attr', '-z', 'merge', '--', change.path]).stdout.split('\0')[2] === 'unspecified';
+      && ['unspecified', 'set', 'text'].includes(git(root, ['check-attr', '-z', 'merge', '--', change.path]).stdout.split('\0')[2]!);
   }).map(change => change.path);
 }
 
-interface Commit { sha: string; parent: string; author: string; message: string; files: FileChange[] }
+/** `fresh`: committed the second it was written, so not taken over from elsewhere. */
+interface Commit { sha: string; parent: string; author: string; fresh: boolean; message: string; files: FileChange[] }
 
 function readCommits(root: string, shas: string[]): Commit[] {
   const input = shas.map(sha => `${sha}\n`).join('');
   const files = parseChanges(gitOk(root, [...DIFF_TREE, '--stdin'], 'diff-tree', { input }));
-  const fields = gitOk(root, ['log', '--no-walk=unsorted', '--stdin', '-z', '--format=%H%x00%P%x00%an <%ae> %at%x00%B'], 'log', { input }).split('\0');
-  return shas.map((sha, i) => ({ sha, parent: fields[4 * i + 1]!, author: fields[4 * i + 2]!, message: fields[4 * i + 3]!.trimEnd(), files: files.get(sha) ?? [] }));
+  const fields = gitOk(root, ['log', '--no-walk=unsorted', '--stdin', '-z', '--format=%H%x00%P%x00%an <%ae> %at%x00%ct%x00%B'], 'log', { input }).split('\0');
+  return shas.map((sha, i) => {
+    const [parent, author, committed, message] = fields.slice(5 * i + 1, 5 * i + 5) as [string, string, string, string];
+    return { sha, parent, author, fresh: author.endsWith(` ${committed}`), message: message.trimEnd(), files: files.get(sha) ?? [] };
+  });
 }
 
 export interface RemoteCopies {
@@ -86,10 +90,10 @@ export interface RemoteCopies {
  * Sorts `candidates`, the local commits Git marks as on the remote, oldest first. One remote commit stands for one local commit: a page
  * closed, reopened and closed again here holds the same change twice, and leaving both out would publish it open.
  *
- * A cherry-pick or rebase keeps the author, the author date and the message, so a remote commit with the same ones is a copy if making
- * the local change there gives that commit, and so is one that names the local commit (`cherry-pick -x`). Any other commit is a
- * copy when it took the same files from the same content to the same content. It isn't one when the local change made there clearly gives
- * something else. The rest is unclear. `replayed` gives the tree of `commit` made onto another commit, null on a conflict.
+ * A cherry-pick or rebase keeps the author, the author date and the message, and `cherry-pick -x` names the local commit: such a remote
+ * commit is a copy if making the local change there gives that commit. Any other commit is a copy when it took the same files from the
+ * same content to the same content, in the order of the commits that change those files. It isn't one when the local change made there
+ * clearly gives something else. The rest is unclear. `replayed` gives the tree of `commit` made onto another commit, null on a conflict.
  */
 export function copiesOnRemote(root: string, local: string, remote: string, candidates: string[], replayed: (onto: string, commit: string, parent: string) => string | null): RemoteCopies {
   const found: RemoteCopies = { copies: new Set(), unclear: new Set(), paths: new Set() };
@@ -106,8 +110,13 @@ export function copiesOnRemote(root: string, local: string, remote: string, cand
   const pairs = (fits: (a: Commit, b: Commit) => boolean): [number, number][] => mine.flatMap((a, i) => partner.has(i) ? []
     : theirs.flatMap((b, j): [number, number][] => !taken.has(j) && a.files.length === b.files.length && a.files.every((file, k) => file.path === b.files[k]!.path) && fits(a, b) ? [[i, j]] : []));
   const free = ([i, j]: [number, number]) => !partner.has(i) && !taken.has(j);
-  /** Without author and message to go by, copies come in the order of the commits: a revert there isn't the reopening before the copied close. */
-  const inOrder = ([i, j]: [number, number]) => free([i, j]) && [...partner].every(([a, b]) => (a < i) === (b < j));
+  /** An edit made twice here, one of them taken over and reverted there: nothing says which. Otherwise the oldest here is the copy. */
+  const take = (kind: 'copies' | 'unclear', found: [number, number][]) => {
+    for (const j of new Set(found.map(pair => pair[1]))) {
+      const fits = found.filter(pair => pair[1] === j && free(pair)), several = fits.length > 1 && theirs.some(b => b.message.includes(`This reverts commit ${theirs[j]!.sha}`));
+      for (const pair of several ? fits : fits.slice(0, 1)) match(several ? 'unclear' : kind, ...pair);
+    }
+  };
   /** For each file, the blob the local change gives there: the remote's own, another one, or none that is certain. */
   const results = (a: Commit, b: Commit) => a.files.map((file, k) => {
     const other = b.files[k]!, mode = changed(file.oldMode, file.newMode, other.oldMode), blob = madeTo(root, file, other.oldBlob);
@@ -116,11 +125,15 @@ export function copiesOnRemote(root: string, local: string, remote: string, cand
   const gives = (a: Commit, b: Commit) => results(a, b).every(result => result === 'same')
     || (a.parent !== '' && b.parent !== '' && replayed(b.parent, a.sha, a.parent) === gitOk(root, ['rev-parse', `${b.sha}^{tree}`], 'rev-parse tree'));
 
-  for (const [i, j] of pairs((a, b) => b.message.includes(`(cherry picked from commit ${a.sha})`))) if (free([i, j])) match('copies', i, j);
-  const byAuthor = pairs((a, b) => a.author === b.author && `${b.message}\n`.startsWith(`${a.message}\n`)), sure = byAuthor.filter(([i, j]) => gives(mine[i]!, theirs[j]!));
+  const names = (b: Commit, a: Commit) => b.message.includes(`(cherry picked from commit ${a.sha})`);
+  const named = pairs((a, b) => names(b, a) || (a.author === b.author && !b.fresh && `${b.message}
+`.startsWith(`${a.message}
+`) && !mine.some(other => names(b, other))));
+  const sure = named.filter(([i, j]) => gives(mine[i]!, theirs[j]!));
   for (const [i, j] of sure) if (sure.filter(pair => pair[1] === j).length === 1 && free([i, j])) match('copies', i, j);
-  for (const [i, j] of byAuthor.filter(free)) if (!partner.has(i)) match('unclear', i, j);
-  for (const pair of pairs((a, b) => a.files.every((file, k) => (['oldMode', 'newMode', 'oldBlob', 'newBlob'] as const).every(key => file[key] === b.files[k]![key])))) if (inOrder(pair)) match('copies', ...pair);
-  for (const pair of pairs(() => true)) if (inOrder(pair) && !results(mine[pair[0]]!, theirs[pair[1]]!).includes('other')) match('unclear', ...pair);
+  for (const [i, j] of named.filter(free)) if (!partner.has(i)) match('unclear', i, j);
+  const crosses = (i: number, j: number) => [...partner].some(([a, b]) => (a < i) !== (b < j) && mine[a]!.files.some(file => mine[i]!.files.some(other => other.path === file.path)));
+  take('copies', pairs((a, b) => a.files.every((file, k) => (['oldMode', 'newMode', 'oldBlob', 'newBlob'] as const).every(key => file[key] === b.files[k]![key]))).filter(pair => !crosses(...pair)));
+  take('unclear', pairs(() => true).filter(([i, j]) => !results(mine[i]!, theirs[j]!).includes('other')));
   return found;
 }
