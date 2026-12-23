@@ -12,7 +12,7 @@ import { gbrainPath } from '../core/config.ts';
 import { openBrowser, sniffHeadless } from '../core/creds/redirect.ts';
 import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
-import { isInteractive, promptLineStderr, promptYesNo } from '../core/interaction.ts';
+import { ownerWriteAgentMarker, promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, checkChange, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
@@ -102,13 +102,13 @@ async function confirmed(question: string, v: Values): Promise<void> {
   });
 }
 
-/** Only a person at this computer's terminal can accept this: there is no --yes, and an agent's command line is refused. */
+/** Only a person at this computer's terminal can accept this: there is no --yes, and no variable makes up for an agent's marker. */
 async function acceptedByOwner(): Promise<boolean> {
-  if (!isInteractive()) {
+  if (ownerWriteAgentMarker() || !process.stdin.isTTY || !process.stderr.isTTY) {
     throw ownerRefusal('confirmation_required', 'Nothing was changed. Only the owner of this computer can allow this, by answering in a terminal here.',
       'Ask the owner to run this in a terminal on this computer, not through an agent.', ['gbrain', 'services', 'allow-unencrypted']);
   }
-  return promptYesNo("GBrain will save logins and keys for services on this computer without encryption, so anyone who can read this account's files or a copy of them can use those services. Allow that? [y/N] ");
+  return promptYesNo("GBrain will save logins and keys for services on this computer without encryption, so anyone who can read this account's files or a copy of them can use those services. Allow that? [y/N] ", { output: process.stderr });
 }
 
 /** A key arrives through a pipe only, so it is never in a command line or on the screen. */

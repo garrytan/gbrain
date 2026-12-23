@@ -154,12 +154,29 @@ describe('service connect logins', () => {
       expect(JSON.parse((await saveKey()).out).code).toBe('service_login_not_enabled');
     });
 
-    test('an agent with a terminal is not asked', async () => {
-      extraEnv = { ...NO_AGENT, CLAUDECODE: '1' };
+    test.each([
+      [{ CLAUDECODE: '1' }], [{ CLAUDECODE: '1', GBRAIN_INTERACTIVE: '1' }], [{ OPENCLAW_AGENT: '1' }], [{ CODEX_THREAD_ID: 'abc' }], [{ GBRAIN_JOB_CHILD: '1' }],
+    ])('an agent with a terminal is not asked: %j', async more => {
+      extraEnv = { ...NO_AGENT, ...more };
       const r = await atTerminal('y');
       expect(r.answered).toBe(false);
       expect(r.code).toBe(3);
       expect(allowed()).toBeUndefined();
+    });
+
+    test('a sign-in that was waiting when the owner took it back saves nothing', async () => {
+      expect((await atTerminal('y')).code).toBe(0);
+      const child = Bun.spawn([process.execPath, CLI, 'services', 'login', 'tracker', '--account', 'work', '--yes', '--json'], { env: env(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      let err = '';
+      let visited = false;
+      for await (const chunk of child.stderr as unknown as AsyncIterable<Uint8Array>) {
+        err += new TextDecoder().decode(chunk);
+        const url = /^ {2}(http\S+)$/m.exec(err)?.[1];
+        if (url && !visited) { visited = true; await must('allow-unencrypted', '--off'); await fetch(url).catch(() => {}); }
+      }
+      expect(JSON.parse(await new Response(child.stdout).text()).code).toBe('service_login_not_enabled');
+      expect(await vault().get(LOGIN)).toBeNull();
+      expect(service.issued).toEqual([]);
     });
 
     test('changing a rule keeps the answer, and a damaged one lets nothing through', async () => {
