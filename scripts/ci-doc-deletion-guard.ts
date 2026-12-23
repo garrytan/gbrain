@@ -551,8 +551,8 @@ export function main(opts: MainOptions = {}): number {
   const escapeWorkflowCommand = (value: string): string =>
     value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
-  // A file name can hold line breaks, and GitHub reads a log line that starts with :: as a command.
-  const oneLine = (value: string): string => value.replace(/[\r\n]+/g, ' ');
+  // A file name can hold line breaks, and GitHub reads a log line that starts with :: or holds ##[ as a command.
+  const oneLine = (value: string): string => value.replace(/[\r\n]+/g, ' ').replaceAll('##[', '# #[');
 
   const failWith = (msg: string, jsonMode: boolean): number => {
     if (jsonMode) log(JSON.stringify({ passed: false, error: msg }, null, 2));
