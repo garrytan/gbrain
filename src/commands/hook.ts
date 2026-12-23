@@ -109,6 +109,7 @@ import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import {
   livePushStatuses,
   readPushStatuses,
+  PUSH_UNATTENDED_ENV,
   readPushStatusForRoot,
   sanitizePushReason,
   summarizePushStatuses,
@@ -866,7 +867,7 @@ function spawnDetachedPush(root: string): void {
   const argv = /[/\\]gbrain(\.exe)?$/.test(exec) ? pushArgs : [process.argv[1], ...pushArgs];
   // Explicit env: a child spawned without one does not see the parent's
   // cwd-.env quarantine deletions (core/env-trust.ts).
-  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: process.env });
+  const child = spawn(exec, argv, { detached: true, stdio: 'ignore', env: { ...process.env, [PUSH_UNATTENDED_ENV]: '1' } });
   child.unref();
 }
 

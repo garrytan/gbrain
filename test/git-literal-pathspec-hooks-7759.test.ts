@@ -95,9 +95,8 @@ describe('a glob-pathspec pre-commit guard holds for gbrain git commit-push', ()
     const refused = await cli(root, ['-m', 'bad', '--', 'bad.json']);
     expect(refused.exitCode).toBe(1);
     const envelope = JSON.parse(refused.stdout) as { code: string; message: string; suggestion: string };
-    expect(envelope.code).toBe('git_unavailable');
-    expect(envelope.message).toContain('git commit failed');
-    expect(envelope.suggestion).toContain('pre-commit guard: conflict markers in bad.json');
+    expect(envelope.code).toBe('git_hook_refused');
+    expect(envelope.message).toContain('pre-commit guard: conflict markers in bad.json');
     expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
     expect(git(bare!, 'rev-parse', 'main')).toBe(head);
     expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('?? bad.json');
@@ -118,7 +117,7 @@ describe('a glob-pathspec pre-commit guard holds for gbrain git commit-push', ()
     const head = git(root, 'rev-parse', 'HEAD');
     const refused = await cli(root, ['-m', 'bad', '--', 'notes/bad.jsonl']);
     expect(refused.exitCode).toBe(1);
-    expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'git_unavailable' });
+    expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'git_hook_refused' });
     expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
     expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('?? notes/bad.jsonl');
     expect(logLines(log)).toEqual(['pre-commit files=[notes/bad.jsonl]']);
@@ -155,7 +154,7 @@ git add -- ':(literal)tracked.txt' && echo "post-commit add ok" >> '${log}'
     for (const name of ['pre-commit', 'commit-msg', 'post-commit', 'reference-transaction']) script(join(hooks, name), probe(log, `hook ${name}`));
   }
 
-  test('the Git effect and its push, also when gbrain\'s own environment sets it; the session runs no repository hook', async () => {
+  test('the Git effect and its push, also when gbrain\'s own environment sets it; of the repository hooks it asks pre-commit alone', async () => {
     const { root, bare, hooks, log } = checkout({}, true);
     doorProbes(root, hooks, log);
     // #8896: the effect's push refuses an unpublished commit that changes a .gitattributes, so the probe's is published first.
@@ -172,12 +171,12 @@ git add -- ':(literal)tracked.txt' && echo "post-commit add ok" >> '${log}'
       });
       expect(git(bare!, 'show', 'main:notes/a.md')).toBe(`a ${inherited ?? 'none'}`);
       const lines = logLines(log);
-      expect(lines.filter(line => line.startsWith('hook '))).toEqual([]);
-      expect([...new Set(lines)]).toEqual(['clean unset', 'receive-pack unset']);
+      expect(lines.filter(line => line.startsWith('hook '))).toEqual(['hook pre-commit unset']);
+      expect([...new Set(lines)]).toEqual(['clean unset', 'hook pre-commit unset', 'receive-pack unset']);
     }
   });
 
-  test('the plumbing door commit, also when gbrain\'s own environment sets it; no repository hook runs', async () => {
+  test('the plumbing door commit, also when gbrain\'s own environment sets it; of the repository hooks it asks pre-commit alone', async () => {
     const { root, hooks, log } = checkout({ 'notes/a.md': 'a\n' }, false);
     doorProbes(root, hooks, log);
     for (const inherited of [undefined, '1']) {
@@ -187,7 +186,7 @@ git add -- ':(literal)tracked.txt' && echo "post-commit add ok" >> '${log}'
         expect(await commitThroughDoor(root, [{ path: join(root, 'notes/a.md'), planned: hashFile(join(root, 'notes/a.md')) }])).toBe(git(root, 'rev-parse', 'HEAD'));
       });
       expect(git(root, 'show', 'HEAD:notes/a.md')).toBe(`a ${inherited ?? 'none'}`);
-      expect([...new Set(logLines(log))]).toEqual(['clean unset']);
+      expect([...new Set(logLines(log))]).toEqual(['clean unset', 'hook pre-commit unset']);
       expect(git(root, 'status', '--porcelain')).toBe('');
     }
   });

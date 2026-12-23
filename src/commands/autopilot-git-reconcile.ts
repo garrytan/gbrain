@@ -12,7 +12,7 @@ export interface AutopilotReconcileOutcome { ok: boolean; lines: string[] }
 
 export async function autopilotReconcile(engine: BrainEngine, opts: { childTimeoutMs?: number } = {}): Promise<AutopilotReconcileOutcome> {
   try {
-    const results = await reconcileSources(engine, { waitMs: 0, ...(opts.childTimeoutMs ? { childTimeoutMs: opts.childTimeoutMs } : {}) });
+    const results = await reconcileSources(engine, { waitMs: 0, unattended: true, ...(opts.childTimeoutMs ? { childTimeoutMs: opts.childTimeoutMs } : {}) });
     const lines = results.filter(r => r.status !== 'in_sync' && r.status !== 'no_repo' && r.status !== 'no_upstream')
       .map(r => `${r.sources.join(', ') || r.root}: ${r.status}${r.error ? ` ${r.error.code}: ${r.error.message}` : r.reason ? ` (${r.reason})` : ''}`);
     return { ok: !results.some(r => r.status === 'needs_user' || r.status === 'failed'), lines };

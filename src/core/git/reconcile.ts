@@ -14,6 +14,7 @@ import { GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, ownRemoteTransportFlags } from
 import { OperationError, opError } from '../ops/contract.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { CHILD_ENV, resolveChildCliInvocation } from '../minions/job-isolation.ts';
+import { refusedBefore } from './user-hooks.ts';
 import { upstreamBeforeFetch, upstreamRewriteReason, type GitRead } from './upstream-history.ts';
 
 export type CheckoutReconcileStatus = 'in_sync' | 'published' | 'fast_forwarded' | 'lagging' | 'unpublished' | 'no_repo' | 'no_upstream';
@@ -76,10 +77,18 @@ export async function withReconcileLock<T>(root: string, waitMs: number, fn: () 
   try { return await fn(); } finally { await lock.release(); }
 }
 
+/** Throws the refusal the user's hook gave for this commit before (#295631). */
+export function assertNotRefused(root: string, head: string): void {
+  const refusal = refusedBefore(root, head);
+  if (refusal) throw refusal;
+}
+
 export interface ReconcileCheckoutOptions {
   fetchTimeoutMs?: number; dryRun?: boolean; waitMs?: number; childTimeoutMs?: number;
   /** False leaves local commits where they are and reports them unpublished (the user turned automatic publishing off); behind still fast-forwards. */
   publish?: boolean;
+  /** Nobody asked for this run (autopilot): commits the user's own Git hook refused stay held instead of being brought to it again. */
+  unattended?: boolean;
   /** Why local commits were left, when `publish` is false. */
   unpublishedReason?: string;
 }
@@ -126,6 +135,7 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     const { ahead, behind, target, head, upstream } = level;
     if (!ahead && !behind) return { root, status: 'in_sync', ahead, behind, sha: target };
     if (ahead && opts.publish === false) return { root, status: 'unpublished', ahead, behind, sha: target, reason: opts.unpublishedReason ?? 'automatic publishing is off (sources.refresh_publish_diverged false)' };
+    if (ahead && opts.unattended) assertNotRefused(root, head);
     if (opts.dryRun) return { root, status: ahead ? 'published' : 'fast_forwarded', ahead, behind, sha: target, reason: 'dry run: nothing changed' };
     if (!ahead) {
       const pulled = await commitPushChild(root, ['--pull'], opts.childTimeoutMs);

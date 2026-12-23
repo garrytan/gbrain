@@ -706,7 +706,10 @@ async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
       process.exit(5);
       break;
     default:
-      if (!json) console.error(`push failed (${res.status}): ${res.reason ?? 'unknown error'}`);
+      if (!json) {
+        console.error(res.code ? `Error [${res.code}]: ${res.reason}` : `push failed (${res.status}): ${res.reason ?? 'unknown error'}`);
+        if (res.suggestion) console.error(`Fix: ${res.suggestion}`);
+      }
       process.exit(1);
   }
 }

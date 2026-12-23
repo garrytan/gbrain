@@ -14,7 +14,7 @@ import type { Action } from '../agent-output.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { proveIndexLockAbandoned, reclaimIndexLock, type IndexLockReclaim } from './index-lock-reclaim.ts';
 import { recordCommitAsync, recordIntentAsync } from '../git/commit-ledger.ts';
-import { obeyUserHook, pushInput } from '../git/user-hooks.ts';
+import { obeyCommitHook, obeyPrePush } from '../git/user-hooks.ts';
 import { supersededBy } from './import-deferral.ts';
 import { rangeSecretRefusal, scanRange } from '../git/range-secret-scan.ts';
 import { pushableHead } from '../git/commit-ledger.ts';
@@ -811,7 +811,7 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
     const tree = await git(index, ['write-tree']);
     const parent = head ? await git(session, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) : null;
     if (tree.code !== 0 || parent && (parent.code !== 0 || parent.stdout.trim() === tree.stdout.trim())) return failed;
-    await obeyUserHook(root, 'pre-commit', () => ({ env: { GIT_INDEX_FILE: index.indexFile } }), session.signal);
+    await obeyCommitHook(root, 'pre-commit', paths.filter(path => staged.has(path)).map(path => join(root, path)), () => ({ env: { GIT_INDEX_FILE: index.indexFile } }), session.signal);
     const commit = await git(session, ['commit-tree', tree.stdout.trim(), ...(head ? ['-p', head] : []), ...message]);
     if (commit.code !== 0) return failed;
     const created = commit.stdout.trim();
@@ -913,9 +913,9 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
         if (refusal && (refusal.code !== 'publish_secret_found' || onPushMode() !== 'redact')) throw heldSecret(root, refusal);
         if (!refusal) {
           signal?.throwIfAborted();
-          await obeyUserHook(root, 'pre-push', async () => pushInput(remote.stdout.trim(), (await git(session, ['remote', 'get-url', '--push', remote.stdout.trim()])).stdout.trim(), branch.stdout.trim(), sha, ref, tip), signal)
+          await obeyPrePush(root, { remote: remote.stdout.trim(), branch: branch.stdout.trim(), sha, ref, tip }, signal)
             .catch(error => { throw heldHook(root, error); });
-          const push = await git(session, ['push', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
+          const push = await git(session, ['push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
           if (push.code === 0) return { push: 'committed' } as const;
           if (!NON_FAST_FORWARD.test(push.stderr) && !STALE_LEASE.test(push.stderr)) throw unavailable();
         }

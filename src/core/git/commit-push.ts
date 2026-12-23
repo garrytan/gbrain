@@ -39,7 +39,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
-import { obeyUserHookSync, pushInput } from './user-hooks.ts';
+import { commitHookRefusal, obeyPrePushSync } from './user-hooks.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -554,8 +554,8 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
       recordIntent(root, { writer: 'commit_push', head_before: git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).stdout.trim() || null, message });
       const commit = withIndexRetry(root, ['commit', '--only', '-m', message, '--', ...literalPathspecs(staged)], 'git commit', env);
       if (commit.code !== 0) {
-        throw opError('git_unavailable', `git commit failed in ${root}; the paths were unstaged again and keep their bytes.`,
-          `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) or a refusing pre-commit hook are common causes.`);
+        throw commitHookRefusal(root, commit) ?? opError('git_unavailable', `git commit failed in ${root}; the paths were unstaged again and keep their bytes.`,
+          `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) is a common cause.`);
       }
       landed = { committed: true, paths, listed };
     }
@@ -644,8 +644,8 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
     const commit = git(root, ['commit', '-q', '-m', message], { timeoutMs: 120_000,
       env: { ...env, [COMMIT_VIA_ENV]: scope.lockPath, ...(scope.markHeld ? { [COMMIT_LOCK_ENV]: scope.lockPath } : {}) } });
     if (commit.code !== 0) {
-      throw opError('git_unavailable', `git commit failed in ${root}; the paths are tracked again and keep their bytes.`,
-        `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) or a refusing pre-commit hook are common causes.`);
+      throw commitHookRefusal(root, commit) ?? opError('git_unavailable', `git commit failed in ${root}; the paths are tracked again and keep their bytes.`,
+        `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) is a common cause.`);
     }
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     recordCommit(root, { sha: head, writer: 'commit_push' });
@@ -1178,8 +1178,8 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
       const pushes = !lease || isAncestor(ctx.root, lease, candidate);
-      if (pushes && lease !== candidate && asked !== `${lease}..${candidate}`) {
-        obeyUserHookSync(ctx.root, 'pre-push', pushInput(ctx.remote, git(ctx.root, ['remote', 'get-url', '--push', ctx.remote]).stdout.trim(), ctx.branch, candidate, ctx.mergeRef, lease));
+      if (pushes && asked !== `${lease}..${candidate}`) {
+        obeyPrePushSync(ctx.root, { remote: ctx.remote, branch: ctx.branch, sha: candidate, ref: ctx.mergeRef, tip: lease }, start);
         asked = `${lease}..${candidate}`;
       }
       const push = !pushes ? null

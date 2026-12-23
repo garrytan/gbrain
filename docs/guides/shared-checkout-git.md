@@ -177,19 +177,27 @@ with `git commit`, so every commit hook runs there.
 
 - **A refused push** sends nothing. The commits stay in the checkout, the pages
   stay as saved, and gbrain shows what your hook said. It does not try again by
-  itself; the next page write asks the hook again. When the hook lets the push
-  through, run `gbrain sources writer retry-effects <source> --parked-pushes`.
+  itself, autopilot included; the next page write asks the hook again. When the hook lets the push
+  through, run `gbrain sources writer retry-effects <source> --parked-pushes`. In an
+  agent workspace the push a session starts by itself skips a commit your hook
+  refused before; `gbrain sources push --path <folder>` asks it again.
 - **A refused commit** on a source where Git is canonical refuses the save, so
   nothing changes and the answer carries your hook's words. On other sources the
   page and its file are saved, and only the commit waits for the same command.
 - **Time:** a `pre-commit` hook gets 60 seconds and a `pre-push` hook 5 minutes.
   One that takes longer counts as a refusal.
-- gbrain reads only the hook's verdict on a page write: files the hook changes in
-  the index are not committed.
+- **On a page write only the hook's verdict counts.** What it stages is not committed. If
+  it rewrites the page's file, gbrain puts the file back and names the hook's version
+  (`git cat-file -p <id>` prints it): in the refusal, or in gbrain's log when the hook
+  agreed.
+- **Several push addresses:** the hook is asked about each, and one refusal stops the push.
 
-Only gbrain's own hooks are left out there (its post-commit push, commit guard and
-frontmatter check). A checkout gbrain cloned from a URL has hooks turned off
-(`core.hooksPath=/dev/null`); set `core.hooksPath` in it to use yours.
+Only gbrain's own frontmatter check is left out there, and only while the file is
+exactly what `gbrain frontmatter install-hook` wrote: once you add a check to it, it
+is yours and runs. A checkout gbrain cloned from a URL can have hooks turned off
+(`git config core.hooksPath` prints `/dev/null`); set `core.hooksPath` in it to use
+yours. If `core.hooksPath` names a folder inside the repository, whoever can push
+there can change the hook, and it runs with gbrain's rights on this machine.
 
 **Say to your agent:** *"My brain's Git backups stopped pushing. Find out why and get them moving again."*
 The agent reads `gbrain sync status --source <id> --json` (`git_push_holds`) or
@@ -268,7 +276,7 @@ Follow the error's `fix.next` as the
 | <a id="push_credential_refused"></a>`push_credential_refused` | 1 | The Git host refused the push for the credential git used: "Repository not found" (HTTP 404, what a host tells an account that cannot see a private repository) or HTTP 403 (permission denied). The commit is durable locally; nothing was pushed and gbrain did not retry, because the host refuses the same credential every time (before this code, the refusal was `push_unconfirmed`, exit 4, and read as transient). The message names the credential helpers git asked, in the order it asked them, with the scope (system, global, local) and file that configure each, which one answered and the account login it gave; never the secret. gbrain asks git once more to learn this (`git credential fill`), only after a refusal. Tell the user: they make git use a credential for an account that can push to this repository (often a machine-wide helper answering before the checkout's own); then run `gbrain git commit-push --push-only`. gbrain never changes which credential git uses. Until a push lands, doctor's `git_convergence` warns about the checkout at once (`credential_refused` in its root details) and put_page's `lastPushStatus` reads `needs_attention`. The same refusal over SSH is classified too; there git asks no credential helper, so the message says the key ssh offers decides the account. A managed worktree's own Git-effect pushes keep their current retry. |
 | `push_unconfirmed` | 4 | The commit is durable locally but no push destination confirmed it (network, credentials, branch protection, a remote that kept moving, or another push that held the push lock for the whole wait). A busy push lock carries `reason: publish_lock_busy` and names the publish holding it (pid, command, since when), or says the holder did not record itself (an older gbrain, or `scripts/brain-commit-push.sh`). Fix what the message names, then run `gbrain git commit-push --push-only`. Never force-push. |
 | `writer_coordinator_required` | 1 | This is a managed worktree. Stop using git for pages; save them through `put_page` and the other gbrain write tools. `scripts/brain-commit-push.sh` refuses this way on a checkout marked managed and commits nothing; `gbrain git commit-push` refuses this way when git left a named page out of its commit (the same causes as `commit_paths_skipped`), after committing the other named paths locally. Ask the user before re-saving such a page through `put_page` with the managed source (`gbrain put --source-id <source> <slug>`, or `source_id` over MCP; without it the write goes to the default source): it replaces the stored page with the file's content. |
-| `git_unavailable` | 1 | A git command failed, often a missing `user.name`/`user.email` or a refusing pre-commit hook. Read the message, fix that, rerun. When the branch names a remote that does not exist (a typo or a broken clone), the run stops before committing: fix the name or add the remote, then rerun. A checkout with no remote at all commits locally instead (`committed_local`). |
+| `git_unavailable` | 1 | A git command failed, often a missing `user.name`/`user.email`. Read the message, fix that, rerun. When the branch names a remote that does not exist (a typo or a broken clone), the run stops before committing: fix the name or add the remote, then rerun. A checkout with no remote at all commits locally instead (`committed_local`). |
 | `git_command_stopped` | 1 | A git command did not finish on its own: it ran past its time limit (`reason` `timeout`), its output passed a size limit (`reason` `output_limit`: one the calling code set, or the largest string the runtime can hold, about 2 GB), or it ended on a signal (`reason` `signal`): something outside gbrain killed it, often the out-of-memory killer, or git crashed (the message then says `crashed with` and names the signal, such as `SIGSEGV`; run `git fsck` on the checkout before the rerun). Unless it crashed, git itself works, and gbrain did not use the partial output. Rerun once; for a signal check the machine first, and if a time limit stops it again, tell the user which command and checkout the message names. Below that runtime limit the size of a listing is never a reason: gbrain reads git's whole output, so naming a folder that holds most of a large checkout works. |
 
 `--pull` reports `up_to_date`, `advanced`, `ahead` (local commits not yet

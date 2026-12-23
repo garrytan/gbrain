@@ -56,7 +56,7 @@ import type { FileRecoveryRecord, SqlEngine } from './model.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { recordCommitAsync } from '../git/commit-ledger.ts';
-import { obeyUserHook } from '../git/user-hooks.ts';
+import { obeyCommitHook } from '../git/user-hooks.ts';
 import { supersededBy } from './import-deferral.ts';
 import { committedBlob, headBlob, headCommit } from './pending-import.ts';
 
@@ -377,7 +377,7 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
 
       const noted = new Map(changed.flatMap(target => target.note ? [[target.rel, target.note] as const] : []));
       const message = commitMessage(changed.map(target => target.rel), noted).map(stripspace).filter(Boolean);
-      await obeyUserHook(root, 'pre-commit', async () => {
+      await obeyCommitHook(root, 'pre-commit', changed.flatMap(target => target.oid ? [join(root, target.rel)] : []), async () => {
         const indexFile = join(scratch, `hook-index-${attempt}`);
         const staged = await git({ ...session, indexFile }, ['read-tree', tree]);
         if (staged.code !== 0) throw gitFailure('Cannot prepare the canonical Git index for the pre-commit hook.', `git read-tree failed: ${staged.stderr.trim().slice(0, 300)}.`);
