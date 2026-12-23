@@ -3356,5 +3356,155 @@ for (const backend of testBackends()) {
           }
         }
       }), 240_000);
+
+    test('held restricted photo stays held across edit-undo plain re-move, soft-deleted destination tombstone, and replacement file at held path', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+
+        // 1. Edit held file in place -> sync -> undo back to original bytes + plain mv to public/ (byOrigin drained bug).
+        {
+          const a = `partners/alice-example/edit-undo-${tag}.png`;
+          const b = `family/edit-undo-${tag}.png`;
+          const c = `public/edit-undo-${tag}.png`;
+          const origBytes = pngWithTag(`edit-undo-orig-${tag}`);
+          const editedBytes = pngWithTag(`edit-undo-edited-${tag}`);
+          const { sourceId, root } = await setupManagedSource({ [a]: origBytes, 'README.md': '# Seed\n' });
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+            [sourceId],
+          );
+          expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+          await engine.setConfig('sync.include_working_tree', 'true');
+          try {
+            mkdirSync(join(root, 'family'), { recursive: true });
+            mkdirSync(join(root, 'public'), { recursive: true });
+            renameSync(join(root, a), join(root, b));
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            // Edit held destination in place and sync (updates hold working_hash to editedBytes).
+            writeFileSync(join(root, b), editedBytes);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            // Undo edit back to original bytes and plain-mv to public/.
+            writeFileSync(join(root, b), origBytes);
+            renameSync(join(root, b), join(root, c));
+            const dry = await discoverManagedSync(engine, { sourceId, noPull: true, dryRun: true });
+            expect(dry.entries.find(e => e.path === c)?.renameFrom?.slug).toBe(a);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect(await engine.getPage(c, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+            expect(holdC).toMatchObject({ path: c, code: 'page_write_failed', meta: { rename_from: { slug: a }, write_failure: { origin: 'image_rename_folder_access' } } });
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+            expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: c }, true))).toEqual([]);
+          } finally {
+            await engine.setConfig('sync.include_working_tree', 'false');
+          }
+        }
+
+        // 2. Sequence A: destination slug has an existing soft-deleted tombstone (both working-tree plain mv and committed git mv).
+        for (const mode of ['working', 'committed'] as const) {
+          const a = `partners/alice-example/tomb-a-${mode}-${tag}.png`;
+          const b = `family/tomb-b-${mode}-${tag}.png`;
+          const c = `public/tomb-c-${mode}-${tag}.png`;
+          const { sourceId, root } = await setupManagedSource({
+            [a]: pngWithTag(`tomb-a-${mode}-${tag}`),
+            [c]: pngWithTag(`tomb-old-c-${mode}-${tag}`),
+            'README.md': '# Seed\n',
+          });
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+            [sourceId],
+          );
+          expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+          // Soft-delete public/c.png so it remains as a deleted tombstone in pages.
+          git(root, 'rm', c);
+          commit(root, `delete public c ${mode}`);
+          expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+          expect(await engine.getPage(c, { sourceId })).toBeNull();
+          expect(await engine.getPage(c, { sourceId, includeDeleted: true })).not.toBeNull();
+
+          if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+          try {
+            mkdirSync(join(root, 'family'), { recursive: true });
+            mkdirSync(join(root, 'public'), { recursive: true });
+            if (mode === 'working') {
+              renameSync(join(root, a), join(root, b));
+            } else {
+              git(root, 'mv', a, b);
+              commit(root, 'move a to b committed');
+            }
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            if (mode === 'working') {
+              renameSync(join(root, b), join(root, c));
+            } else {
+              git(root, 'mv', b, c);
+              commit(root, 'move b to soft-deleted c committed');
+            }
+            const dry = await discoverManagedSync(engine, { sourceId, noPull: true, dryRun: true });
+            const dryC = dry.entries.find(e => e.path === c);
+            expect(dryC?.renameHeld?.slug ?? dryC?.renameFrom?.slug).toBe(a);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect(await engine.getPage(c, { sourceId })).toBeNull();
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+            expect(holdC).toMatchObject({ path: c, code: 'rename_held', meta: { rename_from: { slug: a } } });
+            const pageA = await engine.getPage(a, { sourceId });
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+            const bobFilesC = await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: c }, true)) as Array<{ content_hash: string }>;
+            expect(bobFilesC.map(f => f.content_hash)).not.toContain(pageA!.content_hash);
+            // Follow-up sync must keep a live and c hidden.
+            expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            expect(await engine.getPage(c, { sourceId })).toBeNull();
+          } finally {
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+          }
+        }
+
+        // 3. Sequence B: mv b -> c AND put a different image at b (both working-tree and committed mode).
+        for (const mode of ['working', 'committed'] as const) {
+          const a = `partners/alice-example/repl-a-${mode}-${tag}.png`;
+          const b = `family/repl-b-${mode}-${tag}.png`;
+          const c = `public/repl-c-${mode}-${tag}.png`;
+          const { sourceId, root } = await setupManagedSource({ [a]: pngWithTag(`repl-a-${mode}-${tag}`), 'README.md': '# Seed\n' });
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+            [sourceId],
+          );
+          expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+          if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+          try {
+            mkdirSync(join(root, 'family'), { recursive: true });
+            mkdirSync(join(root, 'public'), { recursive: true });
+            if (mode === 'working') {
+              renameSync(join(root, a), join(root, b));
+            } else {
+              git(root, 'mv', a, b);
+              commit(root, 'move a to b before replacement');
+            }
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            renameSync(join(root, b), join(root, c));
+            writeFileSync(join(root, b), pngWithTag(`repl-decoy-${mode}-${tag}`));
+            if (mode === 'committed') {
+              git(root, 'add', '-A');
+              commit(root, 'move b to c and place decoy at b');
+            }
+            const dry = await discoverManagedSync(engine, { sourceId, noPull: true, dryRun: true });
+            expect(dry.entries.find(e => e.path === c)?.renameFrom?.slug).toBe(a);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect(await engine.getPage(c, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+            expect(holdC).toMatchObject({ path: c, code: 'page_write_failed', meta: { rename_from: { slug: a }, write_failure: { origin: 'image_rename_folder_access' } } });
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+            expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: c }, true))).toEqual([]);
+          } finally {
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+          }
+        }
+      }), 240_000);
   });
 }

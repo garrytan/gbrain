@@ -749,13 +749,14 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   }
   const deletions = new Map(selected.filter(entry => entry.action === 'delete').map(entry => [syncOriginPath(entry.sourcePath), entry]));
   // A soft-delete advances knowledge_revision, so the frozen revisions still guard this read.
-  const deleted = new Set(claims.size ? (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', [sourceId])).map(row => row.id) : []);
+  const deleted = new Set(claims.size || holdByPath.size ? (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', [sourceId])).map(row => row.id) : []);
   // Origins that differ only by case or separator spelling may be one file on another platform; refuse rather than
   // guess. The one exception is a case-only respelling whose old file this very sync removes.
   const spelling = (origin: string) => origin.replaceAll('\\', '/').toLowerCase();
   const retired = new Set<SyncEntry>(), heldMoveState: { prov?: Promise<Map<number, SyncImportProvenance>>; claimed: Set<number> } = { claimed: new Set() };
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
+  if (!company && holdByPath.size) await rebindHeldTombstones(engine, { discovered, selected, identities, deleted, holdByPath, renamedFrom, deletions, originScope, working, state: heldMoveState, gitPathOf: path => relative(nativeGitRoot, join(nativeRoot, path)).split(sep).join('/') });
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -774,34 +775,33 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     for (const entry of losers) retired.add(entry);
     if (losers.length) collisions.push({ slug, kept: kept ?? winner!.sourcePath, skipped: losers.map(entry => entry.sourcePath) });
     if (!winner) continue;
+    const { from, identityHead } = renamedFrom.get(gitPath(winner)) ?? {};
+    const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
+    const moved = !holder && deletion?.pageId != null ? identities.find(page => page.id === deletion.pageId) : undefined;
+    if (!holder && deletion && moved && !deleted.has(moved.id) && moved.source_path != null) {
+      Object.assign(winner, { pageId: null, revision: null, renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });
+      retired.add(deletion);
+      continue;
+    }
+    if (!holder || deleted.has(holder.id)) {
+      const held = await heldRenameForMove(engine, { discovered, holdByPath, winner, deletionPath: deletion?.path, from, originScope, working, state: heldMoveState, gitPathOf: path => relative(nativeGitRoot, join(nativeRoot, path)).split(sep).join('/') });
+      const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
+      if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) {
+        Object.assign(winner, { pageId: null, revision: null, ...(!holder && origin.knowledge_revision === held.revision ? { renameFrom: held } : { renameHeld: held }) });
+        continue;
+      }
+    }
     if (holder) {
       assertTakeoverIdentity(discovered, winner, holder);
-      // Same slug, vanished origin: the file takes over the page (and its history) instead of racing a deletion.
       Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision });
       if (holderOrigin !== null) {
         winner.renameFrom = { sourcePath: holder.source_path!, slug, pageId: holder.id, revision: holder.knowledge_revision };
-        const deletion = deletions.get(holderOrigin);
-        if (deletion) retired.add(deletion);
+        const del = deletions.get(holderOrigin);
+        if (del) retired.add(del);
       }
       continue;
     }
     Object.assign(winner, { pageId: null, revision: null });
-    const { from, identityHead } = renamedFrom.get(gitPath(winner)) ?? {};
-    const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
-    const moved = deletion?.pageId == null ? undefined : identities.find(page => page.id === deletion.pageId);
-    if (deletion && moved && !deleted.has(moved.id) && moved.source_path != null) {
-      // A Git rename moves the page to its new slug, like the library path's updateSlug: same page id, inbound links and an alias.
-      Object.assign(winner, { renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });
-      retired.add(deletion);
-      continue;
-    }
-    // #5988: a held rename destination (or a held one renamed again) still owes its page the move; the deletion of a held path stays to clear its hold.
-    const held = await heldRenameForMove(engine, { discovered, holdByPath, winner, deletionPath: deletion?.path, from, originScope, working, state: heldMoveState, gitPathOf: path => relative(nativeGitRoot, join(nativeRoot, path)).split(sep).join('/') });
-    const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
-    if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) {
-      if (origin.knowledge_revision === held.revision) winner.renameFrom = held;
-      else winner.renameHeld = held;
-    }
   }
   Object.assign(discovered, retireDbOnlyDeletes(selected, retired, company ? committedDbOnlyVerdict(gitRoot, target, root) : slug => sourceDbOnlyVerdict(root, slug)));
   if (retired.size) discovered.entries = selected.filter(entry => !retired.has(entry));
@@ -816,6 +816,21 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (uncommitted.added || uncommitted.modified || uncommitted.deleted) discovered.uncommitted = uncommitted;
   }
   return discovered;
+}
+async function rebindHeldTombstones(engine: BrainEngine, input: { discovered: SyncDiscovery; selected: SyncEntry[]; identities: Array<{ id: number; slug: string; source_path: string | null; knowledge_revision: string; fm_id: string | null }>;
+  deleted: Set<number>; holdByPath: Map<string, GitHoldRecord>; renamedFrom: Map<string, { from: string; identityHead?: string }>; deletions: Map<string, SyncEntry>;
+  originScope: SyncOriginScope | undefined; working: boolean; state: { prov?: Promise<Map<number, SyncImportProvenance>>; claimed: Set<number> }; gitPathOf: (path: string) => string }): Promise<void> {
+  const { discovered, selected, identities, deleted, holdByPath, renamedFrom, deletions, originScope, working, state, gitPathOf } = input;
+  for (const entry of selected) {
+    if (entry.action !== 'import' || entry.pageId == null || !deleted.has(entry.pageId)) continue;
+    const from = renamedFrom.get(gitPathOf(entry.path))?.from;
+    const deletion = from === undefined ? undefined : [...deletions.values()].find(d => gitPathOf(d.path) === from);
+    const held = await heldRenameForMove(engine, { discovered, holdByPath, winner: entry, deletionPath: deletion?.path, from, originScope, working, state, gitPathOf });
+    const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
+    if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, entry), origin.fm_id)) {
+      Object.assign(entry, { pageId: null, revision: null, renameHeld: held });
+    }
+  }
 }
 async function heldRenameForMove(engine: BrainEngine, input: { discovered: SyncDiscovery; holdByPath: Map<string, GitHoldRecord>; winner: SyncEntry; deletionPath: string | undefined;
   from: string | undefined; originScope: SyncOriginScope | undefined; working: boolean; state: { prov?: Promise<Map<number, SyncImportProvenance>>; claimed: Set<number> }; gitPathOf: (path: string) => string }): Promise<SyncRename | undefined> {
@@ -843,13 +858,12 @@ async function heldRenameForMove(engine: BrainEngine, input: { discovered: SyncD
     const oids = new Set([row.meta.blob_oid, p?.blob_oid, p?.disk_blob_oid].filter((x): x is string => typeof x === 'string' && x.length > 0));
     const hashes = new Set([row.meta.working_hash, p?.raw_sha256].filter((x): x is string => typeof x === 'string' && x.length > 0));
     if (!((winnerOid && oids.has(winnerOid)) || (winnerHash && hashes.has(winnerHash)))) return false;
-    const destPresent = working ? readBytes(row.path) !== null : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(row.path)]).has(gitPathOf(row.path));
-    if (destPresent) return false;
-    const originRel = pathRel(row.meta.rename_from.sourcePath);
-    const originBytes = working ? readBytes(originRel) : null;
-    const originOid = originBytes ? gitBlobOid(originBytes, format) : working ? null : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(originRel)]).get(gitPathOf(originRel))?.oid ?? null;
-    const originReturned = (originOid !== null && oids.has(originOid)) || (originBytes !== null && hashes.has(sha256(originBytes)));
-    return !originReturned;
+    const sameBytes = (relPath: string) => {
+      const b = working ? readBytes(relPath) : null;
+      const oid = b ? gitBlobOid(b, format) : working ? null : readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(relPath)]).get(gitPathOf(relPath))?.oid ?? null;
+      return (oid !== null && oids.has(oid)) || (b !== null && hashes.has(sha256(b)));
+    };
+    return !sameBytes(row.path) && !sameBytes(pathRel(row.meta.rename_from.sourcePath));
   });
   if (!matches.length) return undefined;
   const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);

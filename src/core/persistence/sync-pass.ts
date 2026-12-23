@@ -830,6 +830,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   timings.Dp = t();
 
   const levelOf = levelReader(mode, tree, root, scope);
+  const heldRenames = heldRenameLevels(holds, { toGit, originGit: r => gitPathOf(pageOrigin(r.sourcePath, r.slug)), levelAt: p => levelOf(p, probes.get(p)), shaAt: p => probes.get(p)?.rawSha256 ?? null, originOids: p => { const i = byOrigin.get(p); return i === undefined ? [] : pages.oids(i, null); } });
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
@@ -1003,8 +1004,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     cache.classified = { key: classifiedKey, treeKey, paths };
     if (!colonRefused.size) cache.domain = domainCache(levelD, treeKey);
   }
-  return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers,
-    heldRenames: heldRenameLevels(holds, { toGit, originGit: r => gitPathOf(pageOrigin(r.sourcePath, r.slug)), levelAt: p => levelOf(p, probes.get(p)), shaAt: p => probes.get(p)?.rawSha256 ?? null, originOids: p => { const i = byOrigin.get(p); return i === undefined ? [] : pages.oids(i, null); } }),
+  return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers, heldRenames,
     releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
@@ -1022,9 +1022,8 @@ function heldRenameLevels(holds: GitHoldRecord[], input: { toGit: (path: string)
     const gitPath = input.toGit(hold.path), originGitPath = input.originGit(rename);
     const blobOids = [...new Set([...(hold.meta.blob_oid ? [hold.meta.blob_oid] : []), ...input.originOids(originGitPath)])];
     const workingHash = hold.meta.working_hash ?? null;
-    const originLevel = input.levelAt(originGitPath);
-    const originReturned = originLevel !== null && (blobOids.includes(originLevel) || (workingHash !== null && input.shaAt(originGitPath) === workingHash));
-    const gone = input.levelAt(gitPath) === null && !originReturned;
+    const sameBytes = (p: string) => { const lvl = input.levelAt(p); return (lvl !== null && blobOids.includes(lvl)) || (workingHash !== null && input.shaAt(p) === workingHash); };
+    const gone = !sameBytes(gitPath) && !sameBytes(originGitPath);
     return [{ path: gitPath, rename, ...(gone ? { gone: true as const } : {}), ...(blobOids.length ? { blobOids } : {}), ...(workingHash ? { workingHash } : {}) }];
   });
 }
