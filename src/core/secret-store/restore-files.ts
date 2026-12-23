@@ -9,12 +9,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { replaceUnchangedFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { withPageLock } from '../page-lock.ts';
-import { replacedFilePath } from '../git/redact-finish.ts';
+import { LEDGER_DIR, ledgerLocation } from '../git/commit-ledger.ts';
 import { isSymlinkLeaf, isWriteTargetContained } from '../path-confine.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { scannerSlugRootMode } from '../write-through.ts';
@@ -32,12 +32,18 @@ export interface FileSet {
 }
 export interface FilesResult {
   checkout: FileSet['checkout'];
-  /** `previous`: where a plain checkout's file is kept as it was, for BACKUP_KEEP_DAYS. */
+  /** `previous`: where a plain checkout's file is kept as it was. */
   restored: Array<{ slug: string; path: string; previous?: string }>;
   /** Files that still hold the marker, each with why and what finishes it. */
   left: Array<{ slug: string; path: string; reason: string; next: string }>;
   /** The command that commits the restored files, where gbrain does not commit them itself. */
   commit: string | null;
+}
+
+/** Where a plain checkout's file is kept as it was: `<git common dir>/gbrain/replaced/<id>-<name>`, or beside it outside Git. */
+function replacedFilePath(path: string): string {
+  const common = ledgerLocation(dirname(path))?.common, name = `${randomUUID()}-${basename(path)}`;
+  return common ? join(common, LEDGER_DIR, 'replaced', name) : join(dirname(path), `.${name}`);
 }
 
 const CHANGED = 'it changed since the preview';
@@ -149,7 +155,7 @@ async function rewritePlain(file: MarkedFile, marker: RegExp, value: string): Pr
     // An editor does not take the page lock, so the write itself leaves any other bytes in place.
     const { replaced, edited, previous } = replaceUnchangedFileSync(file.path, data, Buffer.from(exactText(data)!.replace(marker, () => value)), replacedFilePath(file.path));
     if (replaced) return { reason: null, previous: previous! };
-    return { reason: edited && previous ? `two saves landed at the same moment; the first one's text is in ${previous}` : CHANGED };
+    return { reason: previous ? `${edited ? 'two saves' : 'another save'} landed at the same moment; the earlier text is in ${previous}` : CHANGED };
   }, { timeoutMs: 5_000 });
 }
 

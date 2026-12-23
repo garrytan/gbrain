@@ -17,7 +17,7 @@ import { replaceUnchangedFileSync } from '../src/core/atomic-write.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { commitAndPush } from '../src/core/git/commit-push.ts';
 import { scanRange, stagedScanPublishRefusal } from '../src/core/git/range-secret-scan.ts';
-import { pruneReplacedFiles, settlePublishRedactions } from '../src/core/git/redact-finish.ts';
+import { secretPublishMaintenance, settlePublishRedactions } from '../src/core/git/redact-finish.ts';
 import { importFromFile } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
@@ -83,7 +83,7 @@ test('a file moved aside for a write that then fails stays, also when another on
     let failed = false;
     const link = { ...fs }.linkSync;
     const links = spyOn(fs, 'linkSync').mockImplementation((from, to) => {
-      if (failed) return link(from, to);
+      if (failed || to !== file) return link(from, to);
       failed = true;
       if (saved) writeFileSync(file, saved);
       throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
@@ -92,6 +92,26 @@ test('a file moved aside for a write that then fails stays, also when another on
     expect(readFileSync(file, 'utf8')).toBe(saved ?? 'As it was.\n');
     expect(existsSync(keepAs) ? readFileSync(keepAs, 'utf8') : null).toBe(saved ? 'As it was.\n' : null);
   }
+});
+
+test('a file on a disk without hard links is left exactly as it is', () => {
+  const file = join(dir, 'no-links.md'), was = Buffer.from('As it was.\n');
+  writeFileSync(file, was);
+  const { ino } = fs.statSync(file), sync = { ...fs }.fsyncSync;
+  let syncs = 0, saved = false;
+  // The fourth flush would be a copy into the file's place: an editor's save lands over it, and the disk then fails.
+  const flushes = spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    if (++syncs !== 4) return sync(fd);
+    saved = true;
+    writeFileSync(`${file}.new`, 'The newer save.\n'); renameSync(`${file}.new`, file);
+    throw Object.assign(new Error('EIO'), { code: 'EIO' });
+  });
+  const links = spyOn(fs, 'linkSync').mockImplementation(() => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); });
+  try { expect(() => replaceUnchangedFileSync(file, was, Buffer.from('New.\n'), join(dir, 'kept', 'no-links.md'))).toThrow(); } finally { links.mockRestore(); flushes.mockRestore(); }
+  expect(readFileSync(file, 'utf8')).toBe(saved ? 'The newer save.\n' : 'As it was.\n');
+  expect(fs.statSync(file).ino).toBe(ino);
+  expect(readFileSync(file).equals(was)).toBe(true);
+  expect(fs.readdirSync(dir).filter(name => name.includes('.tmp.'))).toEqual([]);
 });
 
 for (const backend of testBackends()) {
@@ -286,11 +306,11 @@ for (const backend of testBackends()) {
       const { previous } = restored[0] as { previous?: string };
       expect(previous ? readFileSync(previous, 'utf8') : text(root)).toBe(`${redacted}Written after the restore.\n`);
       expect(text(root)).toBe(PAGE);
-      const common = join(root, '.git');
-      expect(previous).toStartWith(join(common, 'gbrain'));
-      expect(pruneReplacedFiles(common)).toBe(0);
-      expect(pruneReplacedFiles(common, Date.now() + 8 * 86_400_000)).toBe(1);
-      expect(existsSync(previous!)).toBe(false);
+      const later = spyOn(Date, 'now').mockImplementation(((now: number) => () => now + 30 * 86_400_000)(Date.now()));
+      try { await secretPublishMaintenance(engine); } finally { later.mockRestore(); }
+      expect(existsSync(previous!)).toBe(true);
+      expect(previous).toStartWith(join(root, '.git', 'gbrain', 'replaced'));
+      expect(git(root, 'status', '--porcelain')).toBe(`M ${FILE}`);
     }), 240_000);
 
     test('managed brain: a captured page restores the file its URI names, never a copy at the slug path', () => managed(async ({ engine, root }) => {

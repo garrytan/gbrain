@@ -354,22 +354,20 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
  * when it renames; here the file is moved aside before it is compared, and it or the new one goes to the path only while
  * nothing else is there. So a save that lands at any moment stays the file. What was moved aside is never deleted, because
  * an editor that had it open can still write to it: unless it went back, it moves to `keepAs` (or stays beside the file,
- * where it cannot) and is returned as `previous`. `edited`: it did not hold `was`.
+ * where it cannot) and is returned as `previous`. `edited`: it did not hold `was`. A filesystem without hard links cannot
+ * place a file that way, so there the call throws and changes nothing.
  */
 export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next: Uint8Array, keepAs: string): { replaced: boolean; edited: boolean; previous: string | null } {
   assertManagedFilesystemWrite(filePath);
-  const staged = atomicStagingPath(filePath), aside = atomicStagingPath(filePath);
-  const place = (from: string): 'linked' | 'copied' | null => {
-    try {
-      linkSync(from, filePath);
-      return 'linked';
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EEXIST') return null;
-      if (!isHardlinkUnsupportedCode(code)) throw err;
-    }
-    try { atomicCopyFileSync(from, filePath, { exclusive: true }); return 'copied'; }
-    catch (err) { if (err instanceof StorageAlreadyExistsError) return null; throw err; }
+  const staged = atomicStagingPath(filePath), aside = atomicStagingPath(filePath), probe = atomicStagingPath(filePath);
+  try { linkSync(filePath, probe); } catch (err) {
+    if (!isHardlinkUnsupportedCode((err as NodeJS.ErrnoException).code)) throw err;
+    throw new Error('its disk has no hard links, which gbrain needs to replace a file without risking an edit saved at the same moment', { cause: err });
+  }
+  unlinkSync(probe);
+  const place = (from: string): boolean => {
+    try { linkSync(from, filePath); return true; }
+    catch (err) { if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false; throw err; }
   };
   const keep = (): string => {
     try {
@@ -384,14 +382,14 @@ export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next
     try {
       const edited = lstatSync(aside).isSymbolicLink() || !readFileSync(aside).equals(was);
       if (!edited && place(staged)) return { replaced: true, edited, previous: keep() };
-      if (edited && place(aside) === 'linked') {
+      if (edited && place(aside)) {
         unlinkSync(aside);
         return { replaced: false, edited, previous: null };
       }
       return { replaced: false, edited, previous: keep() };
     } catch (err) {
       let back = false;
-      try { back = place(aside) === 'linked'; } catch { /* silent-read-ok: the first error is reported, with where the file is */ }
+      try { back = place(aside); } catch { /* silent-read-ok: the first error is reported, with where the file is */ }
       if (!back) throw new Error(`${(err as Error).message}; the file as it was is in ${keep()}`, { cause: err });
       unlinkSync(aside);
       throw err;

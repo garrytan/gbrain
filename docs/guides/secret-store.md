@@ -55,7 +55,8 @@ A publish redaction also puts its marker in the page's Markdown file, so the res
 
 - **Nothing else changed in the file:** the original goes back byte for byte. Where gbrain doesn't commit pages itself,
   the restore prints the `gbrain git commit-push` command that commits the file, and the place where it keeps the file as
-  it was for 7 days, in case an editor was still writing to it.
+  it was, in case an editor was still writing to it. Delete that copy once you don't need it. On a disk without hard links
+  the file stays as it is, and the restore says how to finish it.
 - **The file holds other edits:** it stays exactly as it is. The restore names the file, says why, and prints the step
   that finishes it. Do that before the next sync, because importing the file would bring the marker back.
 - **The checkout is on another machine:** the restore says so. Run the same command there to finish the files.

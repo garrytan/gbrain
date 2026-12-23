@@ -10,18 +10,17 @@
  *
  * `secretPublishMaintenance` (the bookkeeping_gc phase) moves spooled originals into the store, uploads an encrypted
  * store backup after new entries when a storage backend is configured (secret-store/backup.ts), finishes pending
- * entries for every checkout a source uses, deletes `refs/gbrain/backup/redact-*` refs and files a restore replaced once they are older than 7 days, and (with
+ * entries for every checkout a source uses, deletes `refs/gbrain/backup/redact-*` refs older than 7 days, and (with
  * `secrets.on_push` redact) retries the Git effects parked on `publish_secret_found`, which now go out redacted (D7a).
  */
-import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { resolveSlugForPath } from '../sync.ts';
 import { drainSpool, refreshAllowedCache, undrainedCount } from '../secret-store/spool.ts';
-import { LEDGER_DIR, ledgerLocation } from './commit-ledger.ts';
+import { ledgerLocation } from './commit-ledger.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 import { BACKUP_KEEP_DAYS, BACKUP_REF_PREFIX, onPushMode, REDACTIONS_FILE } from './redact-unpushed.ts';
 
@@ -156,23 +155,7 @@ export function pruneBackupRefs(root: string, now = Date.now()): number {
   return deleted;
 }
 
-const REPLACED_DIR = 'replaced';
-/** Where the restore keeps a page file as it was before it wrote it: `<git common dir>/gbrain/replaced/<utc ms>-<id>-<name>`, or beside the file outside Git. */
-export function replacedFilePath(path: string): string {
-  const common = ledgerLocation(dirname(path))?.common;
-  const name = `${Date.now()}-${randomUUID().slice(0, 8)}-${basename(path)}`;
-  return common ? join(common, LEDGER_DIR, REPLACED_DIR, name) : join(dirname(path), `.${name}`);
-}
-
-/** Deletes the files `replacedFilePath` named more than BACKUP_KEEP_DAYS ago in the repository at `common`. */
-export function pruneReplacedFiles(common: string, now = Date.now()): number {
-  const dir = join(common, LEDGER_DIR, REPLACED_DIR);
-  const old = existsSync(dir) ? readdirSync(dir).filter(name => now - Number(/^(\d{13})-/.exec(name)?.[1] ?? now) >= BACKUP_KEEP_DAYS * 86_400_000) : [];
-  for (const name of old) unlinkSync(join(dir, name));
-  return old.length;
-}
-
-/** The bookkeeping_gc step: spool and the restored values' mirror, pending redactions, old backup refs and replaced files, and (redact mode) parked secret pushes. Never throws. */
+/** The bookkeeping_gc step: spool and the restored values' mirror, pending redactions, old backup refs, and (redact mode) parked secret pushes. Never throws. */
 export async function secretPublishMaintenance(engine: BrainEngine): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   const add = (key: string, n: number) => { if (n) out[key] = (out[key] ?? 0) + n; };
@@ -189,7 +172,6 @@ export async function secretPublishMaintenance(engine: BrainEngine): Promise<Rec
     if (!loc || seen.has(loc.common)) continue;
     seen.add(loc.common);
     try { add('publish_redactions_finished', (await finishRedactions(engine, root)).redactions); } catch { /* retried next pass */ }
-    try { add('replaced_files_deleted', pruneReplacedFiles(loc.common)); } catch { /* retried next pass */ }
     try { add('redact_backup_refs_deleted', pruneBackupRefs(root)); } catch { /* not a checkout git can read */ }
   }
   if (onPushMode() === 'redact') {
