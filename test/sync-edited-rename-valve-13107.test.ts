@@ -83,7 +83,9 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
           const root = join(home, 'content');
           mkdirSync(join(root, 'notes'), { recursive: true });
           for (let i = 0; i < count; i++) writeFileSync(file(root, `Note${i}.md`), body(i));
-          git(root, 'init', '-q'); commit(root);
+          git(root, 'init', '-q');
+          git(root, 'config', 'user.name', 'Example Writer'); git(root, 'config', 'user.email', 'writer@example.invalid');
+          commit(root);
           await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [root]);
           if (stopFirst) {
             await stopImport(engine, root);
