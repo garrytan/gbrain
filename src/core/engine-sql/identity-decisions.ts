@@ -68,8 +68,8 @@ export interface PendingIdentityMember extends IdentityMemberRef { decision_id: 
 /** A page that moved from `slug` to another name `at`: every name it had, the last one first. */
 export interface IdentityRename extends IdentityMemberRef { names: string[]; at: string }
 
-/** renames: the renames away from the names asked for. revision: decisionsRevision of the rows read, for an apply that must not overwrite a newer change (expectRevision). */
-export interface IdentityDecisionsRead { decisions: IdentityDecision[]; pending: PendingIdentityMember[]; renames: IdentityRename[]; revision: string }
+/** renames: the renames away from the names asked for. unsettled: pages are still linked by an overruled decision (the next apply unlinks them). revision: decisionsRevision of the rows read, for an apply that must not overwrite a newer change (expectRevision). */
+export interface IdentityDecisionsRead { decisions: IdentityDecision[]; pending: PendingIdentityMember[]; renames: IdentityRename[]; unsettled: boolean; revision: string }
 
 export interface ApplyIdentityDecisionsInput {
   /** Decisions written as given (decided_at defaults to now). */
@@ -143,21 +143,21 @@ export const decisionOrder = (a: Pick<IdentityDecision, 'verdict' | 'decided_by'
 
 /**
  * The decisions that stopped counting because a rename showed another one to be about the same pages (#13325): a "same"
- * two of whose pages a "different" keeps apart, and a "different" whose pages all sit in one "same" (decisionOrder says
- * which counts). Decisions whose pages kept their names are left as they are.
+ * two of whose pages a "different" keeps apart, or one of whose pages is marked as not a person, and a "different" whose
+ * pages all sit in one "same" (decisionOrder says which counts). Decisions whose pages kept their names are left as they are.
  */
 export function overruledDecisions(decisions: ReadonlyArray<Pick<IdentityDecision, 'decision_id' | 'verdict' | 'members' | 'members_now' | 'decided_by' | 'decided_at'>>): Set<string> {
   const overruled = new Set<string>();
   if (!decisions.some(d => d.members_now)) return overruled;
-  const counting = new Map<string, Array<{ verdict: IdentityVerdict; renamed: boolean; pages: Set<string> }>>();
+  const counting = new Map<string, Array<{ verdict: IdentityVerdict; renamed: boolean; alone: boolean; pages: Set<string> }>>();
   for (const d of [...decisions].sort(decisionOrder)) {
     const pages = new Set((d.members_now ?? d.members).map(refKey));
-    const held = { verdict: d.verdict, renamed: !!d.members_now, pages };
+    const held = { verdict: d.verdict, renamed: !!d.members_now, alone: d.verdict === 'different' && d.members.length === 1, pages };
     const others = new Set([...pages].flatMap(k => counting.get(k) ?? []));
-    if (pages.size > 1 && [...others].some(o => {
+    if ((pages.size > 1 || held.alone) && [...others].some(o => {
       if (o.verdict === d.verdict || !(o.renamed || held.renamed)) return false;
       const shared = [...pages].filter(k => o.pages.has(k)).length;
-      return d.verdict === 'same' ? shared > 1 : shared === pages.size;
+      return d.verdict === 'same' ? shared > 1 || o.alone : shared === pages.size;
     })) { overruled.add(d.decision_id); continue; }
     for (const k of pages) counting.set(k, [...counting.get(k) ?? [], held]);
   }
@@ -204,7 +204,14 @@ export async function listIdentityDecisions(exec: LegacyUnscopedRead, renamesOf:
       FROM slug_rename_history h
      WHERE h.new_slug <> h.old_slug AND EXISTS (SELECT 1 FROM unnest(${renamesOf.map(m => m.source_id)}::text[], ${renamesOf.map(m => m.slug)}::text[]) AS n(source_id, slug)
        WHERE n.source_id = h.source_id AND n.slug = h.old_slug)`) : { rows: [] };
-  return { decisions, renames, pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })), revision };
+  const unsettled = overruled.length > 0 && (await exec.run(sqlFragment`
+    SELECT 1 FROM entity_identities ei
+     WHERE ei.established_by = 'dedupe:confirm'
+       AND ei.entity_id IN (SELECT entity_id FROM entity_identity_reviews WHERE verdict = 'same' AND decision_id = ANY(${overruled}::text[]))
+       AND NOT EXISTS (SELECT 1 FROM ${memberPagesFragment(overruled)}
+         WHERE r.verdict = 'same' AND r.entity_id = ei.entity_id AND p.id = ei.page_id AND p.source_id = ei.source_id)
+     LIMIT 1`)).rows.length > 0;
+  return { decisions, renames, unsettled, pending: pending.map(p => ({ decision_id: p.decision_id, source_id: p.source_id, slug: p.slug, reason: p.reason })), revision };
 }
 
 /** The members whose page names readers, sits under a folder rule or carries a private label: not every reader may read them. */

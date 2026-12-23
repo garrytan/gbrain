@@ -295,6 +295,20 @@ describe('without a repository', () => {
     expect((await engine.purgeDeletedPages(72)).slugs.sort()).toEqual(['people/one', 'people/two']);
   });
 
+  test('a decision that no longer counts is not revived by moving it: the rejection of the same pages stays the newer one', async () => {
+    await twins('people/x', 'Alex Example', 'alex@example.invalid');
+    await cli(['confirm', (await groupOf('people/x', 'people/x'))!]);
+    await renameTwins('people/x', 'people/a');
+    await engine.applyIdentityDecisions({ upsert: [row(different(both('people/a')))] });
+    await twins('people/b', 'Kim Example', 'kim@example.invalid');
+    await renameTwins('people/b', 'people/c');
+    await renameTwins('people/a', 'people/b');
+    await twins('people/x', 'Sam Example', 'sam@example.invalid');
+    await recordDecisions(engine, [different(both('people/x'))], 'test: the newcomers');
+    expect(await identities()).toEqual([]);
+    expect(await apart()).toEqual(['people/b', 'people/x']);
+  });
+
   test("the owner's older decision moves on when only an automatic link holds its new id", async () => {
     await twins('people/a', 'Alex Example', 'alex@example.invalid');
     await recordDecisions(engine, [different(both('people/a'))], 'test');
@@ -377,6 +391,18 @@ describe('without a repository', () => {
       }
       expect(await linkAll()).toMatchObject({ ignored: 1 });
       expect(await linked()).toEqual(['gc:people/c-gina-new', 'source-b:people/gina-b']);
+    });
+
+    test.each(['ignore', 'link'])('of an older and a newer decision about a renamed contact the newer one counts: %s', async newer => {
+      await page('people/alice', 'Alice Example', { email: 'alice@example.invalid' });
+      await contact('people/c-old', 'Alice Example', 'alice@example.invalid');
+      const link = (slug: string) => row({ verdict: 'same', members: [ref(slug, 'gc'), ref('people/alice')], group_id: null, entity_id: 'person-a', canonical: ref('people/alice'), decided_by: 'owner' });
+      const ignore = (slug: string) => row(different([ref(slug, 'gc')]));
+      await engine.applyIdentityDecisions({ upsert: [newer === 'ignore' ? link('people/c-old') : ignore('people/c-old')] });
+      await rename('people/c-old', 'people/c-new', 'gc');
+      await engine.applyIdentityDecisions({ upsert: [newer === 'ignore' ? ignore('people/c-new') : link('people/c-new')] });
+      expect(await linked()).toEqual(newer === 'ignore' ? [] : ['default:people/alice', 'gc:people/c-new']);
+      expect(await apart()).toEqual(newer === 'ignore' ? ['people/c-new'] : []);
     });
 
     test.each(['link-contacts', 'decide'])('a newcomer and her contact get their own identity from %s, not the one of the person who had the name', async how => {
@@ -508,7 +534,11 @@ describe('with a repository', () => {
     await put(b);
     const plan = await planAutoLinks(engine);
     expect(plan.collapses.map(x => x.collapse)).toContain(decisionId(pair));
-    const spy = spyOn(engine, 'applyIdentityDecisions').mockImplementation(async () => { throw new Error('projection interrupted'); });
+    const apply = engine.applyIdentityDecisions.bind(engine);
+    const spy = spyOn(engine, 'applyIdentityDecisions').mockImplementation(async input => {
+      if (input.upsert?.some(d => d.origin === 'git')) throw new Error('projection interrupted');
+      return apply(input);
+    });
     await expect(recordDecisions(engine, [different(pair)], 'test')).rejects.toThrow('projection interrupted');
     spy.mockRestore();
     expect((await applyAutoLinks(engine, plan)).collapses.find(x => x.collapse === decisionId(pair))!.status).toBe('skipped');
@@ -541,6 +571,39 @@ describe('with a repository', () => {
     await syncIdentityDecisions(engine, 'default');
     expect(await apart()).toEqual(['people/alice-example', 'people/alice-example,people/alice-q', 'people/alice-example,people/alice-r']);
     expect(files()).toEqual([decisionId(pair), decisionId([ref('people/alice-example'), ref('people/alice-r', 'source-b')])].sort());
+  });
+
+  test('a commit that fails loses no decision, also not one that only the database had', async () => {
+    const [a, b] = [both('people/a'), both('people/b')];
+    const put = (slug: string, extra: Record<string, unknown> = {}) => page(slug, 'Alice Example', extra, 'source-b');
+    await put('people/b');
+    await engine.applyIdentityDecisions({ upsert: [row(different(b))] });
+    await rename('people/b', 'people/c', 'source-b');
+    await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'people/b', 'people/c')");
+    await put('people/a');
+    await recordDecisions(engine, [different(a)], 'test');
+    await rename('people/a', 'people/b', 'source-b');
+    await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'people/a', 'people/b')");
+    await put('people/b', { readable_by: ['person:owner'] });
+    __resetPrivateVisibilityCacheForTests();
+    await expect(recordDecisions(engine, [different(a)], 'test: the newcomers', [{ path: 'people/john-example.md', text: 'taken' }])).rejects.toThrow('already exists');
+    await syncIdentityDecisions(engine, 'default');
+    expect([...new Set(await apart())]).toEqual(['people/b', 'people/c']);
+    await recordDecisions(engine, [different(a)], 'test: the newcomers');
+    expect([...new Set(await apart())]).toEqual(['people/a', 'people/b', 'people/c']);
+    expect(files()).toEqual([decisionId(a)]);
+  });
+
+  test('the next sync takes back an automatic link of two pages the owner had rejected before a rename', async () => {
+    const pair = both('people/alice-example');
+    await recordDecisions(engine, [different(pair)], 'test');
+    await move('people/alice-example', 'people/alice-new');
+    const members = [ref('people/alice-new'), ref('people/alice-example', 'source-b')];
+    await recordDecisions(engine, [{ verdict: 'same', members, group_id: null, entity_id: 'person-x', canonical: members[0]!, decided_by: 'dedupe:auto:C2' }], 'test', [], { recheck: async ds => ds });
+    await engine.executeRaw("INSERT INTO entity_identities (entity_id, source_id, page_id, confidence, established_by, canonical) SELECT 'person-x', source_id, id, 1, 'dedupe:confirm', false FROM pages WHERE (source_id, slug) IN (('default', 'people/alice-new'), ('source-b', 'people/alice-example'))");
+    expect(await linked()).toHaveLength(2);
+    await syncIdentityDecisions(engine, 'source-b');
+    expect(await linked()).toEqual([]);
   });
 
   test('rejecting a confirmed group after git mv removes the old decision file in the same commit', async () => {

@@ -208,11 +208,11 @@ export async function linkPendingDecisions(engine: BrainEngine): Promise<void> {
   if (home) await projectIdentityDecisions(engine, home); else await engine.applyIdentityDecisions({});
 }
 
-export interface IdentityProjectionPlan { home: IdentityHome; upsert: Array<Omit<IdentityDecision, 'evidence'> & { evidence?: string[] | null }>; remove: string[]; invalid: string[]; pending: number; revision: string }
+export interface IdentityProjectionPlan { home: IdentityHome; upsert: Array<Omit<IdentityDecision, 'evidence'> & { evidence?: string[] | null }>; remove: string[]; invalid: string[]; pending: number; unsettled: boolean; revision: string }
 
 /** What a projection of the files committed at `rev` would write, read against the current rows. Writes nothing. */
 export async function planIdentityProjection(engine: BrainEngine, home: IdentityHome, rev = 'HEAD'): Promise<IdentityProjectionPlan> {
-  const { decisions, pending, revision } = await engine.listIdentityDecisions();
+  const { decisions, pending, unsettled, revision } = await engine.listIdentityDecisions();
   const mine = new Map(decisions.filter(d => d.origin === 'git' && d.home_source_id === home.sourceId).map(d => [d.decision_id, d]));
   const files = await committedDecisionFiles(home.root, rev);
   const upsert: IdentityProjectionPlan['upsert'] = [];
@@ -240,13 +240,13 @@ export async function planIdentityProjection(engine: BrainEngine, home: Identity
   }
   const present = new Set(files.map(f => f.id));
   const remove = [...mine.keys()].filter(id => !present.has(id));
-  return { home, upsert, remove, invalid, pending: pending.length, revision };
+  return { home, upsert, remove, invalid, pending: pending.length, unsettled, revision };
 }
 
 /** Applies a projection plan in one transaction, unless the rows changed since the plan read them: then it writes nothing and is stale. */
 export async function applyIdentityProjection(engine: BrainEngine, plan: IdentityProjectionPlan): Promise<ProjectionResult & { stale?: true }> {
   const { home, upsert, remove, invalid } = plan;
-  if (!upsert.length && !remove.length && !plan.pending) return { source_id: home.sourceId, upserted: 0, removed: 0, invalid, linked: 0, unlinked: 0 };
+  if (!upsert.length && !remove.length && !plan.pending && !plan.unsettled) return { source_id: home.sourceId, upserted: 0, removed: 0, invalid, linked: 0, unlinked: 0 };
   const r = await engine.applyIdentityDecisions({ upsert, remove, expectRevision: plan.revision });
   if (r.stale) return { source_id: home.sourceId, upserted: 0, removed: 0, invalid, linked: 0, unlinked: 0, stale: true };
   return { source_id: home.sourceId, upserted: upsert.length, removed: remove.length, invalid, linked: r.linked, unlinked: r.unlinked };
@@ -385,7 +385,7 @@ type MovedDecision = DecisionInput & Pick<IdentityDecision, 'git_export' | 'deci
  * What recording `decisions` does to older decisions whose pages were renamed since (#13325). One about the same pages is
  * replaced. One whose recorded names now belong to other pages shares its id with the new decision, so it is recorded
  * again under the names its pages have now instead of being written over; a decision that holds that id moves on the same
- * way.
+ * way. An overruled one doesn't move: the decision that counts instead is about its pages already.
  */
 function renamedDecisions(read: IdentityDecisionsRead, decisions: readonly DecisionInput[]): { again: MovedDecision[]; replaced: IdentityDecision[] } {
   const rows = new Map(read.decisions.map(d => [d.decision_id, d]));
@@ -398,7 +398,7 @@ function renamedDecisions(read: IdentityDecisionsRead, decisions: readonly Decis
   const queue = [...ids].flatMap(id => rows.get(id) ?? []);
   for (let d = queue.pop(); d; d = queue.pop()) {
     const to = idNow(d);
-    if (!to || to === d.decision_id || ids.has(to)) continue;
+    if (d.overruled || !to || to === d.decision_id || ids.has(to)) continue;
     const holder = moved.get(to) ?? rows.get(to);
     if (holder && idNow(holder) !== to) queue.push(holder);
     else if (holder && decisionOrder(holder, d) < 0) continue;
@@ -467,10 +467,11 @@ export async function recordDecisions(engine: BrainEngine, decisions: DecisionIn
     if (!kept.length) return [];
     recorded = kept;
     left = replaced.filter(d => !inGit(d.decision_id));
-    // A decision whose page may not be named in the repository any more moves to the database instead.
+    // The rows first, all of them: a failed commit then loses no decision that only the database had. One whose page may
+    // not be named in the repository any more stays a row.
+    if (again.length) await engine.applyIdentityDecisions({ upsert: again.map(row) });
     const hidden = await unpublishableMembers(engine, home.sourceId, again);
     const rows = again.filter((_, i) => hidden[i] !== null).map(row);
-    if (rows.length) await engine.applyIdentityDecisions({ upsert: rows });
     return [...pageFiles.map(f => ({ ...f, create: true as const })),
       ...await decisionFiles(engine, home, [...kept, ...again.filter((_, i) => hidden[i] === null)]),
       ...[...replaced, ...rows].filter(d => inGit(d.decision_id)).map(d => ({ path: decisionPath(d.decision_id), text: null }))];
@@ -577,8 +578,9 @@ export async function syncIdentityDecisions(engine: BrainEngine, sourceId: strin
     if (home) {
       const r = await projectIdentityDecisions(engine, home);
       if (r.invalid.length && home.sourceId === sourceId) log?.(`[dedupe] ${r.invalid.length} decision file(s) in source ${sourceId} do not validate and were skipped: ${r.invalid.slice(0, 5).join(', ')}`);
-    } else if ((await engine.listIdentityDecisions()).pending.length) {
-      await engine.applyIdentityDecisions({});
+    } else {
+      const { pending, unsettled } = await engine.listIdentityDecisions();
+      if (pending.length || unsettled) await engine.applyIdentityDecisions({});
     }
     await fillDecisionEvidence(engine);
   } catch (e) {
