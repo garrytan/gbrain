@@ -429,6 +429,12 @@ export function transcriptPartId(meta: Pick<ParsedSession['meta'], 'harness' | '
   return `${provider ?? meta.harness}-${transcriptFullId(meta.sessionId, provider)}-p${part}`;
 }
 
+/** Each message's own time, or the one carried from the message before it; before any, the session's start or its first time. */
+export function messageTimes(startedAt: string | undefined, messages: readonly TranscriptMessage[]): string[] {
+  let last = startedAt || messages.find(m => m.timestamp)?.timestamp || '';
+  return messages.map(m => (last = m.timestamp || last));
+}
+
 /**
  * Render one redacted session into 1..N part pages. `layout` comes from what
  * is stored (default `single`); `partTargetBytes` is the page ceiling for a
@@ -450,7 +456,8 @@ export function renderSessionParts(
   const { meta, messages } = session;
   if (!messages.length) throw new Error('renderSessionParts: session has no messages');
 
-  const firstTs = meta.startedAt || messages.find((m) => m.timestamp)?.timestamp;
+  const times = messageTimes(meta.startedAt, messages);
+  const firstTs = meta.startedAt || times[0];
   if (!firstTs) {
     throw new Error(
       `session ${meta.sessionId} carries no timestamps — refusing to fabricate provenance`,
@@ -463,12 +470,9 @@ export function renderSessionParts(
   }, opts.provider);
   // One or more rendered blocks per message: the whole message is escaped,
   // then split into continuation blocks (same anchor) when it cannot fit a part.
-  let lastTs = firstTs;
   const blocks: Array<{ text: string; bytes: number; continued: boolean; message: number }> = messages.flatMap((m, message) => {
-    const ts = m.timestamp || lastTs;
-    lastTs = ts;
     const text = neutralizeOutsideText(m.text);
-    const fragments = messageBlocks(`**${speakerLabel(m)}** (${anchorTimestamp(ts)}): `, text, partTargetBytes - 2);
+    const fragments = messageBlocks(`**${speakerLabel(m)}** (${anchorTimestamp(times[message]!)}): `, text, partTargetBytes - 2);
     return fragments.map((f) => ({ text: f, bytes: Buffer.byteLength(f, 'utf8') + 2, continued: fragments.length > 1, message }));
   });
 

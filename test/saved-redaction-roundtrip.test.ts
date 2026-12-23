@@ -19,18 +19,19 @@ const TEXTS = [`deploy ${KEY}`, `password: ${PASSWORD}`, `saved ${PASSWORD} ok`,
 
 test('a page that hides values reads the same when its chat is saved again, and what was added is saved as given', async () => {
   let seed = 7;
-  const below = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const below = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
   const patterns = loadImportRedactionPatterns('/nonexistent');
   let hidden = 0;
   for (let run = 0; run < 600; run++) {
     let at = Date.UTC(2026, 9, 1, 10);
-    const message = (step: number): ParsedSession['messages'][number] => ({
-      role: below(2) ? 'user' : 'assistant', timestamp: new Date(at += step).toISOString(),
+    const startedAt = new Date(at).toISOString();
+    const message = (step: number, dated = true): ParsedSession['messages'][number] => ({
+      role: below(2) ? 'user' : 'assistant', timestamp: new Date(at += step).toISOString(), ...(dated ? {} : { timestamp: undefined }),
       ...(below(4) ? {} : { speaker: below(2) ? 'alice-example' : `bob ${KEY}` }),
       text: Array.from({ length: 1 + below(4) }, () => TEXTS[below(TEXTS.length)]!).join(below(2) ? '\n' : ' '),
     });
-    const messages = Array.from({ length: 1 + below(12) }, () => message(below(3) * 20_000));
-    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: `chat-${run}`, startedAt: messages[0]!.timestamp!, title: [`about ${KEY}`, 'about work', `${'long '.repeat(below(60))}${KEY} ${'title '.repeat(below(60))}`][below(3)]! }, messages };
+    const messages = Array.from({ length: 1 + below(12) }, () => message(below(3) * 20_000, below(8) > 0));
+    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: `chat-${run}`, startedAt, title: [`about ${KEY}`, 'about work', `${'long '.repeat(below(60))}${KEY} ${'title '.repeat(below(60))}`][below(3)]! }, messages };
     const earlier = redactSession(session, { patterns, labeledEcho: true });
     const plain = redactSession(session, { patterns: [], credentials: false });
     const redacted = below(2) ? earlier : redactSession(session, { patterns });
@@ -102,7 +103,7 @@ test('a title or metadata value keeps its secret-store marker only while it is t
   const id = 'ss_0123456789ab';
   const marker = `<REDACTED:aws_access_key:${id}>`;
   const other = ['AKIA', 'QRSTUVWXYZABCDEF'].join('');
-  const saved = (original: () => string | null) => ({ titles: [`about ${marker}`], minutes: new Map(), repeats: [], original, cronJob: null });
+  const saved = (original: () => string | null) => ({ titles: [`about ${marker}`], markers: marker, minutes: new Map(), original, cronJob: null });
   const patterns = loadImportRedactionPatterns('/nonexistent');
   const both = (key: string, original: () => string | null) => {
     const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title: `about ${key}`, raw: { cwd: `/srv/${key}` } }, messages: [] };
@@ -147,8 +148,37 @@ test('turning the setting on keeps the store id in a title, a speaker and metada
   const on = redactSession(session, { patterns });
   const at = Date.UTC(2026, 9, 1, 10);
   const earlier = () => redactSession(session, { patterns, labeledEcho: true });
-  const kept = keepHidden(session, on, earlier, { titles: [`about ${MARKER}`], minutes: new Map([[at, [{ at, speaker: `bob ${MARKER}`, text: 'hello' }]]]), repeats: [], original: () => KEY, cronJob: null });
+  const kept = keepHidden(session, on, earlier, { titles: [`about ${MARKER}`], markers: MARKER, minutes: new Map([[at, [{ at, speaker: `bob ${MARKER}`, text: 'hello' }]]]), original: () => KEY, cronJob: null });
   expect(kept.session.meta.title).toBe(`about ${MARKER}`);
   expect(kept.session.messages[0]!.speaker).toBe(`bob ${MARKER}`);
   expect(keepHiddenRaw(session, on.session.meta.raw!, earlier, { cwd: `/srv/${MARKER} alice@example.com` }, () => KEY).cwd).toBe(`/srv/${MARKER} <REDACTED:user-pattern>`);
+});
+
+test('a title or metadata value that ends in an ellipsis keeps every word added to it, and a cut title stays as it was', () => {
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const again = (title: string, stored: string) => {
+    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title, raw: { title } }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', text: 'hello' }] };
+    const plain = redactSession(session, { patterns: [], credentials: false });
+    const earlier = () => redactSession(session, { patterns, labeledEcho: true });
+    const kept = keepHidden(session, plain, earlier, { titles: [stored], markers: '', minutes: new Map(), original: () => null, cronJob: null });
+    return [renderSessionParts(kept, { sourcePath: '', layout: 'single' }).parts[0]!.frontmatter.title, keepHiddenRaw(session, plain.session.meta.raw!, earlier, { title: stored }, () => null).title];
+  };
+  const grown = 'about <REDACTED:aws_access_key>… and the rest, mail bob@example.com';
+  expect(again(`about ${KEY}… and the rest, mail bob@example.com`, 'about <REDACTED:aws_access_key>…')).toEqual([grown, grown]);
+  for (let before = 90; before < 220; before++) {
+    const title = `${'x'.repeat(before)} ${KEY} ${'y'.repeat(200)}`;
+    const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', text: 'hello' }] };
+    const stored = renderSessionParts(redactSession(session, { patterns }), { sourcePath: '', layout: 'single' }).parts[0]!.frontmatter.title as string;
+    if (stored.includes('<REDACTED:')) expect(again(title, stored)[0], `${before}`).toBe(stored);
+  }
+});
+
+test('an undated opening message of an archived day keeps its store id, and so does a moved one while the setting is on', () => {
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const session: ParsedSession = { meta: { harness: 'codex', sessionId: 'chat', startedAt: '2026-10-01T09:00:00.000Z' }, messages: [{ role: 'user', text: `deploy ${KEY}` }, { role: 'assistant', timestamp: '2026-10-01T10:00:00.000Z', text: 'done' }] };
+  const at = Date.UTC(2026, 9, 1, 10);
+  const again = (minute: number, on: boolean) => keepHidden(session, redactSession(session, on ? { patterns } : { patterns: [], credentials: false }), () => redactSession(session, { patterns, labeledEcho: true }),
+    { titles: [], markers: MARKER, minutes: new Map([[minute, [{ at: minute, speaker: 'User', text: `deploy ${MARKER}` }]]]), original: () => KEY, cronJob: null }, [0, 1]).session.messages[0]!.text;
+  expect([again(at, false), again(at, true), again(at - 60_000, true)]).toEqual([`deploy ${MARKER}`, `deploy ${MARKER}`, `deploy ${MARKER}`]);
+  expect(again(at - 60_000, false)).toBe(`deploy ${KEY}`);
 });
