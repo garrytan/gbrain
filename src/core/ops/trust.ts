@@ -14,12 +14,45 @@
  * owner page, refused guest_promotion_owner_only for anyone but the owner.
  * Never import from '../operations.ts' here (cycle).
  */
-import { opError, type Operation } from './contract.ts';
+import { opError, type Operation, type OperationContext } from './contract.ts';
+import { explicitReadAdmission, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { pageTrustForRead } from './get-page-projection.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { factVisibilitySql } from '../access/member-facts.ts';
+import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { ownerOnlyTakeAllowedSql, privateProvenanceFilterUnderPolicy, privatePagesFilterForCaller, worldOnlyFacts } from '../search/private-visibility.ts';
 import { requireOwnerConfirmation } from '../trust/confirm.ts';
-import { applyOwnerAction, previewOwnerAction } from '../trust/owner-actions.ts';
-import { parseTrustRef } from '../trust/refs.ts';
+import { applyOwnerAction, confirmTargetNotFound, previewOwnerAction } from '../trust/owner-actions.ts';
+import { parseTrustRef, type TrustRef } from '../trust/refs.ts';
 import { currentVerifiedLocalWriter } from '../persistence/identity.ts';
 import { PAGE_MUTATION_PARAMS } from '../persistence/params.ts';
+
+type ConfirmRef = Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>;
+
+/** Whether this connection reads the target, under the rules `recall`, `takes_list` and `get_page` apply to it. */
+async function readsConfirmTarget(ctx: OperationContext, ref: ConfirmRef): Promise<boolean> {
+  const scope = sourceScopeOpts(ctx);
+  const sources = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId, ...explicitReadAdmission(ctx)] : null);
+  const policy = await readPolicyOpts(ctx, sources ? { sourceIds: sources } : {});
+  if (ref.kind === 'page') {
+    if (!ref.sourceId || (sources && !sources.includes(ref.sourceId))) return false;
+    const page = await ctx.engine.getPage(ref.slug, { ...policy, sourceIds: undefined, sourceId: ref.sourceId });
+    return !!page && await pageTrustForRead(ctx, page, undefined) !== null;
+  }
+  const eligibility = await resolveReadEligibility(ctx);
+  if (schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
+  const read = withEngineScope(ctx.engine, () => ref.kind === 'fact'
+    ? { sql: `SELECT 1 FROM facts t WHERE t.id = $1 AND ($2::text[] IS NULL OR t.source_id = ANY($2::text[]))
+        ${worldOnlyFacts(ctx.remote) ? `AND ${factVisibilitySql('t', ['world'])}` : ''}
+        ${policy.excludePrivate ? `AND ${privateProvenanceFilterUnderPolicy('t')}` : ''} AND ${projectionEligibleSql('facts', 't', eligibility)}`, params: [ref.id, sources] }
+    : { sql: `SELECT 1 FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = $1 AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))
+        AND ($3::text[] IS NULL OR t.holder = ANY($3::text[]))
+        ${policy.excludePrivate ? `AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}` : ''} AND ${projectionEligibleSql('takes', 't', eligibility)}`,
+      params: [ref.id, sources, policy.takesHoldersAllowList ?? null] });
+  return (await ctx.engine.executeRaw(read.sql, read.params)).length > 0;
+}
 
 const confirm_memory: Operation = {
   name: 'confirm_memory',
@@ -41,15 +74,8 @@ const confirm_memory: Operation = {
       throw opError('invalid_params', 'confirm_memory takes f<id>, t<id> or p:<source>/<slug>.',
         'Pass the ref of one fact, take or page (pages with their source, e.g. p:default/notes/alice-example). Trust proposals and held writes are decided on the brain host with gbrain trust review.');
     }
+    if (ctx.remote !== false && !await readsConfirmTarget(ctx, ref)) throw confirmTargetNotFound(ref);
     const preview = await previewOwnerAction(ctx.engine, { action: 'confirm', ref: raw });
-    if (ctx.remote !== false) {
-      const allowed = ctx.auth?.allowedSources ?? (ctx.auth?.sourceId ? [ctx.auth.sourceId] : null);
-      const [sourceRow] = ref.kind === 'page' ? [{ source_id: ref.sourceId! }] : await ctx.engine.executeRaw<{ source_id: string }>(
-        ref.kind === 'fact' ? 'SELECT source_id FROM facts WHERE id = $1' : 'SELECT p.source_id FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = $1', [ref.id]);
-      if (allowed && sourceRow && !allowed.includes(sourceRow.source_id)) {
-        throw opError('not_found', `No ${ref.kind} ${preview.ref} visible to this connection.`, 'Check the ref and the source your connection may use.');
-      }
-    }
     if (ctx.dryRun) return { dry_run: true, action: 'confirm_memory', ref: preview.ref, raises: preview.raises, summary: preview.summary };
     if (!preview.raises) return { action: 'confirm', ref: preview.ref, status: 'unchanged', tier: 'user_confirmed' };
     const confirmation = await requireOwnerConfirmation(ctx, { ref: preview.ref, token: preview.token, summary: preview.summary, command: preview.command });

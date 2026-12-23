@@ -131,6 +131,11 @@ function notFound(ref: string, what: string): Error {
   return opError('not_found', `No ${what} ${ref}.`, 'Check the ref; gbrain trust review lists what is waiting for you.');
 }
 
+/** The answer for a fact, take or page ref that names nothing. */
+export function confirmTargetNotFound(ref: Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>): Error {
+  return notFound(ref.kind === 'page' ? pageRef(ref.sourceId ?? '', ref.slug) : formatTrustRef(ref), ref.kind);
+}
+
 // ---------------------------------------------------------------------------
 // Targets
 // ---------------------------------------------------------------------------
