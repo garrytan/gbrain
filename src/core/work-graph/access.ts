@@ -161,8 +161,10 @@ export interface WorkRequest {
  * Only a liaison may leave its own project, and only along a route; its other
  * limits still apply there. Without a task_id the work takes the login's task.
  *
- * Choosing an id that is taken would tell the caller so. Only a login that can
- * see every item of the project may choose one, or a login held to that item.
+ * Creating work under an id that is taken would tell the caller so. Only a login
+ * that can see every item of the project may choose one, or a login held to that
+ * item and to nothing else. Held to a domain or task too, it cannot see its own
+ * item when that lies outside them.
  */
 async function judgeRequest(
   exec: WorkGraphSqlExec,
@@ -189,7 +191,8 @@ async function judgeRequest(
   const named = request.objective_id ?? (atHome ? principal.objective_id : null);
   let objectiveId = named ?? `obj_${randomUUID()}`;
   if (!(await isWithinWorkLimits(exec, limits, [limits.project_id, taskId, objectiveId, domain]))) throw zeroDisclosureError();
-  const mayCreate = named === null || (atHome && (principal.objective_id !== null || !limits.narrowed));
+  const seesNamed = principal.task_id === null && principal.isolation_domains.length === 0;
+  const mayCreate = named === null || (atHome && seesNamed);
 
   let requestKey: string | null = null;
   if (named === null && request.repeat) {
@@ -211,7 +214,9 @@ export async function permitCreate(
 ): Promise<WorkPermit> {
   const permit = await judgeRequest(exec, principal, request, target, taskId);
   if (!permit.may_create) {
-    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'This login cannot choose the id of new work there. Leave the id out: the server makes one and returns it.');
+    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', principal.objective_id === null
+      ? 'This login cannot choose the id of new work there. Leave the id out: the server makes one and returns it.'
+      : 'This login is held to one work item and cannot create work there. A login that sees the whole project creates it; this login can then open or claim it if its other limits allow.');
   }
   return permit;
 }

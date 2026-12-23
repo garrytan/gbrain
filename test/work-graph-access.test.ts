@@ -420,7 +420,10 @@ for (const kind of testBackends()) {
         const token = (who: string) => `${index}-${who}`;
         const limits = LIMITS.filter((l) => !c.skip?.includes(l.name) && (!l.only || l.only.includes(c.tool)));
         const fits: ReadonlyArray<['tagged' | 'untagged', Login]> = [
-          ['tagged', { task_id: TASK, isolation_domains: [DOMAIN], thread_id: thread, ...(c.second || c.serverNames ? {} : { objective_id: id.tagged }) }],
+          ['tagged', {
+            thread_id: thread, ...(c.second || c.serverNames ? {} : { objective_id: id.tagged }),
+            ...(c.creates && !c.stage ? {} : { task_id: TASK, isolation_domains: [DOMAIN] }),
+          }],
           ['untagged', {}],
         ];
 
@@ -600,6 +603,21 @@ for (const kind of testBackends()) {
             const next = await attempt(who, how, LEFT_OUT, login);
             expect([next.ok, madeBy(next) === madeBy(first)]).toEqual([true, false]);
           }, TIMEOUT);
+
+          test(`${how}: a login held to one work item within ${name} cannot create it, and is not told whether it is taken`, async () => {
+            const ask = async (state: 'taken' | 'free') => {
+              const [who, id] = [`pinned-${how}-${name}-${state}`, `obj-pinned-${how}-${name.replaceAll(' ', '-')}-${state}-${RUN}`];
+              await g.seed(who, 'captain', { ...login, objective_id: id });
+              if (state === 'taken') await g.prepare(id, true, 'created');
+              const { result, added, removed } = await g.changed(async () => [await attempt(who, how, id, login, 'evt-same', id), await attempt(who, how, LEFT_OUT, login, 'evt-same', id)]);
+              expect([state, added, removed]).toEqual([state, [], []]);
+              return result.map((reply) => shape(reply, id) as Body);
+            };
+            const [taken, free] = [await ask('taken'), await ask('free')];
+            expect([taken.map((reply) => reply.code), free]).toEqual([[NOT_FOUND, NOT_FOUND], taken]);
+            if (how !== 'work_create_objective') return;
+            for (const { message } of taken) expect([message, message.includes('Leave the id out')]).toEqual([expect.stringContaining('held to one work item'), false]);
+          }, TIMEOUT);
         }
       }
 
@@ -627,7 +645,7 @@ for (const kind of testBackends()) {
 
       test('a login held to one work item may name it, or leave it out', async () => {
         const [named, unnamed] = [`obj-held-a-${RUN}`, `obj-held-b-${RUN}`];
-        for (const [who, only] of [['held-a', named], ['held-b', unnamed]] as const) await g.seed(who, 'captain', { objective_id: only, task_id: TASK, isolation_domains: [DOMAIN] });
+        for (const [who, only] of [['held-a', named], ['held-b', unnamed]] as const) await g.seed(who, 'captain', { objective_id: only });
         const make = (who: string, objective_id: string | undefined) => g.call(who, 'work_create_objective', { project_id: HOME, objective_id, event_id: 'evt-held', isolation_domain: DOMAIN });
         for (const attempted of ['first', 'again']) {
           expect([attempted, (await make('held-a', named)).objective_id, (await make('held-b', LEFT_OUT)).objective_id]).toEqual([attempted, named, unnamed]);
@@ -637,6 +655,23 @@ for (const kind of testBackends()) {
         for (const objective_id of [named, LEFT_OUT]) {
           expect((await g.call('held-sender', 'work_create_objective', { source_repo: REPO, objective_id, event_id: 'evt-held' })).code).toBe(NOT_FOUND);
         }
+      }, TIMEOUT);
+
+      test('a login held to one work item within a domain and task may claim it once it is there, and may not make follow-up work', async () => {
+        const id = `obj-held-c-${RUN}`;
+        const limits = { objective_id: id, task_id: TASK, isolation_domains: [DOMAIN] };
+        await g.seed('held-c', 'captain', limits);
+        const make = () => g.call('held-c', 'work_create_objective', { project_id: HOME, isolation_domain: DOMAIN, event_id: 'evt-held' });
+        const free = await make();
+        await g.prepare(id, true, 'created');
+        expect([(await make()), free.code]).toEqual([free, NOT_FOUND]);
+        await g.ok('observer', 'work_record_wake_event', { ...base(g.request(id)), revision: 1, event_kind: 'inbound_message', observed_at_utc: iso(), message_id: MESSAGE });
+        for (const follow of [id, LEFT_OUT]) {
+          const { result, added } = await g.changed(() => attempt('held-c', 'message_handled', follow, limits, 'evt-follow', id));
+          expect([result.code, result.message, added]).toEqual([NOT_FOUND, free.message, []]);
+        }
+        const claimed = await attempt('held-c', 'work_claim', LEFT_OUT, limits);
+        expect([claimed.ok, claimed.objective_id, claimed.revision]).toEqual([true, id, 2]);
       }, TIMEOUT);
 
       test('two sends of one request at the same moment make one work item', async () => {

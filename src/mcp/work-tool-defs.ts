@@ -84,7 +84,7 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
       additionalProperties: false,
       properties: {
         project_id: { type: 'string', minLength: 1 },
-        objective_id: { type: 'string', minLength: 1, description: 'Work that exists, or an id for new work. Leave it out for new work with expected_revision 1 and the server returns an id. A login limited to a domain or task cannot choose one. Repeating the event_id returns the same work.' },
+        objective_id: { type: 'string', minLength: 1, description: 'Work that exists, or an id for new work. Leave it out for new work with expected_revision 1 and the server returns an id. A login limited to a domain or task cannot choose one, and one also held to a single work item can only claim it. Repeating the event_id returns the same work.' },
         expected_revision: { type: 'integer', minimum: 1 },
         event_id: { type: 'string', minLength: 1 },
         isolation_domain: { type: 'string', minLength: 1 },
@@ -363,7 +363,7 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
         source_repo: { type: 'string', minLength: 1, description: 'Routes to the project that owns this repository, such as owner/repo.' },
         project_id: { type: 'string', minLength: 1 },
         isolation_domain: { type: 'string', minLength: 1 },
-        objective_id: { type: 'string', minLength: 1, description: 'Leave it out and the server returns an id. A login limited to a domain or task, and a liaison routing into another project, cannot choose one.' },
+        objective_id: { type: 'string', minLength: 1, description: 'Leave it out and the server returns an id. A login limited to a domain or task, and a liaison routing into another project, cannot choose one. A login also held to a single work item cannot create it.' },
         event_id: { type: 'string', minLength: 1, description: 'Repeat it after a lost reply to get the same objective back. New work needs a new one.' },
         title: { type: 'string', minLength: 1 },
         assign_to_principal: { type: 'string', minLength: 1, description: 'Own project only; also needs next_deadline_utc.' },
