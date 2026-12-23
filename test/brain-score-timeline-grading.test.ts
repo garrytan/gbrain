@@ -17,6 +17,8 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { _resetPackCacheForTests } from '../src/core/schema-pack/registry.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { loadTimelineGradedPredicate } from '../src/core/timeline-grading.ts';
+import { formatDoctorBrainScoreCheck } from '../src/commands/doctor/brain-score.ts';
+import { formatResult } from '../src/cli/main.ts';
 
 let engine: PGLiteEngine;
 const home = mkdtempSync(join(tmpdir(), 'gbrain-5828-'));
@@ -94,5 +96,28 @@ describe('#5828 timeline component grades entity/temporal pages only', () => {
     _resetPackCacheForTests();
     const fallback = await env(() => loadTimelineGradedPredicate(engine));
     expect(fallback('note')).toBe(true);
+  });
+
+  test('#11660: health and doctor name the pages that were graded', async () => {
+    await seed(1, 1);
+    const lines = async () => {
+      const health = await env(() => engine.getHealth());
+      return {
+        score: health.timeline_coverage_score,
+        doctor: formatDoctorBrainScoreCheck({ ...health, brain_score: 60 }, false, { breakdown: true }).message,
+        cli: formatResult('get_health', health),
+      };
+    };
+    const loaded = await lines();
+    expect(loaded.score).toBe(15);
+    expect(loaded.doctor).toContain('timeline density (entity and event pages) 15/15');
+    expect(loaded.cli).toContain('Timeline density (entity and event pages): 15/15');
+
+    await engine.setConfig('schema_pack', 'no-such-pack-example');
+    _resetPackCacheForTests();
+    const missing = await lines();
+    expect(missing.score).toBe(8);
+    expect(missing.doctor).toContain('timeline density (all linkable pages; schema pack unavailable) 8/15');
+    expect(missing.cli).toContain('Timeline density (all linkable pages; schema pack unavailable): 8/15');
   });
 });

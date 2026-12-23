@@ -34,6 +34,7 @@ import { resolveBrainId as resolveBrainIdForDbMarker } from '../core/brain-resol
 import { captureHookSessionCwd } from '../core/session-cwd.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AIGatewayConfig } from '../core/ai/types.ts';
+import { timelineScopeLabel } from '../core/timeline-grading.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, type OperationMeta, opError, opOwnsSource } from '../core/ops/contract.ts';
 import { cliOps } from './op-manifest.ts';
@@ -1684,7 +1685,7 @@ export function formatResult(
         lines.push(`Timeline coverage (entity pages): ${entityNa}`);
       }
       if (h.timeline_coverage_score !== undefined) {
-        lines.push(`Timeline density (entity and event pages): ${h.timeline_coverage_score}/15 (brain-score component)`);
+        lines.push(`Timeline density (${timelineScopeLabel(h.timeline_graded_scope)}): ${h.timeline_coverage_score}/15 (brain-score component)`);
       }
       if (Array.isArray(h.most_connected) && h.most_connected.length > 0) {
         lines.push('Most connected entities:');
