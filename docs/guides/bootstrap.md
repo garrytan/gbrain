@@ -426,6 +426,17 @@ brain. Simultaneous editing from two machines is ordinary git conflict
 territory — `sources push` pulls divergence-safely (commit first, rebase pull,
 loud on conflicts).
 
+## Moving or renaming the workspace folder
+
+The hooks push only the folder that bootstrap or attach recorded on this machine.
+After you rename or move it, nothing is pushed until you run `gbrain bootstrap
+attach` in the new folder and follow the steps it prints. Until then each session
+start and `gbrain doctor` (`bootstrap_push_health`) say so. Notes written in the
+meantime stay in the folder and go out with the next push. Where gbrain manages
+the pages, it saves none until the source points at the new folder, and files
+that aren't pages (`MEMORY.md`, daily notes) are committed with
+`gbrain git commit-push`.
+
 ## Several agents, one brain (seats)
 
 When more than one agent feeds the same brain (two Claude Code homes, Claude

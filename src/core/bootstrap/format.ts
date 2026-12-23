@@ -156,6 +156,16 @@ export function readReceipt(gbrainHomeDir: string): InstallReceipt | null {
   }
 }
 
+/**
+ * True when the folder a receipt records no longer holds the workspace and `dir` holds the same agent's: it was renamed
+ * or moved after setup. A second clone never matches while the recorded folder is there.
+ */
+export function workspaceMovedTo(receipt: InstallReceipt, dir: string): boolean {
+  if (existsSync(manifestPath(receipt.workspace_dir))) return false;
+  const state = readManifest(dir);
+  return state.state === 'initialized' && state.manifest.source_id === receipt.source_id && state.manifest.agent_name === receipt.agent_name;
+}
+
 /** Discriminated receipt state — writers must not treat "newer" or "invalid"
  * the same as "absent" (silently clobbering created_paths/registrations
  * strands uninstall) [CX2-12]. */
