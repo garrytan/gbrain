@@ -3,7 +3,7 @@
  *
  * 1. Protects: a cost cap GBrain cannot read (`1,50`, `$1`, `0`, nothing) refuses before anything is sent instead of
  *    being replaced by a larger one (gbrain#13605); a standing per-run preapproval covers only a known estimate;
- *    `onboard --auto` and MCP `run_onboard` accept a yes and run under the plan's own amount.
+ *    `onboard --auto` and MCP `run_onboard` accept a yes, and `run_onboard` runs under the plan's own amount.
  * 2. Fails when `parseConsentFlags` reads a bad amount as "no cap given", when `coverEffect` approves an unknown
  *    cost, or when a yes counts the manual-only steps that never run.
  * 3. consent.test.ts pins the consent matrix with readable amounts only; cap-flag.test.ts pins the commands that
@@ -138,10 +138,10 @@ describe('a cost cap GBrain cannot read', () => {
     expect(parseFlags(['--budget-usd', '2.5', '--limit', '10'])).toMatchObject({ budgetUsd: 2.5, budgetUsdExplicit: true, limit: 10 });
   });
 
-  test('a readable amount, no amount and an off word are as before', async () => {
+  test('a readable amount is the limit; no amount and an off word mean no limit', async () => {
     expect(await requireConsent(paid(['--yes', '--max-usd', '1.50']), quiet)).toMatchObject({ cap_usd: 1.5, cap_source: 'user' });
     for (const args of [['--yes'], ['--yes', '--max-usd', 'off']]) {
-      expect(await requireConsent(paid(args), quiet)).toMatchObject({ cap_usd: 30, cap_source: 'derived' });
+      expect(await requireConsent(paid(args), quiet)).toMatchObject({ cap_usd: null, cap_source: null });
     }
     expect(await reindex('--yes', '--max-usd', '1.50')).toBe('exit 0');
     expect(embedCalls).toBeGreaterThan(0);
@@ -174,10 +174,10 @@ describe('gbrain onboard --auto and MCP run_onboard', () => {
   const op = operations.find(o => o.name === 'run_onboard')!;
   const ctx = () => ({ engine, config: {} as never, logger: console as never, dryRun: false, remote: true, auth: { scopes: ['admin'] } as never }) as unknown as OperationContext;
 
-  test('a yes is enough, and the run prints what it may spend', async () => {
+  test('a yes is enough: on the command line it has no limit, over MCP it prints what it may spend', async () => {
     const run = await onboard('--yes');
     expect(run.result).toBe('exit 0');
-    expect(run.text).toMatch(/--yes: running the plan\. This process stops once it has spent \$\d+\.\d{2} .*a separate worker runs isn't counted/);
+    expect(run.text).toMatch(/--yes: running the plan, estimated at \$\d+\.\d{2}\. No limit is set\./);
     expect(await op.handler(ctx(), { mode: 'auto', target_score: 0, yes: true })).toMatchObject({ approved_max_usd: 0.25 });
   }, 120_000);
 

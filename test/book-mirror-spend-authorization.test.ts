@@ -53,10 +53,16 @@ describe('book-mirror spend authorization', () => {
     expect(rows).toHaveLength(2);
     const records = rows.map(r => parseSpendAuthorization(r.spend_authorization)!);
     expect(new Set(records.map(r => r.group_id)).size).toBe(1);
-    expect(records[0]).toMatchObject({ kind: 'authorized', of: 2, command: 'book-mirror', cap_source: 'derived', via: 'yes' });
+    expect(records[0]).toMatchObject({ kind: 'authorized', of: 2, command: 'book-mirror', cap_usd: null, uncapped: true, via: 'yes' });
     expect(records[0]!.argv).toEqual(['gbrain', 'book-mirror', '--chapters-dir', dir, '--slug', 'a-book', '--model', 'anthropic:claude-opus-4-7']);
     expect(JSON.stringify(rows[0]!.data)).not.toContain('spend_authorization');
     expect(stderr).toContain(`under group ${records[0]!.group_id}`);
+  });
+
+  test('a model without a known price is named before the yes', async () => {
+    const stderr = await run(['--chapters-dir', dir, '--slug', 'b-book', '--model', 'anthropic:claude-unpriced-example', '--dry-run']);
+    expect(stderr).toContain('est. cost:   unknown');
+    expect(stderr).toContain("GBrain has no price for anthropic:claude-unpriced-example, so it can't say what this costs.");
   });
 
   test('a rerun keeps queued children on their authorization and names the cancel-and-resubmit commands', async () => {

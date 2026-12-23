@@ -38,7 +38,7 @@ export type CapSource = 'derived' | 'default' | 'user';
 
 export interface Authorization {
   consented_effects: Effect[];
-  /** null only when no paid effect. */
+  /** null: no paid effect, or paid work without a limit because the user named none. */
   cap_usd: number | null;
   cap_source: CapSource | null;
   via: 'yes' | 'max_usd' | 'tokenmax' | 'preapproval' | 'apply_flag' | 'non_interactive_flag' | 'tty_prompt' | 'below_ask_amount';
@@ -84,13 +84,9 @@ export interface ConsentEnv {
   note?: (line: string) => void;
 }
 
-/**
- * Cap for paid work that has no estimate and no user cap. Matches the
- * per-command defaults already shipped (enrich and extract-conversation-facts
- * `DEFAULT_MAX_COST_USD`).
- */
+/** Cap of paid jobs queued before the approval was stored on the row (`legacy_default`). */
 export const DEFAULT_PAID_CAP_USD = 5;
-/** `--yes` without `--max-usd`: estimate × 1.5, never below this floor. */
+/** The amount an approved held page or an MCP `run_onboard` gets without its own: estimate × 1.5, never below this floor. */
 export const DERIVED_CAP_MULTIPLIER = 1.5;
 export const DERIVED_CAP_FLOOR_USD = 0.25;
 
@@ -166,23 +162,18 @@ export function parseConsentFlags(args: readonly string[]): ConsentFlags {
 const stderrLine = (line: string) => { process.stderr.write(`${line}\n`); };
 const ceilCents = (usd: number) => Math.ceil(usd * 100 - 1e-9) / 100;
 
-/** `--yes` without `--max-usd`: estimate × 1.5, floor $0.25, rounded up to the cent. */
+/** Estimate × 1.5, floor $0.25, rounded up to the cent. */
 export function derivedCapUsd(estUsd: number): number {
   return ceilCents(Math.max(estUsd * DERIVED_CAP_MULTIPLIER, DERIVED_CAP_FLOOR_USD));
 }
 
-function capFor(req: ConsentRequest, flags: ConsentFlags, paidVia: Via, pre: ConsentPreapprovals, env: ConsentEnv): { cap_usd: number; cap_source: CapSource } {
+function capFor(req: ConsentRequest, flags: ConsentFlags, paidVia: Via, pre: ConsentPreapprovals, env: ConsentEnv): { cap_usd: number | null; cap_source: CapSource | null } {
   if (flags.maxUsd !== null) return { cap_usd: flags.maxUsd, cap_source: 'user' };
   if (paidVia === 'preapproval') return { cap_usd: pre.paid!.max_usd_per_run!, cap_source: 'user' };
   if (env.configuredCapUsd !== undefined) return { cap_usd: env.configuredCapUsd, cap_source: 'user' };
-  const note = env.note ?? stderrLine;
-  if (typeof req.est_usd === 'number' && Number.isFinite(req.est_usd)) {
-    const cap = derivedCapUsd(req.est_usd);
-    note(`[consent] ${req.command}: cost cap ${formatUsdAmount(cap)} (the ${formatUsdAmount(req.est_usd)} estimate x${DERIVED_CAP_MULTIPLIER}). Set your own with --max-usd <usd>.`);
-    return { cap_usd: cap, cap_source: 'derived' };
-  }
-  note(`[consent] ${req.command}: no cost estimate, so the default ${formatUsdAmount(DEFAULT_PAID_CAP_USD)} cap applies. Set your own with --max-usd <usd>.`);
-  return { cap_usd: DEFAULT_PAID_CAP_USD, cap_source: 'default' };
+  const cost = typeof req.est_usd === 'number' && Number.isFinite(req.est_usd) ? `the estimate is ${formatUsdAmount(req.est_usd)}` : 'the cost is unknown in advance';
+  (env.note ?? stderrLine)(`[consent] ${req.command}: ${cost}, and no limit is set, so the run goes to the end. Set one with --max-usd <usd>.`);
+  return { cap_usd: null, cap_source: null };
 }
 
 // ── the matrix ─────────────────────────────────────────────────────────────

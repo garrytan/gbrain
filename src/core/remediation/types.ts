@@ -75,6 +75,8 @@ export interface RemediationOpts {
    * does, instead of waiting out the step timeout. Set by the CLI entry point.
    */
   inlineJobs?: boolean;
+  /** Print what the run has cost so far. Set by the CLI entry points. */
+  showSpend?: boolean;
   /** Cap inner loop iterations (default: Infinity). */
   maxJobs?: number;
   /** USD cap for total plan cost. Pre-flight refuse + mid-run BudgetExhausted gate. */

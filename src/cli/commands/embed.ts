@@ -82,7 +82,7 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
     if (opts.includes('--held')) await quoteHeldPages(engine, opts, plan);
     if (opts.includes('--dry-run')) {
       if (estimable && !scope.unestimated && !jsonRequested(args)) {
-        console.log(`[dry-run] ${plan.work}; ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args, plan.est_usd)}`);
+        console.log(`[dry-run] ${plan.work}; ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args)}`);
       }
       return { authorization: null, plan };
     }
@@ -135,7 +135,7 @@ const EMBED_USAGE = [
   '  --no-images skips the automatic stale image and OCR sweep. --images runs only the image sweep, in the foreground.',
   '  It calls the configured embedding provider, which bills per token. Above sync.cost_gate_min_usd (default $0.50; off = never ask), and',
   '  always for --all and --held, it asks first; without a terminal it then stops with exit 3 and the consent payload',
-  '  unless --yes (cap: the estimate x1.5), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after',
+  '  unless --yes (no limit), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after',
   '  the user agrees. --dry-run previews with no provider calls. Local text providers need no approval when no paid image or OCR work is in scope.',
   '  A projected cost over the cap exits 1 without running. A resumable mid-run budget stop exits 11.',
 ].join('\n');

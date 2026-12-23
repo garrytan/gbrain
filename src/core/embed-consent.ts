@@ -36,7 +36,7 @@ import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
 import { effectiveEmbeddingRatePerMTok, overrideFor, priceChatUsage } from './budget/reservation-cost.ts';
 import { formatUsdAmount } from './budget/format-usd.ts';
-import { DEFAULT_PAID_CAP_USD, derivedCapUsd, parseConsentFlags, requireConsent, type Authorization } from './consent.ts';
+import { parseConsentFlags, requireConsent, type Authorization } from './consent.ts';
 import { opError } from './ops/contract.ts';
 
 /** Job names whose handler is an embedding backfill (an explicit `jobs submit` of one is paid work). */
@@ -162,10 +162,9 @@ export function describeModelRate(model: string, overrides: PricingOverrides, ch
   return `${model} (custom rate ${formatUsdAmount(rate.input)}${output} per million tokens)`;
 }
 
-export function previewCap(args: readonly string[], estimate: number | null) {
-  const explicit = parseConsentFlags(args).maxUsd;
-  const cap = explicit ?? (estimate === null ? DEFAULT_PAID_CAP_USD : derivedCapUsd(estimate));
-  return `${explicit === null ? 'proposed ' : ''}cap ${formatUsdAmount(cap)}`;
+export function previewCap(args: readonly string[]) {
+  const { maxUsd } = parseConsentFlags(args);
+  return maxUsd === null ? 'no limit set' : `cap ${formatUsdAmount(maxUsd)}`;
 }
 
 export async function planEmbedBackfill(engine: BrainEngine, scope: EmbedBackfillScope) {
@@ -226,7 +225,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
   if (!plan.paid) return null;
   const est = plan.est_usd;
   const cost = est === null ? 'cost unknown in advance' : `estimated at ${formatUsdAmount(est)}`;
-  const quote = `${plan.work}; ${cost}, ${previewCap(opts.args, est)}`;
+  const quote = `${plan.work}; ${cost}, ${previewCap(opts.args)}`;
   const auth = await requireConsent({
     command: opts.command,
     effects: ['paid'],

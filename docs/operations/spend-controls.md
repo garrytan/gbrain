@@ -43,30 +43,27 @@ Without a terminal and without authorization, nothing runs: the command exits
 to the user, and whose `fix` is the exact command to run once they agree.
 `--json` never implies consent.
 
-What authorizes paid work, and the cap it runs under:
+What authorizes paid work, and the cap it runs under. GBrain adds no cap of its
+own to a run the user approved:
 
 | Authorization | Cap | `cap_source` |
 |---|---|---|
 | `--max-usd <n>` / `--max-cost <n>` | `<n>`. An amount GBrain can't read (`1,50`, `$1`, `0`) refuses before anything is sent; it is never replaced by a larger one | `user` |
-| a configured cap for the command (for example `embed.backfill_max_usd`) | that value | `user` |
+| a configured cap for the command (for example `decide.budget.daily_usd`) | that value | `user` |
 | the user's preapproval `consent.preapprove.paid.max_usd_per_run <usd>` (covers runs whose estimate is at or under it; a run with an unknown cost asks) | the preapproved limit | `user` |
-| `--yes` alone | the estimate × 1.5, floor $0.25, printed before the run | `derived` |
-| `--yes` alone, no estimate and no configured cap | the default cap ($5), printed | `default` |
-| `spend.posture=tokenmax` | the derived/default cap above, except `enrich` and `reindex-code` (below) | `derived` / `default` |
+| `--yes` alone, or `y` at the prompt | none; the estimate is printed, or that the cost is unknown | — |
+| `spend.posture=tokenmax` | none | — |
 
-- **`tokenmax` on `enrich` and `reindex-code` is uncapped.** On those two
-  commands `spend.posture=tokenmax` means no ceiling: an unattended run
-  proceeds uncapped (spend still ledgered). Everywhere
-  else `tokenmax` authorizes the run under the derived cap. An explicit
-  `--max-usd` always wins.
-- **A derived cap that runs out** stops the command with exit 1, a checkpoint
-  and the exact resume command (`--max-usd <n>`); doctor's `agent_contract`
-  check then suggests the preapproval command. Raise the cap only with the
-  user's agreement.
+- **A run without a cap goes to the end.** Stop it with Ctrl-C, or
+  `gbrain jobs cancel --group <id>` for queued jobs. An explicit `--max-usd`
+  always wins.
+- **Three things keep an amount without `--max-usd`:** a held page
+  (`gbrain embed --held --yes`) and MCP `run_onboard` with `yes: true` get the
+  estimate × 1.5, floor $0.25; `gbrain migrate embeddings --yes` gets the
+  printed worst case. Jobs queued with a cap keep it.
 - **Unpriced models** (a model gbrain has no per-token rate for, for example
-  a newly released one): under a derived or default cap the run
-  **warns and proceeds** (`BUDGET_TRACKER_NO_PRICING` on stderr; the cap
-  cannot meter it). Under a cap the user set (`--max-usd`, a configured cap
+  a newly released one): without a cap the run
+  **warns and proceeds** (`BUDGET_TRACKER_NO_PRICING` on stderr). Under a cap the user set (`--max-usd`, a configured cap
   or a preapproval) it **blocks** with `no_pricing` and nothing is spent: the
   refusal's `fix` has `inputs` telling the agent to look up the model's
   per-token rates (for example by web search on the provider's pricing page)
@@ -92,9 +89,9 @@ durable spend meter and settles its measured usage; an attempt that never
 reports usage stays charged. When other jobs' attempts are in flight the job
 waits (delayed, no attempt burned, at most 6 times); when settled spend
 reaches the cap the job dies with `derived_cap_exhausted` or
-`cost_cap_exceeded`, the group amounts and the rerun command. `--max-usd off`
-(or `spend.posture=tokenmax` on `enrich`) stores an uncapped approval: nothing
-is reserved and spend is still ledgered. Group controls:
+`cost_cap_exceeded`, the group amounts and the rerun command. Without
+`--max-usd` the approval is stored uncapped: nothing is reserved and spend is
+still ledgered. Group controls:
 `gbrain jobs list --group <id> --json`, `gbrain jobs cancel --group <id>`.
 
 Spend-authorized jobs need upgraded workers: an older worker cannot claim
@@ -166,12 +163,12 @@ message that names the setting. `gbrain sync` saves the pages and leaves the emb
 | Backfill per-job budget | `embed.backfill_max_usd` | `10` | caps the job's tracker | `off` (`0`/garbage → default, fail-closed) | uncapped (still ledgered) |
 | Backfill cooldown | `embed.backfill_cooldown_min` | `10` | skips re-submission inside window | — (latency knob, not spend) | **not** bypassed |
 | `reindex-code` cost gate | — (preview before re-embed) | — | TTY prompt / non-TTY refuse + exit 3 (`confirmation_required`) | `--max-cost off` | runs uncapped (still ledgered) |
-| `reindex --markdown` consent gate | — | — | TTY prompt / non-TTY exit 3; a queued job needs the approval stored at submit | `--dry-run`, `--no-embed` | derived cap |
+| `reindex --markdown` consent gate | — | — | TTY prompt / non-TTY exit 3; a queued job needs the approval stored at submit | `--dry-run`, `--no-embed` | no cap |
 | `migrate embeddings` consent gate | — (plan + estimate before provider migration) | — | TTY y/N prompt / non-TTY refuse + exit 3 (`confirmation_required`) | `--yes` | estimate marked informational, but **still prompts** (guards a destructive schema rebuild, not just spend). A yes is enough: without `--max-cost-usd` it authorizes the printed worst case |
-| `enrich` | `--max-usd` (per-call) | — | non-TTY without `--yes`/`--max-usd`: refuse + exit 3 (`confirmation_required`); `--yes` runs under the derived cap | `--max-usd off` | runs uncapped (still ledgered) |
+| `enrich` | `--max-usd` (per-call) | — | non-TTY without `--yes`/`--max-usd`: refuse + exit 3 (`confirmation_required`); `--yes` runs without a cap | `--max-usd off` | runs uncapped (still ledgered) |
 | Dream `enrich_thin` per-run caps | `cycle.enrich_thin.max_total_cost_usd` / `cycle.enrich_thin.max_cost_usd` / `cycle.enrich_thin.max_pages_per_tick` | `0.50` per run / `1.00` per source / `3` pages per source (about $0.01 a page). The phase runs only after `gbrain config set cycle.enrich_thin.enabled true` | stops the run at the cap | `gbrain config set cycle.enrich_thin.enabled false` | **not** consulted |
 | Dream `enrich_thin` daily caps | `cycle.enrich_thin.max_daily_cost_usd` / `cycle.enrich_thin.max_daily_pages` | unset (no daily cap) | stops the phase for the rest of the owner's day (`brain.timezone`, UTC when unset), counted across every run that day, on top of the per-tick caps (`max_cost_usd`, `max_total_cost_usd`, `max_pages_per_tick`) | `gbrain config set cycle.enrich_thin.enabled false` (`0` on a cap = no enrich that day; a value that is not a number skips the phase with `daily_cap_invalid` until fixed) | **not** consulted |
-| `onboard --auto` | `--max-usd` (per-call) | — | [asks](#when-gbrain-asks-first) above `sync.cost_gate_min_usd` or when a step pays for more than embedding; without a terminal it then needs `--yes` or `--max-usd` (exit 2). It runs under the plan's estimate × 1.5, floor $0.25; manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
+| `onboard --auto` | `--max-usd` (per-call) | — | [asks](#when-gbrain-asks-first) above `sync.cost_gate_min_usd` or when a step pays for more than embedding; without a terminal it then needs `--yes` or `--max-usd` (exit 2). An approved run has no cap; manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
 | Image-OCR per-run ceiling | `embedding_image_ocr_max_images` / `embedding_image_ocr_max_usd` | `200` images / `$1.00` (estimated) | skips OCR over-cap (import continues; skips counted in `ocr_skipped_budget`, surfaced by doctor `ocr_health`) | `0` disables that cap | **not** bypassed (per-run cap, not a tracker gate) |
 | Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `0` = spend nothing | **not** consulted (phase budget enforces regardless) |
 | Atom auto-drain daily cap | `autopilot.auto_drain.max_usd_per_day` | `2.00` | daily cap on drain **attempts** (`floor(max / 0.30)` = 6), not a dollar ledger | `gbrain config set autopilot.auto_drain.enabled false` | **not** consulted |

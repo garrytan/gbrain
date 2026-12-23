@@ -302,7 +302,7 @@ export async function runRemediation(
   // the throw propagates; the caller hook surfaces the actionable --resume hint.
   // Repairs run first under their own tracker; job steps then get a tracker capped at what the repairs left,
   const pricingOverrides = await loadPricingOverrides(engine);
-  const repairTracker = new BudgetTracker({ pricingOverrides, label: 'remediation.repairs', maxCostUsd: remainingCap, capSource: opts.capSource });
+  const repairTracker = new BudgetTracker({ pricingOverrides, label: 'remediation.repairs', maxCostUsd: remainingCap, capSource: opts.capSource, showSpend: opts.showSpend });
   let jobTracker: InstanceType<typeof BudgetTracker> | undefined;
   // Effect kinds embed outside any tracker, so their estimate is reserved up front; paid-model spend no tracker here metered is charged once its step reports it.
   let reservedUsd = 0;
@@ -512,7 +512,7 @@ export async function runRemediation(
       jobsBudgetRefused = true;
       recs = [];
     }
-    jobTracker = new BudgetTracker({ pricingOverrides, label: 'remediation.run', maxCostUsd: afterRepairs, capSource: opts.capSource });
+    jobTracker = new BudgetTracker({ pricingOverrides, label: 'remediation.run', maxCostUsd: afterRepairs, capSource: opts.capSource, showSpend: opts.showSpend });
     watch(jobTracker);
     await withBudgetTracker(jobTracker, runLoop);
   } catch (err) {

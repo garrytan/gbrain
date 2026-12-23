@@ -35,6 +35,8 @@
  * config / engine, 2 usage error.
  */
 
+import { withBudgetTracker } from '../core/ai/gateway.ts';
+import { createBudgetTracker } from '../core/budget/budget-tracker.ts';
 import { basename } from 'node:path';
 import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
 import type { Authorization } from '../core/consent.ts';
@@ -434,8 +436,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
       : `[retriage] ${missCount} file(s) to judge with ${triageModel} — no pricing entry for this model (cannot estimate; the ${UNPRICED_CONFIRM_FILES}-file confirmation gate applies)${auditSuffix}`;
     process.stderr.write(estimateLine + '\n');
     // A4: above the gate the spend needs consent (--yes, --max-usd, tokenmax or
-    // a preapproval); --json never implies it. Without a user cap the soft-stop
-    // runs at the derived cap. Below the gate small sweeps proceed as before.
+    // a preapproval); --json never implies it. Below the gate small sweeps proceed as before.
     if (gateTriggered) {
       const auth = await retriageConsent(engine, args, parsed.json, { missCount, triageModel, estimateUsd, auditSuffix });
       if (!auth) return;
@@ -454,7 +455,8 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
         }
       : undefined;
 
-    const pass = await runTriagePass(engine, transcripts, {
+    const tracker = await createBudgetTracker(engine, { label: 'dream retriage', showSpend: true });
+    const pass = await withBudgetTracker(tracker, () => runTriagePass(engine, transcripts, {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
       maxTokens: config.triage.maxTokens,
@@ -466,7 +468,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
       shouldStop,
       rescue: rescueCfg,
       decide,
-    });
+    }));
     reports = pass.reports;
     for (const [k, v] of pass.byPath) byPath.set(k, v);
     passStats = { judged: pass.judged, cacheHits: pass.cacheHits, unreliable: pass.unreliable, deferred: pass.deferred };
