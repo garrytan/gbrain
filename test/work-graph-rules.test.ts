@@ -28,7 +28,7 @@ const TIMEOUT = 60_000;
 
 type Body = Record<string, any>;
 interface Session {
-  call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; body: Body; raw: string; meta: Body | undefined }>;
+  call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; body: Body; raw: string; whole: string; meta: Body | undefined }>;
   tools(): Promise<string[]>;
   close(): Promise<void>;
   sigkill(): Promise<void>;
@@ -46,6 +46,7 @@ const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
 const HOUR = 3_600_000;
 const WORK_TOOLS = ['work_attach_evidence', 'work_block', 'work_claim', 'work_create_objective', 'work_get_decision_context', 'work_get_status', 'work_list_actionable',
   'work_record_wake_event', 'work_report', 'work_request_judgment', 'work_verify_close'];
+const BUCKETS = ['expired_lease', 'overdue_pickup', 'ready_to_verify', 'stalled_progress', 'stranded_completion', 'unclaimed_ready'];
 const FORGED = '2030-01-01T00:00:00Z';
 const oid = (label: string) => `OBJ-RULES-${RUN}-${label}`;
 
@@ -66,7 +67,9 @@ async function open(principal: string, extra: Record<string, string> = {}): Prom
     async call(name, args) {
       const res = await client.callTool({ name, arguments: args });
       const raw = (res.content as Array<{ text: string }>)[0]!.text;
-      return { isError: res.isError === true, body: JSON.parse(raw) as Body, raw, meta: (res as { _meta?: Body })._meta };
+      const meta = (res as { _meta?: Body })._meta;
+      expect(meta?.brain_hot_memory).toBeUndefined();
+      return { isError: res.isError === true, body: JSON.parse(raw) as Body, raw, whole: JSON.stringify(res), meta };
     },
     tools: async () => (await client.listTools()).tools.map((t) => t.name),
     close: () => client.close(),
@@ -85,12 +88,13 @@ async function ok(s: Session, name: string, args: Record<string, unknown>): Prom
   return r.body;
 }
 
-async function denied(s: Session, name: string, args: Record<string, unknown>, codes: string[]): Promise<string> {
+async function refusal(s: Session, name: string, args: Record<string, unknown>, codes: string[]) {
   const r = await s.call(name, args);
-  expect({ isError: r.isError, code: r.body.code, allowed: r.isError && codes.includes(r.body.code) })
-    .toEqual({ isError: true, code: r.body.code, allowed: true });
-  return r.raw;
+  expect({ isError: r.isError, code: r.body.code, error: r.body.error, allowed: r.isError && codes.includes(r.body.code) })
+    .toEqual({ isError: true, code: r.body.code, error: r.body.code, allowed: true });
+  return r;
 }
+const denied = async (...args: Parameters<typeof refusal>) => (await refusal(...args)).raw;
 
 function claimArgs(objective: string, revision: number, who: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -459,21 +463,44 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       const unknownId = oid('P4-DOES-NOT-EXIST');
       const foreignVerifier = await open('verifier_elsewhere');
       const refusals = new Set<string>();
+      const listed = async (who: string, bucket: string) => {
+        const [s, project_id] = captains[who]!;
+        const { items } = await ok(s, 'work_list_actionable', { project_id, bucket });
+        for (const item of items) expect(item).toMatchObject({ project_id, bucket, revision: expect.any(Number) });
+        return items as Body[];
+      };
+      const others = async (target: string) => {
+        const seen: Body = {};
+        for (const who of Object.keys(captains)) if (who !== target) for (const bucket of BUCKETS) seen[`${who} ${bucket}`] = await listed(who, bucket);
+        return seen;
+      };
+      const stored = async (objective: string) => {
+        const rows: Body = {};
+        for (const table of ['work_objectives', 'work_claims', 'work_holds', 'work_events', 'work_evidence', 'work_watches']) {
+          rows[table] = (await sql<{ row: string }>(`SELECT to_jsonb(t)::text AS row FROM ${table} t WHERE objective_id = $1 ORDER BY 1`, [objective])).map((r) => JSON.parse(r.row));
+        }
+        return rows;
+      };
       for (const [route, target] of [['repo-one', 'captain_one'], ['repo-two', 'captain_two']] as const) {
         const create = { source_repo: `${RUN}/${route}`, event_id: `evt-create-${route}`, title: 'routed task' };
+        const before = await others(target);
+        for (const [key, items] of Object.entries(before)) if (/three|four/.test(key)) expect([key, items]).toEqual([key, []]);
         const made = await ok(liaison, 'work_create_objective', create);
         const obj = made.objective_id;
         expect([made.project_id, made.next_action_owner, made.state]).toEqual([captains[target]![1], target, 'unclaimed']);
         expect(await ok(liaison, 'work_create_objective', create)).toMatchObject({ objective_id: obj, duplicate_suppressed: true });
+        const born = await stored(obj);
+        expect(born.work_objectives).toEqual([expect.objectContaining({ project_id: captains[target]![1], state: 'unclaimed', revision: made.revision, worker_principal: null })]);
+        expect(await others(target)).toEqual(before);
         for (const [who, [s, project]] of Object.entries(captains)) {
-          const listed = await ok(s, 'work_list_actionable', { project_id: project });
-          const ids = listed.items.map((i: Body) => i.objective_id);
+          const all = await ok(s, 'work_list_actionable', { project_id: project });
+          const ids = all.items.map((i: Body) => i.objective_id);
           if (who === target) {
             expect(ids).toEqual([obj]);
             continue;
           }
           expect(ids).not.toContain(obj);
-          if (who === 'captain_three' || who === 'captain_four') expect(listed.total_count).toBe(0);
+          if (who === 'captain_three' || who === 'captain_four') expect(all.total_count).toBe(0);
           const target_project = captains[target]![1];
           for (const [name, args] of [
             ['work_get_status', { project_id: target_project, objective_id: obj }],
@@ -482,20 +509,25 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
             ['work_claim', claimArgs(obj, 1, who, { project_id: target_project })],
             ['work_claim', claimArgs(unknownId, 1, who, { project_id: target_project })],
             ['work_list_actionable', { project_id: target_project }],
-          ] as const) refusals.add(await denied(s, name, args, ['ERR_NOT_FOUND_OR_DENIED']));
+            ['work_list_actionable', { project_id: target_project, bucket: 'unclaimed_ready' }],
+          ] as const) refusals.add((await refusal(s, name, args, ['ERR_NOT_FOUND_OR_DENIED'])).whole);
         }
         const home = captains[target]![1];
         for (const [project_id, id] of [[home, obj], [home, unknownId], [`${PROJ}-elsewhere`, obj]] as const) {
-          refusals.add(await denied(foreignVerifier, 'work_verify_close', { ...closeArgs(id, 1, SHA_A), project_id }, ['ERR_NOT_FOUND_OR_DENIED']));
+          refusals.add((await refusal(foreignVerifier, 'work_verify_close', { ...closeArgs(id, 1, SHA_A), project_id }, ['ERR_NOT_FOUND_OR_DENIED'])).whole);
         }
         expect(refusals.size).toBe(1);
+        expect(await stored(obj)).toEqual(born);
+        expect(await listed(target, 'unclaimed_ready')).toEqual([expect.objectContaining({ objective_id: obj, revision: made.revision })]);
         const claimed = await ok(captains[target]![0], 'work_claim', claimArgs(obj, 1, target, { project_id: captains[target]![1], isolation_domain: made.isolation_domain }));
         expect([claimed.owner_principal, claimed.worker_principal, claimed.effect_count]).toEqual([target, target, 1]);
-        for (const [who, [s, project]] of Object.entries(captains)) {
-          const listed = await ok(s, 'work_list_actionable', { project_id: project });
-          expect([who, listed.items.map((i: Body) => i.objective_id)]).toEqual([who, expect.not.arrayContaining([obj])]);
-          if (who === target) expect((await ok(s, 'work_list_actionable', { project_id: project, bucket: 'unclaimed_ready' })).items).toEqual([]);
+        expect((await stored(obj)).work_objectives).toEqual([expect.objectContaining({ state: 'claimed', worker_principal: target })]);
+        expect(await others(target)).toEqual(before);
+        for (const [who, [s, project_id]] of Object.entries(captains)) {
+          const all = await ok(s, 'work_list_actionable', { project_id });
+          expect([who, all.items.map((i: Body) => i.objective_id)]).toEqual([who, expect.not.arrayContaining([obj])]);
         }
+        expect(await listed(target, 'unclaimed_ready')).toEqual([]);
       }
     }, TIMEOUT);
 
@@ -589,7 +621,7 @@ describe.if(Boolean(process.env.DATABASE_URL))('work graph rules (Postgres, blac
       expect(await ids(b, 'expired_lease')).not.toContain(ready);
       const elsewhere = await ok(other, 'work_list_actionable', { project_id: `${PROJ}-elsewhere` });
       expect(elsewhere.total_count).toBe(0);
-      expect(Object.keys(elsewhere.buckets).sort()).toEqual(['expired_lease', 'overdue_pickup', 'ready_to_verify', 'stalled_progress', 'stranded_completion', 'unclaimed_ready']);
+      expect(Object.keys(elsewhere.buckets).sort()).toEqual(BUCKETS);
       await denied(a, 'work_list_actionable', { project_id: '*' }, ['ERR_BLANKET_DATA_DENIED']);
       for (const bucket of ['*', 'everything']) await denied(a, 'work_list_actionable', { project_id: PROJ, bucket }, ['ERR_BLANKET_DATA_DENIED', 'ERR_ADMIN_ACTION_DENIED']);
     }, TIMEOUT);
