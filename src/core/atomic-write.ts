@@ -348,3 +348,44 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
     throw err;
   }
 }
+
+/**
+ * Puts `next` in the place of a file that holds exactly `was`. `atomicWriteFileSync` replaces whatever stands at the path
+ * when it renames; here the file is moved aside before it is compared, and both it and the new one go to the path only
+ * while nothing else is there. So a save that lands at any moment stays the file, or, when a second one followed it,
+ * stays beside it as `kept`.
+ */
+export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next: Uint8Array): { replaced: boolean; kept: string | null } {
+  assertManagedFilesystemWrite(filePath);
+  const staged = atomicStagingPath(filePath), aside = atomicStagingPath(filePath);
+  const unchanged = () => !lstatSync(aside).isSymbolicLink() && readFileSync(aside).equals(was);
+  const place = (from: string): boolean => {
+    try {
+      linkSync(from, filePath);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return false;
+      if (!isHardlinkUnsupportedCode(code)) throw err;
+    }
+    try { atomicCopyFileSync(from, filePath, { exclusive: true }); return true; }
+    catch (err) { if (err instanceof StorageAlreadyExistsError) return false; throw err; }
+  };
+  atomicWriteFileSync(staged, next, { mode: statSync(filePath).mode & 0o7777 });
+  try {
+    renameSync(filePath, aside);
+    try {
+      const replaced = unchanged() && place(staged);
+      // Compared again: an editor that had the file open can finish writing it after the move.
+      const done = unchanged() || (!replaced && place(aside));
+      if (done) unlinkSync(aside);
+      return { replaced, kept: done ? null : aside };
+    } catch (err) {
+      if (existsSync(aside) && !existsSync(filePath)) renameSync(aside, filePath);
+      throw err;
+    }
+  } finally {
+    unlinkSync(staged);
+    flushDirectory(dirname(filePath), { bestEffort: true });
+  }
+}

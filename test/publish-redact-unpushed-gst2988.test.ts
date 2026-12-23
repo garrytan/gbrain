@@ -620,7 +620,7 @@ for (const [arm, databaseUrl] of [['pglite', undefined], ...(PG_URL ? [['postgre
         const text = readFileSync(file, 'utf8');
         const key = currentKey({ create: false })!;
         const mac = createHmac('sha256', macKeyOf(key.key)).update(token, 'utf8').digest('hex');
-        expect(JSON.parse(text)).toEqual([{ key_id: sealed.key_id, value_mac: mac, repos: [] }]);
+        expect(JSON.parse(text)).toEqual([{ key_id: sealed.key_id, value_mac: mac, repo: null }]);
         expect(text).not.toContain(token);
         expect(text).not.toContain(createHash('sha256').update(token, 'utf8').digest('hex'));
         expect(text).not.toContain(createHmac('sha256', key.key).update(token, 'utf8').digest('hex'));

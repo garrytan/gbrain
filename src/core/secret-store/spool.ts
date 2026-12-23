@@ -21,6 +21,7 @@ import { gbrainPath } from '../config.ts';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
 import { ledgerLocation } from '../git/commit-ledger.ts';
 import { opError } from '../ops/contract.ts';
+import { readManagedMode } from '../persistence/managed-mode.ts';
 import { currentKey, keyById, macKeyOf } from './keyring.ts';
 
 export const spoolDir = () => gbrainPath('secret-store', 'spool');
@@ -87,16 +88,25 @@ export function spoolOnce(input: { root: string; sourceId: string | null; rule: 
   }
 }
 
-/** One restored value in allowed.json. `repos`: the Git repositories of the source it was restored in (absent: an older version wrote the row). */
-interface AllowedRow { key_id: string; value_mac: string; repos?: string[] }
+/** One restored value in allowed.json. `repo`: the Git common dir of that source's checkout here, null without one (absent: an older version wrote the row). */
+interface AllowedRow { key_id: string; value_mac: string; repo?: string | null }
 
-/** Mirrors the store's restored values (key id, value MAC and the source's repositories, never a value) for publishes without the database. */
+/** Mirrors the store's restored values (key id, value MAC and the source's repository, never a value) for publishes without the database. */
 export async function refreshAllowedCache(engine: BrainEngine): Promise<void> {
   const rows = await engine.executeRaw<{ key_id: string; value_mac: string; source_id: string }>("SELECT key_id,value_mac,source_id FROM secret_store WHERE status='allowed' ORDER BY key_id,value_mac,source_id");
-  const repositories = rows.length ? await (await import('../git/redact-finish.ts')).sourceRepositories(engine) : new Map<string, string[]>();
+  const repos = new Map<string, string | null>();
+  if (rows.length) {
+    // The root a restore on this machine writes to, so another host's checkout path never names a repository here.
+    const { pageFileRoot } = await import('./restore-files.ts');
+    const managed = await readManagedMode(engine, { refusal: { subject: 'secrets restore' } });
+    for (const id of new Set(rows.map(row => row.source_id))) {
+      const root = await pageFileRoot(engine, id, managed);
+      repos.set(id, root ? ledgerLocation(root)?.common ?? null : null);
+    }
+  }
   mkdirSync(gbrainPath('secret-store'), { recursive: true, mode: 0o700 });
   const tmp = `${allowedFile()}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(rows.map((r): AllowedRow => ({ key_id: r.key_id, value_mac: r.value_mac, repos: repositories.get(r.source_id) ?? [] })))}\n`, { mode: 0o600 });
+  writeFileSync(tmp, `${JSON.stringify(rows.map((r): AllowedRow => ({ key_id: r.key_id, value_mac: r.value_mac, repo: repos.get(r.source_id) ?? null })))}\n`, { mode: 0o600 });
   renameSync(tmp, allowedFile());
 }
 
@@ -123,7 +133,7 @@ function allowedMatcher(takes: (row: AllowedRow) => boolean): (value: string) =>
  */
 export function restoredMatcher(root: string, opts: { unplaced?: boolean } = {}): (value: string) => boolean {
   let repo: string | undefined;
-  return allowedMatcher(row => row.repos ? row.repos.includes((repo ??= ledgerLocation(root)?.common ?? '')) : opts.unplaced === true);
+  return allowedMatcher(row => row.repo === undefined ? opts.unplaced === true : row.repo !== null && row.repo === (repo ??= ledgerLocation(root)?.common ?? ''));
 }
 
 /** True when the owner restored this value in any source (the allowed.json mirror); false when there is no mirror. */

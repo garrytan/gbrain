@@ -4,9 +4,10 @@
  * marker back, and a push refused any commit that held the restored value. Real repositories with a bare remote and
  * tokens built at runtime; PGLite, and Postgres when DATABASE_URL is set.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -236,6 +237,27 @@ for (const backend of testBackends()) {
       expect(out).toMatchObject({ restored: [], left: [{ slug: SLUG, reason: 'it changed since the preview' }] });
     }), 240_000);
 
+    test('plain checkout: saves that complete while the new file takes its place are kept, both of them', () => plain(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      const { hash } = await previewRestore(engine, id);
+      const file = join(root, FILE), first = `${text(root)}\nThe first save.\n`, second = 'The second save.\n';
+      const { renameSync: rename, linkSync: link } = { ...fs };
+      let saves = 0;
+      const renames = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (saves === 0 && (from === file || to === file)) { saves = 1; writeFileSync(file, first); }
+        rename(from, to);
+      });
+      const links = spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+        if (saves === 1 && to === file) { saves = 2; writeFileSync(file, second); }
+        link(from, to);
+      });
+      try {
+        const { left } = (await applyRestore(engine, id, hash, 'test')).files;
+        const beside = left[0]?.reason.split(' its text is in ')[1];
+        expect([text(root), beside ? readFileSync(beside, 'utf8') : 'no other copy']).toEqual([second, first]);
+      } finally { renames.mockRestore(); links.mockRestore(); }
+    }), 240_000);
+
     test('managed brain: a captured page restores the file its URI names, never a copy at the slug path', () => managed(async ({ engine, root }) => {
       const { id } = await publishRedacted(engine, root);
       const redacted = text(root), captured = join(root, 'inbox/captured-example.md');
@@ -275,6 +297,21 @@ for (const backend of testBackends()) {
       writeFileSync(join(root, FILE), PAGE); commitAll(root, 'restore the note');
       expect(publish(root)).toBe('pushed');
       expect(text(root)).toBe(PAGE);
+    }), 240_000);
+
+    test("managed brain: another host's checkout path never lets a push from an unrelated repository here carry the value", () => managed(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      const other = join(root, '..', 'unrelated');
+      initRepo(other);
+      await engine.executeRaw(`INSERT INTO persistence_host_bindings (worktree_id,host_id,local_path,coordination_path)
+        SELECT worktree_id,$1::uuid,$2,coordination_path FROM persistence_host_bindings`, [randomUUID(), other]);
+      await restore(engine, id);
+      writeFileSync(join(other, FILE), PAGE); commitAll(other, 'a page of its own');
+      addRemote(other);
+      expect(scanRange(other, 'origin/main', 'HEAD').findings.map(f => f.path)).toEqual([FILE]);
+      commitAll(root, 'restore the note');
+      expect(git(root, 'show', `HEAD:${FILE}`)).toContain(SAMPLE);
+      expect(scanRange(root, 'origin/main', 'HEAD').findings).toEqual([]);
     }), 240_000);
 
     test('two values the store already held: each restore finishes page and file, by the id the file shows', () => plain(async ({ engine, root }) => {

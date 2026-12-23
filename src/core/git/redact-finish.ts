@@ -27,38 +27,21 @@ import { BACKUP_KEEP_DAYS, BACKUP_REF_PREFIX, onPushMode, REDACTIONS_FILE } from
 const canonical = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
-/** Every checkout a source records: the sources table and this host's worktree bindings. */
-async function checkoutPaths(engine: BrainEngine): Promise<Array<{ id: string; local_path: string }>> {
+/** Sources whose checkout is `root`, inside it, or holds it (the sources table and this host's worktree bindings), nearest first. */
+async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string }>> {
+  const target = canonical(root);
   const rows = await engine.executeRaw<{ id: string; local_path: string }>('SELECT id, local_path FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id');
   try {
     rows.push(...await engine.executeRaw<{ id: string; local_path: string }>(`SELECT s.source_id AS id, h.local_path FROM persistence_host_bindings h
       JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY s.source_id`));
-  // capability-refusal-ok: the sources' own paths are the answer on an engine without these tables
-  } catch { /* silent-read-ok: a brain without persistence bindings has only its sources' own paths */ }
-  return rows;
-}
-
-/** The Git repositories (common dirs) on this machine that each source's checkouts belong to. */
-export async function sourceRepositories(engine: BrainEngine): Promise<Map<string, string[]>> {
-  const out = new Map<string, string[]>();
-  for (const { id, local_path } of await checkoutPaths(engine)) {
-    const common = ledgerLocation(local_path)?.common;
-    if (common && !out.get(id)?.includes(common)) out.set(id, [...(out.get(id) ?? []), common]);
-  }
-  return out;
-}
-
-/** Sources whose checkout is `root`, inside it, or holds it, nearest first. */
-async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string }>> {
-  const target = canonical(root);
+  } catch { /* a brain without persistence bindings */ }
   const out = new Map<string, string>();
-  for (const row of await checkoutPaths(engine)) {
+  for (const row of rows) {
     const path = canonical(row.local_path);
     if ((inside(path, target) || inside(target, path)) && !out.has(row.id)) out.set(row.id, path);
   }
   return [...out].map(([id, path]) => ({ id, path })).sort((a, b) => Number(b.path === target) - Number(a.path === target) || a.id.localeCompare(b.id));
 }
-
 /** The source whose checkout holds `path` (relative to `root`) most closely, else the first source of `root`. */
 export async function sourceForPath(engine: BrainEngine, root: string, path: string | null): Promise<string | null> {
   const sources = await sourceRoots(engine, root);

@@ -2,15 +2,15 @@
  * The file half of `gbrain secrets restore` (#13299). A publish redaction writes its marker into the page's Markdown
  * file as well as the page, so a restore that stops at the database leaves the two apart: a managed brain then refuses
  * every write to the page (`source_changed`), and importing the file brings the marker back. A managed file goes
- * through the canonical reconcile with the page winning; a file in a plain checkout is edited in place. Both write only
- * over the exact bytes the preview compared, so a save that lands in between keeps its file.
+ * through the canonical reconcile with the page winning; a file in a plain checkout is edited in place. Both replace
+ * only the exact bytes the preview compared, so a save that lands in between stays.
  * Where gbrain does not commit pages itself, the result carries the command that commits the files. Only a file that
  * says what its page says, marker aside, is written. Any other keeps its bytes and is listed with what finishes it.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { atomicWriteFileSync } from '../atomic-write.ts';
+import { replaceUnchangedFileSync } from '../atomic-write.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { withPageLock } from '../page-lock.ts';
@@ -46,7 +46,7 @@ function exactText(data: Buffer): string | null {
 }
 
 /** Where this host keeps the source's page files, null when another host does, undefined when the source has none. */
-async function pageFileRoot(engine: BrainEngine, sourceId: string, managed: boolean): Promise<string | null | undefined> {
+export async function pageFileRoot(engine: BrainEngine, sourceId: string, managed: boolean): Promise<string | null | undefined> {
   if (managed) {
     const binding = await (await import('../persistence/ownership.ts')).getWorktreeBinding(engine, sourceId);
     if (binding) return binding.local_path ? here(join(binding.local_path, binding.relative_path)) : null;
@@ -140,12 +140,10 @@ async function commitsPages(engine: BrainEngine, sourceId: string): Promise<bool
 async function rewritePlain(file: MarkedFile, marker: RegExp, value: string): Promise<string | null> {
   return withPageLock(file.slug, async () => {
     const data = readFileSync(file.path);
-    if (sha256(data) !== file.sha256) return CHANGED;
-    // Read once more when the new bytes are ready to take the file's place: an editor does not take the page lock.
-    atomicWriteFileSync(file.path, exactText(data)!.replace(marker, () => value), { afterStagingFlush: () => {
-      if (isSymlinkLeaf(file.path) || sha256(readFileSync(file.path)) !== file.sha256) throw new Error(CHANGED);
-    } });
-    return null;
+    if (isSymlinkLeaf(file.path) || sha256(data) !== file.sha256) return CHANGED;
+    // An editor does not take the page lock, so the write itself leaves any other bytes in place.
+    const { replaced, kept } = replaceUnchangedFileSync(file.path, data, Buffer.from(exactText(data)!.replace(marker, () => value)));
+    return kept ? `another save landed at the same moment; its text is in ${kept}` : replaced ? null : CHANGED;
   }, { timeoutMs: 5_000 });
 }
 
