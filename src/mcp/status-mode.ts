@@ -8,10 +8,10 @@
  * Recovery: the engine is a lazy proxy (the degraded-engine shape) whose
  * reconnect is gated here: the gate re-reads config and `peekLock()` only
  * (file reads, no lock attempt) and refuses while a live holder or a missing
- * config remains; lock acquisition happens only inside a tool call, at most
- * once per 5 s, only with no live holder. On success serve boots its engine
- * dependents and sends `tools/list_changed`; the full catalog replaces
- * `gbrain_status`.
+ * config remains; lock acquisition happens at most once per 5 s, only with no
+ * live holder: inside a tool call, or from `watchForRelease` once the process
+ * that held the brain let go. On success serve boots its engine dependents
+ * and sends `tools/list_changed`; the full catalog replaces `gbrain_status`.
  *
  * Dependency-light on purpose: server.ts imports it on every boot.
  */
@@ -23,12 +23,13 @@ import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/c
 import { inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
 import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
-import { engineGraduatedFor, graduationStatusReason } from '../core/persistence/graduation-serve-guard.ts';
+import { engineGraduatedFor, graduationHandoffRequested, graduationStatusReason, hostPgliteDataDir } from '../core/persistence/graduation-serve-guard.ts';
 import { inspectGraduationPath } from '../core/persistence/graduation-custody.ts';
+import { liveStatusMarkers, statusMarkerAnswers } from '../core/serve-http-status-marker.ts';
 
 export const STATUS_TOOL_NAME = 'gbrain_status';
 export type StatusReason = 'lock_held' | 'no_brain' | 'config_unreadable' | 'missing_brain' | 'brain_unopenable' | 'repair_failed' | 'engine_graduated';
-/** stdio: a harness-launched server re-probing inside tool calls. http: a `serve --http` daemon re-probing on a 5 s tick. */
+/** stdio: a harness-launched server re-probing inside tool calls and, while another process holds the brain, every 5 s. http: a `serve --http` daemon re-probing on a 5 s tick. */
 export type StatusTransport = 'stdio' | 'http';
 
 export interface StatusModeState {
@@ -126,8 +127,8 @@ export function initialStatusState(fallback: StatusReason): StatusModeState {
 }
 
 /**
- * The one re-probe both transports run (stdio inside a tool call, HTTP on its
- * 5 s tick): classify with file reads only; while still blocked, update the
+ * The one re-probe both transports run (stdio inside a tool call or from
+ * `watchForRelease`, HTTP on its 5 s tick): classify with file reads only; while still blocked, update the
  * state and return null (no lock attempt); otherwise forget memoized
  * readiness and connect once. `connect` is throw-only, so a failed attempt
  * rejects into the caller and never exits the process.
@@ -189,6 +190,11 @@ function restartNote(t: StatusTransport): string {
 /** How the server picks the brain up once the cause is fixed. */
 function recheck(t: StatusTransport): string {
   return t === 'http' ? 'this HTTP server re-checks every 5 s and opens the brain in place' : 'call gbrain_status again and this server opens the brain in place';
+}
+
+/** The same while another process holds the brain, which a stdio server watches for (`watchForRelease`). */
+function recheckHeld(t: StatusTransport): string {
+  return t === 'http' ? recheck(t) : 'this server opens the brain in place by itself within a few seconds';
 }
 
 /** The stdio wait fix calls gbrain_status; an HTTP daemon re-checks on its own. */
@@ -278,7 +284,7 @@ export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'):
   }
   const startHttp: Action = {
     argv: ['gbrain', 'serve', '--http'], consent: ['persistent_install'], actor: 'user', requires_exclusive: true,
-    why: 'Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal).',
+    why: 'Run ONE shared HTTP server for every agent session on this machine (keep it running, e.g. under autopilot or a terminal). If a waiting session opens the brain first, the server waits and takes over once that session closes.',
     then: wireHarnesses,
   };
   const shareHttp: Action = state.lock_owner?.pid !== undefined
@@ -288,8 +294,8 @@ export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'):
   const waitFix: Action = {
     ...statusCall(t), consent: [], actor: 'user', requires_exclusive: false,
     why: concurrentSession(state)
-      ? `Nothing needs fixing: once the session that owns the brain (${owner}) ends, ${recheck(t)} (re-checked at most every 5 s). ${restartNote(t)}`
-      : `Close the session that owns the brain (${owner}); then ${recheck(t)} (re-checked at most every 5 s). ${restartNote(t)}`,
+      ? `Nothing needs fixing: once the session that owns the brain (${owner}) ends, ${recheckHeld(t)}. ${restartNote(t)}`
+      : `Close the session that owns the brain (${owner}); then ${recheckHeld(t)}. ${restartNote(t)}`,
   };
   const user_message = concurrentSession(state)
     ? `Your gbrain brain is open in ${owner.replace(/`/g, '')}. That's expected with two agent sessions open, and nothing needs fixing: session-start context still reaches this session through that server, and this session's memory tools come back once that session ends. If you want both sessions to use memory tools at the same time, I can set up one shared gbrain server. Want that?`
@@ -301,7 +307,7 @@ export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'):
       id: 'lock_recovery',
       question: 'Two agent sessions want the same brain. Close the other session, or share one HTTP server?',
       options: [
-        { id: 'close_owner', label: `Close ${owner.replace(/`/g, '')}; this server recovers on the next gbrain_status call.` },
+        { id: 'close_owner', label: `Close ${owner.replace(/`/g, '')}; this server then opens the brain by itself within a few seconds.` },
         { id: 'share_http', label: 'Run one shared `gbrain serve --http` and connect every harness to it (writes harness config, mints tokens); the full plan is share_http_plan.', argv: shareHttp.argv },
       ],
       default: 'close_owner',
@@ -389,7 +395,7 @@ export function statusPayload(state: StatusModeState, t: StatusTransport = 'stdi
 /** The one tool advertised in status mode. */
 export const STATUS_TOOL_DEF = {
   name: STATUS_TOOL_NAME,
-  description: 'gbrain is running in status-only mode: its brain is locked by another server, missing, damaged (automatic repair failed), or its config is unreadable. Call this for the cause (lock owner, brain path), the fix and what to tell the user; calling it also re-checks and restores the full tool list once the brain can be opened.',
+  description: 'gbrain is running in status-only mode: its brain is locked by another server, missing, damaged (automatic repair failed), or its config is unreadable. Call this for the cause (lock owner, brain path), the fix and what to tell the user; calling it also re-checks and restores the full tool list once the brain can be opened. When another session holds the brain, this server also opens it by itself once that session ends.',
   inputSchema: { type: 'object' as const, properties: {} },
   annotations: { title: 'gbrain status (status-only mode)', readOnlyHint: true },
 };
@@ -416,6 +422,70 @@ export async function attemptStatusRecovery(engine: { getConfig(key: string): Pr
   }
   state.recovered = !isEngineDegraded(engine);
   return state.recovered;
+}
+
+/** How often a waiting stdio server looks whether the process that holds the brain let go. */
+export const STDIO_RECHECK_MS = 5_000;
+
+/** A `serve --http` waiting for the same brain goes first: every session can share it. */
+async function sharedServerWaits(): Promise<boolean> {
+  for (const m of liveStatusMarkers()) if (m.reason === 'lock_held' && await statusMarkerAnswers(m)) return true;
+  return false;
+}
+
+/**
+ * Open the brain without a tool call once the process holding it lets go, so
+ * a second agent session gets its pushed memory back. Only `lock_held` is
+ * watched: a brain that is missing or damaged, or a config that changed, may
+ * be in the middle of a repair or a copy, and waits for a tool call. While
+ * the brain is held a tick only reads files and tries the lock without
+ * waiting; an open that fails for another reason is logged once and ends the
+ * watching. `stop` waits for an open in progress so shutdown can close it.
+ */
+export function watchForRelease(
+  engine: { getConfig(key: string): Promise<unknown> }, state: StatusModeState,
+  opts: { isShuttingDown: () => boolean; intervalMs?: number; log?: (line: string) => void },
+): { stop(): Promise<void> } {
+  const log = opts.log ?? ((line: string) => { process.stderr.write(`${line}\n`); });
+  const startedUnreadable = state.reason === 'config_unreadable';
+  let brain: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inflight: Promise<void> | null = null;
+  let stopped = false;
+  const done = () => stopped || opts.isShuttingDown() || !isEngineDegraded(engine);
+
+  const tick = async (): Promise<void> => {
+    if (state.reason !== 'lock_held') return;
+    brain ??= state.brain_path?.trim();
+    const probed = probeStatus();
+    if (probed) { Object.assign(state, probed); return; }
+    if (!brain || hostPgliteDataDir() !== brain || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
+    try {
+      await engine.getConfig('version');
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      if (!isEngineDegraded(engine) || code === 'pglite_busy' || code === 'serve_status_only') return;
+      Object.assign(state, { lock_owner: undefined }, initialStatusState('brain_unopenable'));
+      log(`[gbrain-serve] the brain is free but did not open: ${(e instanceof Error ? e.message : String(e)).split('\n')[0]}`);
+    }
+  };
+  const schedule = (): void => {
+    if (startedUnreadable || done()) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (done()) return;
+      inflight = tick().catch(() => { /* the next tick looks again */ }).finally(() => { inflight = null; schedule(); });
+    }, opts.intervalMs ?? STDIO_RECHECK_MS);
+    timer.unref?.();
+  };
+  schedule();
+  return {
+    stop: async () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      await inflight;
+    },
+  };
 }
 
 /** `gbrain_status` as an MCP result (never isError: the status IS the answer). */

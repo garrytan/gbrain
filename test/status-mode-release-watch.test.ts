@@ -1,0 +1,136 @@
+/**
+ * The background re-check of a status-only stdio serve (`watchForRelease`, src/mcp/status-mode.ts): it opens the brain
+ * once the process that held it lets go, and only then. A brain that vanished while it waited (moved, being restored), a
+ * config that names another brain, and a brain that is free but does not open are left to a tool call. Real files under a
+ * temp GBRAIN_HOME; the engine is a stand-in that counts the opens. The two-process behavior is
+ * test/serve-status-self-recovery.serial.test.ts.
+ */
+import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DEGRADED_STATE } from '../src/core/degraded-marker.ts';
+import { initialStatusState, statusPayload, watchForRelease } from '../src/mcp/status-mode.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const TICK = 10;
+const settle = () => new Promise(r => setTimeout(r, TICK * 15));
+
+async function waiting(run: (h: {
+  brain: string; opens: () => number; logs: string[]; state: ReturnType<typeof initialStatusState>;
+  hold(): void; release(): void; setConfig(path: string): void; onOpen(fn: () => Promise<void>): void; stop(): Promise<void>; shutDown(): void;
+}) => Promise<void>): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'gb-watch-'));
+  await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+    const brain = join(home, 'brain.pglite');
+    const lockDir = join(brain, '.gbrain-lock');
+    const setConfig = (path: string) => writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: path }));
+    // A lock another live process recorded: the parent of this test process.
+    const hold = () => { mkdirSync(lockDir, { recursive: true }); writeFileSync(join(lockDir, 'lock'), JSON.stringify({ pid: process.ppid, subcommand: 'serve', argv: ['gbrain', 'serve'] })); };
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    mkdirSync(brain);
+    setConfig(brain);
+    hold();
+    let live = false, opens = 0, shuttingDown = false;
+    let open = async () => {};
+    const engine = { [DEGRADED_STATE]: () => !live, getConfig: async () => { opens++; await open(); live = true; return null; } };
+    const logs: string[] = [];
+    const state = initialStatusState('lock_held');
+    expect(state.reason).toBe('lock_held');
+    const watch = watchForRelease(engine, state, { isShuttingDown: () => shuttingDown, intervalMs: TICK, log: line => logs.push(line) });
+    try {
+      await run({ brain, opens: () => opens, logs, state, hold, setConfig, release: () => rmSync(lockDir, { recursive: true }),
+        onOpen: fn => { open = fn; }, stop: () => watch.stop(), shutDown: () => { shuttingDown = true; } });
+    } finally {
+      await watch.stop();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
+describe('watchForRelease', () => {
+  test('never opens a held brain, opens it once it is free, then stops', async () => {
+    await waiting(async h => {
+      await settle();
+      expect(h.opens()).toBe(0);
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(1);
+      expect(h.logs).toEqual([]);
+    });
+  });
+
+  test('losing the brain to another process keeps it waiting, without a line in the log', async () => {
+    await waiting(async h => {
+      h.onOpen(async () => { h.hold(); throw Object.assign(new Error('held again'), { code: 'pglite_busy' }); });
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(1);
+      expect(h.state.reason).toBe('lock_held');
+      h.onOpen(async () => {});
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(2);
+      expect(h.logs).toEqual([]);
+    });
+  });
+
+  test('a brain that vanished while it waited is not opened when something appears at its path', async () => {
+    await waiting(async h => {
+      renameSync(h.brain, `${h.brain}.moved`);
+      await settle();
+      expect(h.state.reason).toBe('missing_brain');
+      mkdirSync(h.brain);
+      await settle();
+      expect(h.opens()).toBe(0);
+    });
+  });
+
+  test('a config that names another brain is left to a tool call', async () => {
+    await waiting(async h => {
+      await settle();
+      const other = `${h.brain}-other`;
+      mkdirSync(other);
+      h.setConfig(other);
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(0);
+    });
+  });
+
+  test('a free brain that does not open is tried and logged once, and the status stops naming the old holder', async () => {
+    await waiting(async h => {
+      h.onOpen(async () => { throw new Error('example open failure\nwith a second line'); });
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(1);
+      expect(h.logs).toEqual(['[gbrain-serve] the brain is free but did not open: example open failure']);
+      const payload = statusPayload(h.state);
+      expect(payload.reason).toBe('brain_unopenable');
+      expect(payload.lock_owner).toBeUndefined();
+      expect(JSON.stringify(payload.fix)).toContain('call gbrain_status again');
+    });
+  });
+
+  test('shutdown starts no open, and stop waits for one in progress', async () => {
+    await waiting(async h => {
+      h.shutDown();
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(0);
+    });
+    await waiting(async h => {
+      let finish!: () => void;
+      h.onOpen(() => new Promise(r => { finish = r; }));
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(1);
+      let stopped = false;
+      const stopping = h.stop().then(() => { stopped = true; });
+      await settle();
+      expect(stopped).toBe(false);
+      finish();
+      await stopping;
+    });
+  });
+});

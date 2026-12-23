@@ -4,8 +4,9 @@
  * by a live holder, no brain, a missing or repair-failed brain, unreadable
  * config). `runStatusModeServe` is the one entry point for both transports and
  * `reprobe` (src/mcp/status-mode.ts) the one re-probe: stdio answers the MCP
- * handshake with one `gbrain_status` tool and re-probes inside tool calls
- * through the gated lazy engine; `--http` serves the status listener
+ * handshake with one `gbrain_status` tool and re-probes through the gated lazy
+ * engine, inside tool calls and every 5 s while another process holds the
+ * brain (`watchForRelease`); `--http` serves the status listener
  * (serve-http-status.ts) and re-probes on a 5 s background tick.
  *
  * Skipped under `--fail-fast` / GBRAIN_SERVE_FAIL_FAST=1 so supervisors keep
