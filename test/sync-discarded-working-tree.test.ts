@@ -4,7 +4,7 @@
  * Fails when: a sync answers `up_to_date` while a page holds text that is in no file and no commit, a restored file's
  * page stays deleted, or a removed untracked file's page stays live. PGLite; Postgres too when DATABASE_URL is set.
  */
-import { expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { persistSavedIdea } from '../src/commands/brainstorm.ts';
 import { manageGitignore } from '../src/commands/sync/gitignore.ts';
+import { runSources } from '../src/commands/sources.ts';
 import { discardedWorkingTree, COMMITTED, discard, discardAll, editPage, engine, git, makeDirty, pages, record, repo, sync, syncFrom, write } from './helpers/discarded-working-tree.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
