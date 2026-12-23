@@ -3,7 +3,7 @@ import { readSourceFreshness } from '../notifier/status.ts';
 import { recordRecallOutcome } from '../funnel.ts';
 import type { RelationalPlanMeta } from '../search/relational-recall.ts';
 import type { Notice } from '../agent-output.ts';
-import { readHolders } from './context.ts';
+import { grantedSearchScope, readHolders } from './context.ts';
 /**
  * Search operation cluster (search + query) — pure move from operations.ts
  * (v0.46.x tranche 1). search_by_image stays in operations.ts (v0.36 Phase 2
@@ -107,8 +107,8 @@ async function resolveEffectiveLimit(ctx: OperationContext, p: Record<string, un
 type SourceScope = { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; beforeDate?: string; beforeDateInclusive?: boolean };
 
 /** The caller's source scope (`source_id`, narrowed by `source_ids`) plus its effective read floor (#5575: token floor, `min_trust`, read policy). */
-async function trustedSearchScope(ctx: OperationContext, p: Record<string, unknown>, sourceIdParam: string | undefined, sourceIds?: string[]): Promise<SourceScope> {
-  const scope = await requestSourceScope(ctx, sourceIdParam, sourceIds);
+async function trustedSearchScope(ctx: OperationContext, p: Record<string, unknown>, sourceIdParam: string | undefined, sourceIds?: string[], opts?: { wholeGrant?: boolean }): Promise<SourceScope> {
+  const scope = opts?.wholeGrant ? grantedSearchScope(ctx) : await requestSourceScope(ctx, sourceIdParam, sourceIds);
   const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
   const resolved = floor ? { ...scope, minTrust: floor } : scope;
   recordSearchOutcomeScope(resolved);
@@ -1333,7 +1333,8 @@ const assemble_evidence: Operation = {
       throw invalidParam(ctx, 'assemble_evidence', 'hits', 'hits must be an array of { source_id: string, slug: string, chunk_id: integer }.',
         { def: assemble_evidence.params.hits, example: [{ source_id: 'default', slug: 'chat/session-0412', chunk_id: 8812 }] });
     }
-    const scope = await trustedSearchScope(ctx, p, undefined);
+    // Hits already carry their source; a token's default read source must not drop hits a named search found.
+    const scope = await trustedSearchScope(ctx, p, undefined, undefined, { wholeGrant: true });
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const out = await assembleEvidenceForHits(ctx.engine, {
       hits: (hits as FrozenHit[]).map(h => ({ source_id: h.source_id, slug: h.slug, chunk_id: h.chunk_id })),
