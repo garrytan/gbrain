@@ -262,10 +262,10 @@ export async function forgetFactInFence(
   // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
   // first, or the row left a world-only call's scope) and the strike does not run.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
-  // A person's forget strikes the row they named by number. Nobody asked to end what a row says now in a retirement or a
-  // supersession, so those strike it only while it still is the row this fact was indexed from.
+  // A person's forget strikes the row they named by number. Nobody asked to end what a row says now in a retirement, a
+  // supersession or the withdrawal of a gone item, so those strike it only while it still is the row this fact was indexed from.
   const endRow = (body: string, rowNum: number, end = strike) =>
-    endFactRow(body, rowNum, end, { slug: row.source_markdown_slug, fact: expiresOnly ? row : undefined });
+    endFactRow(body, rowNum, end, { slug: row.source_markdown_slug, fact: expiresOnly || opts.goneItem !== undefined ? row : undefined });
   let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   // #11623: the file was saved in another encoding after this call expired the row, so the next import would bring the fact
   // back: the row is put back as it was, and the caller learns that nothing changed.

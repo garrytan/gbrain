@@ -17,7 +17,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFileNotUtf8, FILE_NOT_UTF8, fileNotUtf8Token } from '../file-encoding.ts';
 import { OperationError } from '../ops/contract.ts';
 
@@ -47,6 +47,20 @@ async function connectorFacts(engine: BrainEngine, input: { sourceId: string; sl
     ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
 }
 
+/**
+ * Whether the stored page still has `row`'s fact in its row, or a table that cannot be read. When somebody put another statement
+ * there, or took the row out, no next read of the page brings the fact back, and a withdrawal would end what they wrote.
+ */
+async function pageHoldsFact(engine: BrainEngine, sourceId: string, row: FactRow): Promise<boolean> {
+  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }] = await Promise.all([
+    import('./fence-in-place.ts'), import('../facts-fence.ts'), import('../persistence/segmented-apply.ts')]);
+  const slug = row.source_markdown_slug!, page = await materializedPage(engine, await engine.getPage(slug, { sourceId }));
+  if (!page || bodyUnread(page)) return true;
+  const parsed = parseAllFactsFencesFor(`${page.compiled_truth}\n\n${page.timeline ?? ''}`, { slug });
+  const held = parsed.facts.find(fact => fact.rowNum === Number(row.row_num));
+  return parsed.warnings.length > 0 || held !== undefined && rowHoldsFact(held, row, slug);
+}
+
 /** Withdraws each row through the coordinator without writing the page's file; a claim somebody else still states stays active. */
 async function withdrawManaged(ctx: OperationContext, rows: FactRow[], input: { sourceId: string; slug: string; reason: string }): Promise<number> {
   const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
@@ -73,10 +87,12 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
       let out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
       if (input.gone && out.path === 'file_not_utf8') {
         const held = out;
-        out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: input.slug }).catch(async (error: unknown) => {
-          if (!(error instanceof ClaimStatedElsewhere)) throw error;
-          return { ...held, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 };
-        });
+        const expireRow = async () => ({ ...held, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 });
+        out = !await pageHoldsFact(engine, input.sourceId, row) ? await expireRow()
+          : await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: input.slug }).catch((error: unknown) => {
+            if (!(error instanceof ClaimStatedElsewhere)) throw error;
+            return expireRow();
+          });
       }
       if (out.ok) result.retired++;
       else if (out.path !== 'already_expired') result.failed++;
@@ -98,27 +114,27 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     const snapshot = await engine.readPageSnapshot(slug, { sourceId: input.sourceId });
     if (!snapshot || isSegmentedPage(snapshot.page)) { result.failed += targets.length; continue; }
     let body = snapshot.page.compiled_truth ?? '';
-    let struck = 0;
+    const ended: FactRow[] = [];
     for (const { rowNum, fact } of targets) {
       const next = endFactRow(body, rowNum, held => retiredFact(held, today, input.reason), { slug, fact });
       if (next === null) continue;
       body = next;
-      struck++;
+      ended.push(fact);
     }
-    result.failed += targets.length - struck;
-    if (!struck) continue;
+    result.failed += targets.length - ended.length;
+    if (!ended.length) continue;
     try {
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId,
         content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision } });
     } catch (error) {
       if (!(error instanceof OperationError) || error.reason !== FILE_NOT_UTF8) throw error;
       console.warn(`[facts.retire] ${fileNotUtf8Token(slug, input.sourceId, input.gone ? 'the facts taken from it are withdrawn in the database only' : 'the facts taken from it stay active')}`);
-      const withdrawn = input.gone ? await withdrawManaged(ctx, targets.map(({ fact }) => fact), input) : 0;
-      result.retired += withdrawn; result.failed += struck - withdrawn;
+      const withdrawn = input.gone ? await withdrawManaged(ctx, ended, input) : 0;
+      result.retired += withdrawn; result.failed += ended.length - withdrawn;
       if (withdrawn) result.pages.push(slug);
       continue;
     }
-    result.retired += struck;
+    result.retired += ended.length;
     result.pages.push(slug);
   }
   return result;

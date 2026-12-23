@@ -92,6 +92,8 @@ async function fixture(engine: BrainEngine, managed: boolean, files: Record<stri
   const path = (slug: string) => join(root, `${slug}.md`);
   for (const [slug, content] of Object.entries(files)) { mkdirSync(dirname(path(slug)), { recursive: true }); writeFileSync(path(slug), content); }
   commit(root);
+  // The writer of an earlier managed fixture would mark this folder as managed too when it read the switch just before.
+  await disposePersistenceConsumer(engine);
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
   await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, root]);
   if (managed) await enableManaged({ id, root, engine });
@@ -435,6 +437,46 @@ each('a deleted item takes its fact from a page whose file is not UTF-8, and an 
     await runExtractFacts(engine, { sourceId: f.id, slugs: ['attic'] });
     expect((await engine.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [f.id, 'The attic opens at two'])).length).toBe(0);
   }
+});
+
+each('a statement somebody wrote into the row of a gone item\'s fact stays, also when the file is not UTF-8', async engine => {
+  for (const encoded of [false, true]) for (const managed of [false, true]) for (const written of ['The kitchen opens at noon', 'The pantry opens at five']) {
+    const f = await fixture(engine, false, { menu: note('Menu') });
+    const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The kitchen opens at noon'), FACT('The lounge opens at three')]);
+    await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE source_id=$1', [f.id, connectorFactsSession(f.id, 'item')]);
+    const text = f.bytes('menu').toString('utf8'), edited = text.replace('synthetic test |', 'manual |').replace('The kitchen opens at noon', written);
+    expect(edited).not.toBe(text);
+    const bytes = encoded ? cp1252(edited) : Buffer.from(edited);
+    writeFileSync(f.path('menu'), bytes); commit(f.root); await f.sync();   // saved and synced, not indexed yet
+    if (managed) await enableManaged(f);
+    const done = await retireFactsFromPage(engine, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed, gone: true });
+    const state = async () => {
+      const body = (await engine.getPage('menu', { sourceId: f.id }))!.compiled_truth.split('\n');
+      return { theirs: body.find(line => line.includes(written)), lounge: (await engine.executeRaw('SELECT 1 FROM facts WHERE id=$1 AND expired_at IS NULL', [ids[1]])).length };
+    };
+    const as = { encoded, managed, written };
+    expect({ ...as, done, ...await state() }).toMatchObject({ ...as, done: managed ? { retired: 1, failed: 1 } : { retired: 2, failed: 0 }, theirs: expect.not.stringContaining('~~'), lounge: 0 });
+    if (encoded) expect(f.bytes('menu').equals(bytes)).toBe(true);
+    if (managed) continue;
+    // Saved as UTF-8, the file still lacks the withdrawal's mark: re-saving the page, as the warning says, puts the two in step.
+    if (encoded) { writeFileSync(f.path('menu'), edited); commit(f.root); await f.sync(); expect(await writePageThrough(engine, 'menu', { sourceId: f.id })).toMatchObject({ written: true }); }
+    await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
+    expect({ ...as, active: (await engine.executeRaw<{ fact: string; source: string }>('SELECT fact, source FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.id])) }).toEqual({ ...as, active: [{ fact: written, source: 'manual' }] });
+  }
+});
+
+each('unmanaged: a statement that takes the row while the gone item\'s fact is withdrawn stays', async engine => {
+  const f = await fixture(engine, false, { menu: note('Menu') });
+  const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The kitchen opens at noon')]);
+  await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [ids[0], connectorFactsSession(f.id, 'item')]);
+  const bytes = cp1252(f.bytes('menu').toString('utf8')); writeFileSync(f.path('menu'), bytes); commit(f.root); await f.sync();
+  let transactions = 0;
+  const late = savedDuring(engine, (_sql, method) => method === 'transaction' && ++transactions === 2, async () => {
+    await engine.executeRaw("UPDATE pages SET compiled_truth=replace(compiled_truth,'The kitchen opens at noon','The pantry opens at five') WHERE source_id=$1 AND slug='menu'", [f.id]);
+  });
+  expect(await retireFactsFromPage(late, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed: false, gone: true })).toMatchObject({ retired: 1, failed: 0 });
+  expect((await engine.getPage('menu', { sourceId: f.id }))!.compiled_truth).toContain('| 1 | The pantry opens at five |');
+  expect(f.bytes('menu').equals(bytes)).toBe(true);
 });
 
 each('two items that are deleted or turn private do not keep their shared claim active, a statement saved meanwhile stays', async engine => {
