@@ -514,7 +514,8 @@ calendar pages."*
   - When the whole thread left Gmail, or a message you removed was on the page,
     and you had added nothing to it, the page goes away: at once without the
     managed writer, and with it after 72 hours (`purge.retention_hours`), unless
-    the mail comes back first.
+    the mail comes back first. A page you limited to some readers always gets the
+    72 hours. Mail that comes back later gets a new page without those limits.
   - With `--access gbrainio`, sync sees a star only on the messages of the
     period it reads, so a new message can hide a thread whose star is on an
     older one. Star the newest message to get the page back.
@@ -525,7 +526,8 @@ calendar pages."*
     page is purged after 72 hours also when you added something to it, so restore
     it before that.
   - The page of an event that moves to another day, or of a contact that is
-    renamed, keeps its address when you added something to it.
+    renamed, keeps its address when you added something to it or limited its
+    readers.
   - `gbrain restore <slug> --source-id <id>` brings a hidden page back
     earlier. Without the managed writer add `--detach`: the page then lives in
     the database only.

@@ -25,7 +25,7 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { databaseTime, pagesKeptForAdditions, pagesWithoutAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
+import { databaseTime, erasablePages, pagesKeptForAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
 import { settleGmailHistory } from './gmail-history.ts';
 import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
@@ -439,7 +439,7 @@ async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: Re
   }
   const gone = batch.filter((p) => !p.keep && guards.get(p.slug)?.ok !== false).map((p) => p.slug);
   const [soft, erased] = await maintenanceTransaction(deps.engine, async (tx) => {
-    const erase = await tx.deletePages(await pagesWithoutAdditions(tx, deps.sourceId, gone), { sourceId: deps.sourceId });
+    const erase = await tx.deletePages(await erasablePages(tx, deps.sourceId, gone), { sourceId: deps.sourceId });
     const rest = batch.filter((p) => !erase.includes(p.slug));
     const count = await hideInTransaction(tx, deps.sourceId, rest.filter((p) => !hidden.has(p.slug)));
     await releaseHiddenGmailPages(tx, deps.sourceId, rest.filter((p) => hidden.has(p.slug)).map((p) => p.slug));

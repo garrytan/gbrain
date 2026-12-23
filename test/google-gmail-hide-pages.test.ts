@@ -597,6 +597,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const box = await mailbox(engine, mode, [a, b, PEER]);
     await box.sync();
     const open = (await box.only()).slug;
+    if (mode === 'unmanaged') await box.op('delete_page', { slug: open });
     await box.sync([b, PEER]);
     const closed = (await box.only()).slug;
     expect(closed).not.toBe(open);
@@ -607,10 +608,11 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     } else await box.op('put_page', { slug: closed, content: serializePageToMarkdown((await engine.getPage(closed, { sourceId: box.id }))!, []).replace('---\n', `---\n${gate}\n`) });
     await box.sync([b, c, PEER]);
     const dana: Partial<CallerAccess> = { identity: ['member:dana-example'], owner: false, hidePrivate: true };
-    const leaks = async () => (await Promise.all([open, closed].map((slug) => shows(box, slug, 'Lilies', dana)))).flat();
+    /** Without the managed writer the owner deleted `open` himself, and a page someone deletes stays in a list of deleted pages. */
+    const leaks = async () => (await Promise.all([open, closed].map((slug) => shows(box, slug, 'Lilies', dana)))).flat().filter((name) => mode === 'managed' || name !== 'list_pages');
     expect(await leaks()).toEqual([]);
     await box.sync([{ ...b, labels: ['TRASH'] }, { ...c, labels: ['TRASH'] }, PEER]);
-    await box.op('restore_page', { slug: open, ...(mode === 'managed' ? {} : { detach: true }) });
+    await box.op('restore_page', { slug: open });
     await box.op('add_tag', { slug: open, tag: 'keep-me' });
     for (const mail of [[b, c, PEER], [b, c, promo({ id: '18ffb0000000000c', ms: NOW - 60_000, body: 'Lilies again.' }), PEER]]) {
       await box.sync(mail);
@@ -628,6 +630,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       const box = await mailbox(engine, mode, [a, b, PEER]);
       await box.sync();
       const open = (await box.only()).slug;
+      if (mode === 'unmanaged') await box.op('delete_page', { slug: open });
       await box.sync([b, PEER]);
       const closed = (await box.only()).slug;
       expect(closed).not.toBe(open);
@@ -647,7 +650,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       };
       expect([await reads('alice-example'), await reads('bob-example')]).toEqual([false, gate !== 'two access rules']);
       await box.sync([{ ...b, labels: ['TRASH'] }, { ...c, labels: ['TRASH'] }, PEER]);
-      await box.op('restore_page', { slug: open, ...(mode === 'managed' ? {} : { detach: true }) });
+      await box.op('restore_page', { slug: open });
       await box.op('add_tag', { slug: open, tag: 'keep-me' });
       const lines: string[] = [];
       for (const mail of [[b, c, PEER], [b, c, m2({ id: '18ffb0000000000c', to: OWNER, ms: NOW - 60_000, body: 'Lilies again.' }), PEER]]) {
@@ -739,6 +742,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const everyone: Array<Partial<CallerAccess> | undefined> = [undefined, bob, grantee(box.id)];
     const live = ['get_page', 'get_page+include_deleted'];
     for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual(live);
+    await box.op('add_tag', { slug, tag: 'keep-me' });
     await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
     expect(await box.live()).toEqual([]);
     for (const who of everyone) expect(await shows(box, slug, 'Marigolds', who)).toEqual([]);
@@ -1195,6 +1199,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
     await box.sync();
     const { slug } = await box.only();
+    await box.op('add_tag', { slug, tag: 'keep-me' });
     await box.sync([m1({ to: OWNER, labels: ['TRASH'] }), PEER]);
     const answers = async (page: string) => {
       const found: unknown[] = [];
@@ -1426,7 +1431,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     }), 120_000);
 
     test(`a page keeps its address and additions when the ${kind} ${kind === 'event' ? 'moves to another day' : 'gets another name'}`, () => each(mode, async (engine) => {
-      for (const added of ['facts', 'text', 'nothing']) {
+      for (const added of ['facts', 'text', 'readers', 'nothing']) {
         const box = await directory(engine, kind);
         await box.sync([box.item('one')]);
         const { slug } = await box.only();
@@ -1435,6 +1440,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
           const page = (await engine.getPage(slug, { sourceId: box.id }))!;
           await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, compiled_truth: `${page.compiled_truth}\n\nMet at the plant fair.` }, []) });
         }
+        if (added === 'readers') await box.op('put_page', { slug, content: serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []).replace('---\n', '---\nreadable_by: ["member:bob-example"]\n') });
         for (const text of ['Tulips', 'Lilies']) {
           await box.sync([box.moved('one', text)]);
           const page = await box.only();
@@ -1442,6 +1448,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
           expect(page.compiled_truth).toContain(text);
           expect(box.fileText(page)).toContain(text);
           if (added === 'facts') await box.expectAdditions(slug);
+          if (added === 'readers') for (const [who, reads] of [[undefined, false], [bob, true]] as const) expect((await shows(box, slug, text, who)).includes('get_page')).toBe(reads);
           if (added === 'text') expect(count(page.compiled_truth, 'Met at the plant fair.')).toBe(1);
         }
         await age(engine, box.id);

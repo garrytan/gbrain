@@ -7,7 +7,7 @@
  * - Its item is gone and a person added something to it: soft-deleted and kept (`gone_at`) until the owner restores or
  *   purges it. A contact page is purged a retention window later all the same (`removed_at`).
  * - Its item is gone and nothing was added: erased at once without the managed writer, and purged a retention window
- *   later with it (`removed_at`), unless the item comes back first.
+ *   later with it (`removed_at`), unless the item comes back first. A page with limits of its own always gets that window.
  *
  * The record is one `op_checkpoints` row per page, open while the page keeps the recorded `deleted_at`. While it is open
  * the automatic purge leaves the page alone, and it reads as missing over MCP, `include_deleted` or not, except to the owner.
@@ -88,10 +88,18 @@ export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw
   await keepFromOlderPurge(engine, sourceId, slugs);
 }
 
-/** Which of these pages a sync gives up for good: nothing a person added, so their item gone upstream leaves nothing to keep. Locks the rows. */
-export async function pagesWithoutAdditions(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<string[]> {
+/** SQL: the page `p` has limits of its own: a list of readers, `visibility: private`, or an access rule narrower than one over every page of its kind. */
+const LIMITED_SQL = `(p.frontmatter->'readable_by' IS NOT NULL OR p.frontmatter->>'visibility' = 'private'
+  OR EXISTS (SELECT 1 FROM (SELECT source_id, prefix FROM access_rules UNION ALL SELECT source_id, prefix FROM access_pending_coverage) r
+    WHERE r.source_id = p.source_id AND ${ruleCoversSql('p.slug', 'r.prefix')} AND NOT ${ruleCoversSql("(split_part(p.slug, '/', 1) || '/-')", 'r.prefix')}))`;
+
+/**
+ * Which of these pages a sync may erase at once: nothing a person added, so their item gone upstream leaves nothing to
+ * keep. A page with limits is not one of them: mail that comes back from trash gets the limits of the hidden page. Locks the rows.
+ */
+export async function erasablePages(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<string[]> {
   if (slugs.length === 0) return [];
-  const rows = await tx.executeRaw<{ slug: string; added: boolean }>(`SELECT p.slug, ${ADDED_SQL} AS added FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) FOR UPDATE OF p`, [sourceId, slugs]);
+  const rows = await tx.executeRaw<{ slug: string; added: boolean }>(`SELECT p.slug, (${ADDED_SQL} OR ${LIMITED_SQL}) AS added FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) FOR UPDATE OF p`, [sourceId, slugs]);
   return rows.filter((row) => !row.added).map((row) => row.slug);
 }
 
@@ -135,10 +143,10 @@ export interface ThreadPage {
   rules: string[];
 }
 
-/** The path of a live event or contact page that holds something a person added, so that it stays there when a move or a rename would give it another one. */
+/** The path of a live event or contact page that has limits or holds something a person added, so that it stays there when a move or a rename would give it another one. */
 export async function pathWithAdditions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, path: string | null): Promise<string | null> {
   if (path === null) return null;
-  const [row] = await engine.executeRaw<{ added: boolean }>(`SELECT ${ADDED_SQL} AS added FROM pages p WHERE p.source_id = $1 AND p.source_path = $2 AND p.deleted_at IS NULL`, [sourceId, path]);
+  const [row] = await engine.executeRaw<{ added: boolean }>(`SELECT (${ADDED_SQL} OR ${LIMITED_SQL}) AS added FROM pages p WHERE p.source_id = $1 AND p.source_path = $2 AND p.deleted_at IS NULL`, [sourceId, path]);
   return row?.added ? path : null;
 }
 
