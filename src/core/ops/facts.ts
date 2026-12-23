@@ -314,7 +314,7 @@ const recall: Operation = {
   params: {
     entity: { type: 'string', description: 'Entity slug.' },
     question: { type: 'string', description: 'As query, in prose.' },
-    query: { type: 'string', description: 'Rank facts and pages.' },
+    query: { type: 'string', description: 'Rank facts, pages.' },
     budget_tokens: { type: 'number', description: 'Token budget, facts first.' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'Default facts_first.', fullSurfaceOnly: true },
     source_id: { type: 'string', description: 'One source.' },
