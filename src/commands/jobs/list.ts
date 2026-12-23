@@ -2,10 +2,13 @@
 import { formatJob, hasFlag, MAX_TIMER_MS, parseFlag, parseStrictPositiveInt, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
 import { exitCliError } from '../../cli/cli-error.ts';
 import { flagValueError } from '../../cli/flag-values.ts';
+import { shellQuote } from '../../core/agent-output.ts';
 import type { MinionJob, MinionJobStatus } from '../../core/minions/types.ts';
 import { isThinClient, loadConfig } from '../../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../../core/mcp-client.ts';
 import { describeJobs, insightCell, withInsight, type JobInsight } from '../../core/minions/job-insight.ts';
+
+type ListOptions = { status?: MinionJobStatus; queue?: string; name?: string; limit: number };
 
 export async function runJobsList({ args, queue, engine }: JobsCommandContext): Promise<void> {
   const groupId = parseFlag(args, '--group');
@@ -24,7 +27,8 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
     limit = parsedLimit;
   }
   const finishedSince = parseFlag(args, '--finished-since');
-  if (finishedSince !== undefined) return listFinishedSince(engine, finishedSince, { queue: queueName, name, limit }, hasFlag(args, '--json'));
+  const opts = { status, queue: queueName, name, limit };
+  if (finishedSince !== undefined) return listFinishedSince(engine, finishedSince, opts, json);
 
   // v0.32: thin-client routing. The `list_jobs` MCP op is admin-scoped
   // but not localOnly, so a thin-client install with admin access can
@@ -34,11 +38,11 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
   const cfg = loadConfig();
   let jobs: MinionJob[];
   if (isThinClient(cfg)) {
-    jobs = await listRemoteJobs(cfg!, { status, queue: queueName, name, limit });
+    jobs = await listRemoteJobs(cfg!, opts);
   } else {
     try { await queue.ensureSchema(); }
     catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1); }
-    jobs = await queue.getJobs({ status, queue: queueName, name, limit });
+    jobs = await queue.getJobs(opts);
     const insight = await describeJobs(engine, jobs);
     jobs = jobs.map(j => withInsight(j, insight.get(j.id)));
   }
@@ -67,7 +71,7 @@ export async function runJobsList({ args, queue, engine }: JobsCommandContext): 
  * The host returns at most one page per call (500 jobs over MCP); follow next_cursor, carried on the last job of a
  * cut page, until the requested limit is met. A host without paging returns one page and no cursor.
  */
-async function listRemoteJobs(cfg: NonNullable<ReturnType<typeof loadConfig>>, opts: { status?: string; queue?: string; name?: string; limit: number }): Promise<MinionJob[]> {
+async function listRemoteJobs(cfg: NonNullable<ReturnType<typeof loadConfig>>, opts: ListOptions): Promise<MinionJob[]> {
   const jobs: MinionJob[] = [];
   let cursor: string | undefined;
   do {
@@ -83,11 +87,11 @@ async function listRemoteJobs(cfg: NonNullable<ReturnType<typeof loadConfig>>, o
  * `jobs list --finished-since <iso|cursor>` (#7242): every job that reached a terminal status after the cursor, oldest
  * first, as one `{jobs, next_cursor}` document; pass next_cursor back to read the next events.
  */
-async function listFinishedSince(engine: JobsCommandContext['engine'], since: string, opts: { queue?: string; name?: string; limit: number }, json: boolean): Promise<void> {
+async function listFinishedSince(engine: JobsCommandContext['engine'], since: string, opts: ListOptions, json: boolean): Promise<void> {
   const cfg = loadConfig();
   let page: { jobs: MinionJob[]; next_cursor: string };
   if (isThinClient(cfg)) {
-    const raw = await callRemoteTool(cfg!, 'list_jobs', { finished_since: since, queue: opts.queue, name: opts.name, limit: opts.limit }, { timeoutMs: 30_000 });
+    const raw = await callRemoteTool(cfg!, 'list_jobs', { finished_since: since, ...opts }, { timeoutMs: 30_000 });
     const doc = unpackToolResult<{ jobs: MinionJob[]; next_cursor: string }>(raw);
     page = { jobs: doc.jobs.map(j => rehydrateJobDates(j)), next_cursor: doc.next_cursor };
   } else {
@@ -103,7 +107,12 @@ async function listFinishedSince(engine: JobsCommandContext['engine'], since: st
   }
   if (json) { console.log(JSON.stringify(page, null, 2)); return; }
   for (const job of page.jobs) console.log(`${formatJob(job)} ${job.finished_at instanceof Date ? job.finished_at.toISOString() : ''}`);
-  console.log(`\n  ${page.jobs.length} finished jobs. Next: gbrain jobs list --finished-since ${page.next_cursor}`);
+  const next = ['gbrain', 'jobs', 'list', '--finished-since', page.next_cursor];
+  if (opts.status) next.push('--status', opts.status);
+  if (opts.queue) next.push('--queue', opts.queue);
+  if (opts.name) next.push('--name', opts.name);
+  next.push('--limit', String(opts.limit));
+  console.log(`\n  ${page.jobs.length} finished jobs. Next: ${shellQuote(next)}`);
 }
 
 /** `jobs list --group <id>`: one spend group's record, amounts and member jobs. */
