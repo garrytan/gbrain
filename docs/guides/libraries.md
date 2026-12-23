@@ -54,6 +54,15 @@ gbrain query "earthquake relief committees April 1906" --since 1906-04-19 --unti
 gbrain library cite "cit:v1:sf-newspapers-1906:..."
 ```
 
+### Archives without a manifest
+
+- A file the adapter can't read, such as a README, is passed over and named in the output
+  (`files_without_records` in `--json`). A damaged record in an archive file still stops the index.
+- Exact copies of a file are indexed once.
+- A run stops at 5,000 requests or 512 MiB of downloads. Run the same command again and it goes on where it
+  stopped, or raise the limits with `--max-requests` and `--max-egress-bytes`.
+- When files were added, changed or removed, the next run reads the whole archive again.
+
 ## MCP & Harness Integration
 
 - `library_list` and `library_cite` are available on `starter` and `full` MCP surfaces; `query`, `search`, and `recall` return `library_evidence` on `core`, `starter`, and `full`.
