@@ -2,7 +2,6 @@ import { existsSync, lstatSync, readFileSync } from 'fs';
 import { dirname, join, relative, resolve } from 'path';
 import yaml from 'js-yaml';
 import { relativeEscapesRoot } from './path-confine.ts';
-import { slugifyPath } from './sync.ts';
 
 /**
  * Storage tier configuration loaded from gbrain.yml.
@@ -444,10 +443,7 @@ function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignor
 function matchesDeclaredTierDir(slug: string, dir: string): boolean {
   const cleanSlug = stripLeadingSlash(slug).normalize('NFC').toLowerCase();
   const cleanDir = normalizedTierDir(dir);
-  if (!cleanDir.endsWith('/')) return false;
-  if (matchesTierDir(cleanSlug, cleanDir)) return true;
-  const slugDir = slugifyPath(cleanDir);
-  return slugDir.length > 0 && matchesTierDir(cleanSlug, `${slugDir}/`);
+  return cleanDir.length > 0 && matchesTierDir(cleanSlug, cleanDir);
 }
 
 export function dbOnlyVerdict(slug: string, config: StorageConfig | null): boolean | 'unknown' {
