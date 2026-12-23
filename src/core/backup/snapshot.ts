@@ -12,6 +12,8 @@ import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefact
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
 import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
+import { withoutActingSettings } from './acting-settings.ts';
+import { leaveOutActingFiles } from './restored-files.ts';
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
@@ -263,6 +265,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     }
     const state = readFileConfigState(join(payload, 'config.json'));
     if (state.kind !== 'present' || state.config.engine !== 'pglite' || state.config.remote_mcp) throw new AgentInstallError('invalid_backup', 'Backup configuration is not local PGLite.');
+    const keptFiles = leaveOutActingFiles(join(payload, 'files'), manifest.entries.filter(e => e.path.startsWith('files/')).map(e => e.path.slice(6)), metadata.managed_paths);
     const restored = join(stage, 'restored'); mkdirSync(restored, { mode: 0o700 });
     const home = join(restored, '.gbrain'); mkdirSync(home, { mode: 0o700 });
     const dbPath = join(home, 'brain.pglite'); mkdirSync(dbPath, { mode: 0o700 });
@@ -308,7 +311,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     await engine.disconnect();
     if (!restoredDatabase.closed) throw new AgentInstallError('restore_close_incomplete', 'The restored database did not close cleanly. Staging is preserved; no usable root was published.');
     const detachedConfig: string[] = [];
-    const config: GBrainConfig = { ...rebaseManagedConfig(state.config, metadata.original_root, root, metadata.managed_paths, detachedConfig), engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite') };
+    const config: GBrainConfig = { ...rebaseManagedConfig(withoutActingSettings(state.config, detachedConfig), metadata.original_root, root, metadata.managed_paths, detachedConfig), engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite') };
     if (sharedSkills) {
       config.mcp = { ...config.mcp, publish_skills: false };
       detachedConfig.push(`${mode === 'recovery' ? 'Recovered the persistent brain identity under operator attestation; external exclusion of the old service remains operator-required and unverified' : 'Restored as a new independent brain'}: archived credentials and enrollments are revoked, publication is disabled, and canonical owners are detached. Review content and policies, claim restored paths through trusted source administration, revalidate writer quiescence, and issue new credentials before publishing. Stale backups cannot establish current revocations or withdrawals.`);
@@ -318,12 +321,12 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...execution! }, null, 2) + '\n');
     privateWrite(join(home, 'autopilot-paused'), `Paused by backup restore ${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
     if (sharedSkills) for (const entry of manifest.entries) {
-      if (!entry.path.startsWith('files/') || !isPhysicalRootMetadata(basename(entry.path))) continue;
+      if (!entry.path.startsWith('files/') || !isPhysicalRootMetadata(basename(entry.path)) || !existsSync(confinedPath(payload, entry.path))) continue;
       const destination = confinedPath(home, `restore-ownership/${entry.path.slice(6)}`);
       mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
       renameSync(confinedPath(payload, entry.path), destination);
     }
-    for (const path of metadata.managed_paths) {
+    for (const path of keptFiles.managed) {
       const from = confinedPath(join(payload, 'files'), path);
       const to = confinedPath(restored, path);
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
@@ -337,9 +340,9 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       const next: AgentInstallReceipt = {
         format_version: 1, installation_id: randomUUID(), root, harness: old.harness,
         source_id: old.source_id, database_path: config.database_path!, state: 'installing',
-        initialized: true, adopted: old.adopted, managed_paths: metadata.managed_paths,
+        initialized: true, adopted: old.adopted, managed_paths: keptFiles.managed,
         created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-        owned_files: Object.fromEntries(Object.entries(old.owned_files ?? {}).filter(([path]) => metadata.managed_paths.some(p => path === p || path.startsWith(p + '/')))),
+        owned_files: Object.fromEntries(Object.entries(old.owned_files ?? {}).filter(([path]) => !keptFiles.leftOut(path) && metadata.managed_paths.some(p => path === p || path.startsWith(p + '/')))),
         native: { skill_id: `gbrain-${restoreId}`, routine_id: `gbrain-maintenance-${restoreId}`, verification: 'unverified' },
         search_mode_confirmation_required: old.search_mode_confirmation_required,
       };
@@ -355,7 +358,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     const replayWarning = purgeReplay.state === 'none' || purgeReplay.state === 'complete' ? [] : [purgeReplay.state === 'unavailable'
       ? `Purges made after the archive (${metadata.created_at}) were not replayed: no purge mirror could be read under ${metadata.original_root}. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise purge the content again.`
       : `Purge replay is ${purgeReplay.state} for request(s) ${purgeReplay.replays.filter(r => r.outcome !== 'complete').map(r => `${r.request_id} (${r.outcome})`).join(', ')}: review them and run those purges again if the content is still present.`];
-    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...execution!.reconnect, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
+    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...keptFiles.notices, ...detachedConfig, ...execution!.reconnect, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, shared_skills: sharedSkills, quarantined_jobs: quarantined, reconnect_required: reconnect, purge_replay: purgeReplay, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
     syncDirectory(root);
     published = true;
