@@ -211,6 +211,7 @@ for (const backend of testBackends()) {
       expect(m.text()).not.toContain('auth rescope');
       expect(await m.run('codex'), m.text()).toBe(0);
       expect(m.text()).toContain(narrow('codex'));
+      expect(m.text()).toContain(`gbrain auth set-min-trust ${m.tokenOf('codex')} <tier>`);
       for (const app of ['codex', 'claude-code', 'all'] as const) {
         m.here.delete('opencode');
         expect(await m.run(app), m.text()).toBe(0);

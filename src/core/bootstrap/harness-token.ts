@@ -159,7 +159,7 @@ export function tokenLimitsLine(minted: MintedHarnessToken, app: Host, record: H
   // A record from before one token per app names one token for all of them.
   const known = record?.harness_tokens ? record.harness_tokens[app] : record?.targets.some(t => t.host === app && t.kind === 'mcp');
   if (!record || record.first_install || known) return line;
-  return `${line}. The install record had no entry for ${LABEL[app]}. If it should do less: gbrain auth rescope --id ${minted.id} --sources <id1,id2,...> --scopes <read,write,...> --operations <op1,op2,...>`;
+  return `${line}. The install record had no entry for ${LABEL[app]}. If it should do less: gbrain auth rescope --id ${minted.id} --sources <id1,id2,...> --scopes <read,write,...> --operations <op1,op2,...>, and gbrain auth set-min-trust ${minted.id} <tier> for its trust floor`;
 }
 
 /** What a run that named its source because the record could not say prints about the earlier token's other limits. */
