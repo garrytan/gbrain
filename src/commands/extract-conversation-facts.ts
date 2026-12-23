@@ -110,7 +110,7 @@ import { conversationEntityHints } from '../core/facts/conversation-entity-hints
 import { rethrowIfAborted } from '../core/abort-check.ts';
 import { nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 import type { FactsSendCheck } from '../core/facts/exclusions.ts';
-import { CHANGE_EXCLUSIONS, admitPage, loadConversationExclusions, parseAdmittedPage, skipExcludedPage, storedPageCheck, withoutExcludedPages } from '../core/facts/conversation-page-exclusions.ts';
+import { admitPage, loadConversationExclusions, parseAdmittedPage, skipExcludedPage, storedPageCheck, withoutExcludedPages } from '../core/facts/conversation-page-exclusions.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
 import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
@@ -1903,7 +1903,7 @@ export async function runExtractConversationFacts(
       console.log(`  Skipped ${aggregate.pages_skipped} page(s) without eligible segments or outside the selected types:`);
       console.log(`    ${aggregate.pages_skipped_unparsed} with no parseable speaker turns (retryable); ${aggregate.pages_skipped_type_mismatch} with a type mismatch; ${aggregate.pages_skipped_insufficient_turns} with insufficient turns; ${aggregate.pages_skipped_since} with no eligible segments after --since; ${aggregate.pages_skipped_unrecognized_speaker} declined for speaker attribution.`);
     }
-    if (aggregate.pages_skipped_excluded) console.log(`  Left out ${aggregate.pages_skipped_excluded} excluded conversation(s); nothing of them was sent. ${CHANGE_EXCLUSIONS}.`);
+    if (aggregate.pages_skipped_excluded) console.log(`  Left out ${aggregate.pages_skipped_excluded} excluded conversation(s); nothing of them was sent. Your dream.synthesize.exclude_patterns decides which.`);
     if (aggregate.pages_skipped_too_large > 0) {
       console.log(`  Skipped ${aggregate.pages_skipped_too_large} page(s) exceeding ${MAX_PAGE_BODY_BYTES / 1024 / 1024}MB body cap.`);
     }

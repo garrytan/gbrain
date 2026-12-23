@@ -5,11 +5,10 @@
  * and on an explicit retry, for transcript files and conversation pages alike,
  * and what a synthesis prompt or its tools quote from other conversation pages.
  *
- * The built-in words (`DEFAULT_EXCLUDE_PATTERNS`) are always on; the owner's
- * `dream.synthesize.exclude_patterns` adds to them, and
- * `dream.synthesize.disabled_default_exclusions` names the ones to leave out.
- * A setting that cannot be read, parsed or compiled throws, so the caller
- * sends nothing instead of guessing.
+ * The owner's `dream.synthesize.exclude_patterns` decides; without it nothing
+ * is excluded, except that synthesize and `dream retriage` keep their own
+ * default words (`loadSynthesisExclusions`). A setting that cannot be read,
+ * parsed or compiled throws, so the caller sends nothing instead of guessing.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -24,7 +23,6 @@ import type { Page } from '../types.ts';
 import { BARE_WORD_PATTERN, compileLabeledExcludePatterns, DEFAULT_EXCLUDE_PATTERNS, matchingExcludeLabels } from './transcript-discovery.ts';
 
 export const EXCLUDE_PATTERNS_KEY = 'dream.synthesize.exclude_patterns';
-export const DISABLED_DEFAULT_EXCLUSIONS_KEY = 'dream.synthesize.disabled_default_exclusions';
 
 const LIST_EXAMPLE = `gbrain config set ${EXCLUDE_PATTERNS_KEY} '["first-word","second-word"]'`;
 
@@ -55,7 +53,7 @@ function parseList(text: string): string[] | null {
   return Array.isArray(parsed) && parsed.every(p => typeof p === 'string') ? parsed.filter(Boolean) : null;
 }
 
-/** The patterns that keep a conversation away from a model. Throws `config_error` when they cannot be read. */
+/** The owner's patterns that keep a conversation away from a model; none when unset. Throws `config_error` when they cannot be read. */
 export async function loadConversationExclusions(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
   const own = parseList(await readSendSetting(engine, EXCLUDE_PATTERNS_KEY));
   if (own === null) throw unreadable(EXCLUDE_PATTERNS_KEY, 'is not a list of patterns', `Write it as a JSON list: ${LIST_EXAMPLE}`);
@@ -65,12 +63,12 @@ export async function loadConversationExclusions(engine: Pick<BrainEngine, 'getC
     throw unreadable(EXCLUDE_PATTERNS_KEY, `has ${broken.length} pattern(s) that are not valid regular expressions`,
       `Correct them and set the whole list again: ${LIST_EXAMPLE}`);
   }
-  const off = parseList(await readSendSetting(engine, DISABLED_DEFAULT_EXCLUSIONS_KEY));
-  if (off === null || off.some(p => !DEFAULT_EXCLUDE_PATTERNS.includes(p))) {
-    throw unreadable(DISABLED_DEFAULT_EXCLUSIONS_KEY, `is not a list of built-in exclusions (${DEFAULT_EXCLUDE_PATTERNS.join(', ')})`,
-      `Name only those, for example: gbrain config set ${DISABLED_DEFAULT_EXCLUSIONS_KEY} '["medical"]', or unset it to keep them all on.`);
-  }
-  return [...new Set([...DEFAULT_EXCLUDE_PATTERNS.filter(p => !off.includes(p)), ...own])];
+  return [...new Set(own)];
+}
+
+/** What synthesize and `dream retriage` read: the owner's patterns, or their default words when none are set. */
+export async function loadSynthesisExclusions(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
+  return (await readSendSetting(engine, EXCLUDE_PATTERNS_KEY)).trim() ? loadConversationExclusions(engine) : [...DEFAULT_EXCLUDE_PATTERNS];
 }
 
 /** Identifies a set of exclusions, so work queued under one can tell that they changed. */
@@ -78,7 +76,7 @@ export const exclusionRulesId = (patterns: string[]): string => createHash('sha2
 
 /** Throws when the exclusions are no longer the ones `rules` was taken from (or cannot be read): text allowed then may not be now. */
 export async function requireSameExclusions(engine: Pick<BrainEngine, 'getConfig'>, rules: string | undefined): Promise<void> {
-  if (rules === undefined || rules === exclusionRulesId(await loadConversationExclusions(engine))) return;
+  if (rules === undefined || rules === exclusionRulesId(await loadSynthesisExclusions(engine))) return;
   throw opError('config_error', 'The conversation exclusions changed during this run, so it stopped before sending anything more.', 'Run it again; it uses the exclusions as they are now.');
 }
 
@@ -110,11 +108,11 @@ export function isExcludedPage(page: PageText, patterns: string[]): boolean {
 
 const BODY_BATCH = 100;
 const REMEMBERED_PAGES = 50_000;
-/** Page id + revision + patterns -> the patterns its text matches, or `unread`, so a drain or the autopilot reads each waiting body once. */
-const remembered = new WeakMap<BrainEngine, Map<string, string[] | 'unread'>>();
+/** Page id + revision + patterns -> whether its text is excluded or could not be read, so a drain or the autopilot reads each waiting body once. */
+const remembered = new WeakMap<BrainEngine, Map<string, boolean>>();
 
-/** A page an exclusion keeps out, and the patterns that match it (none when its text could not be read here). */
-export interface ExcludedPage { id: number; slug: string; type: string; words: string[] }
+/** A page an exclusion keeps out. */
+export interface ExcludedPage { id: number; slug: string; type: string }
 
 /**
  * The conversation pages among `pages p WHERE <where>` that an exclusion keeps
@@ -142,14 +140,11 @@ export async function excludedConversationPages(engine: BrainEngine, where: stri
     const bodies = await engine.executeRaw<{ id: number; revision: string; body: string | null; events: string | null; unread: boolean }>(
       `SELECT p.id, p.knowledge_revision::text AS revision, ${column('p.compiled_truth')} AS body, ${column('p.timeline')} AS events, p.compiled_truth IS NULL AS unread FROM pages p WHERE p.id = ANY($1::int[])`,
       words ? [batch.map(page => page.id), words] : [batch.map(page => page.id)], opts);
-    for (const row of bodies) cache.set(keyOf(row), row.unread ? 'unread' : matchingExcludeLabels([row.body ?? '', row.events ?? ''], [], excludes));
+    for (const row of bodies) cache.set(keyOf(row), row.unread || matchingExcludeLabels([row.body ?? '', row.events ?? ''], [], excludes).length > 0);
   }
   // A page that changed between the two reads is not in the cache under what was asked: it counts as excluded until the next look.
-  const excluded = pages.flatMap(page => {
-    const text = cache.get(keyOf(page)) ?? 'unread';
-    const words = [...new Set([...(text === 'unread' ? [] : text), ...matchingExcludeLabels([], [page.slug, page.title], excludes)])];
-    return text === 'unread' || words.length > 0 ? [{ id: Number(page.id), slug: page.slug, type: page.type, words }] : [];
-  });
+  const excluded = pages.filter(page => cache.get(keyOf(page)) !== false || matchingExcludeLabels([], [page.slug, page.title], excludes).length > 0)
+    .map(page => ({ id: Number(page.id), slug: page.slug, type: page.type }));
   for (const page of excluded) opts.kept?.set(page.id, page);
   return excluded;
 }
@@ -189,7 +184,7 @@ export const isSynthesisChild = (data: Partial<SubagentHandlerData>): boolean =>
  */
 export async function refuseExcludedSynthesis(engine: BrainEngine, data: SubagentHandlerData): Promise<void> {
   if (!isSynthesisChild(data)) return;
-  if (data.exclusion_rules === exclusionRulesId(await loadConversationExclusions(engine))) return;
+  if (data.exclusion_rules === exclusionRulesId(await loadSynthesisExclusions(engine))) return;
   throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, or an older gbrain queued it, so nothing more is sent to a model. ' +
     'The next dream run queues the conversation again if it is still allowed.');
 }

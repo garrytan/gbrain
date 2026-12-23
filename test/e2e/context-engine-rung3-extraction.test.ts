@@ -43,6 +43,7 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     __setChatTransportForTests(null);
     await disposeReflex();
     await getEngine().unsetConfig('facts.extraction_model');
+    await getEngine().unsetConfig('dream.synthesize.exclude_patterns');
     await teardownDB();
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
@@ -148,6 +149,7 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
 
   test('#13603: an excluded conversation is banked without a model call', async () => {
     const f = rung3Fixture('oc-rung3-excluded', 'We moved the medical appointment to the morning.');
+    await getEngine().setConfig('dream.synthesize.exclude_patterns', '["medical"]');
     await getEngine().setConfig('facts.extraction_model', 'ollama:qwen2.5-coder:14b');
     let calls = 0;
     __setChatTransportForTests(async (): Promise<ChatResult> => { calls++; throw new Error('sent'); });

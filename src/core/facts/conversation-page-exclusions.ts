@@ -11,7 +11,6 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageSendCheck, type FactsSendCheck } from './exclusions.ts';
 
 export { loadConversationExclusions } from '../cycle/conversation-exclusions.ts';
-export { CHANGE_EXCLUSIONS } from '../cycle/transcript-discovery.ts';
 
 interface PageRun {
   engine: BrainEngine;

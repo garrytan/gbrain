@@ -20,7 +20,7 @@ import { runConfig } from '../src/commands/config.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, corpusBacklog, gcCorpusTurnFiles, noteFactsSwitch } from '../src/core/context/corpus-segments.ts';
-import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
+import { EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
 import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
 import { runFactsCatchUp } from '../src/core/facts/catch-up.ts';
 import { sessionGate } from '../src/core/facts/exclusions.ts';
@@ -80,6 +80,7 @@ for (const backend of testBackends()) {
       for (const dir of [root, corpus]) mkdirSync(dir);
       await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
         await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+        await engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy"]');
         // Pages are saved with facts off, so only the step under test sends anything.
         await engine.setConfig('facts.extraction_enabled', 'false');
         configureGateway({ chat_model: MODEL, embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { ANTHROPIC_API_KEY: 'sk-test' } } as never);
@@ -99,6 +100,18 @@ for (const backend of testBackends()) {
   const factsOn = (w: World) => w.engine.setConfig('facts.extraction_enabled', 'true');
 
   describe(`#13603 excluded conversations never reach the facts model (${backend})`, () => {
+    test('without an own list every session and conversation page is used', async () => {
+      await world(async w => {
+        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        await factsOn(w);
+        file(w, 'sess-a.txt', session('medical'));
+        await sweep(w);
+        await put(w, 'meetings/a', 'meeting', body('therapy'));
+        await backstop(w, 'meetings/a');
+        expect([...new Set(w.sent)].sort()).toEqual(['medical', 'therapy']);
+      });
+    }, 180_000);
+
     test('saved sessions: an excluded one waits unsent, with every file of its session, and a changed list lets it in', async () => {
       await world(async w => {
         await factsOn(w);
@@ -118,7 +131,7 @@ for (const backend of testBackends()) {
         w.sent.length = 0;
         expect(skipped(await sweep(w), 'excluded_conversation')).toBe(2);
         expect(w.sent).toEqual([]);
-        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["medical"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["therapy"]');
         await sweep(w);
         expect(w.sent.sort()).toEqual(['medical', 'sibling']);
         for (const path of [excluded, sibling]) expect(existsSync(path + CORPUS_EXCLUDED_SUFFIX)).toBe(false);
@@ -156,7 +169,7 @@ for (const backend of testBackends()) {
         await factsOn(w);
         const long = file(w, 'sess-a.txt', session('long', 900));
         file(w, 'sess-b.txt', session('ordinary'));
-        w.onCall.run = async () => { w.onCall.run = undefined; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["long"]'); };
+        w.onCall.run = async () => { w.onCall.run = undefined; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","long"]'); };
         const report = await sweep(w);
         expect(w.sent).toEqual(['long', 'ordinary']);
         expect(skipped(report, 'excluded_conversation')).toBe(1);
@@ -248,7 +261,7 @@ for (const backend of testBackends()) {
           let calls = 0;
           __setGenerateTextTransportForTests((async () => {
             if (++calls === 1) {
-              if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+              if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","canary"]');
               if (route === 'fallback') throw new Error('the provider is down');
             }
             return { content: [{ type: 'text', text: route === 'parser' ? '[]' : '{"facts":[]}' }], finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 10 } };
@@ -288,7 +301,7 @@ for (const backend of testBackends()) {
           w.onCall.run = async () => {
             w.onCall.run = undefined;
             await change(w);
-            if (name !== 'none') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+            if (name !== 'none') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","canary"]');
             return 'length';
           };
           await backstop(w, 'meetings/a');
@@ -299,7 +312,7 @@ for (const backend of testBackends()) {
         const page = await put(w, 'meetings/a', 'meeting', `${body('weekly')}${timeline}`);
         await factsOn(w);
         await changes.timeline!(w);
-        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","canary"]');
         const read = { slug: page.slug, type: page.type, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter, revision: page.knowledge_revision };
         const run = (revision = read.revision) => runFactsBackstop({ ...read, revision }, { engine: w.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode: 'inline' });
         expect(await run()).toMatchObject({ skipped_reason: 'exclusions_unreadable' });
@@ -312,7 +325,7 @@ for (const backend of testBackends()) {
     test('a page stored in segments is tested whole: a word far down, a pattern across the whole text, and the notes made from it', async () => {
       await world(async w => {
         await w.engine.setConfig('pages.segmented_storage', 'on');
-        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["^start-[\\\\s\\\\S]*-finish$"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","^start-[\\\\s\\\\S]*-finish$"]');
         const long = (word: string, last: string) => Array.from({ length: 1700 }, (_, i) => `Made-up ${word} talk, paragraph ${i}. ${'We look at the plan again in two weeks. '.repeat(20)}`).join('\n\n') + `\n\n${last}`;
         await put(w, 'meetings/word', 'meeting', long('first', 'A medical visit.'));
         await put(w, 'meetings/span', 'meeting', `start-${long('second', 'And that was the -finish')}`);
@@ -343,7 +356,7 @@ for (const backend of testBackends()) {
           if (change === 'edited') w.onCall.run = async () => {
             w.onCall.run = undefined;
             await put(w, 'conversations/a', 'conversation', talk('long', 'The end.'));
-            await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["canary"]');
+            await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","canary"]');
           };
           const result = await conversations(w, { workers: 1 }).catch(() => undefined);
           expect(w.sent).not.toContain('excluded');
@@ -437,7 +450,7 @@ for (const backend of testBackends()) {
         w.sent.length = 0;
         expect((await conversations(w)).pages_skipped_excluded).toBe(2);
         expect(w.sent).toEqual([]);
-        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["therapy"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical"]');
         expect((await conversations(w)).pages_skipped_excluded ?? 0).toBe(0);
         expect(w.sent).toEqual(['therapy', 'therapy']);
         expect((await record(w, 'conversations/a', 'conversation_facts'))?.reason).not.toBe('excluded_conversation');
@@ -486,7 +499,7 @@ for (const backend of testBackends()) {
       await world(async w => {
         for (const word of ['first', 'second']) await put(w, `conversations/${word}`, 'conversation', speakers(word));
         await factsOn(w);
-        w.onCall.run = async () => { w.onCall.run = undefined; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["first", "second"]'); };
+        w.onCall.run = async () => { w.onCall.run = undefined; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","first", "second"]'); };
         const result = await conversations(w);
         expect(w.sent).toHaveLength(1);
         expect(result.pages_skipped_excluded).toBe(1);
@@ -521,7 +534,7 @@ for (const backend of testBackends()) {
         w.sent.length = 0;
         expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 })).toMatchObject({ pages: 0, done: 0 });
         expect(w.sent).toEqual([]);
-        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["therapy"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical"]');
         await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 5 });
         expect(w.sent).toEqual(['therapy']);
       });

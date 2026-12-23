@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
-import { exclusionRulesId, loadConversationExclusions } from './conversation-exclusions.ts';
+import { exclusionRulesId, loadSynthesisExclusions } from './conversation-exclusions.ts';
 import { loadPatternsOutputSlugPrefix } from './patterns.ts';
 import { noCandidates, partitionCompletedSynthesis } from './synthesize-completion.ts';
 import { keepSessionSourceTranscripts, type SessionSourceRouting } from './synthesize-source-routing.ts';
@@ -13,7 +13,7 @@ export async function discoverSynthesisCandidates(engine: BrainEngine, opts: Syn
   routing: SessionSourceRouting, summaryDir: string, sinceMs?: number) {
   const { brainDir, inputFile, date, from, to, sourceId, bypassDreamGuard, dryRun, sessionsOnly } = opts;
   const { corpusDir, meetingTranscriptsDir, minChars } = config;
-  const excludePatterns = await loadConversationExclusions(engine);
+  const excludePatterns = await loadSynthesisExclusions(engine);
   let corpus: DiscoveredTranscript[] = [];
   if (inputFile) {
     const transcript = readSingleTranscript(inputFile, { minChars, excludePatterns, bypassGuard: bypassDreamGuard, sinceMs, folders: [corpusDir, meetingTranscriptsDir] });

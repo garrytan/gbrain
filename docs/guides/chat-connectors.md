@@ -196,12 +196,15 @@ conversation that has an excluded word in its text, file name, folder, slug or
 title. Conversations are transcript files, imported transcripts, and pages of
 the types `conversation`, `meeting`, `slack`, `email` and `imessage`. Synthesis also leaves such pages out of the
 links and passages it shows the model from the rest of the brain.
-`medical` and `therapy` are always excluded; your own list adds to them:
+You choose the words:
 
 ```bash
-gbrain config set dream.synthesize.exclude_patterns '["project-x","^private:"]'      # adds to the built-in words
-gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'         # turns one built-in word off
+gbrain config set dream.synthesize.exclude_patterns '["project-x","^private:"]'
 ```
+
+Without a list, atom extraction uses every conversation. Synthesis then still
+skips transcripts and conversations with `medical` or `therapy`; your own list
+replaces these two words, and `'[]'` turns them off.
 
 A plain word matches whole words in any case; anything else is a regular
 expression. If a list, or `cycle.extract_atoms.budget_usd`, cannot be read or
@@ -209,16 +212,15 @@ is not valid, these steps send nothing and say how to correct it. A change
 applies from the next model call on; synthesis work that was already queued is
 refused, and the next dream run queues what is still allowed.
 
-**This also costs you notes you may want.** A meeting with a medical company, or
-a newsletter with the word "medical" in it, gives no automatic atoms by default.
 The run's output and `gbrain doctor` (`extract_atoms_backlog`) show how many
-pages were left out, by type, with the command that turns a built-in word off.
+pages your list left out of atom extraction, by type.
+
+Automatic facts follow the same list: [conversations you keep out](facts-drain.md#conversations-you-keep-out).
 
 Notes are not conversations: a page of the type `note` that has an excluded
 word is still used.
 These steps do not use the list yet and can send conversation text:
 
-- facts, from saved sessions, compacted sessions and pages
 - `propose_takes`, `grade_takes` and `calibration_profile`
 - the Life Chronicle, `synthesize_concepts`, `patterns` and `edge_contradictions`
 - email open loops, standing questions, and the repair of fences and page content

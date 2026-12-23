@@ -2469,7 +2469,6 @@
     "dream.propose_takes.retry_max_tokens",
     "dream.quote_verify",
     "dream.synthesize.conversation_pages",
-    "dream.synthesize.disabled_default_exclusions",
     "dream.synthesize.exclude_patterns",
     "dream.synthesize.inline_concurrency",
     "dream.synthesize.last_completion_ts",

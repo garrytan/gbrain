@@ -1588,7 +1588,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'conversation_parser.llm_fallback_enabled',
   // Dream cycle config
   'dream.synthesize.session_corpus_dir', 'dream.synthesize.conversation_pages', // #4419 conversation pages feed synthesis
-  'dream.synthesize.since', 'dream.synthesize.exclude_patterns', 'dream.synthesize.disabled_default_exclusions', // gbrain#13603 conversations kept away from every model
+  'dream.synthesize.since', 'dream.synthesize.exclude_patterns', // gbrain#13603 conversations kept out of synthesis and atoms
   'dream.synthesize.meeting_transcripts_dir',
   'dream.synthesize.last_completion_ts',
   'dream.synthesize.verdict_model',

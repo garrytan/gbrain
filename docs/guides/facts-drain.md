@@ -35,15 +35,20 @@ gbrain config set facts.extraction_enabled false
 That key is the brain-wide facts-extraction switch, so it also stops the
 write-time extraction that queues the jobs.
 
-## Conversations that are never sent
+## Conversations you keep out
 
-A conversation that matches an exclusion gives no automatic facts: a saved or
-compacted session, a conversation page, or a meeting, Slack, email or iMessage
-page. The words `medical` and `therapy` are always on, and
-`dream.synthesize.exclude_patterns` adds your own. gbrain looks at the text,
-the timeline, the raw transcript file, the slug and the title, and asks again
-right before each model call. If the exclusions can't be read, nothing is sent
-and the page or session waits.
+A conversation that matches your `dream.synthesize.exclude_patterns` gives no
+automatic facts: a saved or compacted session, a conversation page, or a
+meeting, Slack, email or iMessage page. Without a list every conversation is
+used. gbrain looks at the text, the timeline, the raw transcript file, the slug
+and the title, and asks again right before each model call. If the list can't
+be read, nothing is sent and the page or session waits.
+
+```bash
+gbrain config set dream.synthesize.exclude_patterns '["project-x","^private:"]'
+```
+
+The same list also decides for [atoms and synthesis](chat-connectors.md#keep-conversations-away-from-the-model).
 
 - A session is one conversation: a word in one of its files keeps all of them out.
   Its files wait unsent and are deleted after the usual time for unread ones (90 days
@@ -54,12 +59,6 @@ and the page or session waits.
   left out too. If a note doesn't say what it was made from, gbrain can't tell.
 - Other notes are used, also when they contain one of the words.
 - Text you hand over yourself with `extract_facts` is sent.
-
-To turn a built-in word off:
-
-```bash
-gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'
-```
 
 ## Catch up on skipped facts
 
@@ -74,7 +73,7 @@ The command takes pages recorded as skipped because extraction was off, a
 conversation was excluded or a write had no authority. A page that was excluded
 is taken only once the exclusions allow it. With `--since` it also takes pages
 changed since that date that have no record, such as those of a sync of more
-than 50 pages, which makes no facts. Excluded conversations are never sent.
+than 50 pages, which makes no facts. Conversations on your list are never sent.
 
 - Without `--apply` nothing is sent. Show the user the pages and the cost, and
   use the amount they approve for `--max-usd`. A paid run without it stops at $1.

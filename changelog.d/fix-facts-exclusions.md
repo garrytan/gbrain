@@ -1,18 +1,17 @@
 ---
 important: security
 ---
-**Automatic facts no longer come from conversations an exclusion keeps out, and `gbrain facts catch-up` makes facts that were skipped.**
+**Automatic facts now follow your own list of conversations to keep away from a model, and `gbrain facts catch-up` makes facts that were skipped.**
 
 <!-- behavior-change: facts_exclusions_13603 -->
 
 ### Fixed
 
-- Fact extraction now leaves out conversations that match an exclusion. Before, their text went to the facts model even when they contained `medical` or `therapy`, which are excluded by default. This covers saved and compacted sessions, conversation pages, and meeting, Slack, email and iMessage pages, by their text, timeline, raw transcript file, slug or title. The exclusions are read again right before each call. (#13603)
-- **A meeting with a medical company no longer gives automatic facts by default.** Notes with the same words still do. To turn a built-in word off, name it in `dream.synthesize.disabled_default_exclusions`. (#13603)
-- A session counts as one conversation: an excluded word in any of its saved files keeps all of them out. They wait, unsent, and are read once the exclusions allow it. (#13603)
+- Fact extraction now leaves out conversations that match your `dream.synthesize.exclude_patterns`. Before, it ignored the list and sent them to the facts model. This covers saved and compacted sessions, conversation pages, and meeting, Slack, email and iMessage pages, by their text, timeline, raw transcript file, slug or title. Notes with the same words are still used. The list is read again right before each call. Nothing changes if you have no list. (#13603)
+- A session counts as one conversation: an excluded word in any of its saved files keeps all of them out. They wait, unsent, and are read once the list allows it. (#13603)
 - A page whose `derived_from` or `source_slug` names an excluded conversation gives no automatic facts either. If a note doesn't say what it was made from, gbrain can't tell, and it's used as before. (#13603)
-- If the exclusions can't be read, no text is sent for facts, and the page or session waits. (#13603)
-- Sessions that waited while `facts.extraction_enabled` was `false` go through the exclusions once it's on again. While it's off, session files that haven't been read are no longer deleted, and afterwards each one gets the full waiting time again, counted from the first sweep that finds extraction on. On a machine where no sweep runs, they stay. (#13603)
+- If the list can't be read, no text is sent for facts, and the page or session waits. (#13603)
+- Sessions that waited while `facts.extraction_enabled` was `false` go through the list once it's on again. While it's off, session files that haven't been read are no longer deleted, and afterwards each one gets the full waiting time again, counted from the first sweep that finds extraction on. On a machine where no sweep runs, they stay. (#13603)
 
 ### Added
 
