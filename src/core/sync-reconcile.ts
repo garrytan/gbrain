@@ -33,8 +33,8 @@ export const SYNC_MAX_DELETES_KEY = 'sync.max_deletes';
 export const SYNC_MAX_DELETE_RATIO_KEY = 'sync.max_delete_ratio';
 
 export interface SyncDeleteCaps { maxDeletes: number; maxDeleteRatio: number }
-/** Which limit a pass's deletes went over: the #2828 valve (`mass_ratio`), or a #7130 cap. */
-export type SyncDeleteTrip = 'mass_ratio' | 'max_deletes' | 'max_delete_ratio';
+/** Which limit a pass's deletes went over: the #2828 valve (`mass_ratio`), or a #7130 cap; #14041 `moved_files`: no limit, the old pages of moved files a limit withheld before. */
+export type SyncDeleteTrip = 'mass_ratio' | 'max_deletes' | 'max_delete_ratio' | 'moved_files';
 
 /** A stored cap value, or null when it is unset or not a valid value (the default then applies). */
 export function parseSyncDeleteCap(key: typeof SYNC_MAX_DELETES_KEY | typeof SYNC_MAX_DELETE_RATIO_KEY, raw: string | null | undefined): number | null {
@@ -111,6 +111,7 @@ export function syncDeleteTripOf(all: { deletes: number; pages: number }, old: {
 /** What a trip means, in the words status and the dry run use. */
 export function syncDeleteTripText(trip: SyncDeleteTrip, caps: SyncDeleteCaps): string {
   if (trip === 'mass_ratio') return `more than ${Math.round(MASS_RECONCILE_RATIO * 100)}% of its file-backed pages`;
+  if (trip === 'moved_files') return 'their files moved, and the pages were not joined';
   if (trip === 'max_deletes') return `more than sync.max_deletes (${caps.maxDeletes}) pages`;
   return `more than sync.max_delete_ratio (${caps.maxDeleteRatio}) of its file-backed pages`;
 }
