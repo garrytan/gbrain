@@ -2671,6 +2671,7 @@
     "mentions.multiword_aliases",
     "mentions.newer_on_cards",
     "mentions.sibling_merge",
+    "messages.brain",
     "messages.imessage.groups",
     "messages.imessage.source",
     "messages.signal.groups",

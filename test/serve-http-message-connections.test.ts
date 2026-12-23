@@ -21,18 +21,22 @@ const until = async (what: string, check: () => unknown, ms = 10_000) => {
   throw new Error(`waited too long for: ${what}`);
 };
 
-async function setUp(env: Record<string, string> = {}) {
+const message = (key: string, text: string) => ({ key, chat: 'x@example', chatName: 'Alice Example', group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in' as const, sender: 'x@example', senderName: 'Alice Example', text, attachments: [] });
+
+async function setUp(env: Record<string, string> = {}, times: Record<string, number> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-message-connections-'));
+  const brain = { id: async () => 'brain-a', host: true };
+  const pages: { error: string | null } = { error: null };
   const secrets = new Map<string, any>();
   const logs: string[] = [];
   const saved: string[] = [];
   const reports = new Map<string, number>();
   const collectors = new MessageCollectors({
-    root, log: line => logs.push(line), reports: { get: async app => reports.get(app) ?? null, set: async (app, at) => { reports.set(app, at); } },
+    root, brain, log: line => logs.push(line), reports: { get: async app => reports.get(app) ?? null, set: async (app, at) => { reports.set(app, at); } },
     vault: { get: async id => secrets.get(id) ?? null, put: async entry => { secrets.set(entry.id, entry); }, delete: async id => secrets.delete(id) },
-    writer: async () => ({ timezone: 'UTC', writer: { write: async batch => { saved.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }),
+    writer: async () => { if (pages.error) throw new Error(pages.error); return { timezone: 'UTC', writer: { write: async batch => { saved.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }; },
     command: { cmd: [process.execPath, join(import.meta.dir, 'helpers/fake-collector.ts')], env: { PATH: process.env.PATH!, GBRAIN_HOME: root, ...env } },
-    times: { save: 3_600_000, restarts: [20, 20, 20, 20, 20, 60], unlink: 5000, stop: 2000 },
+    times: { save: 3_600_000, restarts: [20, 20, 20, 20, 20, 60], unlink: 5000, stop: 2000, ...times },
   });
   const app = express();
   app.use(cookieParser());
@@ -50,7 +54,7 @@ async function setUp(env: Record<string, string> = {}) {
       ...(post ? { 'content-type': 'application/json', ...(csrf ? { 'x-gbrain-csrf': csrf } : {}), ...(key ? { 'idempotency-key': key } : {}) } : {}) }, ...(post ? { body: JSON.stringify(over.body) } : {}) });
     return { status: response.status, headers: response.headers, body: await response.json() as any };
   };
-  return { root, reports, secrets, logs, saved, collectors, call, close: async () => { await collectors.stop(); await new Promise(resolve => server.close(resolve)); rmSync(root, { recursive: true, force: true }); } };
+  return { root, brain, pages, reports, secrets, logs, saved, collectors, call, close: async () => { await collectors.stop(); await new Promise(resolve => server.close(resolve)); rmSync(root, { recursive: true, force: true }); } };
 }
 
 describe('/admin/api/v1/message-connections', () => {
@@ -183,11 +187,91 @@ describe('/admin/api/v1/message-connections', () => {
     queue.close();
   });
 
+  test('a server with another brain gets no message, sees nothing of the owner’s and can change nothing, until the owner names it', async () => {
+    t = await setUp();
+    const link = async () => {
+      await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
+      await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    };
+    await link();
+    await t.collectors.stop();
+    const queue = openQueue('whatsapp', t.root);
+    queue.receive([message('a', 'for the first brain only')]);
+    const taken: string[] = [];
+    let id = 'brain-b';
+    const team = new MessageCollectors({ root: t.root, log: () => {}, brain: { id: async () => id, host: true }, reports: { get: async () => null, set: async () => {} },
+      vault: { get: async key => t.secrets.get(key) ?? null, put: async () => {}, delete: async () => false },
+      writer: async () => ({ timezone: 'UTC', writer: { write: async batch => { taken.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }),
+      command: { cmd: ['false'], env: {} }, times: { takeOver: 30 } });
+    try {
+      team.start();
+      await until('the look at the folder', () => team.connection('whatsapp').state === 'needs_you');
+      await team.save();
+      expect(team.connection('whatsapp')).toMatchObject({ account_label: null, last_message_at: null, unsaved_messages: 0, problem: { code: 'other_brain', message: expect.stringContaining('gbrain config set messages.brain brain-a') } });
+      await expect(team.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('another gbrain brain');
+      await expect(team.off('whatsapp')).rejects.toThrow('another gbrain brain');
+      expect(taken).toEqual([]);
+      expect(queue.unsavedCount()).toBe(1);
+      expect(queue.db.query('SELECT count(*) AS n FROM runs WHERE ok=0').get()).toEqual({ n: 0 });
+      id = 'brain-a';
+      await until('the folder', () => team.connection('whatsapp').state !== 'needs_you');
+      await team.save();
+      expect(taken.join()).toContain('for the first brain only');
+    } finally { await team.stop(); queue.close(); }
+  });
+
+  test('a mounted brain takes no folder that belongs to none yet, except when the owner links there', async () => {
+    t = await setUp();
+    t.brain.host = false;
+    const queue = openQueue('whatsapp', t.root);
+    queue.receive([message('a', 'moved here')]);
+    await t.collectors.save();
+    expect(t.saved).toEqual([]);
+    expect(queue.unsavedCount()).toBe(1);
+    await t.collectors.startPairing('whatsapp', { method: 'qr' });
+    await t.collectors.save();
+    expect(t.saved.join()).toContain('moved here');
+    queue.close();
+  });
+
+  test('what the app left unread is still read after its link has ended', async () => {
+    t = await setUp({}, { save: 50, reread: 50 });
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
+    await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    const queue = openQueue('whatsapp', t.root);
+    queue.arrive(JSON.stringify(message('late', 'could not be read before')), new Uint8Array(1));
+    queue.db.query("UPDATE arrivals SET error='no network'").run();
+    await t.call('/whatsapp/off', { body: {} });
+    expect(queue.arrivalCount()).toBe(1);
+    t.collectors.start();
+    await until('the page', () => t.saved.join().includes('could not be read before'));
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'off', unsaved_messages: 0 });
+    queue.close();
+  });
+
+  test('when no page can be written at all the owner sees why, until it works again', async () => {
+    t = await setUp();
+    await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
+    await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
+    const queue = openQueue('whatsapp', t.root);
+    queue.receive([message('a', 'waits')]);
+    queue.close();
+    t.pages.error = 'The source "whatsapp" is archived.';
+    await t.collectors.save();
+    const { problem } = (await t.call('')).body.apps[0];
+    expect(problem).toMatchObject({ code: 'save_failed', message: 'The source "whatsapp" is archived.' });
+    await t.collectors.save();
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'failing', problem: { since: problem.since } });
+    t.pages.error = null;
+    await t.collectors.save();
+    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'working', problem: null, unsaved_messages: 0 });
+  });
+
   test('a second server on the same folder starts nothing', async () => {
     t = await setUp();
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
     await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
-    const second = new MessageCollectors({ root: t.root, log: () => {}, reports: { get: async () => null, set: async () => {} }, vault: { get: async () => null, put: async () => {}, delete: async () => false }, writer: async () => { throw new Error('not this one'); }, command: { cmd: ['false'], env: {} } });
+    const second = new MessageCollectors({ root: t.root, log: () => {}, brain: t.brain, reports: { get: async () => null, set: async () => {} }, vault: { get: async () => null, put: async () => {}, delete: async () => false }, writer: async () => { throw new Error('not this one'); }, command: { cmd: ['false'], env: {} } });
     second.start();
     expect(second.connection('whatsapp').state).toBe('working');
     await expect(second.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('Another gbrain server');

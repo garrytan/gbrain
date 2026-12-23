@@ -7,6 +7,9 @@ export type MessageApp = 'whatsapp' | 'signal' | 'imessage';
 export const MESSAGE_APPS: readonly MessageApp[] = ['whatsapp', 'signal', 'imessage'];
 export const isMessageApp = (value: unknown): value is MessageApp => MESSAGE_APPS.includes(value as MessageApp);
 
+/** The config key with the name a brain goes by in the folder of the chat apps: they save only into the brain it belongs to. */
+export const MESSAGES_BRAIN_KEY = 'messages.brain';
+
 export interface ChatMessage {
   /** Unique within the app: the same message delivered twice has the same key. */
   key: string;

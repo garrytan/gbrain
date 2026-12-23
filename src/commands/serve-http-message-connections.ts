@@ -4,8 +4,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { isCollected, PairingRefused, type MessageCollectors, type Pairing } from '../core/messages/collectors.ts';
-import { messageAppName } from '../core/messages/source.ts';
+import { opensHostBrain } from '../core/brain-storage.ts';
+import type { BrainEngine } from '../core/engine.ts';
+import type { GBrainConfig } from '../core/config.ts';
+import { openVault } from '../core/creds/vault.ts';
+import { isCollected, MessageCollectors, PairingRefused, type Pairing } from '../core/messages/collectors.ts';
+import { messageAppName, messageReports, messagesBrain, messageWriter } from '../core/messages/source.ts';
 import { isMessageApp } from '../core/messages/types.ts';
 import { buildProblemDetails, ConnectionProblemError, isConnectionProblemError, normalizeConnectionError, type ConnectionErrorCode } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
@@ -26,6 +30,10 @@ function pairingRequest(body: Record<string, unknown>) {
   if (typeof body.phone !== 'string' || !/^[1-9][0-9]{7,14}$/.test(body.phone)) return refuse('INVALID_REQUEST', 'phone must be the full number, digits only, starting with the country code.');
   return { method: 'phone_code' as const, phone: body.phone };
 }
+
+/** The server's collectors, saving into this brain; `start` starts them. */
+export const messageCollectors = (engine: BrainEngine, config: GBrainConfig): MessageCollectors =>
+  new MessageCollectors({ vault: openVault(), brain: { id: () => messagesBrain(engine), host: opensHostBrain() }, writer: app => messageWriter(engine, config, app), reports: messageReports(engine), log: line => console.error(line) });
 
 export function mountMessageConnections(app: Express, ctx: Pick<ServeHttpContext, 'issuerUrl' | 'requireAdmin'> & { adminLimits?: Partial<ServeHttpContext['adminLimits']> }, collectors: MessageCollectors): void {
   const { requireAdmin } = ctx;

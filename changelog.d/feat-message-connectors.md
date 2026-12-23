@@ -8,7 +8,10 @@ saves every message as it arrives. It keeps working after a lost connection, a r
 - **`gbrain messages send whatsapp`** sends one text, exactly as written, and never twice for one `--id`. **`gbrain messages show whatsapp`** says whether it was sent, delivered and read. gbrain sends nothing by itself, and no remote client can send. If WhatsApp knows the number under another one, nothing is sent and the result names it.
 - **`gbrain messages group whatsapp`** creates one group with exactly the people you name and writes nothing in it, never twice for one `--id`.
 - **`/admin/api/v1/message-connections`** shows whether each app works and why not, links it and turns it off.
+- The messages go only into the brain that was running when you linked. Another brain's server on the same machine leaves them alone and says how to change that (`messages.brain`).
 - **`scripts/move-whatsapp.ts`** takes over a login, messages, and the record of sent ones and created groups from another Baileys program without linking again.
+
+<!-- behavior-change: whatsapp_messages_gst7281 -->
 
 ### Fixed
 - An iMessage day no longer disappears from search because somebody wrote "verify you are human" or "access denied" in it. GBrain's check for scraped error pages now skips chat pages.

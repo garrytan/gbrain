@@ -1,7 +1,6 @@
 # Key files — per-file index (gbrain repo)
 
-Read a file's entry before editing it. This page routes to bounded subsystem
-references; **do not load the whole directory**.
+Read a file's entry before editing it; **do not load the whole directory**.
 
 Find a path's entry:
 
@@ -10,8 +9,8 @@ rg -n -F 'src/core/ops/pages.ts' docs/architecture/key-files/
 ```
 
 Ranges use each entry's first path. Search when a path crosses subsystems.
-Edit the subsystem entry, not this page, when behavior changes.
-Keep entries current-state: history belongs in CHANGELOG and Git.
+When behavior changes, edit the subsystem entry and keep it
+current-state: history belongs in Git.
 Where a new storage method, migration, doctor check, command, route or sync
 phase goes: [CONTRIBUTING.md](../../CONTRIBUTING.md#where-does-my-change-go).
 A branch from before refactor wave 1 follows the generated
@@ -91,4 +90,4 @@ from its last line; never raise the cap.
 | [Ambient capture consent gate](key-files/ambient-capture.md) | `memory.auto_writeback` capture lanes |
 | [Belief ledger](key-files/belief-ledger.md) | `src/core/belief/`, `gbrain beliefs`, doctor coverage |
 | [Quarantine](key-files/quarantine.md) | Gate-marker strip; quarantined pages in facts, reads, writes |
-| [Message apps](key-files/message-apps.md) | `src/core/messages/`: queue, page saves, WhatsApp collector, outbox |
+| [Message apps](key-files/message-apps.md) | `src/core/messages/` |

@@ -1662,8 +1662,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // A11: IANA timezone for offset-less frontmatter datetimes in effective_date.
   // Unset → UTC (date-only values are always UTC calendar dates). Validated at set time.
   'brain.timezone',
-
-  // The source a chat app's new pages go into (unset, each app has its own), and the groups it saves: joined | all.
+  // The source a chat app's new pages go into (unset, each app has its own), the groups it saves (joined | all), and the brain's name for their folder.
+  'messages.brain',
   'messages.whatsapp.source', 'messages.whatsapp.groups',
   'messages.signal.source', 'messages.signal.groups',
   'messages.imessage.source', 'messages.imessage.groups',

@@ -1,4 +1,5 @@
 /** The source a message app's pages go into: no folder, one per app, read only by the owner until he grants it to someone. */
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -8,7 +9,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { assertTopologyCommitted } from '../persistence/managed-sources.ts';
 import { runManagedSourceLifecycle } from '../persistence/source-lifecycle.ts';
 import { brainPageWriter, type PageWriter } from './save.ts';
-import type { MessageApp } from './types.ts';
+import { MESSAGES_BRAIN_KEY, type MessageApp } from './types.ts';
 
 const NAMES: Record<MessageApp, string> = { whatsapp: 'WhatsApp', signal: 'Signal', imessage: 'iMessage' };
 export const messageAppName = (app: MessageApp): string => NAMES[app];
@@ -71,6 +72,14 @@ export async function targetSource(engine: BrainEngine, app: MessageApp): Promis
     if (!won) return targetSource(engine, app);
   }
   return { id: source.id, incarnation: source.incarnation };
+}
+
+/** The brain's name for the chat apps' folder, made the first time. It moves along when the brain is copied to another database. */
+export async function messagesBrain(engine: BrainEngine): Promise<string> {
+  const saved = await engine.getConfig(MESSAGES_BRAIN_KEY);
+  if (saved?.trim()) return saved.trim();
+  await engine.insertConfigIfAbsent(MESSAGES_BRAIN_KEY, randomUUID());
+  return (await engine.getConfig(MESSAGES_BRAIN_KEY))!.trim();
 }
 
 /** Where the brain keeps the time of each app's last good report (gap.ts). */

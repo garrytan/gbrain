@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { bunSpawn } from '../spawn.ts';
 
 export interface PackageSet {
   name: string;
@@ -62,7 +63,7 @@ export function* packageFiles(archive: Uint8Array): Generator<[path: string, con
 
 /** Runs Bun's bundler, which only reads the files; with `BUN_BE_BUN` a compiled gbrain is Bun too. */
 async function bundle(folder: string, from: string, to: string): Promise<void> {
-  const child = Bun.spawn([process.execPath, 'build', from, '--target=bun', `--outfile=${to}`], { cwd: folder, env: { BUN_BE_BUN: '1', PATH: process.env.PATH ?? '', TMPDIR: folder }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+  const child = bunSpawn([process.execPath, 'build', from, '--target=bun', `--outfile=${to}`], { cwd: folder, env: { BUN_BE_BUN: '1', PATH: process.env.PATH ?? '', TMPDIR: folder }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
   const said = await new Response(child.stderr).text();
   if (await child.exited !== 0) throw new Error(`${from} could not be bundled: ${said.trim().slice(-500)}`);
 }

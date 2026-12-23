@@ -3,6 +3,10 @@
 Link your WhatsApp once, and gbrain saves your conversations as pages: one page per chat and day. It runs inside
 `gbrain serve --http` on a server that is always on, as a linked device like WhatsApp Web. Signal and iMessage follow.
 
+**Say to your agent:** *"Send Alice Example on WhatsApp: I'm running ten minutes late"* — *"Did my WhatsApp message to
+Alice arrive?"* — *"Create a WhatsApp group called Bike trip with Alice and Charlie."* These run `gbrain messages send`,
+`show` and `group`. *"What did Alice write about the lease?"* searches the saved pages.
+
 ## Link it
 
 Your setup page starts the link and shows a QR code or a code to type on your phone (WhatsApp → Settings → Linked
@@ -49,6 +53,12 @@ gbrain messages group whatsapp --name "Bike trip" --member +15550001111 --member
   look in WhatsApp before you try again under a new ID.
 - If one of the numbers has no WhatsApp account, or WhatsApp answers with another number, no group is created. If WhatsApp doesn't let somebody be added, the group
   exists without them and `message` names them.
+
+## One brain per machine
+
+The messages belong to the brain that was running when you linked. A server with another brain, such as
+`gbrain --brain <name> serve --http`, leaves them alone and shows `other_brain`. To save them in that brain from then on, run
+the command it names (`gbrain config set messages.brain <id>`) there. You need it too after starting over with a new, empty brain.
 
 ## When something stops
 

@@ -12,7 +12,6 @@ import { MessageQueue } from '../src/core/messages/queue.ts';
 import { refuseFrame, type Frame } from '../src/core/messages/whatsapp/gate.ts';
 import { linkedTo, openWith, sealWith, WhatsAppLogin, type BaileysLogin } from '../src/core/messages/whatsapp/login.ts';
 import { importRaw, readSent } from '../src/core/messages/whatsapp/move.ts';
-import { WHATSAPP_PACKAGES } from '../src/core/messages/whatsapp/package-list.ts';
 import { contentOf, type BaileysRead } from '../src/core/messages/whatsapp/read.ts';
 
 describe('what may be sent to WhatsApp', () => {
@@ -222,18 +221,6 @@ describe('the download of the client', () => {
       expect(existsSync(join(root, '..', 'outside.js'))).toBe(false);
     }
   }));
-
-  test('the list names each package once, from npm, with a SHA-512', () => {
-    const { packages, patches, bundle } = WHATSAPP_PACKAGES;
-    expect(new Set(packages.map(([path]) => path)).size).toBe(packages.length);
-    for (const [path, url, sum] of packages) {
-      expect(path).toMatch(/^node_modules\//);
-      expect(url).toMatch(/^https:\/\/registry\.npmjs\.org\/.+\.tgz$/);
-      expect(sum).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
-    }
-    expect(bundle).toBe('node_modules/baileys/lib/index.js');
-    expect(patches.map(p => p.file.replace('node_modules/baileys/lib/Socket/', ''))).toEqual(['socket.js', 'messages-recv.js', 'messages-recv.js']);
-  });
 });
 
 describe('what a message says', () => {

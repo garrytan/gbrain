@@ -16,8 +16,8 @@ import type { Baileys, CollectorEvent, WhatsAppOptions } from './whatsapp/collec
 export interface CollectorStart {
   app: 'whatsapp';
   root: string;
-  /** Base64, 32 bytes. */
-  key: string;
+  /** Base64, 32 bytes. Null when the app isn't linked any more: what it left is read, and nothing is connected. */
+  key: string | null;
   pair?: WhatsAppOptions['pair'];
 }
 export type CollectorMessage = CollectorEvent | { type: 'unlinked'; told: boolean } | { type: 'failed'; message: string };
@@ -55,8 +55,16 @@ export async function runCollector(test: Pick<WhatsAppOptions, 'connection' | 'w
 async function collect(start: CollectorStart, queue: MessageQueue, lines: AsyncIterable<string>, abort: (error: unknown) => never, test: Pick<WhatsAppOptions, 'connection' | 'waits' | 'newestVersion'>): Promise<number> {
   const { WHATSAPP_PACKAGES } = await import('./whatsapp/package-list.ts');
   const { collectWhatsApp } = await import('./whatsapp/collector.ts');
+  const { makeDirectory } = await import('./whatsapp/directory.ts');
+  const { readArrival } = await import('./whatsapp/read.ts');
   const folder = await ensurePackages(WHATSAPP_PACKAGES, join(start.root, 'packages'));
   const baileys = await import(pathToFileURL(join(folder, WHATSAPP_PACKAGES.entry)).href) as Baileys;
+  if (start.key === null) {
+    // Any word from the server, or its end, means stop; an arrival that isn't read yet stays.
+    void lines[Symbol.asyncIterator]().next().then(() => process.exit(ENDED));
+    await queue.readArrivals(arrival => readArrival(arrival, makeDirectory(queue), baileys), { retry: true });
+    return ENDED;
+  }
   const collector = collectWhatsApp({ queue, key: Buffer.from(start.key, 'base64'), baileys, pair: start.pair, emit: send, abort, ...test });
   let unlinking: Promise<void> | null = null;
   void (async () => {

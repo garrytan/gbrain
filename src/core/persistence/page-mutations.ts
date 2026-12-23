@@ -561,6 +561,12 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+function assertSourceNotReplaced(ctx: OperationContext, sourceId: string, incarnation: string): void {
+  if (!ctx.expectedSourceIncarnation || incarnation === ctx.expectedSourceIncarnation) return;
+  throw new OperationError('source_changed', 'The write source was replaced.',
+    `Source ${sourceId} was removed and added again since this write chose it, so nothing was written. Choose the source again.`);
+}
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -685,10 +691,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     throw new OperationError('source_changed', 'The write source is not active.',
       `Source ${sourceId} is archived or not registered, so nothing was written. Write to an active source (sources_list shows them).`);
   }
-  if (ctx.expectedSourceIncarnation && source.incarnation !== ctx.expectedSourceIncarnation) {
-    throw new OperationError('source_changed', 'The write source was replaced.',
-      `Source ${sourceId} was removed and added again since this write chose it, so nothing was written. Choose the source again.`);
-  }
+  assertSourceNotReplaced(ctx, sourceId, source.incarnation);
   // GST-1943: the storage manifest takes page writes only from the storage verbs (and the owner's import of its own commits).
   assertStorageSourceWriter(ctx, sourceId, source.role, { managedFileImport: input.managedFileImport });
   if (source.kind && OWNED_FOLDER_KINDS.includes(source.kind)) await (await import('../owned-folder/remove.ts')).assertOwnedPagesUnchanged(ctx.engine, sourceId, input.operation);

@@ -43,10 +43,10 @@ async function setUp(over: { dieAt?: string; waits?: Record<string, number>; new
   const vault = { get: async (id: string) => secrets.get(id) ?? null, put: async (entry: any) => { secrets.set(entry.id, entry); }, delete: async (id: string) => secrets.delete(id) };
   const log: string[] = [];
   const make = () => new MessageCollectors({
-    root, vault, log: line => log.push(line), writer: async () => { throw new Error('no pages in this test'); }, reports: { get: async () => null, set: async () => {} },
+    root, vault, brain: { id: async () => 'made-up', host: true }, log: line => log.push(line), writer: async () => { throw new Error('no pages in this test'); }, reports: { get: async () => null, set: async () => {} },
     command: { cmd: [process.execPath, join(import.meta.dir, 'helpers/collector-child.ts')], env: { PATH: process.env.PATH!, HOME: root,
       MADE_UP: JSON.stringify({ connection: { ...server.connection, noiseCertificateRoot: server.connection.noiseCertificateRoot }, waits: { report: 200, outbox: 50, first: 50, most: 200, unlink: 3000, ...over.waits }, dieAt: over.dieAt, newestVersion: over.newestVersion, dieFlag: join(root, 'died') }) } },
-    times: { save: 3_600_000, restarts: [50, 50, 50, 50, 50, 100], steady: 1000, unlink: 8000, stop: 3000 },
+    times: { save: 3_600_000, first: 3_600_000, restarts: [50, 50, 50, 50, 50, 100], steady: 1000, unlink: 8000, stop: 3000 },
   });
   let collectors = make();
   cleanups.push(async () => { await collectors.stop(); await server.stop(); rmSync(root, { recursive: true, force: true }); });
@@ -76,6 +76,20 @@ function noticed(frames: readonly Node[], sent: readonly string[] = []): Node[] 
     return attrs.xmlns === 'w:sync:app:state' && JSON.stringify(content).includes('"patch"');
   });
 }
+
+describe('the client the collector downloads', () => {
+  test('the list names each package once, from npm, with a SHA-512', () => {
+    const { packages, patches, bundle } = WHATSAPP_PACKAGES;
+    expect(new Set(packages.map(([path]) => path)).size).toBe(packages.length);
+    for (const [path, url, sum] of packages) {
+      expect(path).toMatch(/^node_modules\//);
+      expect(url).toMatch(/^https:\/\/registry\.npmjs\.org\/.+\.tgz$/);
+      expect(sum).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+    }
+    expect(bundle).toBe('node_modules/baileys/lib/index.js');
+    expect(patches.map(p => p.file.replace('node_modules/baileys/lib/Socket/', ''))).toEqual(['socket.js', 'messages-recv.js', 'messages-recv.js']);
+  });
+});
 
 run('WhatsApp collector', () => {
   test('links by QR code, reads chats of every kind, and sends nothing a person could notice', async () => {
@@ -636,6 +650,25 @@ run('WhatsApp collector', () => {
     await t.linked();
     await until('the message', () => t.messages().length === 1);
     expect(t.messages().map(m => [m.text, m.direction, m.sender])).toEqual([['From my phone', 'out', null]]);
+  }, 60_000);
+
+  test('what was left unread when the link ended is read without a login and without a connection', async () => {
+    const t = await setUp();
+    await t.linked();
+    const queue = openQueue('whatsapp', t.root);
+    await t.collectors.off('whatsapp');
+    const stanza = { tag: 'message', attrs: { id: t.server.id(), from: t.dana.lid, sender_pn: t.dana.pn, t: '1798050000', type: 'text' }, content: [{ tag: 'enc', attrs: { type: 'msg' } }] };
+    queue.arrive(JSON.stringify({ stanza, me: { id: t.owner.pn, lid: t.owner.lid } }), t.b.encodeWAMessage({ conversation: 'Kept' }));
+    queue.db.query("UPDATE arrivals SET error='no network'").run();
+    const runs = () => queue.db.query('SELECT count(*) AS n FROM runs').get();
+    const before = runs();
+    await t.restart();
+    await until('the message', () => t.messages().length === 1);
+    expect(t.messages().map(m => [m.text, m.direction, m.sender])).toEqual([['Kept', 'in', t.dana.pn]]);
+    expect(queue.arrivalCount()).toBe(0);
+    expect(runs()).toEqual(before);
+    expect(t.collectors.connection('whatsapp').state).toBe('off');
+    queue.close();
   }, 60_000);
 
   test('no second collector can start while one works, however long ago it began', async () => {

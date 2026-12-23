@@ -4,47 +4,28 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { OperationContext } from '../src/core/ops/contract.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { materializedSnapshot } from '../src/core/persistence/segmented-apply.ts';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MessageQueue } from '../src/core/messages/queue.ts';
 import { brainPageWriter, RETRY_MS, saveWaiting, type PageWriter } from '../src/core/messages/save.ts';
-import { ensureMessageSource, messageSourceKey, targetSource } from '../src/core/messages/source.ts';
+import { ensureMessageSource, messagesBrain, messageSourceKey, targetSource } from '../src/core/messages/source.ts';
 import type { ChatMessage } from '../src/core/messages/types.ts';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { runIMessageSync } from '../src/core/imessage/imessage-source.ts';
 import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
 import { helperFetch, HELPER_TEST_TOKEN } from './helpers/imessage-helper-fixture.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { managedPersistenceEnabled } from '../src/core/persistence/ownership.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { plainBrain, type Brain } from './helpers/plain-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { withEnv } from './helpers/with-env.ts';
 
 const SOURCE = 'whatsapp';
 let n = 0;
 const msg = (text: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ key: `k${++n}`, chat: '15550001111@example', chatName: 'Alice Example', group: false,
   sentAt: new Date(Date.parse('2026-12-20T18:00:00Z') + n * 1000).toISOString(), direction: 'in', sender: '15550001111@example', senderName: 'Alice Example', text, attachments: [], ...over });
 
-interface Brain { engine: BrainEngine; ctx: OperationContext }
 const revision = async (engine: BrainEngine, slug: string) => (await engine.readPageSnapshot(slug, { sourceId: SOURCE }))!.revision;
-
-async function plainBrain(kind: 'pglite' | 'postgres', run: (brain: Brain) => Promise<void>): Promise<void> {
-  const home = mkdtempSync(join(tmpdir(), 'gbrain-messages-save-'));
-  try {
-    await withEnv({ GBRAIN_HOME: home }, async () => {
-      let engine: BrainEngine; let close: () => Promise<void>;
-      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-      else { const lite = new PGLiteEngine(); await lite.connect({}); await lite.initSchema(); engine = lite; close = () => lite.disconnect(); }
-      try {
-        await run({ engine, ctx: { engine, config: { engine: kind, embedding_disabled: true }, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } });
-      } finally { await disposePersistenceConsumer(engine); await close(); }
-    });
-  } finally { rmSync(home, { recursive: true, force: true }); }
-}
 
 async function pages(engine: BrainEngine): Promise<Array<{ slug: string; text: string; trust: string }>> {
   const rows = await engine.executeRaw<{ slug: string; trust_tier: string }>('SELECT slug, trust_tier FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [SOURCE]);
@@ -72,6 +53,9 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       const source = await ensureMessageSource(engine, 'whatsapp');
       expect(source.id).toBe(SOURCE);
       expect(await ensureMessageSource(engine, 'whatsapp')).toEqual(source);
+      const brain = await messagesBrain(engine);
+      expect(brain).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await messagesBrain(engine)).toBe(brain);
       const writer = brainPageWriter(ctx, source);
       const queue = new MessageQueue('whatsapp', ':memory:');
       let now = Date.now();

@@ -7819,6 +7819,7 @@ var init_config = __esm(() => {
     "cycle.consolidate.enabled",
     "cycle.consolidate.cluster_threshold",
     "brain.timezone",
+    "messages.brain",
     "messages.whatsapp.source",
     "messages.whatsapp.groups",
     "messages.signal.source",

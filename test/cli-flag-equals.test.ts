@@ -414,6 +414,7 @@ describe('#7619 split rules', () => {
       'src/core/fence-repair/uncommitted.ts': 'git child argv',
       'src/core/git-first-commit.ts': 'git child argv',
       'src/core/git-head.ts': 'git child argv',
+      'src/core/messages/packages.ts': 'bun build child argv',
       'src/core/git-remote.ts': 'git child argv',
       'src/core/git/commit-push.ts': 'git child argv',
       'src/core/git/skipped-paths.ts': 'git child argv',

@@ -8,6 +8,10 @@ const lines = splitJsonLines(Bun.stdin.stream());
 const start = JSON.parse((await lines.next()).value as string);
 if (process.env.FAKE_DIES) { say({ type: 'failed', message: 'the made-up program broke' }); process.exit(1); }
 const queue = openQueue(start.app, start.root);
+if (start.key === null) {
+  await queue.readArrivals(({ raw }) => [JSON.parse(raw)], { retry: true });
+  process.exit(0);
+}
 queue.db.exec('CREATE TABLE IF NOT EXISTS login (type TEXT, id TEXT, value BLOB); CREATE TABLE IF NOT EXISTS undo (step INTEGER)');
 const ok = () => finishRun(queue, startRun(queue), { ok: true, received: 0 }, 120_000);
 if (start.pair) {

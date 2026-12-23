@@ -211,6 +211,9 @@ export class MessageQueue {
     }
   }
 
+  /** What the app sent that is no message yet. */
+  arrivalCount(): number { return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM arrivals').get()!.n; }
+
   sentAt(key: string): string | null {
     return this.db.query<{ sent_at: string }, [string]>('SELECT sent_at FROM messages WHERE key=?').get(key)?.sent_at ?? null;
   }
@@ -285,7 +288,15 @@ export class MessageQueue {
     });
   }
 
+  /** Why no page can be written at all, such as an archived source; null when that is over. */
+  saveStopped(message: string | null, now: number = Date.now()): void {
+    const before = JSON.parse(this.get('save_stopped') ?? 'null') as { since: number } | null;
+    if (message !== null || before) this.set('save_stopped', message === null ? null : JSON.stringify({ message, since: before?.since ?? now }));
+  }
+
   saveProblem(): { code: string; message: string; since: number } | null {
+    const stopped = JSON.parse(this.get('save_stopped') ?? 'null') as { message: string; since: number } | null;
+    if (stopped) return { code: 'save_stopped', ...stopped };
     const row = this.db.query<{ error_code: string; error_message: string; failing_since: number }, []>(
       'SELECT error_code,error_message,failing_since FROM batches WHERE saved_at IS NULL AND error_code IS NOT NULL ORDER BY failing_since LIMIT 1').get();
     if (row) return { code: row.error_code, message: row.error_message, since: row.failing_since };

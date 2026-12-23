@@ -26,7 +26,7 @@ export interface MessageConnection {
 }
 
 /** Problems that only the owner can end; anything else GBrain retries by itself. */
-const OWNER_PROBLEMS: ReadonlySet<string> = new Set(['logged_out', 'login_outdated', 'full_disk_access', 'mac_locked_out']);
+const OWNER_PROBLEMS: ReadonlySet<string> = new Set(['logged_out', 'login_outdated', 'full_disk_access', 'mac_locked_out', 'other_brain']);
 
 const iso = (ms: number | string | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(Number(ms)).toISOString());
 
