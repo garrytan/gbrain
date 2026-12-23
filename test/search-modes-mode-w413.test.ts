@@ -15,7 +15,7 @@ beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); a
 afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => {
   _resetCliExitVerdictForTests();
-  await engine.setConfig('search.cache_enabled', 'false');
+  await engine.setConfig('search.cache.enabled', 'false');
 });
 
 async function run(...args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -30,7 +30,7 @@ async function run(...args: string[]): Promise<{ stdout: string; stderr: string 
   try { await runSearch(engine, ['modes', ...args]); } finally { process.stdout.write = out; process.stderr.write = err; console.log = log; }
   return { stdout, stderr };
 }
-const overrideKept = async () => (await engine.getConfig('search.cache_enabled')) === 'false';
+const overrideKept = async () => (await engine.getConfig('search.cache.enabled')) === 'false';
 
 describe('W4.13: search modes --reset --mode', () => {
   test('--mode previews and changes nothing', async () => {

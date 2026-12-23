@@ -1968,3 +1968,34 @@ describe('--token on PGLite with no serve answering: pending_verify (#6661)', ()
     }
   });
 });
+
+describe('codex: set up again under another name (#13410)', () => {
+  const servers = (f: Fake) => Object.keys((Bun.TOML.parse(readFileSync(f.codexConfig, 'utf8')) as { mcp_servers: Record<string, unknown> }).mcp_servers);
+
+  test('the new server replaces the old one, the old token is revoked and the next run is clean', async () => {
+    const f = makeFake();
+    expect(await applyHarness(flags(['--harness', 'codex']), f.deps)).toBe(0);
+    expect(servers(f)).toEqual(['gbrain']);
+    for (const [run, previous] of [[1, 0], [2, 1]] as const) {
+      expect(await applyHarness(flags(['--harness', 'codex', '--name', 'work']), f.deps)).toBe(0);
+      expect(servers(f)).toEqual(['work']);
+      expect(readFileSync(f.codexConfig, 'utf8')).toContain(f.minted[run]!.token);
+      expect(f.revoked).toContain(f.minted[previous]!.id);
+    }
+    const receipt = readJson(harnessReceiptPath(f.home)) as unknown as HarnessReceipt;
+    expect(receipt.targets.filter(t => t.kind === 'mcp').map(t => [t.name, t.state])).toEqual([['work', 'confirmed']]);
+    expect(f.err.filter(line => line.includes('could not unwire'))).toEqual([]);
+  });
+
+  test('a run that failed to clean up the old name earlier recovers', async () => {
+    const f = makeFake();
+    expect(await applyHarness(flags(['--harness', 'codex', '--name', 'work']), f.deps)).toBe(0);
+    const path = harnessReceiptPath(f.home);
+    const receipt = readJson(path) as unknown as HarnessReceipt;
+    const work = receipt.targets.find(t => t.kind === 'mcp')!;
+    writeFileSync(path, JSON.stringify({ ...receipt, targets: [...receipt.targets, { ...work, name: 'gbrain', state: 'failed', error: 'could not unwire' }] }));
+    expect(await applyHarness(flags(['--harness', 'codex', '--name', 'work']), f.deps)).toBe(0);
+    expect(servers(f)).toEqual(['work']);
+    expect((readJson(path) as unknown as HarnessReceipt).targets.filter(t => t.kind === 'mcp').map(t => t.name)).toEqual(['work']);
+  });
+});

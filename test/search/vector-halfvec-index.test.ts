@@ -1569,7 +1569,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       ['search.mode', 'balanced'],
       [VECTOR_HALFVEC_INDEX_KEY, 'false'],
       [VECTOR_HALFVEC_STATE_KEY, 'opted_out'],
-      ['search.rrf_k', '42'],
+      ['search.tokenBudget', '42'],
     ]);
     const modeEngine = {
       kind: 'pglite' as const,
@@ -1578,7 +1578,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
       unsetConfig: async (k: string) => (cfg.delete(k) ? 1 : 0),
     };
     const docBefore = await checkSearchMode(modeEngine as never);
-    expect(docBefore.message).toContain('search.rrf_k');
+    expect(docBefore.message).toContain('search.tokenBudget');
     expect(docBefore.message).not.toContain(VECTOR_HALFVEC_INDEX_KEY);
     expect(docBefore.message).not.toContain(VECTOR_HALFVEC_STATE_KEY);
 
@@ -1589,7 +1589,7 @@ describe('AUTOPLAN-290144 lifecycle preconditions: fail-closed disk & /dev/shm, 
     } finally {
       console.log = origLog;
     }
-    expect(cfg.has('search.rrf_k')).toBe(false);
+    expect(cfg.has('search.tokenBudget')).toBe(false);
     expect(cfg.get(VECTOR_HALFVEC_INDEX_KEY)).toBe('false');
     expect(cfg.get(VECTOR_HALFVEC_STATE_KEY)).toBe('opted_out');
 

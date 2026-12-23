@@ -62,7 +62,7 @@ and the retained cache knobs remain constant across modes. Modes scale
 Agents tuning a brain's retrieval should call these directly:
 
     gbrain search modes              # dashboard + per-knob source attribution
-    gbrain search modes --reset      # clear search.* overrides (mode is canonical)
+    gbrain search modes --reset      # clear mode overrides (mode is canonical); other search.* settings stay
     gbrain search stats [--days N]   # hit rate, intent mix, budget drops
     gbrain search tune [--apply]     # data-driven recommendations
 
