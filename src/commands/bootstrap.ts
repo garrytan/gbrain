@@ -615,7 +615,7 @@ export function applyDeclaredAudienceFromInterview(ws: string): void {
     writeExplicitFileAudience(cfg, audience);
     saveConfig(cfg);
     console.log(audience === 'shared'
-      ? 'brain.audience=shared declared (from the interview) — ambient-writeback consent nudges will not fire on this brain.'
+      ? 'brain.audience=shared declared (from the interview): everyone added to this brain reads what its agents save, unless a page is marked private.'
       : 'brain.audience=personal declared (from the interview) — solo default-on conversation archiving will not flip off from client count heuristics.');
   } catch { /* declaration is advisory — never blocks the wire phase */ }
 }
@@ -809,11 +809,10 @@ async function runInterview(ws: string, rest: string[]): Promise<number> {
     console.log(`${key} recorded.`);
     // Apply the audience declaration the moment the answer lands (red-team
     // review, this wave): the agent runs `gbrain init` (the engine phase)
-    // BETWEEN interview and wire, and init's writeback consent nudge
-    // classifies the fresh brain — a shared declaration applied only at
-    // runHooks time would arrive too late, so a team-brain bootstrap would
-    // get the personal-brain ask and burn the fire-once sentinel. The
-    // runHooks call stays as the idempotent backstop.
+    // BETWEEN interview and wire, and init picks the personal or shared
+    // defaults for the fresh brain — a shared declaration applied only at
+    // runHooks time would arrive too late. The runHooks call stays as the
+    // idempotent backstop.
     if (key === 'SURFACE_MULTIUSER') applyDeclaredAudienceFromInterview(ws);
     return 0;
   }

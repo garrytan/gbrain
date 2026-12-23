@@ -1,7 +1,7 @@
 **Your agent now saves what matters without being asked. GBrain no longer needs you to say "remember this".**
 
 ### Added
-- Claude Code, Codex, OpenClaw, Hermes and agents connected over MCP get one short instruction, on by default: when to save, what is worth saving, whose page it goes on, and how to correct an old fact instead of adding a second one. It is the same text everywhere ([`skills/conventions/saving-facts.md`](skills/conventions/saving-facts.md)).
+- Claude Code, Codex, OpenClaw, Hermes and agents connected over MCP get one short instruction, on by default: when to save, what is worth saving, whose page it goes on, and how to correct an old fact instead of adding a second one. When a name fits two people, the agent leaves the fact on the page it came from and asks you. When an email contradicts you, it keeps both and says so. It is the same text everywhere ([`skills/conventions/saving-facts.md`](skills/conventions/saving-facts.md)).
 - `gbrain upgrade` updates the instruction text GBrain installed earlier. Your own text around it stays, and a block you deleted or declined doesn't come back.
 
 ### Changed
