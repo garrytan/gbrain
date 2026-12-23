@@ -15,3 +15,4 @@ important: data-loss
 ### Known limits
 - In a Git checkout, a change you made to a chat page and did not commit is lost when the chat grows, because the archive writes the page's file again. This is the same as before. Commit your changes to a chat page; a fix is due December 30.
 - A chat page you moved is saved again under its usual name when the chat goes on, as before. To get rid of that day for good, delete both pages.
+- When gbrain could save only part of a long chat day and the chat tool then drops messages from that chat, a later save can still replace the page that had them, as before. A fix is due December 30.
