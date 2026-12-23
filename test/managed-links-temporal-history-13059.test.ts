@@ -727,6 +727,70 @@ for (const backend of testBackends()) {
       ]);
       await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
 
+      // (j) TOCTOU race: selective prune committing AFTER storedFenceState saw history_gap=false and BEFORE
+      //     latestArchivedFenceRows reads getVersions MUST still refuse link_dates_unattributed via monotonic
+      //     post-read history_gap verification (since prune does not bump knowledge_revision).
+      await putManaged(ctx, BOB, [
+        PERSON_MD('Bob Example', 'TOCTOU v1 single row.'),
+        '## Links',
+        '',
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual | 2020-01-01 | 2024-01-01 | note B |`,
+        '<!--- gbrain:links:end -->',
+        '',
+      ].join('\n'));
+      await putManaged(ctx, BOB, [
+        PERSON_MD('Bob Example', 'TOCTOU v2 overlapping pair.'),
+        '## Links',
+        '',
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual |  | 2024-01-01 | note A |`,
+        `| ${BETA} | works_at | manual | 2020-01-01 |  | note B |`,
+        '<!--- gbrain:links:end -->',
+        '',
+      ].join('\n'));
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'TOCTOU v3 dropped fence.'));
+      // Clear any earlier history gap from control (i) so storedFenceState genuinely starts at history_gap=false.
+      await engine.executeRaw(
+        `UPDATE pages SET version_history_gap_at = NULL WHERE source_id='default' AND slug=$1`,
+        [BOB],
+      );
+      const toctouSnap = (await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!;
+      const toctouPair = (await engine.getVersions(BOB, { sourceId: 'default', includeBody: true, limit: 10 }))
+        .find(v => (v.compiled_truth ?? '').includes('TOCTOU v2 overlapping pair'))!;
+      expect(toctouPair).toBeDefined();
+      await disposePersistenceConsumer(engine);
+      const toctouAdmitted = await admitPageMutation(ctx, {
+        operation: 'add_link',
+        params: { request_id: randomUUID(), slug: BOB, to: BETA, link_type: 'works_at', link_source: 'manual', valid_until: '2025-01-01' },
+      });
+      let pruneInjected = false;
+      const racedEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+        getVersions: async (slug: string, opts?: Record<string, unknown>) => {
+          if (!pruneInjected && slug === BOB) {
+            pruneInjected = true;
+            await pruneInlineVersionsById(
+              engine,
+              { pageId: Number(toctouSnap.page.id), sourceId: 'default', slug: BOB },
+              [Number(toctouPair.id)],
+            );
+          }
+          return engine.getVersions(slug, opts as never);
+        },
+      });
+      const toctouErr = await prepareManualLinkMutation(
+        racedEngine,
+        toctouAdmitted.row,
+        { engine: engine.kind, embedding_disabled: true } as never,
+      ).then(() => null, e => e as { code?: string });
+      expect(pruneInjected).toBe(true);
+      expect(toctouErr?.code).toBe('link_dates_unattributed');
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+
       // Direct worker preparation with inverted dates throws LinksFenceInvalidRowError mapped to invalid_params
       // without blaming the stored fence.
       await disposePersistenceConsumer(engine);
@@ -1241,11 +1305,17 @@ for (const backend of testBackends()) {
                 WHERE from_page_id=(SELECT id FROM pages WHERE source_id='default' AND slug=$1) AND link_type='works_at'`,
               [BOB],
             );
+            // Bind an unrelated source to gbrain-base (mixed-source brain): default source still fell back when
+            // home config disappears, so sweepStaleRelationships and engine.addLink MUST preserve BOB's event semantics.
+            await engine.setConfig('schema_pack.source.other', 'gbrain-base');
             await disposePersistenceConsumer(engine);
             rmSync(cfgFile, { force: true });
             setPackRelationSemantics(new Map());
             _resetPackCacheForTests();
             await sweepStaleRelationships(engine);
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
+            // Direct engine.addLink (readLinkRelationshipEvidence -> buildRelationshipStateWrite) also preserves event semantics.
+            await engine.addLink(BOB, BETA, 'derived mention', 'works_at', 'markdown');
             expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
             await expect(op(
               { ...ctx, config: { engine: engine.kind, embedding_disabled: true } },
@@ -1323,6 +1393,29 @@ for (const backend of testBackends()) {
             } as OperationContext;
             const rmOut = await op(remoteRemoveCtx, 'remove_link', { from: ALICE, to: ACME, link_type: 'advises' });
             expect(rmOut.removed).toBe(1);
+
+            // A remote writer adding a malformed or unbalanced links fence to the page MUST receive the normal
+            // invalid_params malformed-fence refusal and MUST NOT learn hidden verbs (secret_relation / works_at).
+            for (const malformedBlock of [
+              '<!--- gbrain:links:begin -->\n| to | colour |\n|---|---|\n<!--- gbrain:links:end -->',
+              '<!--- gbrain:links:begin -->',
+            ]) {
+              const curAlice = (await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!;
+              await op(remoteRemoveCtx, 'put_page', {
+                slug: ALICE,
+                content: `${PERSON_MD('Alice Example', 'Remote malformed probe.')}\n\n${malformedBlock}\n`,
+                expected_revision: curAlice.revision,
+              });
+              for (const attempt of [
+                op(remoteRemoveCtx, 'remove_link', { from: ALICE, to: ACME, link_type: 'advises' }),
+                op(remoteRemoveCtx, 'add_link', { from: ALICE, to: ACME, link_type: 'advises', context: 'probe' }),
+              ]) {
+                const err = await attempt.then(() => null, e => e as { code?: string; message?: string });
+                expect(err?.code).toBe('invalid_params');
+                expect(err?.message ?? '').not.toContain('secret_relation');
+                expect(err?.message ?? '').not.toContain('works_at');
+              }
+            }
           });
         }, { open, setup: gitSetup });
       } finally {

@@ -51,10 +51,14 @@ async function storedFenceState(engine: BrainEngine, pageId: number): Promise<{ 
  * a recorded version history gap (selective/automatic pruning or Git history gap), when the newest version is
  * segmented, unreadable, malformed, carries warnings, or when no archived fence exists within history.
  */
-async function latestArchivedFenceRows(engine: BrainEngine, sourceId: string, slug: string, historyGap: boolean): Promise<LinksFenceRow[] | null> {
+async function latestArchivedFenceRows(engine: BrainEngine, pageId: number, sourceId: string, slug: string, historyGap: boolean): Promise<LinksFenceRow[] | null> {
   if (historyGap) return null;
   const versions = [...await engine.getVersions(slug, { sourceId, includeBody: true, limit: 50 })]
     .sort((a, b) => Number(b.id) - Number(a.id));
+  // Monotonic post-read gap recheck: a selective prune does not bump knowledge_revision, so if one committed
+  // between the earlier storedFenceState read and getVersions, pages.version_history_gap_at is now non-null.
+  const post = await storedFenceState(engine, pageId);
+  if (!post.edges.length || post.edges.some(e => e.history_gap)) return null;
   for (const version of versions) {
     if ((version as { body_storage?: string }).body_storage === 'segmented' || typeof version.compiled_truth !== 'string') return null;
     const parsed = readPageLinksFence({ compiled_truth: version.compiled_truth, timeline: version.timeline ?? null });
@@ -91,6 +95,7 @@ function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string
  */
 async function keptLinksFenceRows(
   engine: BrainEngine,
+  pageId: number,
   sourceId: string,
   slug: string,
   state: { edges: FencedEdge[]; statements: Statement[] },
@@ -116,7 +121,7 @@ async function keptLinksFenceRows(
     // Hand-written overlapping pairs ([,2024)+[2020,), [2020,2024)+[2020,), or undated+[2020,2024)) also project
     // to 1 start + 1 end in link_transitions. Verify against the newest archived canonical fence that this (to, type,
     // source) genuinely had exactly one row with these exact dates; fail closed otherwise.
-    if (archivedFenceRows === undefined) archivedFenceRows = await latestArchivedFenceRows(engine, sourceId, slug, Boolean(edge.history_gap));
+    if (archivedFenceRows === undefined) archivedFenceRows = await latestArchivedFenceRows(engine, pageId, sourceId, slug, Boolean(edge.history_gap));
     const matching = archivedFenceRows?.filter(r => r.to === edge.to && r.type === edge.type && r.source === edge.source) ?? null;
     if (!matching || matching.length !== 1 || matching[0].validFrom !== starts[0]?.on || matching[0].validUntil !== ends[0]?.on) {
       throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', attributed);
@@ -243,12 +248,12 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   }
   let cachedStoredState: ReturnType<typeof storedFenceState> | undefined;
   const loadStoredState = () => (cachedStoredState ??= storedFenceState(engine, pageId));
-  if (required.sourceFallback && (row.operation === 'add_link' || !absent)) {
+  if (required.sourceFallback && ((row.operation === 'add_link' && absent) || priorFence.state === 'parsed')) {
     const { edges } = await loadStoredState();
-    // Dropped-fence remove_link neither rebuilds nor re-projects unrelated edges (and passes preservePriorSemantics
-    // to refreshRelationships), so it skips this check and never inspects or discloses unrelated hidden targets.
-    // On a present fence, scope to rows already visible in the caller-readable fence body.
-    const visibleFenceKeys = !absent && priorFence.state === 'parsed'
+    // Only inspect stored-semantics drift when rebuilding an absent fence on add_link (after target visibility
+    // checks above) or mutating a caller-readable parsed fence (scoped to visibleFenceKeys). Absent-fence
+    // remove_link and malformed fences skip this check so hidden edges' verbs are never inspected or disclosed.
+    const visibleFenceKeys = priorFence.state === 'parsed'
       ? new Set(priorFence.rows.map(r => `${r.to}\u0000${r.type}\u0000${r.source}`))
       : null;
     const relevantEdges = visibleFenceKeys
@@ -264,7 +269,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
         fix);
     }
   }
-  const kept = row.operation === 'add_link' && absent ? await keptLinksFenceRows(engine, row.source_id, row.slug, await loadStoredState()) : [];
+  const kept = row.operation === 'add_link' && absent ? await keptLinksFenceRows(engine, pageId, row.source_id, row.slug, await loadStoredState()) : [];
   if (row.operation === 'remove_link' && absent) assertRemovalAttributable(await loadStoredState(), { to, linkType, linkSource });
   const current = kept.length ? replaceOrInsertLinksFence(snapshot.page[section] ?? '', renderLinksFence(kept)) : snapshot.page[section] ?? '';
   let body: string;
