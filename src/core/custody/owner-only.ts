@@ -227,7 +227,7 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   if (onNetworkDisk(folder)) refuse('network_disk', NETWORK_DISK);
   requireNoSwap(dirname(path), use, refuse);
   let fd: number;
-  try { fd = emptyFile(folder); } catch (error) { if (isCustodyError(error)) throw error; return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
+  try { fd = emptyFile(realpathSync(folder)); } catch (error) { if (isCustodyError(error)) throw error; return refuse('not_writable', 'gbrain cannot make a file in that folder.'); }
   let problem: Problem | null;
   let asks: boolean;
   try { problem = forced ?? problemOf(fd, folder, true); asks = canAsk(fd); } finally { closeSync(fd); }
