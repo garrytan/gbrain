@@ -4,6 +4,7 @@ import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '.
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
+import { claimMarks } from './claim-marks.ts';
 
 export const WITHDRAWAL_MARKER_LIMIT = 16_384;
 export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
@@ -319,13 +320,24 @@ export function renderFactsBodies(page: { compiled_truth: string; timeline?: str
   return { compiled_truth: render(page.compiled_truth), timeline: render(page.timeline ?? '') };
 }
 
+/** Of the ledger rows with the claim's fingerprint, the one that covers its signs too (claim-marks.ts): a purge first, else the last one. */
+function coveringRow(rows: readonly PageWithdrawal[] | undefined, claim: string): PageWithdrawal | undefined {
+  if (!rows) return undefined;
+  let marks: string | undefined, found: PageWithdrawal | undefined;
+  for (const w of rows) {
+    if (w.marks !== undefined && w.marks !== '*' && w.marks !== (marks ??= claimMarks(claim))) continue;
+    if (!found?.purged) found = w;
+  }
+  return found;
+}
+
 /** Apply hashes from DB-normalized companion text to the original Markdown. */
 export function overlayWithdrawalBody(body: string, normalizedBody: string, withdrawals: PageWithdrawal[]): string {
   if (!withdrawals.length || !body.includes('gbrain:facts:begin')) return body;
-  const ledger = new Map<string, PageWithdrawal>();
+  const ledger = new Map<string, PageWithdrawal[]>();
   for (const w of withdrawals) {
     const key = `${w.visibility}:${w.fact_hash}`;
-    if (!ledger.get(key)?.purged) ledger.set(key, w);
+    ledger.set(key, [...ledger.get(key) ?? [], w]);
   }
   const blocks = withdrawalFenceBlocks(body), normalized = withdrawalFenceBlocks(normalizedBody);
   for (let i = blocks.length - 1; i >= 0; i--) {
@@ -338,8 +350,8 @@ export function overlayWithdrawalBody(body: string, normalizedBody: string, with
     for (const f of block.parsed.facts) {
       const claim = claims.get(f.rowNum);
       if (claim === undefined) continue;
-      const entry = ledger.get(`${f.visibility}:${createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex')}`)
-        ?? ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`);
+      const entry = coveringRow(ledger.get(`${f.visibility}:${createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex')}`), f.claim)
+        ?? coveringRow(ledger.get(`${f.visibility}:${createHash('sha256').update(claim).digest('hex')}`), f.claim);
       if (entry?.purged) drop.add(f.rowNum);
       else if (entry) strikeRows.set(f.rowNum, withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10)));
     }

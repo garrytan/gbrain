@@ -61,8 +61,8 @@ const RELATIONS: Record<string, RelationSpec> = {
   pages: { key: 'A.id::text', alt: `ARRAY[A.source_id::text || ${SEP} || A.slug::text]`, old: `to_jsonb(A) - 'search_vector'`, n: `jsonb_build_object('id', A.id, 'source_id', A.source_id, 'slug', A.slug, 'knowledge_revision', A.knowledge_revision, 'updated_at', A.updated_at)`, join: 'x.id = o.id' },
   links: { key: 'A.id::text', alt: 'ARRAY[A.from_page_id::text, A.to_page_id::text, A.origin_page_id::text]', old: 'to_jsonb(A)', n: `jsonb_build_object('id', A.id)`, join: 'x.id = o.id' },
   page_projection_jobs: { key: `A.source_incarnation::text || ${SEP} || A.slug::text`, alt: 'ARRAY[A.slug::text]', old: 'to_jsonb(A)', n: 'NULL::jsonb', join: 'x.source_incarnation = o.source_incarnation AND x.slug = o.slug' },
-  fact_withdrawals: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash' },
-  fact_purges: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash' },
+  fact_withdrawals: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash AND x.marks = o.marks' },
+  fact_purges: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash AND x.marks = o.marks' },
 };
 export const CAPTURED_RELATIONS: readonly string[] = Object.keys(RELATIONS);
 

@@ -10,7 +10,7 @@
  * 1. Slotted path: covers all single-valued dimensions in SLOT_DIMENSIONS (facts/slots.ts), single or multi-dimension,
  *    reading active conversation slot rows (fact-relevance.ts readSlotRows) with read-time windows (deriveSlotEnds).
  * 2. General temporal-history path: covers unslotted dated facts (dimension IS NULL) and open-attribute / timeline
- *    queries beyond the fixed slot vocabulary via readEntityDatedFacts (active + ENDED_FACT_SQL non-retired rows),
+ *    queries beyond the fixed slot vocabulary via readEntityDatedFacts (active + endedFactSql non-retired rows),
  *    prioritizing dimension cues, typed claim_metric co-groups, and topic matches with a bounded entity-dated fallback
  *    when lexical overlap is sparse.
  *

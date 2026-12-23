@@ -73,7 +73,7 @@ for (const kind of testBackends()) {
       const gone = await fact(engine, S, 'meetings/gone-example');
       const reused = await fact(engine, S, 'notes/reused-example', { age: '0 days' });
       const withdrawn = await fact(engine, S, 'atoms/purged-example', { text: 'A withdrawn example claim' });
-      await legacy(engine, "INSERT INTO fact_withdrawals (source_id, visibility, fact_hash) VALUES ($1, 'private', gbrain_fact_fingerprint($2))", [S, 'A withdrawn example claim']);
+      await legacy(engine, "INSERT INTO fact_withdrawals (source_id, visibility, fact_hash, marks) VALUES ($1, 'private', gbrain_fact_fingerprint($2), '*')", [S, 'A withdrawn example claim']);
       const live = await fact(engine, S, 'notes/live-example');
       const superseded = await fact(engine, S, 'atoms/purged-example', { text: 'An older example claim', superseded_by: live });
       const referenced = await fact(engine, S, 'meetings/gone-example', { text: 'A replaced example claim' });

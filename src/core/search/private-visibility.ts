@@ -788,7 +788,7 @@ export function privateSnapshotFilterFragment(alias: string): string {
 export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
 
 /** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
-function readSchemaVersion(): number | undefined {
+export function readSchemaVersion(): number | undefined {
   const { remotePolicy } = currentCallerAccess();
   return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
 }

@@ -146,14 +146,14 @@ export interface FactsStatementMembers {
   listPurgePagesById(sourceId: string, pageIds: number[]): Promise<FactsPurgeSql.PurgePageRef[]>;
   listPurgeMatchCandidates(sourceId: string, text: string): Promise<FactsPurgeSql.PurgeMatchRow[]>;
   listRequestsCarryingClaim(q: FactsPurgePlanSql.PurgeClaimNeedles & { limit: number }): Promise<FactsPurgePlanSql.PurgeRequestTarget[]>;
-  planFactPurgeIds(sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>>;
+  planFactPurgeIds(sourceId: string, visibility: string, factHash: string, subject: string, marks?: string): Promise<Array<{ id: number }>>;
   listPagesForPurgeRewrite(sourceId: string, pageIds: number[]): Promise<Array<Record<string, unknown>>>;
   updatePageBodyForPurge(sourceId: string, pageId: number, compiled: string, timeline: string, hash: string): Promise<void>;
   lockPurgeSource(sourceId: string): Promise<FactsPurgeSql.PurgeSourceLock | null>;
   deletePurgedTakes(takeIds: number[]): Promise<number>;
   deletePurgeTrustProposals(sourceId: string, factIds: number[], takeIds: number[]): Promise<number>;
   deletePurgeOpenLoops(sourceId: string, factIds: number[]): Promise<number>;
-  deletePurgeWriteGateHolds(sourceId: string, factHash: string): Promise<string[]>;
+  deletePurgeWriteGateHolds(sourceId: string, factHash: string, marks?: string): Promise<string[]>;
   deletePurgeWriteGateReceipts(factIds: string[], takeIds: string[], holdIds: string[]): Promise<number>;
   blankPurgeCoreEditNotices(sourceId: string, loweredFact: string): Promise<number>;
   deletePurgedFacts(factIds: number[], sourceId: string): Promise<number>;
@@ -163,7 +163,7 @@ export interface FactsStatementMembers {
 
   // Facts statements, purge, withdrawal, relink and fence repair (engine-sql/facts-purge.ts). Each runs the statement its caller ran through executeRaw.
 
-  countFactFingerprintLeftovers(sourceId: string, factHash: string, visibility: string, subject: string): Promise<number>;
+  countFactFingerprintLeftovers(sourceId: string, factHash: string, visibility: string, subject: string, marks?: string): Promise<number>;
   loadPurgeTarget(id: number, sourceId: string): Promise<FactsPurgeSql.PurgeTargetRow | null>;
   /** Stores a fact purge tombstone; false when the same (source, visibility, subject, fingerprint) one exists. */
   insertFactPurge(row: FactsPurgeSql.FactPurgeInsert): Promise<boolean>;
@@ -211,7 +211,7 @@ export interface FactsStatementMembers {
   /** The request's effects in kind order, each with whether any target is parked. Reads persistence_effects. */
   listPurgeEffects(requestId: string): Promise<Array<{ kind: string; state: string; error_code: string | null; parked: boolean }>>;
   /** The facts and takes that still carry the purged claim's fingerprint under the subject (`*` for any), outcome markers apart. Reads facts and takes. */
-  countPurgeFingerprintResidue(sourceId: string, factHash: string, subject: string): Promise<{ facts: number; takes: number }>;
+  countPurgeFingerprintResidue(sourceId: string, factHash: string, subject: string, marks?: string): Promise<{ facts: number; takes: number }>;
   /** How many saved versions of the source's pages carry the claim in their text, title, metadata or segments, or quote it in their change reason (`needle` lowered, `escaped` its JSON form, `reason` the folded reason form). Reads page_versions, pages, page_body_manifest and page_segment_texts. */
   countPurgeVersionsCarryingClaim(sourceId: string, needle: string, escaped: string, reason: string): Promise<number>;
   /** How many review queue, review proposal and decide proposal rows of the source name the facts (`refs` are the ids as text). Reads decide_review_queue, decide_review_proposals and decide_proposals. */
@@ -235,7 +235,7 @@ export interface FactsStatementMembers {
   /** Deletes the source's segment texts that no manifest row references and that were replaced by the purge (`replaced` are their sha256 digests) or hold the claim, plain or as a fence cell stores it; how many. Writes page_segment_texts; run it in the purge transaction. */
   deleteUnreferencedPurgedTexts(sourceId: string, replaced: Uint8Array[], claim: string): Promise<number>;
   /** Stores a purge tombstone for each holding page that holds one of the facts about an entity with no page of its own, none twice. Writes fact_purges; run it in the purge transaction. */
-  insertHoldingPagePurges(sourceId: string, visibility: string, factHash: string, requestId: string, actor: string, reason: string | null, factIds: number[]): Promise<void>;
+  insertHoldingPagePurges(sourceId: string, visibility: string, factHash: string, requestId: string, actor: string, reason: string | null, factIds: number[], marks?: string): Promise<void>;
   /** Deletes the source's review queue rows naming one of the facts (`refs` are the ids as text); how many. Writes decide_review_queue; run it in the purge transaction. */
   deletePurgeReviewQueue(sourceId: string, refs: string[]): Promise<number>;
   /** Deletes the source's review proposals naming one of the facts (`refs` are the ids as text); how many. Writes decide_review_proposals; run it in the purge transaction. */
@@ -243,7 +243,7 @@ export interface FactsStatementMembers {
   /** Deletes the source's decide proposals that supersede or are superseded by one of the facts; how many. Writes decide_proposals; run it in the purge transaction. */
   deletePurgeDecideProposals(sourceId: string, factIds: number[]): Promise<number>;
   /** Deletes the source's take proposals whose claim text has the fingerprint; how many. Writes take_proposals; run it in the purge transaction. */
-  deletePurgeTakeProposals(sourceId: string, factHash: string): Promise<number>;
+  deletePurgeTakeProposals(sourceId: string, factHash: string, marks?: string): Promise<number>;
   /** The id, slug and knowledge revision of the source's pages with these ids, in slug order. Reads pages. */
   listPurgedPageRevisions(sourceId: string, pageIds: number[]): Promise<FactsPurgeSql.PurgedPageRevision[]>;
   /** Queues the withdrawal-mirror, git and embedding effects of the purge request under the source's current incarnation and worktree binding, none twice; `data` is the effect payload. Writes persistence_effects; run it in the purge transaction. */

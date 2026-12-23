@@ -16,7 +16,7 @@ import { countStaleFactEmbeddings } from '../src/core/facts/embedding-identity.t
 import { factWithdrawalSubjectSql, MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG, withdrawalCoversFactSql } from '../src/core/access/member-facts.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import { FACT_INSERT_GUARD_FUNCTION_SQL, FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../src/core/facts/insert-guard-schema.ts';
-import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, ownedMemoryPageRowSql } from '../src/core/facts/withdrawal-schema.ts';
+import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, ledgerMarksSql, ownedMemoryPageRowSql } from '../src/core/facts/withdrawal-schema.ts';
 import { MIGRATIONS, runMigrationSQL } from '../src/core/migrate.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -210,10 +210,11 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
   test('the migration changes no fact row, and on a managed brain that held the old guards it makes a re-saved scope claim expire', async () => {
     const migration = MIGRATIONS.find(m => m.name === 'scope_page_withdrawal_guards');
     expect(migration).toBeDefined();
-    // The two withdrawal guards as they were before the fix: the canonical rule without its scope-page arm.
+    // The two withdrawal guards as they were before the fix: the canonical rule without its scope-page arm, and without
+    // the comparison of the spelling, which came later still.
     const scopeArm = (f: string) => ` OR (${ownedMemoryPageRowSql(f)} AND w.subject = ${f}.source_markdown_slug)`;
     const oldBody = (sql: string, f: string) => {
-      const old = sql.split(scopeArm(f)).join('');
+      const old = sql.split(scopeArm(f)).join('').replaceAll(ledgerMarksSql('w', `${f}.fact`), 'true').replaceAll(ledgerMarksSql('p', `${f}.fact`), 'true');
       expect(old).not.toBe(sql);
       expect(old).not.toContain("source_markdown_slug, '') = 'memory/scope'");
       return old;

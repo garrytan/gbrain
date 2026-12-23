@@ -117,6 +117,8 @@ async function site(f: Fixture, keys: string | string[], before: (e: BrainEngine
 }
 
 const rowsOf = (v: unknown) => v as Array<Record<string, unknown>>;
+/** Rows without the ledger's `marks` column, which master's text at that commit did not have; every seeded row covers all spellings. */
+const everySpelling = (rows: readonly object[]) => rowsOf(rows).map(({ marks, ...row }) => { expect(marks).toBe('*'); return row; });
 
 // ---------------------------------------------------------------- seeds (identical on both brains, in the same order)
 
@@ -126,7 +128,7 @@ const fence = (claim: string, visibility: 'world' | 'private' = 'world') =>
   renderFactsTable([{ rowNum: 1, claim, visibility, kind: 'fact', confidence: 1, notability: 'medium', active: true }]);
 const tokens = (norm: string) => norm.split(' ').filter(Boolean).map(t => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
 const key = (norm: string | null, subject = '*', visibility = 'world'): WithdrawalDiscoveryKey =>
-  ({ visibility, fact_hash: sha(norm ?? ''), subject, norm, patterns: norm ? tokens(norm) : [] });
+  ({ visibility, fact_hash: sha(norm ?? ''), marks: '*', subject, norm, patterns: norm ? tokens(norm) : [] });
 
 const SEGMENTS = [segmentText('# Intro\nfirst segment\n'), segmentText('## Next\nsecond segment\n')];
 
@@ -400,9 +402,9 @@ for (const kind of testBackends()) {
       await keys({ sourceId: 'other' });
       await keys({ sourceId: 'nowhere' }, false);
 
-      expect(await site(f, 'src/core/export-snapshot.ts:18', async e => Number(rowsOf(await M.ledgerBytes(e, 'default'))[0]!.bytes), e => e.readExportWithdrawalLedgerBytes('default'))).toBeGreaterThan(2);
+      expect(await site(f, 'src/core/export-snapshot.ts:18', async e => Number(rowsOf(await M.ledgerBytes(e, 'default'))[0]!.bytes) + ', "marks": "*"'.length * (await e.executeRaw("SELECT 1 FROM fact_withdrawals WHERE source_id = 'default'")).length, e => e.readExportWithdrawalLedgerBytes('default'))).toBeGreaterThan(2);
       await site(f, 'src/core/export-snapshot.ts:18', async e => Number(rowsOf(await M.ledgerBytes(e, 'nowhere'))[0]!.bytes), e => e.readExportWithdrawalLedgerBytes('nowhere'));
-      const withdrawals = rowsOf(await site(f, 'src/core/export-snapshot.ts:23', e => M.exportWithdrawals(e, 'default'), e => e.listExportWithdrawals('default'), { ordered: true }));
+      const withdrawals = rowsOf(await site(f, 'src/core/export-snapshot.ts:23', e => M.exportWithdrawals(e, 'default'), async e => everySpelling(await e.listExportWithdrawals('default')), { ordered: true }));
       expect(withdrawals.map(r => r.purged)).toContain(true);
       await site(f, 'src/core/export-snapshot.ts:23', e => M.exportWithdrawals(e, 'nowhere'), e => e.listExportWithdrawals('nowhere'), { nonEmpty: false });
 
@@ -470,15 +472,15 @@ for (const kind of testBackends()) {
         async e => (await e.readWithdrawalDiscovery({ kind: 'target_pages', sourceId: 'default', ids })).map(r => ({ ...r, revision: typeof r.revision === 'string' })));
 
       const claims = [
-        { visibility: 'world', fact_hash: sha('alice keeps bees'), subject: '*', claim: '  ALICE, keeps   bees. ' },
-        { visibility: 'world', fact_hash: sha('alice keeps bees'), subject: 'people/e-example', claim: null },
-        { visibility: 'world', fact_hash: sha('alice keeps bees!'), subject: null as never, claim: null },
-        { visibility: 'private', fact_hash: sha('alice keeps bees'), subject: '*', claim: null },
-        { visibility: 'world', fact_hash: sha('nobody'), subject: '*', claim: null },
+        { visibility: 'world', fact_hash: sha('alice keeps bees'), marks: '*', subject: '*', claim: '  ALICE, keeps   bees. ' },
+        { visibility: 'world', fact_hash: sha('alice keeps bees'), marks: '*', subject: 'people/e-example', claim: null },
+        { visibility: 'world', fact_hash: sha('alice keeps bees!'), marks: '*', subject: null as never, claim: null },
+        { visibility: 'private', fact_hash: sha('alice keeps bees'), marks: '*', subject: '*', claim: null },
+        { visibility: 'world', fact_hash: sha('nobody'), marks: '*', subject: '*', claim: null },
         // The only fact with this text lives in another source: the claim's text is not found for this one.
-        { visibility: 'world', fact_hash: sha('carol cooks rice'), subject: '*', claim: null },
+        { visibility: 'world', fact_hash: sha('carol cooks rice'), marks: '*', subject: '*', claim: null },
       ];
-      await site(f, 'src/core/facts/withdrawal-discovery.ts:117', e => M.claimKeys(e, 'default', JSON.stringify(claims)), e => e.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId: 'default', claims }));
+      await site(f, 'src/core/facts/withdrawal-discovery.ts:117', e => M.claimKeys(e, 'default', JSON.stringify(claims)), async e => everySpelling(await e.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId: 'default', claims })));
 
       const incoming = [
         { id: 1, slug: 'notes/a', claim: 'Alice keeps bees', visibility: 'world', ambiguous: false },

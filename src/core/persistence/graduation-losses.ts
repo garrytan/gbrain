@@ -63,6 +63,8 @@ async function securityRows(engine: BrainEngine, relation: string): Promise<Map<
   const [present] = await engine.executeRaw<{ q: string | null }>(`SELECT CASE WHEN to_regclass($1) IS NULL THEN NULL ELSE quote_ident($1) END AS q`, [relation]);
   if (!present?.q) return null;
   const pk = await primaryKey(engine, relation);
+  // The retained engine keeps the schema it had at cutover: before v365 a withdrawal had no marks and covered every spelling.
+  if (relation === 'fact_withdrawals' && !pk.includes('marks')) pk.push('marks');
   const rows = await engine.transaction(async tx => {
     await tx.executeRaw(`SELECT set_config('TimeZone', 'UTC', true)`);
     return tx.executeRaw<{ r: unknown }>(`SELECT to_jsonb(t) AS r FROM ${present.q} t`);
@@ -72,6 +74,7 @@ async function securityRows(engine: BrainEngine, relation: string): Promise<Map<
   const out = new Map<string, { content: string; row: Record<string, unknown> }>();
   for (const { r } of rows) {
     const row = (typeof r === 'string' ? JSON.parse(r) : r) as Record<string, unknown>;
+    if (relation === 'fact_withdrawals') row.marks ??= '*';
     const key = JSON.stringify(pk.map(c => row[c]));
     const content = JSON.stringify(canonical(Object.fromEntries(Object.entries(row).filter(([k]) => !SECURITY_VOLATILE_COLUMNS.has(k)))));
     out.set(key, { content, row });

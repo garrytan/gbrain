@@ -9,7 +9,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { applyCaptureDedup } from '../../src/core/facts/capture-dedup.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../../src/core/facts/audit-sources.ts';
 import { replaceConversationFacts } from '../../src/core/facts/conversation-publication.ts';
-import { claimMarks } from '../../src/core/facts-fence.ts';
+import { claimMarks } from '../../src/core/facts/claim-marks.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
@@ -113,15 +113,17 @@ for (const backend of testBackends()) describe(`#13216 facts that differ in a si
   }, 60_000);
 
   test('an agent on the small tool lists can end both once the user agreed', async () => {
-    const pair = DIFFERENT[0];
-    const [first, second] = [await remember(pair[0], { visibility: 'world' }), await remember(pair[1], { visibility: 'world' })];
+    // A forget tells signs apart (forget-signs.test.ts), not a comma. `remember` takes these two for one, so they are inserted.
+    const pair = ['Alice Example said no, more tests are needed.', 'Alice Example said no more tests are needed.'] as const;
+    const insert = (fact: string) => engine.insertFact({ fact, kind: 'fact', entity_slug: ENTITY, visibility: 'world', source: 'user-manual' }, { source_id: 'default' });
+    const [first, second] = [String((await insert(pair[0])).id), String((await insert(pair[1])).id)];
     for (const surface of ['starter', 'core'] as const) {
-      const call = (more: Record<string, unknown>) => dispatchToolCall(engine, 'forget', { fact_id: first.id, ...more }, { remote: true, transport: 'stdio', surface, sourceId: 'default' } as never);
+      const call = (more: Record<string, unknown>) => dispatchToolCall(engine, 'forget', { fact_id: first, ...more }, { remote: true, transport: 'stdio', surface, sourceId: 'default' } as never);
       const refused = await call({});
       expect([surface, refused.isError, JSON.stringify(refused.content).includes('claim_similar')]).toEqual([surface, true, true]);
       if (surface === 'starter') expect(await active()).toEqual([...pair]);
       else {
-        expect((await call({ also: [second.id] })).isError ?? false).toBe(false);
+        expect((await call({ also: [second] })).isError ?? false).toBe(false);
         expect(await active()).toEqual([]);
       }
     }

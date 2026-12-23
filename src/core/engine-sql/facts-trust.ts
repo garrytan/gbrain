@@ -26,6 +26,7 @@ import type { SavedFactMatch } from '../search/saved-facts-match.ts';
 import type { EntityFact } from '../search/entity-facts.ts';
 import { renderFragment, sqlFragment, trustedSql, joinFragments, type SqlFragment } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -753,7 +754,7 @@ export interface MemberPageWithdrawalQuery {
 export interface WithdrawalRow { subject: string; withdrawn_at: string; visibility: 'world' | 'private' }
 
 const MEMBER_WITHDRAWAL_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at FROM fact_withdrawals w
-    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3)) AND ${ledgerMarksSql('w', '$3')}
       AND (w.subject=$5::text OR ((w.subject='*' OR w.subject=$4::text) AND EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
           AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND `;
@@ -794,12 +795,12 @@ const CLAIM_BACKING_FROM = `), false) AS hidden
         AND `;
 const CLAIM_BACKING_WHERE = `
       WHERE f.source_id=$1 AND f.visibility=$2 AND f.expired_at IS NOT NULL
-        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text)`;
+        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND ${ledgerMarksSql('w', '$3')} AND (w.subject='*' OR w.subject=$4::text OR w.subject=$5::text)`;
 const CLAIM_LEDGER_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at
     FROM fact_withdrawals w LEFT JOIN facts f ON f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
       AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND `;
 const CLAIM_LEDGER_HAVING = `
-    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3)) AND ${ledgerMarksSql('w', '$3')}
       AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text)
     GROUP BY w.subject,w.visibility,w.withdrawn_at
     HAVING $5::boolean=false OR COALESCE(bool_or(`;

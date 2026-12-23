@@ -1,5 +1,9 @@
 /** SQL-only legacy purge helpers; the current fingerprint schema stays unchanged. */
+import { claimKeysMatchSql } from '../facts/claim-marks.ts';
 import { factFingerprintV2Sql } from '../facts/withdrawal-schema.ts';
+
+/** Whether a belief event is of one of the purged claims (`claimKey` strings); one whose text is gone matches by its fingerprint alone. */
+export const purgedClaimSql = (keys: string): string => `(claim_fp = ANY(ARRAY(SELECT left(claim_key, 64) FROM unnest(${keys}::text[]) AS claim_key)) AND (COALESCE(value->>'fact', value->>'claim') IS NULL OR ${claimKeysMatchSql("COALESCE(value->>'fact', value->>'claim')", keys, 'claim_fp')}))`;
 
 export const legacySubjectKeysSql = (claims: string): string => `SELECT DISTINCT e.subject_key FROM unnest(${claims}) AS c
   CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(c) AS fp, ${factFingerprintV2Sql('c')} AS v2) x
@@ -13,6 +17,6 @@ export const legacySubjectKeysSql = (claims: string): string => `SELECT DISTINCT
  * their values too. Built here, beside legacySubjectKeysSql, because its placeholders are numbered by hand.
  */
 export const REDACT_PURGED_KEYS_LEGACY_SQL = `WITH legacy AS (${legacySubjectKeysSql('$4::text[]')})\nUPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true
-    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND (claim_fp = ANY($2::text[]) OR subject_key IN (SELECT subject_key FROM legacy)))
+    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND (${purgedClaimSql('$2')} OR subject_key IN (SELECT subject_key FROM legacy)))
         OR page_lifetime = ANY($3::uuid[]))
       AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id`;

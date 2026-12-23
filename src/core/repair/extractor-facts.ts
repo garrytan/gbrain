@@ -65,6 +65,7 @@ import { compareWriterVersions, recentWriterVersions, writerVersionLabel } from 
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 export const EXTRACTOR_FACTS_INTENT = 'managed_maintenance_restore_extractor_facts';
 export const EXTRACTOR_FACTS_SOURCE_PREFIX = 'cli:extract-conversation-facts';
@@ -151,11 +152,11 @@ export async function classifyExtractorFacts(db: BrainEngine, sourceIds: string[
            ${EXPIRY_TEXT('c.expired')} AS expired_at,
            p.id AS page_id, p.deleted_at IS NOT NULL AS page_deleted,
            (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=c.source_id AND w.visibility=c.visibility
-             AND w.fact_hash=c.fingerprint AND (w.subject='*' OR w.subject=c.entity_slug))
+             AND w.fact_hash=c.fingerprint AND ${ledgerMarksSql('w', 'c.fact')} AND (w.subject='*' OR w.subject=c.entity_slug))
             OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=c.source_id AND w.visibility=c.visibility
-             AND w.fact_hash=c.fingerprint_v1 AND (w.subject='*' OR w.subject=c.entity_slug))) AS withdrawn,
+             AND w.fact_hash=c.fingerprint_v1 AND ${ledgerMarksSql('w', 'c.fact')} AND (w.subject='*' OR w.subject=c.entity_slug))) AS withdrawn,
            EXISTS (SELECT 1 FROM facts a WHERE a.source_id=c.source_id AND a.visibility=c.visibility
-             AND gbrain_fact_fingerprint(a.fact)=c.fingerprint AND a.source_markdown_slug=c.slug AND a.expired_at IS NULL
+             AND gbrain_fact_fingerprint(a.fact)=c.fingerprint AND gbrain_fact_marks(a.fact)=gbrain_fact_marks(c.fact) AND a.source_markdown_slug=c.slug AND a.expired_at IS NULL
              AND a.entity_slug IS NOT DISTINCT FROM c.entity_slug) AS active_duplicate,
            fenced.slug IS NOT NULL AS fence_history,
            r.request_id AS receipt, r.consumer_version AS receipt_consumer

@@ -68,11 +68,11 @@ export async function assertGuardTablesReadable(tx: Pick<BrainEngine, 'executeRa
 
 /** Copies the purge tombstones of page `from` of `sourceId` to `to`. Returns how many tombstones of each kind were copied. */
 export async function carryGuards(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, from: string, to: string): Promise<{ fact_purges: number; take_purges: number }> {
-  const facts = await tx.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at)
-    SELECT source_id, visibility, $3, fact_hash, request_id, actor, reason, purged_at FROM fact_purges WHERE source_id = $1 AND subject = $2
+  const facts = await tx.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, marks, request_id, actor, reason, purged_at)
+    SELECT source_id, visibility, $3, fact_hash, marks, request_id, actor, reason, purged_at FROM fact_purges WHERE source_id = $1 AND subject = $2
     ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId, from, to]);
-  const takes = await tx.executeRaw(`INSERT INTO take_purges (source_id, subject, claim_hash, request_id, purged_at)
-    SELECT source_id, $3, claim_hash, request_id, purged_at FROM take_purges WHERE source_id = $1 AND subject = $2
+  const takes = await tx.executeRaw(`INSERT INTO take_purges (source_id, subject, claim_hash, marks, request_id, purged_at)
+    SELECT source_id, $3, claim_hash, marks, request_id, purged_at FROM take_purges WHERE source_id = $1 AND subject = $2
     ON CONFLICT DO NOTHING RETURNING claim_hash`, [sourceId, from, to]);
   return { fact_purges: facts.length, take_purges: takes.length };
 }

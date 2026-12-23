@@ -50,7 +50,7 @@ import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE, preservePh
 import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
-import { claimMarks } from '../facts-fence.ts';
+import { claimKey, readClaimKey } from '../facts/claim-marks.ts';
 import { deletedPageFactSql, keepableFactSql } from '../facts/withdrawal.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
@@ -312,36 +312,15 @@ async function journalLookup<T>(row: WriteRequest, point: PurgeLookupPoint, slug
   }
 }
 
-/**
- * #13216: a tombstone matches a claim without its punctuation, so purging a page that says "drift was -5ms" would also
- * drop "drift was 5ms" from another page about the same entity, or from a soft-deleted page once it is restored. The purge
- * stops instead and names that fact.
- */
-async function refusePurgeReachingOppositeFacts(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
-  const rows = await tx.executeRaw<{ id: number | string; fact: string; purged: string; deleted_page: string | null }>(`SELECT o.id, o.fact, p.fact AS purged,
-      CASE WHEN ${deletedPageFactSql('o')} THEN o.source_markdown_slug END AS deleted_page
-    FROM (SELECT fact, visibility, entity_slug FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}) p
-    JOIN facts o ON o.source_id=$1 AND o.visibility=p.visibility AND gbrain_fact_fingerprint(o.fact)=gbrain_fact_fingerprint(p.fact)
-      AND (p.entity_slug IS NULL OR o.entity_slug=p.entity_slug OR ${unbackedEntitySql('o')})
-    WHERE ${keepableFactSql('o')} AND ${pageFactsSql('o')} IS NOT TRUE
-    ORDER BY o.id`, [sourceId, slug]);
-  const opposite = rows.filter(row => claimMarks(row.fact) !== claimMarks(row.purged));
-  if (!opposite.length) return;
-  const ids = [...new Set(opposite.map(row => `#${row.id}`))].join(', ');
-  const deleted = [...new Set(opposite.flatMap(row => row.deleted_page ?? []))];
-  throw opError('invalid_params', `purge_similar: purging ${slug} would also remove fact ${ids} from ${deleted.length ? `the deleted page ${deleted.join(', ')}, which can still be restored` : 'another page'}, because a purge ignores a sign such as a minus or a percent sign. Nothing was purged.`,
-    `Show the user ${ids}. ${deleted.length ? `Restore ${deleted.join(', ')} first (gbrain restore). ` : ''}To keep it, first remember it in clearly different words with replaces, such as "plus 5" for "5". If it should go too, forget it. Then purge ${slug} again.`);
-}
-
 /** The text-free tombstones of an owner-requested page purge: its facts, takes, and the content hash of the page and every retained version. */
 async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pageId: number, snapshot: PageSnapshot, requestId: string, actor: string,
   stored: { hash: string | null; generation: number }, hashes: Set<string>): Promise<void> {
   const page = snapshot.page;
-  await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
-    SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),$3::uuid,$4,'page purge'
+  await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,marks,request_id,actor,reason)
+    SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),gbrain_fact_marks(fact),$3::uuid,$4,'page purge'
     FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')} ON CONFLICT DO NOTHING`, [sourceId, slug, requestId, actor]);
-  await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
-    SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING`, [sourceId, slug, pageId, requestId]);
+  await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,marks,request_id)
+    SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),gbrain_fact_marks(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING`, [sourceId, slug, pageId, requestId]);
   // Tombstone the content hash of the page and of every retained version, each as an import of that body would
   // compute it and as the purge overlay leaves it (the overlay now drops this page's tombstoned fence rows), so
   // neither the stale file nor an older version of it imports again under any slug.
@@ -574,11 +553,10 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const epoch = retention ? 0 : await bumpPurgeEpoch(tx, sourceId);
   const lifetimes = ledgerPresent ? await pageLifetimesOf(tx, sourceId, slug, page.id) : [];
   const inventory = ledgerPresent ? await lookup('ledger_redaction', () => pagePurgeClaims(tx, { sourceId, slug, pageId: page.id, lifetimes })) : { claims: [], fps: [] };
-  const mirrorFacts = retention ? [] : await tx.executeRaw<{ fact_hash: string; visibility: string; subject: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash,
+  const mirrorFacts = retention ? [] : await tx.executeRaw<{ fact_hash: string; marks: string; visibility: string; subject: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash, gbrain_fact_marks(fact) AS marks,
     visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, slug]);
-  const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
+  const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_key: string }>(`SELECT DISTINCT gbrain_fact_fingerprint(claim) || '|' || gbrain_fact_marks(claim) AS claim_key FROM takes WHERE page_id=$1`, [page.id])).map(t => t.claim_key);
   const hashes = new Set<string>();
-  if (!retention) await refusePurgeReachingOppositeFacts(tx, sourceId, slug);
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
   const { factRows, takeRows, needles } = await readPurgeClaims(tx, sourceId, slug, page.id);
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);
@@ -707,17 +685,17 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     assertDerivedPurgeEffectsFit(row, derivedScrub.rewrittenPages, retention, derivedScrub.strippedRows, outcome);
   }
   if (!retention) {
-    const mirrorFactSeen = new Set(mirrorFacts.map(f => `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`));
+    const mirrorFactSeen = new Set(mirrorFacts.map(f => `${f.visibility}\u0000${f.subject}\u0000${claimKey(f)}`));
     const derivedFullHashes = new Set(derivedScrub.tombstonedHashes);
     const allMirrorFacts: PurgeMirrorFact[] = [...mirrorFacts];
     for (const f of derivedScrub.tombstonedFacts) {
-      const k = `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`;
+      const k = `${f.visibility}\u0000${f.subject}\u0000${claimKey(f)}`;
       if (mirrorFactSeen.has(k)) continue;
       mirrorFactSeen.add(k);
-      allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
+      allMirrorFacts.push(derivedFullHashes.has(claimKey(f)) ? f : { ...f, partial: true });
     }
     appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
-      scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });
+      scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: [...new Set(mirrorTakes.map(key => readClaimKey(key).fact_hash))], take_keys: mirrorTakes, lifetimes });
   }
   const key = `${sourceId}:${row.request_id}`;
   purgeContext.delete(key);

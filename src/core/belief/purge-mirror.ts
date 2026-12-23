@@ -39,7 +39,8 @@ import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons, redactGitEffectReasons } from '../facts/purge-reasons.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
 import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from '../facts/withdrawal-discovery.ts';
-import { ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
+import { claimKey, readClaimKey } from '../facts/claim-marks.ts';
+import { ledgerMarksSql, ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -58,10 +59,13 @@ let replayFault: PurgeReplayFault | null = null;
 /** Forced-probe seam (section 11): a deliberately broken replay the restore probes must catch. Null restores it. */
 export function __setPurgeReplayFaultForTests(fault: PurgeReplayFault | null): void { replayFault = fault; }
 
-export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true }
+/** `marks`: the signs of the purged claim; a line without them (written before v365) covers every spelling. */
+export interface PurgeMirrorFact { fact_hash: string; marks?: string; visibility: string; subject: string; partial?: true }
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
-  recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];
+  recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[];
+  /** Purged take claims: the fingerprints, which every version reads, and with `take_keys` the same claims with their signs (`claimKey`). */
+  takes: string[]; take_keys?: string[]; lifetimes: string[];
 }
 export type PurgeMirrorLine = PurgeMirrorIntent | { kind: 'committed'; request: string; recorded_at: string };
 
@@ -265,12 +269,12 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
   for (const scope of scopes) {
     const rows = await tx.executeRaw<{ id: number; fact: string; slug: string | null; entity_slug: string | null }>(
       `SELECT id, fact, source_markdown_slug AS slug, entity_slug FROM facts WHERE source_id = $1
-        AND gbrain_fact_fingerprint(fact) = $2 AND visibility = $3
+        AND gbrain_fact_fingerprint(fact) = $2 AND ($5 = '*' OR gbrain_fact_marks(fact) = $5) AND visibility = $3
         AND ($4 = '*' OR entity_slug = $4
           OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')})
           OR ((${holdingSlugSql('facts.source_markdown_slug')} OR ${ownedMemoryPageRowSql('facts')}) AND facts.source_markdown_slug = $4))
         AND NOT ${outcomeMarkerSql('facts')}`,
-      [intent.source_id, scope.fact_hash, scope.visibility, scope.subject],
+      [intent.source_id, scope.fact_hash, scope.visibility, scope.subject, scope.marks ?? '*'],
     );
     const scopeIds: number[] = [];
     const scopeClaims = new Set<string>();
@@ -284,9 +288,9 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
       `SELECT DISTINCT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
         WHERE p.source_id = $1 AND (
           k.id IN (SELECT consolidated_into FROM facts WHERE id = ANY($4::bigint[]) AND consolidated_into IS NOT NULL)
-          OR (gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3))
+          OR (gbrain_fact_fingerprint(k.claim) = $2 AND ($5 = '*' OR gbrain_fact_marks(k.claim) = $5) AND ($3 = '*' OR p.slug = $3))
         )`,
-      [intent.source_id, scope.fact_hash, scope.subject, scopeIds],
+      [intent.source_id, scope.fact_hash, scope.subject, scopeIds, scope.marks ?? '*'],
     );
     for (const t of takes) {
       scopeClaims.add(t.claim);
@@ -390,9 +394,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([src])]);
   if (ledger) await bumpPurgeEpoch(tx, src);
   for (const f of intent.facts) {
-    await tx.insertFactPurge({ sourceId: src, visibility: f.visibility, subject: f.subject, factHash: f.fact_hash, requestId: intent.request, actor, reason: 'restore replay' });
+    await tx.insertFactPurge({ sourceId: src, visibility: f.visibility, subject: f.subject, factHash: f.fact_hash, marks: f.marks, requestId: intent.request, actor, reason: 'restore replay' });
   }
-  const takeHashes = [...new Set([...intent.takes, ...(intent.scope === 'fact' ? intent.facts.map(f => f.fact_hash) : [])])];
+  const takeKeys = [...new Set([...intent.take_keys ?? intent.takes, ...(intent.scope === 'fact' ? intent.facts.map(claimKey) : [])])];
   const takeSubjects = intent.scope === 'page'
     ? [intent.slug ?? '*']
     : (() => {
@@ -400,14 +404,14 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
         return subs.length ? subs : ['*'];
       })();
   for (const subject of takeSubjects) {
-    for (const hash of takeHashes) {
-      await tx.insertTakePurge({ sourceId: src, subject, claimHash: hash, requestId: intent.request });
+    for (const key of takeKeys) {
+      await tx.insertTakePurge({ sourceId: src, subject, claimHash: readClaimKey(key).fact_hash, marks: readClaimKey(key).marks, requestId: intent.request });
     }
   }
   if (intent.content_hashes?.length) {
     await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
   }
-  const fps = [...new Set([...intent.facts.filter(f => !f.partial).map(f => f.fact_hash), ...intent.takes])];
+  const fps = [...new Set([...intent.facts.filter(f => !f.partial).map(claimKey), ...intent.take_keys ?? intent.takes])];
   let claims: string[] = [];
   const proseVersionIds: number[] = [];
   let pageReplayNeedles: string[] = [];
@@ -454,21 +458,21 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     const { rows, takes, claims: factClaims, byScope } = await findFactReplayRows(tx, intent);
     claims = factClaims;
     inputs = [...rows.map(r => ({ table: 'facts', id: Number(r.id) })), ...takes.map(t => ({ table: 'takes', id: Number(t.id) }))];
-    const factHashes = [...new Set(intent.facts.map(f => f.fact_hash).filter(Boolean))];
-    if (claims.length || factHashes.length) removeRows = async () => {
+    const purged = [...new Map(intent.facts.filter(f => f.fact_hash).map(f => [claimKey(f), f])).values()];
+    if (claims.length || purged.length) removeRows = async () => {
       const factIds = rows.map(r => Number(r.id));
       const takeIds = takes.map(t => Number(t.id));
       const factIdStrings = factIds.map(String);
       const takeIdStrings = takeIds.map(String);
       const holdIds: string[] = [];
-      if (factHashes.length && run.present.has('write_gate_holds')) {
-        for (const hash of factHashes) holdIds.push(...await tx.deletePurgeWriteGateHolds(src, hash));
+      if (purged.length && run.present.has('write_gate_holds')) {
+        for (const f of purged) holdIds.push(...await tx.deletePurgeWriteGateHolds(src, f.fact_hash, f.marks));
       }
       if ((factIds.length || takeIds.length || holdIds.length) && run.present.has('write_gate_receipts')) {
         await tx.deletePurgeWriteGateReceipts(factIdStrings, takeIdStrings, holdIds);
       }
-      if (factHashes.length && run.present.has('take_proposals')) {
-        for (const hash of factHashes) await tx.deletePurgeTakeProposals(src, hash);
+      if (purged.length && run.present.has('take_proposals')) {
+        for (const f of purged) await tx.deletePurgeTakeProposals(src, f.fact_hash, f.marks);
       }
       if (!claims.length) return;
       const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim } = await import('../facts/purge.ts');
@@ -479,6 +483,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
         const withdrawalClaims = byScope.flatMap(({ scope, claims: scopeClaims }) => scopeClaims.map(claim => ({
           visibility: scope.visibility,
           fact_hash: scope.fact_hash,
+          marks: scope.marks,
           subject: scope.subject,
           claim,
         })));
@@ -506,7 +511,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       // GST-2492: holding pages holding a fact for an entity with no page need a holding-page tombstone before rewritePageBodies/deletePurgedFacts.
       for (const { scope, factIds: scopeFactIds } of byScope) {
         if (scope.subject !== '*' && scopeFactIds.length) {
-          await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
+          await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds, scope.marks);
         }
       }
       if (factIds.length) await tx.deletePurgedFacts(factIds, src);
@@ -651,7 +656,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     if (scrub.survivingFactHashes.length) {
       const survivingSet = new Set(scrub.survivingFactHashes);
       for (let i = fps.length - 1; i >= 0; i--) {
-        if (survivingSet.has(fps[i]!)) fps.splice(i, 1);
+        if (survivingSet.has(fps[i]!) || (fps[i]!.length === 64 && scrub.survivingFactHashes.some(key => key.startsWith(fps[i]!)))) fps.splice(i, 1);
       }
     }
     for (const hash of scrub.tombstonedHashes) if (!fps.includes(hash)) fps.push(hash);
@@ -898,8 +903,11 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string; has_surviving: boolean }>(`SELECT
-      fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
+  const marked = new Set((await preRestore.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+    WHERE a.attrelid IN (to_regclass('fact_purges'), to_regclass('take_purges')) AND a.attname = 'marks' AND NOT a.attisdropped`)).map(r => r.name));
+  const marks = (alias: string, table: string) => marked.has(table) ? `${alias}.marks` : "'*'";
+  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; marks: string; at: string; has_surviving: boolean }>(`SELECT
+      fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, ${marks('fp', 'fact_purges')} AS marks, fp.purged_at::text AS at,
       (${REDERIVE_READABLE_SQL} AND EXISTS (
         SELECT 1 FROM facts f
         LEFT JOIN pages op
@@ -907,7 +915,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
          AND op.source_id = f.source_id
          AND op.slug = f.source_markdown_slug
          WHERE f.source_id = fp.source_id
-           AND gbrain_fact_fingerprint(f.fact) = fp.fact_hash
+           AND gbrain_fact_fingerprint(f.fact) = fp.fact_hash${marked.has('fact_purges') ? ` AND ${ledgerMarksSql('fp', 'f.fact')}` : ''}
            AND f.expired_at IS NULL
            AND NOT ${outcomeMarkerSql('f')}
            AND (f.source_markdown_slug IS NULL OR (
@@ -927,7 +935,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
            )
       )) AS has_surviving
     FROM fact_purges fp WHERE fp.request_id IS NOT NULL`);
-  const takes = await preRestore.executeRaw<{ request: string; source_id: string; claim_hash: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash,
+  const takes = await preRestore.executeRaw<{ request: string; source_id: string; claim_hash: string; marks: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash, ${marks('take_purges', 'take_purges')} AS marks,
       purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`);
   const pages = await preRestore.executeRaw<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>(`SELECT request_id::text AS request,
       source_id, slug, content_hash, purged_at::text AS at FROM page_purges WHERE request_id IS NOT NULL`);
@@ -943,8 +951,8 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     return created;
   };
   for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
-  for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
-  for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
+  for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, ...(f.marks === '*' ? {} : { marks: f.marks }), visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
+  for (const t of takes) { const i = intentFor(t.request, t.source_id, t.at); i.takes.push(t.claim_hash); (i.take_keys ??= []).push(claimKey({ fact_hash: t.claim_hash, marks: t.marks })); }
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)
     .flatMap(i => [i, { kind: 'committed' as const, request: i.request, recorded_at: i.recorded_at }]);
 }

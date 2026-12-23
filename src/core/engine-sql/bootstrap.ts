@@ -41,6 +41,7 @@
 
 import type { PGlite } from '@electric-sql/pglite';
 import type postgres from '#postgres';
+import { FACT_MARKS_FUNCTION_SQL } from '../facts/claim-marks.ts';
 import { GRANT_COLUMNS_SQL } from '../grants/schema.ts';
 import { assertOwnedTableShapes } from '../owned-table-shapes.ts';
 
@@ -185,6 +186,12 @@ const FORWARD_REFERENCE_PROBES: readonly Probe[] = [
   ['write_gate_holds_exists', 'write_gate_holds'],
   ['write_gate_holds_page_id_exists', 'write_gate_holds', 'page_id'],
   ['write_gate_holds_page_candidates_exists', 'write_gate_holds', 'page_candidates'],
+  ['fact_withdrawals_exists', 'fact_withdrawals'],
+  ['fact_withdrawals_marks_exists', 'fact_withdrawals', 'marks'],
+  ['fact_purges_exists', 'fact_purges'],
+  ['fact_purges_marks_exists', 'fact_purges', 'marks'],
+  ['take_purges_exists', 'take_purges'],
+  ['take_purges_marks_exists', 'take_purges', 'marks'],
 ];
 
 // Probed only where `dreamVerdictsForwardReference` (the Postgres blob).
@@ -341,6 +348,11 @@ export function forwardReferenceGaps(probe: ProbeRow, dialect: ForwardReferenceB
   // page_candidates, columns only v333 adds, so a brain at v227-v333 would wedge on the replay.
   const needsWriteGateHoldsPageId = probe.write_gate_holds_exists
     && (!probe.write_gate_holds_page_id_exists || !probe.write_gate_holds_page_candidates_exists);
+  // v365: the guards that a migration between the brain's version and v365 re-creates (v318, v321, v350) read marks and
+  // call gbrain_fact_marks, so a later migration that writes a fact or a take before v365 would fail without them.
+  const needsLedgerMarks = (probe.fact_withdrawals_exists && !probe.fact_withdrawals_marks_exists)
+    || (probe.fact_purges_exists && !probe.fact_purges_marks_exists)
+    || (probe.take_purges_exists && !probe.take_purges_marks_exists);
   return {
     needsPagesBootstrap, needsLinksBootstrap, needsChunksBootstrap, needsPagesDeletedAt,
     needsMcpLogBootstrap, needsSubagentProviderId, needsChunksEmbeddingImage, needsPagesRecency,
@@ -351,6 +363,7 @@ export function forwardReferenceGaps(probe: ProbeRow, dialect: ForwardReferenceB
     needsMinionJobsIdempotencyKey, needsMinionJobsPrivateQueue, needsMinionJobsAuthority,
     needsDreamVerdictsExpiresAt, needsFactEmbeddingIdentity, needsDerivedGenerationItemsPending,
     needsLinkTransitionsLinkSource, needsWriteGateHoldsPageId,
+    needsLedgerMarks,
   };
 }
 
@@ -622,6 +635,7 @@ async function applyLaterColumnGaps(target: ForwardReferenceBootstrapTarget, gap
     needsTimelineEventPageId, needsMinionJobsTimeoutAt, needsMinionJobsIdempotencyKey,
     needsDreamVerdictsExpiresAt, needsMinionJobsPrivateQueue, needsMinionJobsAuthority,
     needsDerivedGenerationItemsPending, needsLinkTransitionsLinkSource, needsWriteGateHoldsPageId,
+    needsLedgerMarks,
   } = gaps;
 
   if (needsPagesLastRetrievedAt) {
@@ -776,6 +790,17 @@ async function applyLaterColumnGaps(target: ForwardReferenceBootstrapTarget, gap
     await exec(`
       ALTER TABLE write_gate_holds ADD COLUMN IF NOT EXISTS page_id BIGINT;
       ALTER TABLE write_gate_holds ADD COLUMN IF NOT EXISTS page_candidates BIGINT[];
+    `);
+  }
+
+  if (needsLedgerMarks) {
+    // Columns and function only, exactly as v365 adds them ('*' on every existing row: metadata only); v365 still runs
+    // and owns the primary keys, the guards and the trigger for an older gbrain's withdrawals.
+    await exec(`
+      ALTER TABLE IF EXISTS fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+      ALTER TABLE IF EXISTS fact_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+      ALTER TABLE IF EXISTS take_purges ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';
+      ${FACT_MARKS_FUNCTION_SQL};
     `);
   }
 }

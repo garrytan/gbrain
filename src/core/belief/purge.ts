@@ -29,6 +29,8 @@ import { escapeFenceCell } from '../fence-shared.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
+import { claimKey, claimMarks } from '../facts/claim-marks.ts';
+import { purgedClaimSql } from './legacy-fingerprint.ts';
 import type { DerivedRow } from '../facts/derivation-inputs.ts';
 import { CARRYING_FIELDS, REDACTION_MARKER, canonicalJson, fieldHash, pageKey, valueHash } from './keys.ts';
 import { readBeliefState } from './state.ts';
@@ -97,11 +99,11 @@ async function registerRedaction(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: 
       AND purge_request = $4::uuid AND field_hash = $5)`, [sourceId, key, field, request, hash]);
 }
 
-/** Pass 1: purged keys lose their values. Returns the events marked. */
+/** Pass 1: purged keys lose their values. `claimFps` are `claimKey` strings; an event of a purged fingerprint whose recorded text has other signs keeps its value. Returns the events marked. */
 export async function redactPurgedKeys(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; claimFps: readonly string[]; lifetimes: readonly string[] }): Promise<number> {
   if ((!input.claimFps.length && !input.lifetimes.length) || redactionFault === 'skip_purged_keys') return 0;
   const rows = await tx.executeRaw(`UPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true
-    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND claim_fp = ANY($2::text[])) OR page_lifetime = ANY($3::uuid[]))
+    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND ${purgedClaimSql('$2')}) OR page_lifetime = ANY($3::uuid[]))
       AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id`, [input.sourceId, [...input.claimFps], [...input.lifetimes]]);
   return rows.length;
 }
@@ -247,8 +249,8 @@ export async function pageLifetimesOf(tx: Pick<BrainEngine, 'executeRaw'>, sourc
 export async function pagePurgeClaims(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; slug: string; pageId: number; lifetimes: readonly string[] }): Promise<{ claims: string[]; fps: string[] }> {
   const claims = new Set<string>();
   const fps = new Set<string>();
-  const live = await tx.executeRaw<{ claim: string; fp: string }>(`SELECT fact AS claim, gbrain_fact_fingerprint(fact) AS fp FROM facts WHERE source_id = $1 AND source_markdown_slug = $2
-    UNION SELECT claim, gbrain_fact_fingerprint(claim) FROM takes WHERE page_id = $3`, [input.sourceId, input.slug, input.pageId]);
+  const live = await tx.executeRaw<{ claim: string; fp: string }>(`SELECT fact AS claim, gbrain_fact_fingerprint(fact) || '|' || gbrain_fact_marks(fact) AS fp FROM facts WHERE source_id = $1 AND source_markdown_slug = $2
+    UNION SELECT claim, gbrain_fact_fingerprint(claim) || '|' || gbrain_fact_marks(claim) FROM takes WHERE page_id = $3`, [input.sourceId, input.slug, input.pageId]);
   for (const r of live) { claims.add(r.claim); fps.add(r.fp); }
   for (let after = 0; ;) {
     await faultPoint('purge:ledger_redaction', { sourceId: input.sourceId });
@@ -268,7 +270,7 @@ export async function pagePurgeClaims(tx: Pick<BrainEngine, 'executeRaw'>, input
       FROM belief_events WHERE page_lifetime = ANY($1::uuid[]) AND subject_kind IN ('fact','take') AND id > $2 ORDER BY id LIMIT ${SCAN_BATCH}`, [[...input.lifetimes], after]);
     if (!events.length) break;
     after = Number(events[events.length - 1]!.id);
-    for (const e of events) { if (e.claim) claims.add(e.claim); if (e.claim_fp) fps.add(e.claim_fp); }
+    for (const e of events) { if (e.claim) claims.add(e.claim); if (e.claim_fp) fps.add(claimKey({ fact_hash: e.claim_fp, marks: e.claim ? claimMarks(e.claim) : undefined })); }
     if (events.length < SCAN_BATCH) break;
   }
   if (redactionFault === 'bounded_inventory') return { claims: [...new Set([...live.map(r => r.claim)].map(c => c.trim()).filter(c => c.length >= 8))].slice(0, 32), fps: [...fps] };

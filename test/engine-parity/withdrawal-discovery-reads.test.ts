@@ -33,7 +33,7 @@ const fence = (claim: string, visibility: 'world' | 'private' = 'world') =>
   renderFactsTable([{ rowNum: 1, claim, visibility, kind: 'fact', confidence: 1, notability: 'medium', active: true }]);
 const tokens = (norm: string) => norm.split(' ').filter(Boolean).map(t => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
 const key = (norm: string | null, subject = '*', visibility = 'world'): WithdrawalDiscoveryKey =>
-  ({ visibility, fact_hash: sha(norm ?? ''), subject, norm, patterns: norm ? tokens(norm) : [] });
+  ({ visibility, fact_hash: sha(norm ?? ''), marks: '*', subject, norm, patterns: norm ? tokens(norm) : [] });
 
 /** Insert facts in a transaction whose write trust settings declare the operator tier. */
 async function insert(engine: BrainEngine, rows: Array<{ fact: string; entity: string | null; page: string | null; visibility?: 'world' | 'private' }>, sourceId = 'default') {
@@ -85,18 +85,18 @@ describe('engine parity: withdrawal discovery reads', () => {
       ]);
       await insert(engine, [{ fact: 'Alice keeps bees', entity: null, page: 'notes/other' }], 'other');
       const keys = await engine.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId: 'default', claims: [
-        { visibility: 'world', fact_hash: sha('alice keeps bees'), subject: '*', claim: '  ALICE, keeps   bees. ' },
-        { visibility: 'world', fact_hash: sha('alice keeps bees'), subject: 'people/e-example', claim: null },
-        { visibility: 'world', fact_hash: sha('alice keeps bees!'), subject: null as never, claim: null },
-        { visibility: 'private', fact_hash: sha('alice keeps bees'), subject: '*', claim: null },
-        { visibility: 'world', fact_hash: sha('nobody'), subject: '*', claim: null },
+        { visibility: 'world', fact_hash: sha('alice keeps bees'), marks: '*', subject: '*', claim: '  ALICE, keeps   bees. ' },
+        { visibility: 'world', fact_hash: sha('alice keeps bees'), marks: '*', subject: 'people/e-example', claim: null },
+        { visibility: 'world', fact_hash: sha('alice keeps bees!'), marks: '*', subject: null as never, claim: null },
+        { visibility: 'private', fact_hash: sha('alice keeps bees'), marks: '*', subject: '*', claim: null },
+        { visibility: 'world', fact_hash: sha('nobody'), marks: '*', subject: '*', claim: null },
       ] });
       expect(keys).toEqual([
-        { visibility: 'world', fact_hash: sha('alice keeps bees'), subject: '*', norm: 'alice keeps bees' },
-        { visibility: 'world', fact_hash: sha('alice keeps bees'), subject: 'people/e-example', norm: 'alice keeps bees' },
-        { visibility: 'world', fact_hash: sha('alice keeps bees!'), subject: '*', norm: 'alice keeps bees' },
-        { visibility: 'private', fact_hash: sha('alice keeps bees'), subject: '*', norm: 'alice keeps bees' },
-        { visibility: 'world', fact_hash: sha('nobody'), subject: '*', norm: null },
+        { visibility: 'world', fact_hash: sha('alice keeps bees'), marks: '*', subject: '*', norm: 'alice keeps bees' },
+        { visibility: 'world', fact_hash: sha('alice keeps bees'), marks: '*', subject: 'people/e-example', norm: 'alice keeps bees' },
+        { visibility: 'world', fact_hash: sha('alice keeps bees!'), marks: '*', subject: '*', norm: 'alice keeps bees' },
+        { visibility: 'private', fact_hash: sha('alice keeps bees'), marks: '*', subject: '*', norm: 'alice keeps bees' },
+        { visibility: 'world', fact_hash: sha('nobody'), marks: '*', subject: '*', norm: null },
       ]);
       return { keys };
     });

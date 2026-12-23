@@ -132,6 +132,7 @@ import {
   type FactsReconcileDrainOpts,
   type FactsReconcileOutcome,
 } from '../facts/reconcile-watermark.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 
 
@@ -365,7 +366,7 @@ async function filterPurgedExtractedFacts(
     }));
     const purged = await db.executeRaw<{ row_num: number }>(
       `WITH incoming AS MATERIALIZED (
-        SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+        SELECT i.row_num, i.visibility, i.entity_slug, i.claim, gbrain_fact_fingerprint(i.claim) AS fp
           FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
       )
       SELECT DISTINCT incoming.row_num
@@ -374,6 +375,7 @@ async function filterPurgedExtractedFacts(
           ON p.source_id = $1
          AND p.visibility = incoming.visibility
          AND p.fact_hash = incoming.fp
+         AND ${ledgerMarksSql('p', 'incoming.claim')}
          AND (p.subject IN ('*', $3::text) OR (incoming.entity_slug IS NOT NULL AND p.subject = incoming.entity_slug))`,
       [sourceId, JSON.stringify(payload), slug],
     );
@@ -406,7 +408,7 @@ async function filterRederiveHiddenInserts(
   }));
   const hidden = await db.executeRaw<{ row_num: number }>(
     `WITH incoming AS MATERIALIZED (
-      SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+      SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_marks(i.claim) AS marks
         FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
     )
     SELECT DISTINCT incoming.row_num
@@ -415,6 +417,7 @@ async function filterRederiveHiddenInserts(
         ON f.source_id = $1
        AND f.source_markdown_slug = $2
        AND gbrain_fact_fingerprint(f.fact) = incoming.fp
+       AND gbrain_fact_marks(f.fact) = incoming.marks
       LEFT JOIN pages p
         ON p.source_id = $1
        AND p.slug = $2
@@ -434,6 +437,7 @@ async function filterRederiveHiddenInserts(
                 WHERE fp.source_id = f.source_id
                   AND fp.visibility = f.visibility
                   AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
+                  AND ${ledgerMarksSql('fp', 'f.fact')}
                   AND (fp.subject IN ('*', $2::text) OR (incoming.entity_slug IS NOT NULL AND fp.subject = incoming.entity_slug))
              )
            )
@@ -673,6 +677,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
               WHERE p.source_id = f.source_id
                 AND p.visibility IN (f.visibility, u.visibility)
                 AND p.fact_hash = gbrain_fact_fingerprint(f.fact)
+                AND ${ledgerMarksSql('p', 'f.fact')}
                 AND (
                   p.subject IN ('*', $3::text)
                   OR (f.entity_slug IS NOT NULL AND p.subject = f.entity_slug)

@@ -490,10 +490,10 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     else if (result.count) stores.push({ store, removed: removedCount ?? 0, remaining: result.count, ...onRemaining });
     else stores.push({ store, status: removedCount ? 'deleted' : 'not_present', removed: removedCount ?? 0 });
   };
-  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
-    [src, target.visibility, target.fact_hash, plan.subject], plan.factIds.length, removed.facts);
-  await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND ($3='*' OR p.slug=$3)`,
-    [src, target.fact_hash, plan.subject], plan.takes.length, removed.takes);
+  await swept('facts', `SELECT 1 FROM facts WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND gbrain_fact_marks(fact)=$5 AND ($4='*' OR entity_slug=$4) AND NOT ${outcomeMarkerSql('facts')}`,
+    [src, target.visibility, target.fact_hash, plan.subject, target.marks], plan.factIds.length, removed.facts);
+  await swept('takes', `SELECT 1 FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND gbrain_fact_fingerprint(k.claim)=$2 AND gbrain_fact_marks(k.claim)=$4 AND ($3='*' OR p.slug=$3)`,
+    [src, target.fact_hash, plan.subject, target.marks], plan.takes.length, removed.takes);
   const prose = { status: 'out_of_scope' as const, reason: 'source_prose', detail: 'The claim text survives outside a facts fence (page prose, title or frontmatter); purge the page or edit it to remove it.' };
   await swept('pages', `SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${carriesClaimSql('p', 2)}`,
     [src, ...claimNeedles(claim)], plan.pages.length, removed.pages, prose);
@@ -540,7 +540,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   }
   await swept('decide_proposals', 'SELECT 1 FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[]))',
     [src, plan.factIds], plan.review.decide_proposals, plan.review.decide_proposals);
-  await swept('take_proposals', 'SELECT 1 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2', [src, target.fact_hash], 0, removed.take_proposals);
+  await swept('take_proposals', 'SELECT 1 FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 AND gbrain_fact_marks(claim_text)=$3', [src, target.fact_hash, target.marks], 0, removed.take_proposals);
   await swept('core_edit_notices', 'SELECT 1 FROM core_edit_notices WHERE source_id=$1 AND strpos(lower(base_text),$2)>0', [src, needle], 0, removed.core_edit_notices);
   stores.push({ store: 'derived_artifacts', status: plan.derived.truncated ? 'unverified' : plan.derived.rows.length ? (dryRun ? 'would_remove' : 'retained_inactive') : 'not_present',
     removed: plan.derived.rows.length, ...(plan.derived.truncated ? { reason: 'derivation_walk_bound' } : {}),
@@ -565,7 +565,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
     stores.push(await probeInventoryStore(engine, entry, src, [claim], deadline));
   }
-  const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, target.visibility, plan.subject);
+  const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, target.visibility, plan.subject, target.marks);
   const files = await pageFilePaths(engine, src, plan.pages.map(page => page.page_id));
   stores.push(...onDiskReports(files, claim, dryRun));
   let vacuumed: string | null = null;
@@ -766,7 +766,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
  * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. So does each file this
  * machine can't read, because another machine owns the checkout or the file isn't where its page says.
  */
-async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHash: string): Promise<string[]> {
+async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, purged: { fact_hash: string; marks?: string }): Promise<string[]> {
   // An effect records at most SKIPPED_TARGET_LIMIT pages it left alone; at that limit every target is checked.
   const left = await engine.executeRaw<{ slug: string; source_path: string | null; deleted: boolean }>(`SELECT DISTINCT p.slug, NULLIF(p.source_path,'') AS source_path, p.deleted_at IS NOT NULL AS deleted FROM persistence_effects e
       CROSS JOIN LATERAL (SELECT COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb) AS alone, jsonb_array_length(COALESCE(e.data->'skipped','[]'::jsonb))>=$2 AS cut) l
@@ -790,7 +790,7 @@ async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id
       .map(cell => stripStrikethrough(cell.trim()).text);
     const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts), ...takes.takes].map(entry => entry.claim);
     for (const batch of withdrawalMatchBatches([...new Set([...cells, ...claims])].filter(Boolean))) {
-      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [batch, factHash])).length) continue;
+      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 AND ($3=\'*\' OR gbrain_fact_marks(claim)=$3) LIMIT 1', [batch, purged.fact_hash, purged.marks ?? '*'])).length) continue;
       holding.push(name(page));
       break;
     }
@@ -809,16 +809,16 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
     derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; held_files?: string[]; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
   const effects = await engine.listPurgeEffects(row.id);
-  const purge = (row.outcome as { purge?: { fact_hash?: string; subject?: string } } | null)?.purge;
+  const purge = (row.outcome as { purge?: { fact_hash?: string; marks?: string; subject?: string } } | null)?.purge;
   let fingerprint: Record<string, number> | undefined;
   if (purge?.fact_hash) {
-    fingerprint = await engine.countPurgeFingerprintResidue(row.source_id, purge.fact_hash, purge.subject ?? '*');
+    fingerprint = await engine.countPurgeFingerprintResidue(row.source_id, purge.fact_hash, purge.subject ?? '*', purge.marks);
   }
   const failed = effects.some(e => e.state === 'failed' || e.parked);
   const sweep = await derivationPurgeState(engine, row.id);
   const sweptResidual = sweep || receipt?.stores.some(s => s.status === 'incomplete') || (fingerprint && (fingerprint.facts || fingerprint.takes));
   const pending = effects.some(e => e.state !== 'committed');
-  const held = purge?.fact_hash ? await filesLeftHolding(engine, row, purge.fact_hash) : [];
+  const held = purge?.fact_hash ? await filesLeftHolding(engine, row, { fact_hash: purge.fact_hash, marks: purge.marks }) : [];
   const completion: PurgeCompletion = failed || sweptResidual || held.length ? 'incomplete' : pending ? 'committed' : 'complete';
   const leftFiles = held.length ? [`The purged text is still in ${held.slice(0, 20).join(', ')}, or this machine can't check: the file differs from its page, so gbrain left it alone. Preview the repair with gbrain repair file-drift --source ${row.source_id}, or take the row out of the file by hand; then read this status again on the machine that holds the files.`] : [];
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),

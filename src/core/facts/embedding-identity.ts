@@ -4,7 +4,7 @@ export { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
-import { ownedMemorySubjectSql, withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
+import { ledgerMarksSql, ownedMemorySubjectSql, withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
 
 // The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
 // forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again. It is split so
@@ -24,6 +24,7 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
  * work_mem (4MB), 60k ledger rows take 2.6 s scoped and 6.0 s whole-brain (1.9 s on master), and 120k rows reach the
  * fail-closed timeout (over 60 s; nothing is sent and nothing is lost). The tracked follow-up is a
  * fact_withdrawals (source_id, visibility, fact_hash) index built with CREATE INDEX CONCURRENTLY.
+ * Only a fact found in that hash has the signs of its claim checked, in a second lookup.
  * The gate in front keeps facts on a page-qualified or backed name from probing it at all.
  * A scoped caller names its source (sourceIdExpr) or its nullable source parameter (sourceParam), so the hash, or each
  * rescan, holds only that source's withdrawals.
@@ -31,8 +32,9 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
 function unbackedLedgerMissSql(fpExpr: string, scope: { sourceIdExpr?: string; sourceParam?: string }): string {
   const sourceFilter = scope.sourceIdExpr ? ` AND wu.source_id = ${scope.sourceIdExpr}`
     : scope.sourceParam ? ` AND (${scope.sourceParam}::text IS NULL OR wu.source_id = ${scope.sourceParam})` : '';
-  return `NOT COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
-    FROM fact_withdrawals wu WHERE NOT ${ownedMemorySubjectSql('wu.subject')}${sourceFilter}), false)`;
+  const reaches = `FROM fact_withdrawals wu WHERE NOT ${ownedMemorySubjectSql('wu.subject')}${sourceFilter}`;
+  return `NOT (COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
+    ${reaches}), false) AND EXISTS (SELECT 1 ${reaches} AND wu.source_id = f.source_id AND wu.visibility = f.visibility AND wu.fact_hash = ${fpExpr} AND ${ledgerMarksSql('wu', 'f.fact')}))`;
 }
 
 // #6960 / #11350: one anti-join per fingerprint. Bulk scans pass fpAlias

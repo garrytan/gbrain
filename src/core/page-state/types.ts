@@ -50,6 +50,8 @@ export class PageSnapshotAmbiguousError extends Error {
 export interface PageWithdrawal {
   visibility: 'private' | 'world';
   fact_hash: string;
+  /** The signs of the claim (facts/claim-marks.ts); absent when the row covers every spelling. */
+  marks?: string;
   withdrawn_at: string;
   /** A purge tombstone (fact_purges): the overlay drops the row instead of striking it. */
   purged?: boolean;

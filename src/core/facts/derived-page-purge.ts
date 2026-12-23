@@ -37,6 +37,7 @@ import { declarePersistenceProtocol, DERIVED_PURGE_GIT_CAPABILITY } from '../per
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
+import { claimKey, claimKeysMatchSql } from './claim-marks.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
@@ -49,6 +50,7 @@ const byCodepoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 
 
 export interface DerivedTombstoneEntry {
   fact_hash: string;
+  marks: string;
   visibility: string;
   subject: string;
 }
@@ -84,6 +86,7 @@ export interface DerivedPageScrubResult {
   tombstonedFacts: DerivedTombstoneEntry[];
   tombstonedFactIds: number[];
   tombstonedClaims: string[];
+  /** `claimKey` strings, as survivingFactHashes. */
   tombstonedHashes: string[];
   survivingFactHashes: string[];
   detachedFactIds: number[];
@@ -123,6 +126,7 @@ interface DerivedFactRow {
   source_markdown_slug: string | null;
   row_num: number | string | null;
   fact_hash: string;
+  marks: string;
 }
 
 interface TargetPageRef {
@@ -399,9 +403,9 @@ async function insertDerivedFactPurges(
   if (!entries.length) return;
   const tombstoneReqId = opts.tombstoneRequestId !== undefined ? opts.tombstoneRequestId : opts.requestId;
   await tx.executeRaw(
-    `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason)
-     SELECT $1, r.visibility, r.subject, r.fact_hash, $2::uuid, $3, $4
-       FROM jsonb_to_recordset($5::text::jsonb) AS r(visibility text, subject text, fact_hash text)
+    `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, marks, request_id, actor, reason)
+     SELECT $1, r.visibility, r.subject, r.fact_hash, r.marks, $2::uuid, $3, $4
+       FROM jsonb_to_recordset($5::text::jsonb) AS r(visibility text, subject text, fact_hash text, marks text)
      ON CONFLICT DO NOTHING`,
     [opts.sourceId, tombstoneReqId, opts.actor, opts.reason, JSON.stringify(entries)],
   );
@@ -428,6 +432,7 @@ async function findCollidingClaimFactIds(
           visibility,
           subject,
           fact_hash: f.fact_hash,
+          marks: f.marks,
         })),
       );
     });
@@ -435,8 +440,8 @@ async function findCollidingClaimFactIds(
   if (!candidateEntries.length) return collidingIds;
   const collisions = await tx.executeRaw<{ id: number }>(
     `WITH c AS MATERIALIZED (
-      SELECT id, visibility, subject, fact_hash
-        FROM jsonb_to_recordset($2::text::jsonb) AS x(id bigint, visibility text, subject text, fact_hash text)
+      SELECT id, visibility, subject, fact_hash, marks
+        FROM jsonb_to_recordset($2::text::jsonb) AS x(id bigint, visibility text, subject text, fact_hash text, marks text)
     )
     SELECT DISTINCT c.id
       FROM c
@@ -444,6 +449,7 @@ async function findCollidingClaimFactIds(
         ON other.source_id = $1
        AND other.visibility = c.visibility
        AND gbrain_fact_fingerprint(other.fact) = c.fact_hash
+       AND gbrain_fact_marks(other.fact) = c.marks
        AND other.expired_at IS NULL
        AND NOT (other.id = ANY($3::bigint[]))
        AND (${notExcludedSlugSql('other', '$4', '$5')})
@@ -566,24 +572,24 @@ async function findSurvivingFactHashes(
     const id = Number(f.id);
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) {
       if (!f.source_markdown_slug || (!excludeSlugs.has(f.source_markdown_slug) && !deletedTargetSlugs.has(f.source_markdown_slug))) {
-        surviving.add(f.fact_hash);
+        surviving.add(claimKey(f));
       }
     } else {
-      candidates.add(f.fact_hash);
+      candidates.add(claimKey(f));
     }
   }
   const toCheck = [...candidates].filter(h => !surviving.has(h));
   if (!toCheck.length) return surviving;
   const excludeSlugList = [...excludeSlugs].sort(byCodepoint);
-  const rows = await tx.executeRaw<{ fact_hash: string }>(
-    `SELECT DISTINCT gbrain_fact_fingerprint(other.fact) AS fact_hash
+  const rows = await tx.executeRaw<{ claim_key: string }>(
+    `SELECT DISTINCT gbrain_fact_fingerprint(other.fact) || '|' || gbrain_fact_marks(other.fact) AS claim_key
        FROM facts other
        LEFT JOIN pages op
          ON other.source_markdown_slug IS NOT NULL
         AND op.source_id = other.source_id
         AND op.slug = other.source_markdown_slug
       WHERE other.source_id = $1
-        AND gbrain_fact_fingerprint(other.fact) = ANY($2::text[])
+        AND ${claimKeysMatchSql('other.fact', '$2')}
         AND other.expired_at IS NULL
         AND NOT (other.id = ANY($3::bigint[]))
         AND (${notExcludedSlugSql('other', '$4', '$5')})
@@ -610,7 +616,7 @@ async function findSurvivingFactHashes(
         )`,
     [sourceId, toCheck, excludedFactIds, excludeSlugList, excludeUnfencedAbout],
   );
-  for (const r of rows) surviving.add(r.fact_hash);
+  for (const r of rows) surviving.add(r.claim_key);
   return surviving;
 }
 
@@ -628,15 +634,15 @@ function planDerivedFactTombstones(
     const id = Number(f.id);
     if (!hasSurvivingInput.has(id) && !collidingIds.has(id)) continue;
     if (f.source_markdown_slug && (excludeSlugs.has(f.source_markdown_slug) || deletedTargetSlugs.has(f.source_markdown_slug))) continue;
-    survivingWildcardKeys.add(`${f.visibility}\u0000${f.fact_hash}`);
+    survivingWildcardKeys.add(`${f.visibility}\u0000${claimKey(f)}`);
     for (const subject of subjectsForDerivedFact(f)) {
-      survivingSupportKeys.add(`${f.visibility}\u0000${subject}\u0000${f.fact_hash}`);
+      survivingSupportKeys.add(`${f.visibility}\u0000${subject}\u0000${claimKey(f)}`);
     }
   }
-  const hasSurvivingSupport = (visibility: string, subject: string, factHash: string): boolean =>
-    survivingSupportKeys.has(`${visibility}\u0000${subject}\u0000${factHash}`)
-    || survivingSupportKeys.has(`${visibility}\u0000*\u0000${factHash}`)
-    || (subject === '*' && survivingWildcardKeys.has(`${visibility}\u0000${factHash}`));
+  const hasSurvivingSupport = (visibility: string, subject: string, key: string): boolean =>
+    survivingSupportKeys.has(`${visibility}\u0000${subject}\u0000${key}`)
+    || survivingSupportKeys.has(`${visibility}\u0000*\u0000${key}`)
+    || (subject === '*' && survivingWildcardKeys.has(`${visibility}\u0000${key}`));
 
   const tombstonedKeySet = new Set<string>();
   const tombstonedFacts: DerivedTombstoneEntry[] = [];
@@ -651,7 +657,7 @@ function planDerivedFactTombstones(
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) continue;
     const subjects = subjectsForDerivedFact(f);
     const unsuppressedSubjects = subjects.filter(
-      subject => !hasSurvivingSupport(f.visibility, subject, f.fact_hash),
+      subject => !hasSurvivingSupport(f.visibility, subject, claimKey(f)),
     );
     const pageSubjectSuppressed = !!f.source_markdown_slug && !unsuppressedSubjects.includes(f.source_markdown_slug);
     if (!unsuppressedSubjects.length || pageSubjectSuppressed) {
@@ -661,9 +667,9 @@ function planDerivedFactTombstones(
     tombstonedAnySubjectIds.add(id);
     if (unsuppressedSubjects.length === subjects.length) {
       tombstonedFactIds.push(id);
-      if (!survivingFactHashes.has(f.fact_hash)) {
+      if (!survivingFactHashes.has(claimKey(f))) {
         tombstonedClaimsSet.add(f.fact);
-        tombstonedHashesSet.add(f.fact_hash);
+        tombstonedHashesSet.add(claimKey(f));
       }
     }
     if (f.source_markdown_slug && unsuppressedSubjects.includes(f.source_markdown_slug)) {
@@ -672,10 +678,10 @@ function planDerivedFactTombstones(
       claims.add(f.fact);
     }
     for (const subject of unsuppressedSubjects) {
-      const k = `${f.visibility}\u0000${subject}\u0000${f.fact_hash}`;
+      const k = `${f.visibility}\u0000${subject}\u0000${claimKey(f)}`;
       if (tombstonedKeySet.has(k)) continue;
       tombstonedKeySet.add(k);
-      tombstonedFacts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject });
+      tombstonedFacts.push({ fact_hash: f.fact_hash, marks: f.marks, visibility: f.visibility, subject });
     }
   }
   return {
@@ -708,7 +714,7 @@ export async function scrubDerivedPageFacts(
   const excludeUnfencedAbout = opts.excludeUnfencedAbout === true;
   const facts = await tx.executeRaw<DerivedFactRow>(
     `SELECT f.id, f.source_id, f.fact, f.visibility, f.entity_slug, f.source_markdown_slug, f.row_num,
-            gbrain_fact_fingerprint(f.fact) AS fact_hash
+            gbrain_fact_fingerprint(f.fact) AS fact_hash, gbrain_fact_marks(f.fact) AS marks
        FROM facts f
       WHERE f.source_id = $1
         AND f.id = ANY($2::bigint[])
@@ -817,7 +823,7 @@ export async function scrubDerivedPageFacts(
     const list = factsBySlug.get(f.source_markdown_slug) ?? [];
     list.push(f);
     factsBySlug.set(f.source_markdown_slug, list);
-    const tombstoned = tombstonedKeySet.has(`${f.visibility}\u0000${f.source_markdown_slug}\u0000${f.fact_hash}`);
+    const tombstoned = tombstonedKeySet.has(`${f.visibility}\u0000${f.source_markdown_slug}\u0000${claimKey(f)}`);
     const rowNum = f.row_num == null ? null : Number(f.row_num);
     const markers = scrubbedBySlug[f.source_markdown_slug] ?? [];
     markers.push({ rowNum, claim: f.fact, visibility: f.visibility, tombstoned });
@@ -883,11 +889,11 @@ export async function scrubDerivedPageFacts(
       if (widenedColliding.has(id)) continue;
       for (const visibility of visibilities) {
         for (const subject of subjectsForDerivedFact(df)) {
-          if (hasSurvivingSupport(visibility, subject, df.fact_hash)) continue;
-          const k = `${visibility}\u0000${subject}\u0000${df.fact_hash}`;
+          if (hasSurvivingSupport(visibility, subject, claimKey(df))) continue;
+          const k = `${visibility}\u0000${subject}\u0000${claimKey(df)}`;
           if (tombstonedKeySet.has(k)) continue;
           tombstonedKeySet.add(k);
-          const entry: DerivedTombstoneEntry = { fact_hash: df.fact_hash, visibility, subject };
+          const entry: DerivedTombstoneEntry = { fact_hash: df.fact_hash, marks: df.marks, visibility, subject };
           tombstonedFacts.push(entry);
           extraTombstones.push(entry);
         }
@@ -1271,7 +1277,7 @@ export async function scrubDerivedPurgeSecondaryStores(
       const deleted = await tx.executeRaw<{ id: string }>(
         `DELETE FROM write_gate_holds
           WHERE source_id = $1
-            AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', '')) = ANY($2::text[])
+            AND ${claimKeysMatchSql("COALESCE(payload->>'fact', payload->>'claim', '')", '$2')}
           RETURNING id::text AS id`,
         [sourceId, [...opts.hashes]],
       );
@@ -1280,7 +1286,7 @@ export async function scrubDerivedPurgeSecondaryStores(
     }
     if (await existsIfPresent('take_proposals')) {
       const n = (await tx.executeRaw(
-        `DELETE FROM take_proposals WHERE source_id = $1 AND gbrain_fact_fingerprint(claim_text) = ANY($2::text[]) RETURNING 1`,
+        `DELETE FROM take_proposals WHERE source_id = $1 AND ${claimKeysMatchSql('claim_text', '$2')} RETURNING 1`,
         [sourceId, [...opts.hashes]],
       )).length;
       if (n) removed.take_proposals = n;

@@ -35,7 +35,7 @@ import { factTakeVectorsEntry } from '../src/commands/doctor/checks/vector-cover
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import { CANDIDATE_FACT_SELECT, CANDIDATE_FACT_WHERE } from '../src/core/people/candidates.ts';
-import { ENDED_FACT_SQL } from '../src/core/search/fact-relevance.ts';
+import { endedFactSql } from '../src/core/search/fact-relevance.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const SOURCE_A = 'withdrawal-11350-a';
@@ -472,7 +472,7 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     }
   });
 
-  test('entity-views OR (ENDED_FACT_SQL) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond', async () => {
+  test('entity-views OR (endedFactSql) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond', async () => {
     await engine.executeRaw('ANALYZE fact_withdrawals');
     const plan = await engine.transaction(async tx => {
       await tx.executeRaw('SET LOCAL enable_seqscan = off');
@@ -480,7 +480,7 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
         `EXPLAIN (FORMAT JSON)
           SELECT f.id FROM facts f
            WHERE f.source_id = $1 AND f.entity_slug = $2
-             AND (f.expired_at IS NULL OR (${ENDED_FACT_SQL}))`,
+             AND (f.expired_at IS NULL OR (${endedFactSql()}))`,
         [SOURCE_A, 'people/alice-example-1'],
       );
       return parseExplainJson(rows);

@@ -11,28 +11,29 @@
  * - `target_pages`: slug, id and knowledge revision of the matched pages.
  * - `sample_slugs`: up to 20 slugs of the matched pages, for the capacity refusal.
  *
- * Each statement is the call site's text byte for byte, so the PGLite and Postgres answers do not move. The reads that
+ * Each statement is the call site's text, so the PGLite and Postgres answers do not move. The reads that
  * splice text into their statement (provenance pages, inline fence pages, segment fence rows, with the owned-memory-page
  * rule and the LIKE shortlist) stay at the call site: engine-sql binds every value and splices no text.
  */
 import type { BrainEngine } from '../engine.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
 /** One claim keyed for discovery: `norm` is its normalized text (null when no fact carries it), `patterns` its LIKE tokens. */
-export interface WithdrawalDiscoveryKey { visibility: string; fact_hash: string; subject: string; norm: string | null; patterns: string[] }
+export interface WithdrawalDiscoveryKey { visibility: string; fact_hash: string; marks: string; subject: string; norm: string | null; patterns: string[] }
 /** One fence or chunk row discovery checks against the keys. */
 export interface WithdrawalDiscoveryCandidate { id: number; slug: string; claim: string; visibility: string | null; ambiguous: boolean }
 
 export type WithdrawalDiscoveryRead =
-  | { kind: 'claim_keys'; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; subject: string; claim: string | null }> }
+  | { kind: 'claim_keys'; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; marks: string; subject: string; claim: string | null }> }
   | { kind: 'claim_matches'; incoming: WithdrawalDiscoveryCandidate[]; keys: WithdrawalDiscoveryKey[] }
   | { kind: 'split_fence_slots'; sourceId: string; subjects: string[] | null; after: [page: number, region: string, openStart: number]; limit: number }
   | { kind: 'target_pages'; sourceId: string; ids: number[] }
   | { kind: 'sample_slugs'; sourceId: string; ids: number[] };
 
 export interface WithdrawalDiscoveryRows {
-  claim_keys: Array<{ visibility: string; fact_hash: string; subject: string; norm: string | null }>;
+  claim_keys: Array<{ visibility: string; fact_hash: string; marks: string; subject: string; norm: string | null }>;
   claim_matches: Array<{ id: number; ambiguous: boolean }>;
   split_fence_slots: Array<{ page_id: number; slug: string; region: string; open_start: string; bytes: string }>;
   target_pages: Array<{ slug: string; page_id: number; revision: string }>;
@@ -51,17 +52,17 @@ const SPLIT_FENCE_SLOTS_SQL = `SELECT m.page_id,p.slug,m.region,
       GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region,(s->>'open_start')::bigint LIMIT $6`;
 
 const CLAIM_KEYS_SQL = `WITH w AS (
-      SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,
+      SELECT w.visibility,w.fact_hash,w.marks,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,
         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),
         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm
-      FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)
+      FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,marks text,subject text,claim text)
     ) SELECT * FROM w`;
 
 const CLAIM_MATCHES_SQL = `SELECT DISTINCT i.id,i.ambiguous
       FROM jsonb_to_recordset($1::text::jsonb) i(id integer,slug text,claim text,visibility text,ambiguous boolean)
-      JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text)
+      JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,marks text,subject text)
         ON (i.visibility IS NULL OR i.visibility=w.visibility) AND (w.subject='*' OR w.subject=i.slug)
-          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim))`;
+          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim)) AND ${ledgerMarksSql('w', 'i.claim')}`;
 
 const TARGET_PAGES_SQL = `SELECT slug,id AS page_id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])`;
 

@@ -25,20 +25,20 @@ function recordingEngine() {
 }
 
 const keys: WithdrawalDiscoveryKey[] = [
-  { visibility: 'world', fact_hash: 'h1', subject: '*', norm: 'alice keeps bees', patterns: ['%alice%', '%keeps%', '%bees%'] },
-  { visibility: 'private', fact_hash: 'h2', subject: 'people/e-example', norm: null, patterns: [] },
+  { visibility: 'world', fact_hash: 'h1', marks: '*', subject: '*', norm: 'alice keeps bees', patterns: ['%alice%', '%keeps%', '%bees%'] },
+  { visibility: 'private', fact_hash: 'h2', marks: '*', subject: 'people/e-example', norm: null, patterns: [] },
 ];
 
 test('claim_keys sends the old keying statement', async () => {
   const { engine, last } = recordingEngine();
-  const claims = [{ visibility: 'world', fact_hash: 'h1', subject: '*', claim: 'Alice keeps bees' }, { visibility: 'private', fact_hash: 'h2', subject: 'people/e-example', claim: null }];
+  const claims = [{ visibility: 'world', fact_hash: 'h1', marks: '*', subject: '*', claim: 'Alice keeps bees' }, { visibility: 'private', fact_hash: 'h2', marks: '*', subject: 'people/e-example', claim: null }];
   await engine.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId: 'src-a', claims });
   expect(last()).toEqual({
     text: `WITH w AS (
-      SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,
+      SELECT w.visibility,w.fact_hash,w.marks,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,
         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),
         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm
-      FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)
+      FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,marks text,subject text,claim text)
     ) SELECT * FROM w`,
     params: ['src-a', JSON.stringify(claims)],
   });
@@ -51,9 +51,9 @@ test('claim_matches sends the old fingerprint match statement', async () => {
   expect(last()).toEqual({
     text: `SELECT DISTINCT i.id,i.ambiguous
       FROM jsonb_to_recordset($1::text::jsonb) i(id integer,slug text,claim text,visibility text,ambiguous boolean)
-      JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text)
+      JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,marks text,subject text)
         ON (i.visibility IS NULL OR i.visibility=w.visibility) AND (w.subject='*' OR w.subject=i.slug)
-          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim))`,
+          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim)) AND (w.marks = '*' OR w.marks = gbrain_fact_marks(i.claim))`,
     params: [JSON.stringify(incoming), JSON.stringify(keys)],
   });
 });

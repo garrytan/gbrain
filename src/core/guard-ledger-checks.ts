@@ -14,20 +14,19 @@ import { REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, REFUS
 import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL } from './facts/withdrawal-schema.ts';
 import { DERIVATION_SCOPE_ENTRY_FUNCTION_SQL, REFUSE_PURGING_DERIVATION_FUNCTION_SQL } from './page-body/schema.ts';
 
-/** v350: a text only the withdrawal guards' scope-page arm holds (withdrawal-schema.ts ownedMemoryPageRowSql). */
-const SCOPE_PAGE_MARKER = "source_markdown_slug, '') = 'memory/scope'";
+/** v365: a text only the bodies that tell claims apart by their signs hold (withdrawal-schema.ts ledgerMarksSql). */
+const MARKS_MARKER = 'gbrain_fact_marks(';
 
 /**
  * Each guard, the ledger whose check marks its current body, that body, and for a guard a later migration changed again
- * a text only its current body holds (GBRA-574 v321: the facts guards' name-key branch; v350 for the two withdrawal guards:
- * their scope-page arm), so the migration run of a role that owns it re-creates it too.
+ * a text only its current body holds (v365 changed the four facts and takes guards last, after v321 and v350), so the migration run of a role that owns it re-creates it too.
  */
 const LEDGER_GUARDS: ReadonlyArray<{ name: string; ledger: string; sql: string; marker?: string }> = [
-  { name: 'gbrain_refuse_purged_fact', ledger: 'fact_purges', sql: REFUSE_PURGED_FACT_FUNCTION_SQL, marker: 'unbacked_page' },
-  { name: 'gbrain_refuse_purged_take', ledger: 'take_purges', sql: REFUSE_PURGED_TAKE_FUNCTION_SQL },
+  { name: 'gbrain_refuse_purged_fact', ledger: 'fact_purges', sql: REFUSE_PURGED_FACT_FUNCTION_SQL, marker: MARKS_MARKER },
+  { name: 'gbrain_refuse_purged_take', ledger: 'take_purges', sql: REFUSE_PURGED_TAKE_FUNCTION_SQL, marker: MARKS_MARKER },
   { name: 'gbrain_refuse_purged_page', ledger: 'page_purges', sql: REFUSE_PURGED_PAGE_FUNCTION_SQL },
-  { name: 'gbrain_preserve_fact_withdrawal', ledger: 'fact_withdrawals', sql: FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, marker: SCOPE_PAGE_MARKER },
-  { name: 'gbrain_guard_inserted_facts', ledger: 'fact_withdrawals', sql: FACT_INSERT_GUARD_FUNCTION_SQL, marker: SCOPE_PAGE_MARKER },
+  { name: 'gbrain_preserve_fact_withdrawal', ledger: 'fact_withdrawals', sql: FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, marker: MARKS_MARKER },
+  { name: 'gbrain_guard_inserted_facts', ledger: 'fact_withdrawals', sql: FACT_INSERT_GUARD_FUNCTION_SQL, marker: MARKS_MARKER },
   { name: 'gbrain_mark_derivation_scope_entry', ledger: 'page_segment_derivation_purges', sql: DERIVATION_SCOPE_ENTRY_FUNCTION_SQL },
   { name: 'gbrain_refuse_purging_derivation', ledger: 'page_segment_derivation_purges', sql: REFUSE_PURGING_DERIVATION_FUNCTION_SQL },
 ];

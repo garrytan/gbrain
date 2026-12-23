@@ -87,7 +87,7 @@ export function exportBodyLedger(slug: string, withdrawals: ExportWithdrawal[]):
 
 function applicableWithdrawals(slug: string, withdrawals: ExportWithdrawal[]): PageWithdrawal[] {
   return withdrawals.filter(w => w.subject === '*' || w.subject === slug)
-    .map(({ visibility, fact_hash, withdrawn_at, purged }) => ({ visibility, fact_hash, withdrawn_at, ...(purged ? { purged: true } : {}) }));
+    .map(({ visibility, fact_hash, marks, withdrawn_at, purged }) => ({ visibility, fact_hash, ...(marks === undefined || marks === '*' ? {} : { marks }), withdrawn_at, ...(purged ? { purged: true } : {}) }));
 }
 
 /**

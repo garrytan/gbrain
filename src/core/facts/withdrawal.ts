@@ -12,7 +12,7 @@ import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '.
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
+import { INSERT_WITHDRAWAL_SQL, ledgerMarksSql, ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 
@@ -77,25 +77,25 @@ function withdrawalAdmitSql(excludePrivate?: boolean): string {
  * A fact on a member page is withdrawn for that page alone (its subject is the page's slug, GST-359 D).
  */
 export async function planFactWithdrawal(engine: BrainEngine, id: number, sourceId: string, worldOnly: boolean, excludePrivate?: boolean, memberPage?: string | null) {
-  const visible = await engine.executeRaw<{ visibility: 'private' | 'world'; fact: string; fact_hash: string; subject: string; expired: boolean }>(
-    `SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,${factWithdrawalSubjectSql('facts')} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
+  const visible = await engine.executeRaw<{ visibility: 'private' | 'world'; fact: string; fact_hash: string; marks: string; subject: string; expired: boolean }>(
+    `SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,gbrain_fact_marks(fact) AS marks,${factWithdrawalSubjectSql('facts')} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
       AND NOT ${outcomeMarkerSql('facts')} ${withdrawalAdmitSql(excludePrivate)}`, [id, sourceId, worldOnly, memberPage ?? null]);
   if (!visible.length) return null;
-  const { visibility, fact, fact_hash, subject, expired } = visible[0];
+  const { visibility, fact, fact_hash, marks, subject, expired } = visible[0];
   // Discovery is keyed on the claim and its subject: a subject-scoped
   // withdrawal changes only that entity's pages and its facts' provenance.
   // Only an existing withdrawal covering this subject makes it a no-op.
   const existing = (await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
-    WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1`,
+    WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) AND ${ledgerMarksSql('fact_withdrawals', '$5')} LIMIT 1`,
   [sourceId, visibility, fact_hash, subject, fact])).length > 0;
-  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(withdrawalDiscoveryFailure);
+  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, marks, subject, claim: fact }]).catch(withdrawalDiscoveryFailure);
   // The belief ledger's streams of the facts this withdrawal expires (fence pages and database-only subjects), locked with the pages.
   const streams = (await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-    WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
-      AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, visibility, fact_hash, subject]))
+    WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND gbrain_fact_marks(fact)=$5 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
+      AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, visibility, fact_hash, subject, marks]))
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
-  return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
+  return { visibility, fact, fact_hash, marks, subject, expired: expired === true, existing, affected, slugs };
 }
 
 /** `text` without what never changes a statement: the kind of quote marks and the period at its end. */
@@ -127,8 +127,8 @@ export async function otherWithdrawnFacts(engine: BrainEngine, id: number, sourc
   return (await engine.executeRaw<OtherWithdrawnFact>(
     `SELECT o.id, o.fact, t.fact AS target, o.trust_tier, (o.valid_until IS NULL OR o.valid_until > now()) AS current,
         CASE WHEN ${deletedPageFactSql('o')} THEN o.source_markdown_slug END AS deleted_page
-       FROM (SELECT fact, visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
-       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
+       FROM (SELECT fact, visibility, gbrain_fact_fingerprint(fact) AS fact_hash, gbrain_fact_marks(fact) AS marks, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
+       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND gbrain_fact_marks(o.fact) = t.marks AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
         AND ${keepableFactSql('o')} AND NOT ${outcomeMarkerSql('o')}
       ORDER BY o.id`, [id, sourceId])).map(row => ({ ...row, id: Number(row.id) }));
@@ -188,8 +188,7 @@ export async function recordFactWithdrawal(
       // entity stays active and rememberable. A subjectless fact withdraws
       // source-wide ('*'), and so does one on an unbacked name key (GBRA-574),
       // whose rows every withdrawal of the claim reaches, except one on an owned memory page.
-      const inserted = await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
-        VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId,row.visibility,row.fact,row.subject,opts.publication?.withdrawnAt ?? null]);
+      const inserted = await tx.executeRaw(INSERT_WITHDRAWAL_SQL, [sourceId,row.visibility,row.fact,row.subject,opts.publication?.withdrawnAt ?? null]);
       const expired = await tx.expireFactsByWithdrawal(sourceId, row.visibility, row.fact, row.subject);
       const expiredIds = expired.map(r => Number(r.id));
       expiredCount = expiredIds.length;
@@ -266,22 +265,22 @@ export async function recordFactWithdrawal(
 // Fingerprint each incoming claim once and unpivot (fp, fp_v1) into scalar
 // fact_hash rows so Postgres joins on w.fact_hash = keys.fact_hash (Hash/Merge/
 // Index Cond) rather than an OR Join Filter over every (claim, withdrawal) pair.
-const FINGERPRINTED_CLAIMS = 'SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1';
+const FINGERPRINTED_CLAIMS = 'SELECT i.visibility, i.claim, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1';
 
 async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: string, bodies: readonly string[], subject: string | null): Promise<boolean> {
   const subjectClause = subject !== null ? " AND subject = ANY(ARRAY['*', $3::text])" : '';
   const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
       FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text)),
     keys AS (
-      SELECT visibility, fp AS fact_hash FROM incoming
+      SELECT visibility, claim, fp AS fact_hash FROM incoming
       UNION ALL
-      SELECT visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
+      SELECT visibility, claim, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
     )
     SELECT 1 FROM keys
-    JOIN (SELECT visibility, fact_hash FROM fact_withdrawals WHERE source_id=$1${subjectClause}
-      UNION ALL SELECT visibility, fact_hash FROM fact_purges WHERE source_id=$1${subjectClause}) w
+    JOIN (SELECT visibility, fact_hash, marks FROM fact_withdrawals WHERE source_id=$1${subjectClause}
+      UNION ALL SELECT visibility, fact_hash, marks FROM fact_purges WHERE source_id=$1${subjectClause}) w
       ON w.fact_hash = keys.fact_hash
-      AND (keys.visibility IS NULL OR w.visibility = keys.visibility) LIMIT 1`;
+      AND (keys.visibility IS NULL OR w.visibility = keys.visibility) AND ${ledgerMarksSql('w', 'keys.claim')} LIMIT 1`;
   for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
     const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
     const rows = await engine.executeRaw(sql, params);
@@ -296,13 +295,13 @@ async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: rea
   const sql = `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
       FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text)),
     keys AS (
-      SELECT row_num, visibility, fp AS fact_hash FROM incoming
+      SELECT row_num, visibility, claim, fp AS fact_hash FROM incoming
       UNION ALL
-      SELECT row_num, visibility, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
+      SELECT row_num, visibility, claim, fp_v1 AS fact_hash FROM incoming WHERE fp_v1 IS DISTINCT FROM fp
     )
     SELECT keys.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM keys
     JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=keys.visibility
-      AND w.fact_hash=keys.fact_hash${subjectClause}
+      AND w.fact_hash=keys.fact_hash AND ${ledgerMarksSql('w', 'keys.claim')}${subjectClause}
     GROUP BY keys.row_num`;
   for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
     const params = subject !== null ? [sourceId, JSON.stringify(batch), subject] : [sourceId, JSON.stringify(batch)];
@@ -367,9 +366,9 @@ export async function isFactWithdrawn(
   // GST-359 D: `memberPage` (a claim saved on a member page) also matches that page's own withdrawals.
   const rows = await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
-      AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+      AND (subject = '*' OR subject = $4::text OR subject = $5::text) AND ${ledgerMarksSql('fact_withdrawals', '$3')}
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash=gbrain_fact_fingerprint($3)
-      AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId,visibility,claim,entitySlug,memberPage]);
+      AND (subject = '*' OR subject = $4::text) AND ${ledgerMarksSql('fact_purges', '$3')} LIMIT 1`, [sourceId,visibility,claim,entitySlug,memberPage]);
   return rows.length > 0;
 }
 

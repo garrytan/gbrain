@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 365;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -586,6 +586,20 @@ AS \$function\$
       SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
     \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_fact_marks(claim text)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE STRICT COST 1000
+AS \$function\$
+      SELECT COALESCE(pg_catalog.string_agg(m.place::text || m.mark || ' ', '' ORDER BY m.ord), '') FROM (
+        SELECT part.ord, pg_catalog.translate(pg_catalog.split_part(part.text, pg_catalog.chr(2), 1), '–’”', '-''"') AS mark,
+          pg_catalog.sum(pg_catalog.char_length(pg_catalog.regexp_replace(CASE WHEN part.ord = 1 THEN part.text ELSE pg_catalog.split_part(part.text, pg_catalog.chr(2), 2) END, '[\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff]+', '', 'g')))
+            OVER (ORDER BY part.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS place
+        FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(claim, pg_catalog.chr(1) || pg_catalog.chr(2), ''),
+          '[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'), '[<>]=?|!=|[\$%]|(?<=[0-9] ?)[-\\u2013/:*^](?= ?[0-9])|(?<=[0-9]),(?=[0-9])|(?<![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff])[-\\u2013~](?= ?([\$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]|[A-Z]{3}(?![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff]))? ?\\.?[0-9])|(?<=(?<![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff])[A-Z]{1,3})[-\\u2013](?![^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff])|\\((?= ?([\$\\u00a2-\\u00a5\\u0e3f\\u20a0-\\u20cf\\uff04\\uffe0\\uffe1\\uffe5\\uffe6] ?[0-9.,]{1,30} ?[^\\u0001-/:-@\\[-\`{-\\u00a9\\u00ab-\\u00b1\\u00b4\\u00b6-\\u00b8\\u00bb\\u00bf\\u00d7\\u00f7\\u0e3f\\u1680\\u2000-\\u206f\\u20a0-\\u20cf\\u2100-\\u214f\\u2190-\\u2bff\\u2e00-\\u2e7f\\u3000-\\u3004\\u3008-\\u3020\\u3030\\ufe00-\\ufe6f\\ufeff\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65\\uffe0-\\uffe6\\U0001f000-\\U0001faff]{0,3}|[0-9.,]{1,30} ?%) ?\\))|(?<=[0-9])[''"\\u2019\\u201d]', pg_catalog.chr(1) || '\\&' || pg_catalog.chr(2), 'g'), pg_catalog.chr(1))) WITH ORDINALITY AS part(text, ord)
+      ) m WHERE m.ord > 1
+    \$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_fact_normalize(claim text)
  RETURNS text
  LANGUAGE sql
@@ -750,12 +764,13 @@ AS \$function\$
     PERFORM s.id FROM sources s WHERE s.id IN (SELECT i.source_id FROM inserted_facts i) ORDER BY s.id FOR SHARE OF s;
     IF EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id IN (SELECT i.source_id FROM inserted_facts i)) THEN
       WITH n AS MATERIALIZED (
-        SELECT row_number() OVER () AS ord, i.source_id, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.fact) AS fact_hash
+        SELECT row_number() OVER () AS ord, i.fact, i.source_id, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.fact) AS fact_hash
         FROM inserted_facts i WHERE NOT (i.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND i.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')))
       SELECT n.fact_hash INTO purged FROM n
         WHERE EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id = n.source_id AND p.visibility = n.visibility
           AND (p.subject IN ('*', n.entity_slug) OR COALESCE(strpos(n.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = n.source_id AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash = n.fact_hash)
+    WHERE unbacked_page.source_id = n.source_id AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash = n.fact_hash
+          AND (p.marks = '*' OR p.marks = gbrain_fact_marks(n.fact)))
         ORDER BY n.ord LIMIT 1;
       IF purged IS NOT NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001',
@@ -777,15 +792,15 @@ AS \$function\$
     END IF;
     IF EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id IN (SELECT i.source_id FROM inserted_facts i WHERE i.expired_at IS NULL)) THEN
       IF EXISTS (WITH n AS MATERIALIZED (
-        SELECT i.id, i.source_id, i.visibility, i.entity_slug, i.source_markdown_slug, COALESCE(strpos(i.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+        SELECT i.id, i.fact, i.source_id, i.visibility, i.entity_slug, i.source_markdown_slug, COALESCE(strpos(i.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = i.source_id AND unbacked_page.slug = i.entity_slug AND unbacked_page.deleted_at IS NULL), false) AS unbacked,
           gbrain_fact_fingerprint(i.fact) AS fact_hash, gbrain_fact_fingerprint_v1(i.fact) AS fact_hash_v1
         FROM inserted_facts i WHERE i.expired_at IS NULL),
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
-          AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-    ELSE (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug)) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
+          AND ((w.marks = '*' OR w.marks = gbrain_fact_marks(n.fact)) AND CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
+    ELSE (true AND (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug))) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id) SELECT 1 FROM m) THEN
         IF pg_catalog.row_security_active('facts') THEN
           IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['r','w']) AS needed(cmd) WHERE NOT EXISTS (
@@ -801,15 +816,15 @@ AS \$function\$
       stamp_setting := current_setting('gbrain.fact_withdrawal_stamp', true);
       PERFORM set_config('gbrain.fact_withdrawal_stamp', 'on', true);
       WITH n AS MATERIALIZED (
-        SELECT i.id, i.source_id, i.visibility, i.entity_slug, i.source_markdown_slug, COALESCE(strpos(i.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+        SELECT i.id, i.fact, i.source_id, i.visibility, i.entity_slug, i.source_markdown_slug, COALESCE(strpos(i.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = i.source_id AND unbacked_page.slug = i.entity_slug AND unbacked_page.deleted_at IS NULL), false) AS unbacked,
           gbrain_fact_fingerprint(i.fact) AS fact_hash, gbrain_fact_fingerprint_v1(i.fact) AS fact_hash_v1
         FROM inserted_facts i WHERE i.expired_at IS NULL),
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
-          AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-    ELSE (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug)) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
+          AND ((w.marks = '*' OR w.marks = gbrain_fact_marks(n.fact)) AND CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
+    ELSE (true AND (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug))) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id)
       UPDATE facts f SET expired_at = m.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, m.withdrawn_at), m.withdrawn_at)
         FROM m WHERE f.id = m.id;
@@ -979,6 +994,23 @@ BEGIN
   RETURN NULL;
 END
 \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_mark_unmarked_withdrawal()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  BEGIN
+    IF EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks <> '*')
+      AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility
+        AND w.fact_hash = NEW.fact_hash AND w.subject IN ('*', NEW.subject) AND w.marks = '*') THEN
+      RAISE EXCEPTION 'writer_upgrade_required: a claim that differs only in its signs is already forgotten here, and this gbrain cannot tell the two apart; upgrade it, then forget the claim again' USING ERRCODE = '42501';
+    END IF;
+    NEW.marks := '*';
+    RETURN NEW;
+  END
+  \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_note_writer()
  RETURNS trigger
@@ -1315,9 +1347,9 @@ AS \$function\$
         -- concurrent reimport. Ordinary row locks work on both engines.
         PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
         SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
-          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND (CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN w.subject = NEW.source_markdown_slug
-    ELSE (w.subject = '*' OR w.subject = COALESCE(NEW.entity_slug, '*') OR (COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') OR COALESCE(NEW.source_markdown_slug, '') = 'memory/scope') AND w.subject = NEW.source_markdown_slug)) END)
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ((w.marks = '*' OR w.marks = gbrain_fact_marks(NEW.fact)) AND CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN w.subject = NEW.source_markdown_slug
+    ELSE (true AND (w.subject = '*' OR w.subject = COALESCE(NEW.entity_slug, '*') OR (COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') OR COALESCE(NEW.source_markdown_slug, '') = 'memory/scope') AND w.subject = NEW.source_markdown_slug))) END)
             AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
         IF withdrawn IS NOT NULL THEN
           NEW.expired_at := withdrawn;
@@ -1421,7 +1453,7 @@ AS \$function\$
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false))
-        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact) AND (fact_purges.marks = '*' OR fact_purges.marks = gbrain_fact_marks(NEW.fact))) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -1489,7 +1521,7 @@ AS \$function\$
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim) AND (take_purges.marks = '*' OR take_purges.marks = gbrain_fact_marks(NEW.claim))) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
@@ -3128,6 +3160,7 @@ CREATE TABLE public."fact_purges" (
   visibility text NOT NULL,
   subject text DEFAULT '*'::text NOT NULL,
   fact_hash text NOT NULL,
+  marks text DEFAULT '*'::text NOT NULL,
   request_id uuid,
   actor text,
   reason text,
@@ -3155,6 +3188,7 @@ CREATE TABLE public."fact_withdrawals" (
   visibility text NOT NULL,
   subject text DEFAULT '*'::text NOT NULL,
   fact_hash text NOT NULL,
+  marks text NOT NULL,
   withdrawn_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -5091,6 +5125,7 @@ CREATE TABLE public."take_purges" (
   source_id text NOT NULL,
   subject text DEFAULT '*'::text NOT NULL,
   claim_hash text NOT NULL,
+  marks text DEFAULT '*'::text NOT NULL,
   request_id uuid,
   purged_at timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -5568,7 +5603,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '365');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5822,13 +5857,13 @@ ALTER TABLE public.extract_atoms_transcript_state ADD CONSTRAINT extract_atoms_t
 
 ALTER TABLE public.extract_rollup_7d ADD CONSTRAINT extract_rollup_7d_pkey PRIMARY KEY (kind, source_id, day);
 
-ALTER TABLE public.fact_purges ADD CONSTRAINT fact_purges_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash);
+ALTER TABLE public.fact_purges ADD CONSTRAINT fact_purges_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
 
 ALTER TABLE public.fact_purges ADD CONSTRAINT fact_purges_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'world'::text])));
 
 ALTER TABLE public.fact_relink_attempts ADD CONSTRAINT fact_relink_attempts_pkey PRIMARY KEY (source_id, fact_id);
 
-ALTER TABLE public.fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash);
+ALTER TABLE public.fact_withdrawals ADD CONSTRAINT fact_withdrawals_pkey PRIMARY KEY (source_id, visibility, subject, fact_hash, marks);
 
 ALTER TABLE public.fact_withdrawals ADD CONSTRAINT fact_withdrawals_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'world'::text])));
 
@@ -6488,7 +6523,7 @@ ALTER TABLE public.take_proposals ADD CONSTRAINT take_proposals_pkey PRIMARY KEY
 
 ALTER TABLE public.take_proposals ADD CONSTRAINT take_proposals_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'rejected'::text, 'superseded'::text])));
 
-ALTER TABLE public.take_purges ADD CONSTRAINT take_purges_pkey PRIMARY KEY (source_id, subject, claim_hash);
+ALTER TABLE public.take_purges ADD CONSTRAINT take_purges_pkey PRIMARY KEY (source_id, subject, claim_hash, marks);
 
 ALTER TABLE public.takes ADD CONSTRAINT takes_page_row_key UNIQUE (page_id, row_num);
 
@@ -7684,6 +7719,8 @@ CREATE TRIGGER planner_stats_ins AFTER INSERT ON public.content_chunks REFERENCI
 CREATE TRIGGER planner_stats_upd AFTER UPDATE ON public.content_chunks REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION gbrain_count_modifications();
 
 CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.fact_purges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (true) EXECUTE FUNCTION gbrain_bump_trust_generation();
+
+CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON public.fact_withdrawals FOR EACH ROW WHEN ((new.marks IS NULL)) EXECUTE FUNCTION gbrain_mark_unmarked_withdrawal();
 
 CREATE TRIGGER facts_guard_inserted AFTER INSERT ON public.facts REFERENCING NEW TABLE AS inserted_facts FOR EACH STATEMENT EXECUTE FUNCTION gbrain_guard_inserted_facts();
 

@@ -18,6 +18,7 @@ import { sanitizeText } from '../batch-rows.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { contentHash } from '../utils.ts';
 import type { WriteRequest } from './model.ts';
+import { ledgerMarksSql } from '../facts/withdrawal-schema.ts';
 
 /** Only content-bearing writes (content, fact or claim) can carry purged text; every other completion skips the probe. */
 export function intentCarriesContent(intent: unknown): boolean {
@@ -49,7 +50,7 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
     }
   } else if (has.facts && claims.length) {
     const hit = await tx.executeRaw(`SELECT 1 FROM fact_purges p JOIN jsonb_to_recordset($2::text::jsonb) AS c(claim text, subject text)
-      ON p.fact_hash=gbrain_fact_fingerprint(c.claim) AND (p.subject='*' OR p.subject=c.subject) WHERE p.source_id=$1 LIMIT 1`,
+      ON p.fact_hash=gbrain_fact_fingerprint(c.claim) AND (p.subject='*' OR p.subject=c.subject) AND ${ledgerMarksSql('p', 'c.claim')} WHERE p.source_id=$1 LIMIT 1`,
     [row.source_id, JSON.stringify(claims.slice(0, 1000))]);
     if (hit.length) return true;
   }

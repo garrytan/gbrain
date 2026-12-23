@@ -7,13 +7,14 @@ import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts'
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
 import type { BodyRegion } from '../page-body/types.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { ledgerMarksSql } from './withdrawal-schema.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
 
 export { WITHDRAWAL_LIMITS, chunkJsonRows, withdrawalMatchBatches };
 export interface WithdrawalTarget { slug: string; page_id: number; revision: string }
-/** `subject` is the ledger subject ('*' = every entity); `claim` is the fact text when the caller already holds it. */
-export interface WithdrawalClaim { visibility: string; fact_hash: string; subject?: string | null; claim?: string | null }
-interface KeyedClaim { visibility: string; fact_hash: string; subject: string; norm: string | null }
+/** `subject` is the ledger subject ('*' = every entity), `marks` the row's ('*' or none = every spelling); `claim` is the fact text when the caller already holds it. */
+export interface WithdrawalClaim { visibility: string; fact_hash: string; marks?: string; subject?: string | null; claim?: string | null }
+interface KeyedClaim { visibility: string; fact_hash: string; marks: string; subject: string; norm: string | null }
 
 const RECOVERY = 'See docs/guides/concurrent-writes.md#withdrawal-recovery.';
 
@@ -108,7 +109,7 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
   if (claims.length > WITHDRAWAL_LIMITS.targets) refuse();
   const deadline = performance.now() + WITHDRAWAL_LIMITS.scanMs;
   const keyed: KeyedClaim[] = await engine.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId,
-    claims: claims.map(c => ({ visibility: c.visibility, fact_hash: c.fact_hash, subject: c.subject ?? '*', claim: c.claim ?? null })) });
+    claims: claims.map(c => ({ visibility: c.visibility, fact_hash: c.fact_hash, marks: c.marks ?? '*', subject: c.subject ?? '*', claim: c.claim ?? null })) });
   const keyList: WithdrawalDiscoveryKey[] = keyed.map(k => ({ ...k,
     patterns: (k.norm ? k.norm.split(' ').filter(Boolean) : []).map(token => `%${token.replace(/[\\%_]/g, '\\$&')}%`),
   }));
@@ -116,9 +117,9 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
   const subjects = keyed.some(k => k.subject === '*') ? null : [...new Set(keyed.map(k => k.subject))];
   const affected = new Set<number>();
   const provenance = await engine.executeRaw<{ id: number }>(`SELECT DISTINCT p.id
-    FROM jsonb_to_recordset($2::text::jsonb) k(visibility text,fact_hash text,subject text,norm text)
+    FROM jsonb_to_recordset($2::text::jsonb) k(visibility text,fact_hash text,marks text,subject text,norm text)
     JOIN facts f ON f.source_id=$1 AND f.visibility=k.visibility
-      AND gbrain_fact_fingerprint(f.fact)=COALESCE(encode(sha256(convert_to(k.norm,'UTF8')),'hex'),k.fact_hash)
+      AND gbrain_fact_fingerprint(f.fact)=COALESCE(encode(sha256(convert_to(k.norm,'UTF8')),'hex'),k.fact_hash) AND ${ledgerMarksSql('k', 'f.fact')}
       AND (k.subject='*' OR f.entity_slug=k.subject OR (${onOwnedMemoryPageSql('f')} AND f.source_markdown_slug=k.subject))
     JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)`, [sourceId, keys]);
   for (const row of provenance) affected.add(row.id);

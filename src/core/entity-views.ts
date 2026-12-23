@@ -21,7 +21,7 @@ import { CONVERSATION_SLOT_SQL } from './chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './facts/gone-page-facts.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
-import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
+import { endedFactSql } from './search/fact-relevance.ts';
 import { projectionEligibleSql } from './eligibility/sql.ts';
 
 export const VIEWS_MAX_PAGES = 100;
@@ -82,7 +82,7 @@ const factAllowed = (f: { source_markdown_slug: string | null }, o: ViewReadOpts
 const readablePage = (a: string) => `${a}.deleted_at IS NULL AND ${a}.type NOT IN ('question', 'synthesis') AND NOT (${a}.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${quarantineFilterFragment(a)}`;
 
 const PAGE_EXTRACTION_SOURCES_SQL = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
-const timelineSupersededFactSql = (o: ViewReadOpts, fenceParam: string) => `(${ENDED_FACT_SQL})
+const timelineSupersededFactSql = (o: ViewReadOpts, fenceParam: string) => `(${endedFactSql()})
   AND NOT EXISTS (SELECT 1 FROM facts k WHERE k.id = f.superseded_by AND gbrain_fact_fingerprint(k.fact) = gbrain_fact_fingerprint(f.fact))
   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND ${readablePage('hp')} ${pageGate('hp', o)} AND hp.created_at <= f.expired_at))

@@ -12,7 +12,7 @@
  * (FTS over fact text and entity), cosine (nearest by the question embedding,
  * cast to the facts column type) and the facts of the one entity page the
  * question names, constrained to that page's source. With `history` (GBRA-574
- * B1) that last arm also takes the entity's ended facts (ENDED_FACT_SQL),
+ * B1) that last arm also takes the entity's ended facts (endedFactSql),
  * under the same read policy.
  *
  * Score: cosine + term share + DATED_BONUS when the writer supplied the date.
@@ -139,7 +139,7 @@ export interface FactPoolOpts {
   hnswIterativeScan?: HnswIterativeScanMode;
   /** Search a question over MAX_QUERY_TERMS content terms on its last SEARCH_TERMS and score it on those its candidates hold (recall). */
   distinctiveTerms?: boolean;
-  /** GBRA-574 B1: the named-entity arm also pools that entity's ended facts (ENDED_FACT_SQL), the most recent first. */
+  /** GBRA-574 B1: the named-entity arm also pools that entity's ended facts (endedFactSql), the most recent first. */
   history?: boolean;
   /** Search and score a literalQuestion on its literalTerms instead of no terms (recall). */
   literalFallback?: boolean;
@@ -157,7 +157,7 @@ export interface FactCandidate {
   similarity?: number;
   /** Found by the named-entity arm. */
   entity: boolean;
-  /** True when loaded from the ENDED_FACT_SQL (expired/superseded) branch for historical display only. */
+  /** True when loaded from the endedFactSql (expired/superseded) branch for historical display only. */
   is_ended?: boolean;
 }
 
@@ -200,8 +200,9 @@ async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStem
  * withdrawal ledger covers, nor one whose page a purge removed: a purge expires only the page's unexpired facts
  * (gone-page-facts.ts), so a superseded fact filed on or extracted from that page would otherwise come back. Only an
  * ontology observation's page is provenance; a conversation fact's slot (GBRA-574 B2) is filed on its page.
+ * Built per read, because its text depends on the brain's schema version (facts/ledger-marks-read.ts).
  */
-export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
+export const endedFactSql = (): string => `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
   AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}
   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
@@ -397,7 +398,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const ended = poolPredicate(scope, { ...opts.filters, includeExpired: true });
     const e = [...ended.params, ...(allSim ? simParams : [])];
     return [...active, ...await engine.executeRaw<Row>(
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${ENDED_FACT_SQL} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}
+      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${endedFactSql()} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}
        ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${e.length + 3}`,
       [...e, named.source_id, named.slug, opts.depth.entity], { jitOff: true })];
   };
@@ -581,7 +582,7 @@ export const MAX_MENTIONED_ENTITY_DATED_FACTS = 100;
 /**
  * GST-5166: readable dated facts stored under OTHER entity_slugs (or NULL) whose text mentions one of `phrases`
  * (e.g. a person-slug fact "Alice Example became the lead on Project Alpha" when querying Project Alpha),
- * enforcing the exact same pool read policy and ENDED_FACT_SQL as readEntityDatedFacts. Callers must still verify
+ * enforcing the exact same pool read policy and endedFactSql as readEntityDatedFacts. Callers must still verify
  * exact word-boundary entity mention and dimension-cue relevance in JS.
  */
 export async function readMentionedEntityDatedFacts(
@@ -663,7 +664,7 @@ export async function readMentionedEntityDatedFacts(
     };
   };
   const a = build(active, '', true);
-  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
+  const e = build(ended, ` AND ${endedFactSql()} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
   const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
   const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
@@ -683,7 +684,7 @@ export const MAX_ENTITY_DATED_FACTS = 200;
 
 /**
  * GST-4534: readable dated facts (`valid_from IS NOT NULL`) of one entity across all its keys (active rows plus
- * ended non-retired-conversation-slot rows under ENDED_FACT_SQL), enforcing the exact pool read policy and active
+ * ended non-retired-conversation-slot rows under endedFactSql), enforcing the exact pool read policy and active
  * dim_status (quarantined ontology rows excluded). When `allowedDimensions` is non-empty, slotted rows are restricted
  * to those dimensions while unslotted rows (`dimension IS NULL`) stay eligible.
  */
@@ -754,7 +755,7 @@ export async function readEntityDatedFacts(
     };
   };
   const a = build(active, '');
-  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+  const e = build(ended, ` AND ${endedFactSql()} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
   const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
   const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
@@ -778,7 +779,7 @@ export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope
   const includeEnded = history === true && !filters?.includeExpired;
   const { where, params } = poolPredicate(scope, includeEnded ? { ...filters, includeExpired: true } : filters);
   const endedClause = includeEnded
-    ? ` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${ENDED_FACT_SQL}))`
+    ? ` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${endedFactSql()}))`
     : '';
   const n = params.length;
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(

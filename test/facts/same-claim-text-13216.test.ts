@@ -227,8 +227,8 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     expect(await active()).toEqual(['The temperature is 5 degrees.', 'The temperature is -5 degrees.']);
   }, 60_000);
 
-  // Page saves now keep these pairs apart, and a forget matches a claim without its punctuation.
-  const PUNCTUATED = [['The temperature is 5 degrees.', 'The temperature is -5 degrees.'], ['The discount is 5.', 'The discount is 5%.'], ['Alice Example said no, more tests are needed.', 'Alice Example said no more tests are needed.']] as const;
+  // Page saves now keep these pairs apart, and a forget matches a claim without its punctuation other than signs (forget-signs.test.ts).
+  const PUNCTUATED = [['Bob Example likes cooking, his dogs and hiking.', 'Bob Example likes cooking his dogs and hiking.'], ['The room is for 5, 12 is too many.', 'The room is for 5 12 is too many.'], ['Alice Example said no, more tests are needed.', 'Alice Example said no more tests are needed.']] as const;
   const forget = (id: number, more: Record<string, unknown> = {}, ctx?: { remote: true }) => (ctx
     ? operationsByName.forget!.handler({ engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id: String(id), ...more })
     : handleToolCall(engine, 'forget', { id: String(id), ...more }));

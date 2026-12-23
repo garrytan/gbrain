@@ -825,8 +825,10 @@ forgetting the unlinked fact is refused with `invalid_params`, message prefix
 says to keep them, or to forget them first to withdraw the claim everywhere.
 A forget never withdraws an active fact the caller cannot read; when one
 would be reached, the refusal keeps the `claim_linked:` prefix and names no fact.
-A withdrawal matches a claim without regard to capitals and punctuation, so
-forgetting "is -5 degrees" would also end "is 5 degrees". When a forget would
+A withdrawal matches a claim without regard to capitals and to punctuation other
+than signs (a minus before a number, `<`, `>`, `$`, `%`, the mark between two
+numbers): forgetting "is -5 degrees" keeps "is 5 degrees", and forgetting "said no,
+more tests" would also end "said no more tests". When a forget would
 end another fact with different text, also one that a newer fact already closed,
 it is refused with `invalid_params`, message prefix `claim_similar:`, naming
 those facts by id, and nothing changes.
