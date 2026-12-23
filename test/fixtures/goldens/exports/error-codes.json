@@ -211,6 +211,7 @@
     "custody_destination_exists",
     "custody_destination_unsafe",
     "custody_edit_conflict",
+    "custody_edit_incomplete",
     "custody_edit_invalid",
     "custody_edit_needs_terminal",
     "custody_edit_unsafe",

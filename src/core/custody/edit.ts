@@ -26,7 +26,9 @@ export interface EditInput {
   storage: string | null;
   heldElsewhere: HeldElsewhere;
 }
-export interface EditResult { id: string; changed: boolean; entry: EntrySummary | null; notices: Notice[] }
+/** What the edit left on this computer, over all the times that the text was opened. */
+export interface EditLeft { folders: string[]; kept: string[]; processes: number[] }
+export interface EditResult { id: string; changed: boolean; entry: EntrySummary | null; notices: Notice[]; left: EditLeft | null }
 
 const REASONS: Partial<Record<DocumentError['reason'], string>> = {
   bad_yaml: 'This is not readable YAML', unknown_field: 'There is no such field', unsupported_version: 'version has to stay 1', id_mismatch: 'The id can\'t be changed here',
@@ -62,6 +64,12 @@ function checked(text: Buffer, input: EditInput, base: CredentialDocument | null
   return document;
 }
 
+export const leftText = ({ folders, kept, processes }: EditLeft): string => [
+  ...(kept.length ? [`Somebody saved more files in the private folder of the edit, and gbrain did not delete them: ${kept.map(shellPath).join(' ')}. They are only in memory and can hold readable text. Copy what you need.`] : []),
+  ...(folders.length ? [`Delete the folder when you don't need it: ${folders.map(shellPath).join(' ')}. ${kept.length ? '' : 'It can hold readable text.'}`.trim()] : []),
+  ...(processes.length ? [`These processes still run or use it: ${processes.join(' ')}.`] : []),
+].join(' ');
+
 /** Edits one credential, or makes a new one. Asks before an older version goes that no proven backup holds. */
 export async function editCredential(dirs: CustodyDirs, input: EditInput): Promise<EditResult> {
   requireId(input.id);
@@ -72,20 +80,24 @@ export async function editCredential(dirs: CustodyDirs, input: EditInput): Promi
   let agreed: string | null = null;
   const older = (entry: IndexEntry | null): string => (entry?.previous ?? []).map(old => old.version_id).join();
   const agreeTo = async (entry: IndexEntry): Promise<void> => {
-    if (!await input.agrees(`Saving an edit deletes the older version of ${input.id} from ${entry.previous[0]!.updated_at.slice(0, 10)}, and no backup of it is proven. The version in use now is kept. Continue?`)) throw custodyError('custody_unprotected_loss', 'The older version was kept, so nothing was edited.', { detail: { id: input.id } });
+    const going = entry.previous.map(old => `${old.version_id} from ${old.updated_at.slice(0, 10)}`), many = going.length > 1;
+    if (!await input.agrees(`Saving an edit deletes ${many ? `all ${going.length} older versions` : 'the older version'} of ${input.id}: ${going.join(', ')}. ${many ? 'Not each of them is in a proven backup.' : 'No backup of it is proven.'} Only the version in use now is kept beside the new one. Continue?`)) throw custodyError('custody_unprotected_loss', `The older version${many ? 's were' : ' was'} kept, so nothing was edited.`, { detail: { id: input.id, versions: entry.previous.map(old => old.version_id) } });
     agreed = older(entry);
   };
   if (before.entry && !mayGo((await openStore(dirs)).state, before.entry, input.storage)) await agreeTo(before.entry);
+  const left: EditLeft = { folders: [], kept: [], processes: [] }, ended = (result: Omit<EditResult, 'id' | 'left'>): EditResult => ({ id: input.id, ...result, left: left.folders.length + left.kept.length + left.processes.length > 0 ? left : null });
   for (;;) {
     const done = await input.open(`${input.id}.yaml`, text);
     if (done.end === 'unsafe') throw custodyError('custody_edit_unsafe', done.why === 'no_memory_folder' ? 'There is no private place in memory for the open text.' : 'The editor could not be started safely.', { reason: done.why ?? 'no_supervisor', next: `Pipe the new value in: gbrain custody put ${input.id} --type ${before.entry?.current.type ?? input.type} --stdin${before.entry ? ' --replace, when the owner agrees to replace it' : ''}.` });
-    if (done.left.folder || done.left.processes.length > 0) input.tell(`The edit left something behind. ${done.left.folder ? `Delete this folder, which can hold readable text: ${shellPath(done.left.folder)}. ` : ''}${done.left.processes.length ? `These processes still run: ${done.left.processes.join(' ')}.` : ''}`);
+    const just: EditLeft = { folders: done.left.folder ? [done.left.folder] : [], kept: done.left.kept ?? [], processes: done.left.processes };
+    if (just.folders.length + just.processes.length > 0) input.tell(`The edit left something behind. ${leftText(just)}`);
+    left.folders.push(...just.folders); left.kept.push(...just.kept); left.processes.push(...just.processes);
     if (done.end === 'stopped') throw new StoppedError('Nothing was stored');
     const isSame = done.text !== null && (done.text.equals(text) && text.equals(Buffer.from(before.text)) || done.text.equals(Buffer.from(before.text)));
-    if (isSame) return { id: input.id, changed: false, entry: null, notices: [] };
+    if (done.end === 'failed' && (isSame || done.text !== null && !await input.agrees('The editor ended with an error after it had saved. Use what it saved?'))) throw custodyError('custody_edit_invalid', 'The editor ended with an error, so nothing was stored.', { reason: 'editor_failed', next: `Run gbrain custody edit ${input.id} again.`, detail: { id: input.id } });
+    if (isSame) return ended({ changed: false, entry: null, notices: [] });
     const again = async (why: string): Promise<boolean> => { input.tell(why); return input.agrees('Nothing was stored yet. Open the text again?'); };
     if (done.text === null) throw custodyError('custody_edit_invalid', 'The editor left no text that gbrain can read.');
-    if (done.end === 'failed' && !await input.agrees('The editor ended with an error after it had saved. Use what it saved?')) return { id: input.id, changed: false, entry: null, notices: [] };
     text = Buffer.from(done.text);
     let document: CredentialDocument;
     try { document = checked(text, input, before.base); }
@@ -112,7 +124,7 @@ export async function editCredential(dirs: CustodyDirs, input: EditInput): Promi
       }, 'edit', cover);
       return { entry: summaryOf(next, record, input.storage), notices: await safetyNotices(next, record, input.storage) };
     });
-    if (stored) return { id: input.id, changed: true, ...stored };
+    if (stored) return ended({ changed: true, ...stored });
     // The text stays, and the next save is compared with what is stored now.
     before = await opened(await openStore(dirs), { ...input, type: entryIn((await openStore(dirs)).state, input.id) ? null : input.type });
     if (!await again('Another command changed this credential meanwhile. Your text would replace that change.')) throw custodyError('custody_edit_conflict', 'Another command changed this credential during the edit, and that change was kept.', { detail: { id: input.id } });

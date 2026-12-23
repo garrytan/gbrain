@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1072 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1073 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -155,6 +155,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="custody_destination_exists"></a>[`custody_destination_exists`](../reference/error-codes-catalog.md#custody_destination_exists) | caller | 2 | The output path already exists; nothing was written. |
 | <a id="custody_destination_unsafe"></a>[`custody_destination_unsafe`](../reference/error-codes-catalog.md#custody_destination_unsafe) | caller | 2 | The output path is not a safe place for a secret or a key; nothing was written. |
 | <a id="custody_edit_conflict"></a>[`custody_edit_conflict`](../reference/error-codes-catalog.md#custody_edit_conflict) | caller | 1 | Another command changed the credential during the edit; that change was kept, and the edited text was not stored. |
+| <a id="custody_edit_incomplete"></a>[`custody_edit_incomplete`](../reference/error-codes-catalog.md#custody_edit_incomplete) | server | 1 | The edit ended, but something of it is still on this computer: its private folder in memory, or a program that works in it. |
 | <a id="custody_edit_invalid"></a>[`custody_edit_invalid`](../reference/error-codes-catalog.md#custody_edit_invalid) | caller | 1 | The edited text isn't a valid credential; the stored one is unchanged. |
 | <a id="custody_edit_needs_terminal"></a>[`custody_edit_needs_terminal`](../reference/error-codes-catalog.md#custody_edit_needs_terminal) | caller | 2 | Editing a credential needs a person at a terminal; nothing was opened. |
 | <a id="custody_edit_unsafe"></a>[`custody_edit_unsafe`](../reference/error-codes-catalog.md#custody_edit_unsafe) | caller | 2 | This computer has no way to open the credential in an editor without leaving a readable copy; nothing was opened. |

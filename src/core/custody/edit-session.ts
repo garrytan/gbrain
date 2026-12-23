@@ -4,15 +4,17 @@
  * command that started it is killed, which it sees because their pipe closes. It first ends the editor and everything that
  * the editor started, waits until they are gone, and then deletes the folder.
  *
+ * It stops only what the editor started and deletes only what gbrain and the editor made. Anything else is named.
+ *
  * When this process is killed, nothing can delete the folder safely any more. The command that started it ends the editor
  * and names the folder, and so does every later command.
  */
 import { spawn, spawnSync, type ChildProcess } from '../spawn.ts';
-import { closeSync, constants, createReadStream, fstatSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerSignalOwner } from '../process-cleanup.ts';
 import { systemCall } from './libc.ts';
-import { makeMemoryFolder, usersOf } from './memory-folder.ts';
+import { EDITOR_FILES, makeMemoryFolder, usersOf, type Removed } from './memory-folder.ts';
 import { whileEditing } from './stop.ts';
 
 /** The word that makes a `gbrain custody` process the one beside the editor. */
@@ -23,8 +25,8 @@ export interface Edited {
   end: 'closed' | 'failed' | 'stopped' | 'unsafe';
   text: Buffer | null;
   why: 'no_memory_folder' | 'no_supervisor' | 'not_readable' | null;
-  /** What is still there. */
-  left: { folder: string | null; processes: number[] };
+  /** What is still there. `kept`: files in the folder that neither gbrain nor the editor made. */
+  left: { folder: string | null; processes: number[]; kept?: string[] };
 }
 type Answer = Omit<Edited, 'text'> & { text_b64: string | null };
 
@@ -44,14 +46,17 @@ function processes(): Seen[] {
   });
 }
 const keyOf = ({ id, since }: Seen): string => `${id} ${since}`;
-/** What this process started, and what those started. On Linux orphans come back to it. macOS has nothing like that, so it remembers everything that it saw. */
-function mine(known: Set<string>): Seen[] {
-  const all = processes(), found = new Set<number>([process.pid]);
-  for (let size = 0; size !== found.size;) { size = found.size; for (const item of all) if (found.has(item.parent) || known.has(keyOf(item))) found.add(item.id); }
+/** What this process started, and what those started. On Linux orphans come back to it. macOS has nothing like that, so it remembers everything that it saw. `from: null` counts only those that are known already and what they started. */
+function mine(known: Set<string>, from: number | null = process.pid): Seen[] {
+  const all = processes(), found = new Set<number>(from === null ? [] : [from]);
+  for (let size = -1; size !== found.size;) { size = found.size; for (const item of all) if (found.has(item.parent) || known.has(keyOf(item))) found.add(item.id); }
   const list = all.filter(item => item.id !== process.pid && found.has(item.id));
   for (const item of list) known.add(keyOf(item));
   return list;
 }
+
+/** On Linux a process shows the environment that it was started with, and only an editor of gbrain's has this folder as its home. */
+const startedFor = (folder: string): number[] => MAC ? [] : processes().map(item => item.id).filter(id => { try { return readFileSync(`/proc/${id}/environ`, 'latin1').split('\0').includes(`HOME=${homeIn(folder)}`); } catch { return false; } }); // silent-read-ok: gone meanwhile, or of another user
 
 /** No core dump, because it would hold the text. A limit of 1 byte also stops systems that hand it to a program. */
 const noCoreDumps = (): boolean => systemCall('setrlimit', ['i32', 'ptr'])?.(4, new Uint8Array(new BigUint64Array([1n, 1n]).buffer)).result === 0;
@@ -63,6 +68,7 @@ function giveTerminalBack(settings: string): void {
   if (settings) terminal(settings);
   try { writeSync(2, '\x1b[?1049l\x1b[?2004l\x1b[?25h\x1b[0m\r\n'); } catch { /* silent-read-ok: the terminal is gone */ }
 }
+const homeIn = (folder: string): string => join(folder, EDITOR_FILES);
 /** Only what an editor needs to draw, so that no setting of the owner reaches it. Its own files would go to memory too. */
 const quietEnv = (folder: string, given: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(Object.entries(given).filter(([name]) => /^(?:PATH|TERM|COLORTERM|TERMINFO|TERMINFO_DIRS|LANG|LC_[A-Z]+)$/.test(name))),
@@ -102,10 +108,12 @@ export async function runBesideEditor(env: NodeJS.ProcessEnv): Promise<number> {
   const settings = terminal('-g'), known = new Set<string>(), file = join(folder.path, start.name);
   let editor: ChildProcess | null = null, code: number | null = null, result: Pick<Answer, 'end' | 'text_b64' | 'why'> = { end: 'stopped', text_b64: null, why: null };
   try {
-    try { writeFileSync(file, Buffer.from(start.text_b64, 'base64'), { mode: 0o600, flag: 'wx' }); }
+    try { mkdirSync(homeIn(folder.path), { mode: 0o700 }); writeFileSync(file, Buffer.from(start.text_b64, 'base64'), { mode: 0o600, flag: 'wx' }); }
     catch { result = { end: 'unsafe', text_b64: null, why: 'no_memory_folder' }; } // silent-read-ok: it is said in the answer
     if (!stop && result.end !== 'unsafe') {
-      editor = spawn(start.argv[0]!, [...start.argv.slice(1), start.name], { cwd: folder.path, env: quietEnv(folder.path, env), stdio: ['inherit', 'inherit', 'inherit'] });
+      editor = spawn(start.argv[0]!, [...start.argv.slice(1), start.name], { cwd: folder.path, env: quietEnv(homeIn(folder.path), env), stdio: ['inherit', 'inherit', 'inherit'] });
+      const first = processes().find(item => item.id === editor!.pid);
+      if (first) tell({ editor: keyOf(first) });
       const closed = new Promise<void>(resolve => { editor!.on('error', () => { code = 127; resolve(); }).on('exit', value => { code = value ?? 1; resolve(); }); });
       const watch = MAC ? setInterval(() => mine(known), 500) : null;
       await Promise.race([closed, new Promise<void>(resolve => { wake = resolve; if (stop) resolve(); })]);
@@ -113,8 +121,9 @@ export async function runBesideEditor(env: NodeJS.ProcessEnv): Promise<number> {
     }
   } finally {
     for (let tries = 0; tries < 60; tries++) {
-      const list = [...mine(known).map(item => item.id), ...(MAC ? usersOf(folder.path) : [])];
-      if (list.length === 0) break;
+      const list = mine(known).map(item => item.id);
+      // On macOS nothing of the editor may be on its way out while the disk is taken off.
+      if (list.length === 0 && (!MAC || tries >= 20 || usersOf(folder.path).length === 0)) break;
       list.forEach(kill);
       await pause(50);
     }
@@ -124,8 +133,8 @@ export async function runBesideEditor(env: NodeJS.ProcessEnv): Promise<number> {
     const text = savedText(file);
     result = { end: stop ? 'stopped' : code === 0 ? 'closed' : 'failed', text_b64: text?.toString('base64') ?? null, why: text ? null : 'not_readable' };
   }
-  const processesLeft = [...new Set([...mine(known).map(item => item.id), ...(MAC ? usersOf(folder.path) : [])])], gone = folder.remove();
-  return answer({ ...result, left: { folder: gone ? null : folder.root, processes: processesLeft } });
+  const processesLeft = [...new Set([...mine(known).map(item => item.id), ...(MAC ? usersOf(folder.path) : [])])], { gone, kept }: Removed = folder.remove(start.name);
+  return answer({ ...result, left: { folder: gone ? null : folder.root, processes: processesLeft, ...(kept.length ? { kept } : {}) } });
 }
 
 /** Shows text in the editor and gives back what was saved. `self` starts this program again. */
@@ -134,7 +143,7 @@ export async function openInEditor(self: readonly string[], editor: readonly str
   const child = spawn(self[0]!, [...self.slice(1), 'custody', BESIDE_EDITOR], { stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'] });
   const to = child.stdio[3] as NodeJS.WritableStream & { destroy(): void }, from = child.stdio[4] as NodeJS.ReadableStream;
   let said = '';
-  const lines = (): Array<Partial<Answer> & { folder?: string }> => said.split('\n').filter(line => line.endsWith('}')).map(line => JSON.parse(line) as Partial<Answer>);
+  const lines = (): Array<Partial<Answer> & { folder?: string; editor?: string }> => said.split('\n').filter(line => line.endsWith('}')).map(line => JSON.parse(line) as Partial<Answer>);
   to.on('error', () => {}); // It is gone, and its end says so.
   const done = await whileEditing(() => { child.kill('SIGTERM'); }, async () => {
     const closed = new Promise<void>(resolve => { child.on('error', () => resolve()).on('close', () => resolve()); });
@@ -145,13 +154,14 @@ export async function openInEditor(self: readonly string[], editor: readonly str
     return lines().find((line): line is Answer => line.end !== undefined);
   });
   if (done) { const { text_b64, ...rest } = done; return { ...rest, text: text_b64 === null ? null : Buffer.from(text_b64, 'base64') }; }
-  // It was killed. What it made can't be deleted safely by another process, but no editor may go on without it.
-  const folder = lines().find(line => line.folder !== undefined)?.folder ?? null;
+  // It was killed. What it made can't be deleted safely by another process, but no editor may go on without it. A program that only uses the folder is named and left alone.
+  const folder = lines().find(line => line.folder !== undefined)?.folder ?? null, known = new Set(lines().flatMap(line => line.editor ?? [])), inside = folder && MAC ? join(folder, 'disk') : folder;
   let processesLeft: number[] = [];
   if (folder) for (let tries = 0; tries < 60; tries++) {
-    processesLeft = usersOf(MAC ? join(folder, 'disk') : folder).filter(alive);
-    if (processesLeft.length === 0) break;
-    processesLeft.forEach(kill);
+    const list = [...new Set([...mine(known, null).map(item => item.id), ...startedFor(inside!)])];
+    processesLeft = [...new Set([...list, ...usersOf(inside!)])].filter(alive);
+    if (list.length === 0) break;
+    list.forEach(kill);
     await pause(50);
   }
   giveTerminalBack(settings);

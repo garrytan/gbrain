@@ -42,7 +42,7 @@ import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
-import { editCredential, type EditInput } from '../core/custody/edit.ts';
+import { editCredential, leftText, type EditInput } from '../core/custody/edit.ts';
 import { BESIDE_EDITOR, openInEditor, runBesideEditor } from '../core/custody/edit-session.ts';
 import { pickEditor } from '../core/custody/editor.ts';
 import { swapIsReadable } from '../core/custody/memory-folder.ts';
@@ -428,8 +428,9 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       id, type, tell, open: deps.open ?? ((name, text) => openInEditor(self, editor!.argv, name, text)), storage: await storageOf(run), heldElsewhere: heldElsewhere(run),
       agrees: async question => ['y', 'yes'].includes((await (deps.ask ?? (prompt => promptLineStderr(prompt)))(`${shown(question)} (yes/no) `))?.trim().toLowerCase() ?? ''),
     });
-    const notices = [...(done.changed ? await autoUpload(run) : []), ...done.notices];
-    return { result: { ok: true, ...done, notices }, text: [done.changed ? type ? `Stored ${id}, encrypted.` : `Stored ${id}, encrypted. The version before stays as the older one.` : 'Nothing changed.', ...say(notices)] };
+    const { left, ...result } = done, notices = [...(done.changed ? await autoUpload(run) : []), ...done.notices];
+    if (left) throw custodyError('custody_edit_incomplete', `${done.changed ? `Stored ${id}, encrypted.` : 'Nothing changed.'} But the edit left something behind.`, { changed: done.changed ? 'partial' : 'nothing', next: leftText(left), detail: { ...result, notices, left } });
+    return { result: { ok: true, ...result, notices }, text: [done.changed ? type ? `Stored ${id}, encrypted.` : `Stored ${id}, encrypted. The version before stays as the older one.` : 'Nothing changed.', ...say(notices)] };
   },
 
   async get(run) {

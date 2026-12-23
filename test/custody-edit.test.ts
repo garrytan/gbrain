@@ -9,7 +9,7 @@ import type { Edited } from '../src/core/custody/edit-session.ts';
 import { pickEditor } from '../src/core/custody/editor.ts';
 import { __setInMemoryForTest, foldersLeft, makeMemoryFolder, swapIsReadable } from '../src/core/custody/memory-folder.ts';
 import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
-import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
+import { bundleOf, cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, owner, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 import { launchTty, ptySupported, type TtySession } from './helpers/tty-harness.ts';
 
 const PLACE = process.platform === 'darwin' ? tmpdir() : '/dev/shm';
@@ -144,6 +144,31 @@ describe('what an edit refuses', () => {
     expect([yes.done.exit, yes.asked.length, await text(m, 'demo', key), await text(m, 'demo', key, ['--previous'])]).toEqual([0, 1, 'value three', 'value two']);
   });
 
+  test('to drop several older versions, until the owner has seen each of them', async () => {
+    const from = machine(), { key } = await from.init(), m = machine(), saved = join(m.root, 'saved.age'), ids = ['1', '2', '3'].map(digit => `cu_${digit.repeat(16)}`);
+    writeFileSync(saved, (await bundleOf(key, ids.map((version, index) => ({ id: 'demo', version, value: `value ${index}\n`, role: index ? 'previous' : 'current' })))).bytes, { mode: 0o600 });
+    const apply = async (args: string[], deps: CustodyDeps): Promise<void> => { const plan = await m.run(args, deps), done = await m.run([...args, '--apply', '--expect', plan.json.hash], deps); expect([args[0], done.exit]).toEqual([args[0], 0]); };
+    await apply(['restore', saved, '--recovery-key-stdin'], piped(key));
+    for (const id of ids) await apply(['accept', 'demo', '--owner-checked', '--version', id], owner);
+    rmSync(saved);
+    const older = m.state().credentials[0].previous.map((old: { version_id: string }) => old.version_id);
+    expect(older).toHaveLength(2);
+    const no = await edit(m, ['demo'], [], ['no']);
+    expect([no.done.json.code, no.done.json.versions, older.filter((id: string) => no.asked[0]!.includes(id)), no.asked[0]!.includes('all 2 older versions')]).toEqual(['custody_unprotected_loss', older, older, true]);
+    for (const id of older) expect(await text(m, 'demo', key, ['--version', id])).toStartWith('value ');
+    expect((await edit(m, ['demo'], [old => old.replace(/value \d/, 'value 9')], ['yes'])).done.exit).toBe(0);
+  });
+
+  test('to call an edit done while something of it is still there', async () => {
+    const m = machine(), { key } = await m.init(); await put(m, 'demo', 'value one');
+    const behind = (value: string, left: Edited['left']) => (old: string): Edited => ({ ...closed(old.replace(/value \w+$/m, value)), left });
+    const saved = await edit(m, ['demo'], [behind('value two', { folder: '/dev/shm/a-folder', processes: [4242], kept: ['/dev/shm/a-folder/notes'] })]);
+    expect([saved.done.exit, saved.done.json.code, saved.done.json.changed, saved.done.json.left, await text(m, 'demo', key)]).toEqual([1, 'custody_edit_incomplete', 'partial', { folders: ['/dev/shm/a-folder'], kept: ['/dev/shm/a-folder/notes'], processes: [4242] }, 'value two']);
+    for (const part of ['/dev/shm/a-folder/notes', '4242']) expect(saved.done.out).toContain(part);
+    const same = await edit(m, ['demo'], [behind('value two', { folder: null, processes: [4242] })], ['yes']);
+    expect([same.done.exit, same.done.json.code, same.done.json.changed]).toEqual([1, 'custody_edit_incomplete', 'nothing']);
+  });
+
   test('nothing when a backup that was proven holds the older version', async () => {
     const store = memoryStorage(), on = { target: store.target }, m = machine(), { key, keyFile } = await m.init(); rmSync(keyFile);
     await put(m, 'demo', 'value one', [], on);
@@ -157,7 +182,10 @@ describe('what an edit refuses', () => {
   test('what an editor saved before it failed, unless the owner wants it', async () => {
     const m = machine(), { key } = await m.init(); await put(m, 'demo', 'value one');
     const failed = (value: string) => (old: string): Edited => ({ ...closed(old.replace('one', value)), end: 'failed' });
-    expect([(await edit(m, ['demo'], [failed('one')])).asked, (await edit(m, ['demo'], [failed('two')], ['no'])).done.json.changed, await text(m, 'demo', key)]).toEqual([[], false, 'value one']);
+    for (const [value, questions] of [['one', 0], ['two', 1]] as const) {
+      const { done, asked } = await edit(m, ['demo'], [failed(value)], ['no']);
+      expect([value, asked.length, done.exit, done.json.code, done.json.changed, await text(m, 'demo', key)]).toEqual([value, questions, 1, 'custody_edit_invalid', 'nothing', 'value one']);
+    }
     expect([(await edit(m, ['demo'], [failed('two')], ['yes'])).done.json.changed, await text(m, 'demo', key)]).toEqual([true, 'value two']);
     const stopped = await m.text(['edit', 'demo'], { person: true, ask: async () => 'yes', open: async (_name, old) => ({ ...closed(old.toString().replace('two', 'three')), end: 'stopped' }) });
     expect([stopped.exit, stopped.err.includes('Nothing was stored'), await text(m, 'demo', key)]).toEqual([1, true, 'value two']);
@@ -194,6 +222,7 @@ file="\${@: -1}"; cat "$file"
 while IFS= read -r -t 60 line; do case "$line" in
   save*) sed -i.old "s/on disk only/$(printf %s "\${line#save }")/" "$file"; rm -f "$file.old"; echo SAVED;;
   helper) ( perl -e 'use POSIX "setsid"; setsid(); $SIG{$_} = "IGNORE" for qw(TERM HUP INT); $| = 1; print "HELPER $$.\\n"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; open STDIN, "</dev/null"; open my $f, "<", "demo.yaml"; sleep 60' & );;
+  other) echo 'my own notes' > notes.txt; echo OTHER;;
   quit) exit 0;;
   crash) kill -9 $$;;
 esac; done
@@ -270,6 +299,31 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
     await until(() => !ps().some(item => [editor, helper].includes(item.id)));
     expect(Bun.spawnSync(['bash', '-c', left.clear]).exitCode).toBe(0);
     expect([editFolders(), (await m.run(['status'])).json.leftovers]).toEqual([[], []]);
+  }, 60_000);
+
+  test('a file that somebody else saved there stays, with the text gone, and the edit says so', async () => {
+    const { m, key, session, canary } = await openReal(), [folder] = editFolders();
+    session.send('save other words\r'); await session.waitFor(/SAVED/, { timeoutMs: 10_000 });
+    session.send('other\r'); await session.waitFor(/OTHER/, { timeoutMs: 10_000 });
+    session.send('quit\r');
+    expect(await session.waitForExit(20_000)).toBe(1);
+    const inside = process.platform === 'darwin' ? join(folder!, 'disk') : folder!;
+    expect([editFolders(), readdirSync(inside).filter(name => !name.startsWith('.')), readFileSync(join(inside, 'notes.txt'), 'utf8')]).toEqual([[folder!], ['notes.txt'], 'my own notes\n']);
+    expect([session.visible().replace(/\s/g, '').includes(join(inside, 'notes.txt')), await text(m, 'demo', key)]).toEqual([true, `${canary} other words\n`]);
+    expect((await m.run(['status'])).json.leftovers).toMatchObject([{ kind: 'open_edit', path: folder! }]);
+  }, 60_000);
+
+  test.each(['quit', 'kill'] as const)('a program that only works in the folder is never stopped (%s)', async how => {
+    const { session, beside, editor } = await openReal(), [folder] = editFolders(), inside = process.platform === 'darwin' ? join(folder!, 'disk') : folder!;
+    const other = Bun.spawn(['sleep', '60'], { cwd: inside }), [besideId, editorId] = [beside(), editor()];
+    try {
+      if (how === 'quit') session.send('quit\r'); else process.kill(besideId, 'SIGKILL');
+      const code = await session.waitForExit(20_000);
+      expect(await until(() => !ps().some(item => [besideId, editorId].includes(item.id)))).toBe(true);
+      expect([other.exitCode, other.signalCode, ps().some(item => item.id === other.pid)]).toEqual([null, null, true]);
+      if (how === 'kill' || process.platform === 'darwin') expect([code !== 0, editFolders(), session.visible().includes(String(other.pid))]).toEqual([true, [folder!], true]);
+      else expect([code, editFolders()]).toEqual([0, []]);
+    } finally { other.kill(); await other.exited; }
   }, 60_000);
 
   test('an edit that is still open is not named as something left', async () => {

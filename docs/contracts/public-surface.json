@@ -3174,6 +3174,7 @@
     "custody_destination_exists": 2,
     "custody_destination_unsafe": 2,
     "custody_edit_conflict": 1,
+    "custody_edit_incomplete": 1,
     "custody_edit_invalid": 1,
     "custody_edit_needs_terminal": 2,
     "custody_edit_unsafe": 2,

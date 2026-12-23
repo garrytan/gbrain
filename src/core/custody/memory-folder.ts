@@ -2,7 +2,8 @@
  * A private folder that is only in memory, for text that an editor shows. On Linux it is a new folder on a disk that the
  * system keeps in memory. On macOS it is a small disk of its own, made and removed with the system's own tools.
  *
- * Only the process that made it deletes it, and that includes whatever the editor left inside. After a kill it is only named.
+ * Only the process that made it deletes it, and only what gbrain or the editor made inside. A file that somebody saved there
+ * under another name stays, with its folder, and is named. After a kill everything is only named.
  */
 import { spawnSync } from '../spawn.ts';
 import { randomBytes } from 'node:crypto';
@@ -21,7 +22,20 @@ const LOCK = 'lock';
 const TMPFS = 0x01021994, RAMFS = 0x858458f6;
 const SYSTEM_TOOLS = '/usr/bin:/bin:/usr/sbin:/sbin';
 
-export interface MemoryFolder { /** Where the text goes. */ path: string; /** What a later command names. */ root: string; remove(): boolean }
+/** Where the editor keeps files of its own, so that they can't be taken for anybody else's. */
+export const EDITOR_FILES = 'editor-files';
+/** `text`: the name of the file that was edited. `kept`: files that gbrain doesn't know. Then the folder stays too. */
+export interface Removed { gone: boolean; kept: string[] }
+export interface MemoryFolder { /** Where the text goes. */ path: string; /** What a later command names. */ root: string; remove(text: string): Removed }
+
+/** Names that gbrain, the editors in `editor.ts` or macOS give to files of their own in this folder. */
+const isOurs = (name: string, text: string): boolean => [LOCK, EDITOR_FILES, text, `${text}~`, `#${text}#`, `.#${text}`, '4913', '.metadata_never_index', '.fseventsd', '.Trashes', '.TemporaryItems', '.DS_Store', '.Spotlight-V100', `._${text}`].includes(name)
+  || name.startsWith(`${text}.save`) || name.startsWith(`.${text}.sw`);
+function clear(folder: string, shown: string, text: string): string[] {
+  const kept: string[] = [];
+  for (const name of readdirSync(folder)) if (isOurs(name, text)) rmSync(join(folder, name), { recursive: true, force: true }); else kept.push(join(shown, name));
+  return kept;
+}
 
 const places = (): string[] => MAC ? [tmpdir()] : [`/run/user/${process.getuid!()}`, '/dev/shm'];
 const isInMemory = (place: string): boolean => { try { const { type } = statfsSync(place); return type === TMPFS || type === RAMFS; } catch { return false; } }; // silent-read-ok: a place that isn't there or can't be asked isn't used
@@ -40,18 +54,18 @@ function onLinux(place: string): MemoryFolder | null {
   try { mkdirSync(path, { mode: 0o700 }); } catch { return null; } // silent-read-ok: a full or read-only place isn't used
   const fd = openFolder(path);
   const isIt = (): boolean => { const now = lstatSync(path, { bigint: true, throwIfNoEntry: false }), held = fstatSync(fd, { bigint: true }); return now?.ino === held.ino && now.dev === held.dev; };
-  const remove = (): boolean => {
+  const remove = (text: string): Removed => {
+    let kept: string[] = [];
     try {
-      const inside = `/proc/self/fd/${fd}`;
-      for (const name of readdirSync(inside)) rmSync(join(inside, name), { recursive: true, force: true });
-      if (isIt()) rmdirSync(path);
+      kept = clear(`/proc/self/fd/${fd}`, path, text);
+      if (kept.length === 0 && isIt()) rmdirSync(path);
     } catch { /* silent-read-ok: what is left is named */ }
     const gone = !existsSync(path);
     if (gone) closeSync(fd);
-    return gone;
+    return { gone, kept };
   };
   if (isPrivateFolder(path, fd)) return { path, root: path, remove };
-  remove();
+  remove(LOCK);
   return null;
 }
 
@@ -61,13 +75,19 @@ function onMac(place: string): MemoryFolder | null {
   mkdirSync(root, { mode: 0o700 });
   mkdirSync(path, { mode: 0o700 });
   const disk = DISK.exec(run('hdiutil', 'attach', '-nomount', 'ram://32768').out)?.[0] ?? null;
-  const remove = (): boolean => {
+  const remove = (text: string): Removed => {
+    let kept: string[] = [];
     try {
-      if (isMounted(path)) run('umount', '-f', path);
+      if (isMounted(path)) {
+        kept = clear(path, path, text);
+        // A program that gbrain did not start and that works in there keeps its disk. The text is off it by now.
+        if (kept.length > 0 || usersOf(path).length > 0) return { gone: false, kept };
+        run('umount', '-f', path);
+      }
       if (disk && !run('hdiutil', 'detach', disk).ok) run('hdiutil', 'detach', disk, '-force');
       if (!isMounted(path) && !(disk && existsSync(disk))) { rmdirSync(path); rmdirSync(root); }
     } catch { /* silent-read-ok: what is left is named */ }
-    return !existsSync(root);
+    return { gone: !existsSync(root), kept };
   };
   if (disk && run('newfs_hfs', '-v', 'gbrain-edit', disk).ok && run('mount_hfs', '-o', 'nobrowse,nosuid,nodev', disk, path).ok && isMounted(path)) {
     chmodSync(path, 0o700);
@@ -76,7 +96,7 @@ function onMac(place: string): MemoryFolder | null {
     closeSync(fd);
     if (isPrivate) return { path, root, remove };
   }
-  remove();
+  remove(LOCK);
   return null;
 }
 const mountedFrom = (path: string): string | null => run('mount').out.split('\n').find(line => line.includes(` on ${path} (`) || line.includes(` on /private${path} (`))?.split(' on ')[0] ?? null;
@@ -89,7 +109,7 @@ export function makeMemoryFolder(): MemoryFolder | null {
     if (!made) continue;
     // While this process lives, another command sees that the edit is still going on.
     const lock = acquireNativeLockSync(join(made.root, LOCK), { timeoutMs: 0 });
-    return { ...made, remove: () => { lock?.release(); if (MAC) rmSync(join(made.root, LOCK), { force: true }); return made.remove(); } };
+    return { ...made, remove: text => { lock?.release(); if (MAC) rmSync(join(made.root, LOCK), { force: true }); return made.remove(text); } };
   }
   return null;
 }

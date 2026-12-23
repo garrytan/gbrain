@@ -117,15 +117,19 @@ gbrain custody edit new-token --type secret_file    # makes a new one
   through a crash or a closed terminal, it stops everything that the editor started and deletes the text.
 - It opens in `vim`, `nvim`, `nano` or terminal `emacs`, without your own settings, so that no backup, swap or history file is made.
   Another `$EDITOR` isn't used, because gbrain can't tell where it keeps copies.
+- **Save under the same name.** A file that you save there under another name isn't stored and isn't deleted. gbrain names it, keeps
+  that folder in memory for you, and ends with exit code 1.
 - When the text isn't valid, or another command changed the credential meanwhile, gbrain says so and opens your text again.
 - **It needs you at a terminal.** In an agent's session the text would end up in its transcript. An agent pipes a new value into
   `gbrain custody put`.
 - Text that you hadn't saved is lost after a crash. The stored version stays.
 - If both gbrain processes are killed at once, the text stays in memory until a restart. Every later command names the folder and
   the line that deletes it.
+- gbrain never stops a program that the editor didn't start, also when it works in that folder. It names the program instead. On
+  macOS the folder then stays too, without the text.
 - On Linux, memory can be written to swap. gbrain asks you first when that isn't encrypted.
 - **What gbrain can't rule out:** a computer that hibernates writes its whole memory to disk. On macOS a helper that an editor
-  starts, that detaches itself at once and has nothing open in that folder, can go on running with text in its memory.
+  starts and that detaches itself at once can go on running with text in its memory. gbrain names it when it works in that folder.
 
 **One that programs read from an ordinary file** you change in that file, with your own editor. gbrain encrypts the new version
 and keeps the one before, as the next part says. `edit` opens only its description, and gbrain never writes your file.
