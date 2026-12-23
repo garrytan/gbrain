@@ -56,6 +56,8 @@ gbrain services clear-write <id>   # after you looked in the service itself
 
 GBrain can't stop a repeat after the service answered. If the service reports an error, or an agent asks for the same change again later, the agent decides, with your approval if it asks for one.
 
+GBrain also can't see whether an agent read an answer it was given. If the agent crashes right after the answer was handed over, the note is already gone, and the agent may ask for the same change again after a restart. If that happens, look in the service first.
+
 ## Take access away
 
 | Command | What stops |
