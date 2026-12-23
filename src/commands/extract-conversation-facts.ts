@@ -1764,7 +1764,10 @@ export async function runExtractConversationFacts(
   });
   if (backgrounded) return;
 
-  const parsed = parseArgs(args);
+  // On PGLite the dispatcher handled the background request and left the work to us.
+  const parsed = parseArgs(args.includes('--background')
+    ? args.filter(arg => arg !== '--background' && arg !== '--follow')
+    : args);
   if (parsed.error) throw usageError(parsed.error, ECF_HELP_HINT);
 
   // Chat gateway is required for non-dry-run. Recover a cold singleton before
