@@ -52,7 +52,7 @@ async function gate(event: GateEvent, client: GateClient, mode: 'gate' | 'commen
 }
 
 describe('fix-wave gate decision', () => {
-  test('a fork PR with a GBRA-looking branch name fails with the rewrite-only message', async () => {
+  test('a fork PR with a GBRA-looking branch name fails with the outside-PR handling message', async () => {
     const { client, calls } = fakeClient();
     const r = await gate(load('fork-gbra-branch.opened.json'), client);
     expect(r.code).toBe(1);
@@ -60,14 +60,15 @@ describe('fix-wave gate decision', () => {
     expect(r.out).not.toContain('within 48 hours of the label going on');
     expect(r.out).not.toContain('small-fix');
     expect(r.out).toContain('Responsiveness is open; the code supply chain is closed.');
-    expect(r.out).toContain('Every accepted change is independently implemented and reviewed internally.');
-    expect(r.out).toContain('One consistent rule:');
-    expect(r.out).toContain('including small diffs, green CI, familiar authors, or documentation/typo fixes');
+    expect(r.out).toContain('Small fixes may be used as written after our checks.');
+    expect(r.out).toContain('at most 50 changed lines of ordinary GBrain source, plus the test');
+    expect(r.out).toContain('Larger or sensitive changes are rebuilt by us.');
+    expect(r.out).toContain('We never execute or directly merge outside branches.');
     expect(r.out).toContain('closing this PR cleanly with a link to the verified commit');
     expect(r.out).toContain('what would change our answer');
     expect(r.out).toContain('a failing test');
-    expect(r.out).toContain('3 open pull requests');
-    expect(r.out).toContain('never applies to anyone who has had a contribution accepted in the last 90 days');
+    expect(r.out).toContain('You can have at most 20 pull requests open, drafts included.');
+    expect(r.out).not.toContain('3 open pull requests');
     expect(r.out).toContain('Contributed by @alice-example');
     expect(r.out).toContain('Co-Authored-By:');
     expect(r.out).toContain('CHANGELOG.md');
@@ -161,16 +162,18 @@ describe('fix-wave gate decision', () => {
     }
   });
 
-  test('gateMessage states one rewrite-only rule with contributor credit and no override or internal jargon', () => {
+  test('gateMessage states small-fix reuse and rebuild rules with contributor credit and no override or internal jargon', () => {
     const body = gateMessage('alice-example');
     expect(body.startsWith(COMMENT_MARKER)).toBe(true);
-    expect(body).toContain('Every accepted change is independently implemented and reviewed internally.');
-    expect(body).toContain('Maintainers own reproduction and implementation for accepted code, test, documentation, and typo changes');
-    expect(body).toContain('One consistent rule:');
-    expect(body).toContain('we do not execute, import, copy, cherry-pick, or directly merge outside branches');
+    expect(body).toContain('Small fixes may be used as written after our checks.');
+    expect(body).toContain('at most 50 changed lines of ordinary GBrain source, plus the test');
+    expect(body).toContain('We copy the reviewed lines onto our own branch, name the author, and run our own tests.');
+    expect(body).toContain('Larger or sensitive changes are rebuilt by us.');
+    expect(body).toContain('sign-in and access, release and CI, dependencies, build and package settings, install and update code, scripts, files that instruct agents, generated or binary files');
+    expect(body).toContain('We never execute or directly merge outside branches.');
     expect(body).toContain('crediting you in full (`Contributed by @alice-example`, a `Co-Authored-By:` trailer, and a `CHANGELOG.md` entry)');
     expect(body).toContain('reporting `master` landing separately from prerelease, verified release attestation, and `stable` promotion');
-    expect(body).toContain('accepted changes land via an independent internal implementation on `master` with full credit');
+    expect(body).toContain('accepted changes land on our own verified branch on `master` with full credit');
 
     // Never advertise direct-merge exceptions, unverified signing claims, or internal bookkeeping jargon.
     for (const forbidden of [
@@ -212,19 +215,30 @@ describe('fix-wave gate decision', () => {
 
 describe('fix-wave gate workflow', () => {
   const text = readFileSync(join(ROOT, '.github', 'workflows', 'fix-wave-gate.yml'), 'utf8');
-  type Step = { uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-  const wf = loadYaml(text) as { on: Record<string, { branches: string[]; types: string[] }>; permissions: unknown; jobs: Record<string, { permissions: Record<string, string>; steps: Step[]; if?: string }> };
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+  const wf = loadYaml(text) as { on: Record<string, { types: string[] }>; permissions: unknown; jobs: Record<string, { permissions: Record<string, string>; steps: Step[]; if?: string }> };
 
   test('a PR that edits the workflow or the gate script cannot change its own result', async () => {
     // pull_request_target runs the default-branch copy of both files; a pull_request trigger would run the PR's copy.
     expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
-    expect(wf.on.pull_request_target.branches).toEqual(['master']);
-    expect([...wf.on.pull_request_target.types].sort()).toEqual(['edited', 'labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']);
-    for (const job of Object.values(wf.jobs)) {
-      const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'))!;
-      expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': 'scripts/fix-wave-gate.ts', 'sparse-checkout-cone-mode': false });
+    // An outside PR opened against another branch can carry a passing job of its own named contributor-gate. Moving that PR
+    // to master starts nothing, so the real check must have run, and failed, before the move.
+    expect(Object.keys(wf.on.pull_request_target)).toEqual(['types']);
+    expect(wf.jobs['contributor-gate'].if).toBeUndefined();
+    expect([...wf.on.pull_request_target.types].sort()).toEqual(['opened', 'reopened', 'synchronize']);
+    const scripts: Record<string, string> = { 'contributor-gate': 'scripts/fix-wave-gate.ts\nscripts/ci-doc-deletion-guard.ts\n', 'welcome-comment': 'scripts/fix-wave-gate.ts' };
+    for (const [name, job] of Object.entries(wf.jobs)) {
+      const checkouts = job.steps.filter(s => s.uses?.startsWith('actions/checkout@'));
+      expect(checkouts).toHaveLength(2);
+      for (const checkout of checkouts) expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': scripts[name], 'sparse-checkout-cone-mode': false });
     }
-    expect(text).not.toMatch(/pull_request\.head|refs\/pull|head\.sha|head_ref|\bref:/);
+    // Only the steps that fetch or compare the PR's commits as Git data may name them (test/scripts/rust-master-preserved-workflow.test.ts).
+    const readsCommits = wf.jobs['contributor-gate'].steps.filter(s => /pull_request\.head|refs\/pull|head\.sha|head_ref/.test(JSON.stringify(s)));
+    expect(readsCommits.map(s => s.name)).toEqual(['Fetch master and the PR as Git data', 'Refuse a Rust PR that undoes master', 'Refuse a large CHANGELOG.md deletion or move']);
+    const decide = wf.jobs['contributor-gate'].steps.findIndex(s => s.run === 'bun scripts/fix-wave-gate.ts');
+    expect(decide).toBeGreaterThan(0);
+    expect(decide).toBeLessThan(wf.jobs['contributor-gate'].steps.indexOf(readsCommits[0]!));
+    expect(text).not.toMatch(/\bref:/);
     expect(text).not.toContain('maintainer-override');
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) expect(s.run ?? '').not.toContain('${{');
     // The decision never reads the PR's files, so a fork PR that rewrites the gate still fails.
@@ -235,7 +249,7 @@ describe('fix-wave gate workflow', () => {
     expect(wf.permissions).toEqual({});
     expect(wf.jobs['contributor-gate'].permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
     expect(wf.jobs['welcome-comment'].permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
-    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened'");
+    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'");
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
     const script = readFileSync(join(ROOT, 'scripts', 'fix-wave-gate.ts'), 'utf8');
     const imports = [...script.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);

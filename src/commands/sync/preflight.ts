@@ -38,7 +38,8 @@ import {
   unique,
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
-import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { readDeleteBaseline } from '../../core/sync-delete-baseline.ts';
+import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -64,9 +65,7 @@ import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } 
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
-import { readRecordedSyncerHost } from '../../core/notifier/store.ts';
-import { OperationError } from '../../core/ops/contract.ts';
-import { existingHostIdFor } from '../../core/persistence/identity.ts';
+import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
 
@@ -74,7 +73,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const repo = await resolveSyncRepo(engine, opts);
   if ('done' in repo) return repo;
   const { company, repoPath, syncActivePack, gitContextRoot, syncScopeRoot, syncScopeRelPath, scoped, anchorPath, slugRootMode } = repo;
-  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode };
+  const fullSyncRoots = { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode, syncActivePack };
 
   const head = await pullAndResolveHead(engine, opts, company, repoPath, gitContextRoot);
   if ('done' in head) return head;
@@ -96,10 +95,23 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       company,
       dryRun: opts.dryRun === true,
       noPull: opts.noPull === true,
+      pullAttempted,
+      pullFailed,
       originRemotePresent,
       signal: opts.signal,
     });
-    if (otherHostStop) return { done: otherHostStop };
+    if (otherHostStop) {
+      if (otherHostStop.reason === 'behind_other_host') {
+        await reportRefusedPullFailure(engine, {
+          sourceId: opts.sourceId,
+          gitContextRoot,
+          pullAttempted,
+          pullFailed,
+          preFetchUpstream,
+        });
+      }
+      return { done: otherHostStop };
+    }
   }
   await persistDeferredUpstreamPull(engine, {
     sourceId: opts.sourceId, gitContextRoot, pullAttempted, pullFailed, preFetchUpstream,
@@ -1126,7 +1138,7 @@ async function computeFilteredDelta(
     lastCommit: string;
     headCommit: string;
     pin: string;
-    fullSyncRoots: { gitContextRoot: string; syncScopeRoot: string; anchorPath: string; slugRootMode: SlugRootMode };
+    fullSyncRoots: Parameters<typeof performFullSync>[1];
     importWorkingTree: boolean;
     workingTreeManifest: ConfirmedManifest;
     workingTreeBytes: BytePaths;
@@ -1277,35 +1289,43 @@ async function computeFilteredDelta(
   // ratio + same env escape hatch. Deletes are skipped loudly; adds and
   // modifies still import, and committing the deletions (or
   // GBRAIN_ALLOW_MASS_RECONCILE=1) re-enables them.
-  if (importWorkingTree && filtered.deleted.length > 0 && !massReconcileAllowed()) {
+  // #13107: files that came in since the deletions were first withheld do not make them look few.
+  const baseline = importWorkingTree ? await readDeleteBaseline(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, 'working-tree', `${opts.strategy ?? 'markdown'}:${syncScopeRelPath}`) : null;
+  let withheld: boolean | null = false;
+  if (baseline && filtered.deleted.length > 0 && !massReconcileAllowed()) {
     // #7130: the ratio is of the source's file-backed pages (the pages a missing file can delete). A failed read of the
     // count or the caps withholds every deletion: the brake cannot be checked, so nothing is deleted.
     const sid = opts.sourceId ?? DEFAULT_SOURCE_ID;
     const read = await Promise.all([
-      engine.executeRaw<{ count: number }>(`SELECT count(*)::int AS count FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid]),
+      engine.executeRaw<{ count: number; before: number; gone: number }>(`SELECT count(*)::int AS count, (count(*) FILTER (WHERE id <= $2))::int AS before, (count(*) FILTER (WHERE id <= $2 AND source_path = ANY($3::text[])))::int AS gone
+        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND source_path IS NOT NULL`, [sid, baseline.newestPage, filtered.deleted]),
       readSyncDeleteCaps(engine, sid),
-    ]).then(([rows, caps]) => ({ pageCount: Number(rows[0]?.count ?? 0), caps }), (error: unknown) => ({ error }));
+    ]).then(([[row], caps]) => ({ all: { deletes: filtered.deleted.length, pages: Number(row?.count ?? 0) }, old: { deletes: Number(row?.gone ?? 0), pages: Math.min(baseline.pages, Number(row?.before ?? 0)) }, caps }), (error: unknown) => ({ error }));
     if ('error' in read) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync: the delete limits could not be read (${read.error instanceof Error ? read.error.message : String(read.error)}). Adds/modifies still import; sync again once the database answers.\n`);
       filtered.deleted = [];
+      withheld = null;
     }
-    const { pageCount, caps } = 'error' in read ? { pageCount: 0, caps: null } : read;
+    const none = { deletes: 0, pages: 0 }, { all, old, caps } = 'error' in read ? { all: none, old: none, caps: null } : read;
     // The absolute caps apply on a detached HEAD too.
-    const trip = caps ? syncDeleteTrip(filtered.deleted.length, pageCount, caps) : null;
+    const trip = caps ? syncDeleteTripOf(all, old, caps) : null;
     if (trip && caps) {
       serr(`\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree sync (${syncDeleteTripText(trip, caps)}). ` +
         `Commit the deletions and sync again, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>), or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`);
       filtered.deleted = [];
-    } else if (!detachedHead && filtered.deleted.length >= 10 && pageCount > 0 && filtered.deleted.length > pageCount * MASS_RECONCILE_RATIO) {
+      withheld = true;
+    } else if (!detachedHead && [all, old].some(({ deletes, pages }) => deletes >= 10 && pages > 0 && deletes > pages * MASS_RECONCILE_RATIO)) {
       serr(
         `\n  WARNING: refusing to delete ${filtered.deleted.length} page(s) from a working-tree ` +
-        `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${pageCount} file-backed page(s)). An uncommitted ` +
+        `sync (> ${Math.round(MASS_RECONCILE_RATIO * 100)}% of ${old.pages} file-backed page(s)). An uncommitted ` +
         `tree deleting this much is almost always transient (mid-rebase, accidental rm) — commit the ` +
         `deletions to apply them, or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1. Adds/modifies still import.\n`,
       );
       filtered.deleted = [];
+      withheld = true;
     }
   }
+  if (!opts.dryRun && withheld !== null) await (withheld ? baseline?.keep(true) : baseline?.clear());
 
   // NAV-4: warn when --exclude filtered out every candidate change — almost
   // always a mistyped pattern, and otherwise indistinguishable from
@@ -1366,103 +1386,3 @@ function dryRunResult(input: {
   };
 }
 
-/**
- * #13100: guard classic incremental sync when another host last advanced the source's bookmark
- * (for the current source incarnation) and this checkout's HEAD does not contain that commit
- * (either absent because the other host has not pushed, or fetched without merging). Runs
- * before `syncAccessPolicyAt`, full-sync fallback, and tree-to-tree diffing; uses
- * `existingHostIdFor` so `--dry-run` and refused runs never mint `host.json`.
- */
-function isGitAncestor(gitContextRoot: string, ancestor: string, head: string): Promise<boolean> {
-  return gitAsync(gitContextRoot, ['merge-base', '--is-ancestor', ancestor, head], { silenceStderr: true })
-    .then(() => true, () => false);
-}
-
-function isShallowGitRepo(gitContextRoot: string): Promise<boolean> {
-  return gitAsync(gitContextRoot, ['rev-parse', '--is-shallow-repository'], { silenceStderr: true })
-    .then((out) => out.trim() === 'true', () => false);
-}
-
-async function tryDeepenForBookmarkCheck(
-  gitContextRoot: string,
-  lastCommit: string,
-  headCommit: string,
-  signal: AbortSignal | undefined,
-): Promise<'ancestor' | 'timeout' | 'not_ancestor'> {
-  const { deepenShallowRepo, isStoppedGitPull } = await import('../../core/git-remote.ts');
-  const shutdown = abortOnCleanupPass('sync-git-deepen');
-  try {
-    await deepenShallowRepo(gitContextRoot, { signal: composeAbortSignals(signal, shutdown.signal) });
-    return (await isGitAncestor(gitContextRoot, lastCommit, headCommit)) ? 'ancestor' : 'not_ancestor';
-  } catch (e: unknown) {
-    if (isStoppedGitPull(e)) return 'timeout';
-    const msg = e instanceof Error ? e.message : String(e);
-    serr(`Warning: could not deepen shallow checkout to verify bookmark ${lastCommit.slice(0, 8)}: ${msg.slice(0, 200)}`);
-    return 'not_ancestor';
-  } finally {
-    shutdown.release();
-  }
-}
-
-async function guardAgainstOtherHostBookmark(
-  engine: BrainEngine,
-  input: {
-    sourceId: string;
-    gitContextRoot: string;
-    lastCommit: string | null;
-    headCommit: string;
-    company: ReturnType<typeof currentCompanyBrainSync>;
-    dryRun: boolean;
-    noPull: boolean;
-    originRemotePresent: boolean;
-    signal?: AbortSignal;
-  },
-): Promise<SyncResult | null> {
-  const { sourceId, gitContextRoot, lastCommit, headCommit, company, dryRun, noPull, originRemotePresent, signal } = input;
-  if (!lastCommit || lastCommit === headCommit || company) return null;
-  const recordedSyncer = await readRecordedSyncerHost(engine, sourceId);
-  if (!recordedSyncer) return null;
-  let localHost: string | null = null;
-  try {
-    localHost = existingHostIdFor(engine);
-  } catch (error) {
-    if (!(error instanceof OperationError && error.code === 'engine_host_missing')) throw error;
-  }
-  if (recordedSyncer === localHost) return null;
-  if (await isGitAncestor(gitContextRoot, lastCommit, headCommit)) return null;
-  let shallow = await isShallowGitRepo(gitContextRoot);
-  if (shallow && !dryRun && !noPull && originRemotePresent) {
-    const deepened = await tryDeepenForBookmarkCheck(gitContextRoot, lastCommit, headCommit, signal);
-    if (deepened === 'ancestor') return null;
-    if (deepened === 'timeout') {
-      return buildPartialResult({
-        fromCommit: lastCommit,
-        toCommit: lastCommit,
-        filesImported: 0,
-        pagesAffected: [],
-        chunksCreated: 0,
-        added: 0, modified: 0, deleted: 0, renamed: 0,
-        reason: 'pull_timeout',
-      });
-    }
-    shallow = await isShallowGitRepo(gitContextRoot);
-  }
-  serr(
-    shallow
-      ? `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
-        `which this shallow checkout cannot verify without deepening history. Run 'git fetch --unshallow' and sync again ` +
-        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`
-      : `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
-        `which this checkout does not contain. Pull that host's commits, then sync again ` +
-        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`,
-  );
-  return buildPartialResult({
-    fromCommit: lastCommit,
-    toCommit: lastCommit,
-    filesImported: 0,
-    pagesAffected: [],
-    chunksCreated: 0,
-    added: 0, modified: 0, deleted: 0, renamed: 0,
-    reason: 'behind_other_host',
-  });
-}
