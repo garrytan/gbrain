@@ -79,8 +79,8 @@ export function computePgliteDataDirCheck(
         status: 'fail',
         message:
           `PGLite data dir at ${dataDir} is not repairable in place (${diagnosis.detail}). ` +
-          `Rebuild from your brain repo: \`gbrain reinit-pglite\` (or back up ~/.gbrain, move the dir aside, ` +
-          `\`gbrain init --pglite\`, re-add sources + sync + embed).${backupNote}${recurrence}`,
+          `Restore a backup if you have one (\`gbrain backup restore\`). Otherwise \`gbrain reinit-pglite\` moves the store aside and ` +
+          `starts an empty brain; you then add your note folders again and sync.${backupNote}${recurrence}`,
         remediation_status: 'human_only',
       };
     case 'wal-corruption-likely':
