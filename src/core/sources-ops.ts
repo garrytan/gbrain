@@ -40,6 +40,8 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
 
 import { existsSync, mkdirSync, renameSync, rmSync, lstatSync, realpathSync } from 'fs';
 import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'path';
+import { loadAllSources } from './sources-load.ts';
+import { backupForRemote, formatBackup, type BackupStillOn, type RemoteBackup } from './backup-still-on.ts';
 import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
 import { randomBytes } from 'crypto';
@@ -993,6 +995,8 @@ export interface RemoveResult {
   clone_skipped_reason?: 'relative_path';
   /** GST-3022: chat-day files under .gbrain-owned/<id>/ the removal takes out in one commit (or keeps, with keepStorage). */
   owned_files?: number;
+  /** #13111: the source is gone, but commits in its repository are still pushed (or gbrain could not tell). */
+  backup_still_on?: BackupStillOn | RemoteBackup;
   episode_blocked?: boolean;
   episode_enrollments?: SourceEpisodeEnrollment[];
   episode_remedy?: string;
@@ -1106,9 +1110,18 @@ export async function removeSource(
       removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
   );
 
-  if (deleted && opts.remote === false) {
-    const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
-    await teardownDeletedSourceDurability(opts.id, src.local_path);
+  let backup: RemoveResult['backup_still_on'];
+  if (deleted) {
+    const { backupStillOn, rememberBackup, teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+    const knownSources = await loadAllSources(engine, { includeArchived: true });
+    if (opts.remote === false) {
+      const left = await teardownDeletedSourceDurability(opts.id, src.local_path, undefined, knownSources);
+      if (left) { console.error(formatBackup(left)); backup = left; }
+    } else {
+      // A remote caller never changes the host's repository, and learns nothing about its other sources (#13111).
+      const found = backupStillOn(src.local_path, opts.id, { knownSources });
+      if (found) { rememberBackup(found); backup = backupForRemote(found) ?? undefined; }
+    }
   }
 
   if (cloneSkippedReason === 'relative_path' && src.local_path) {
@@ -1148,6 +1161,7 @@ export async function removeSource(
     clone_path: src.local_path,
     ...(ownedFiles ? { owned_files: ownedFiles } : {}),
     ...(cloneSkippedReason ? { clone_skipped_reason: cloneSkippedReason } : {}),
+    ...(backup ? { backup_still_on: backup } : {}),
     dryRun: false,
   };
 }

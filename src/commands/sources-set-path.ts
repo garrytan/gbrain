@@ -19,7 +19,8 @@ import { resolve as resolvePath } from 'path';
 import { msysToNativePath } from '../core/path-confine.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNoOverlappingPath, SourceOpError } from '../core/sources-ops.ts';
-import { parseSourceConfig } from '../core/sources-load.ts';
+import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
+import { formatBackup } from '../core/backup-still-on.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../core/source-config-sql.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../core/url-clone.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -34,12 +35,14 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   }
   const force = rawArgs.includes('--force');
   const dryRun = rawArgs.includes('--dry-run');
-  const args = rawArgs.filter((a) => a !== '--force' && a !== '--dry-run');
+  const json = rawArgs.includes('--json');
+  const say = (line: string) => (json ? console.error(line) : console.log(line));
+  const args = rawArgs.filter((a) => a !== '--force' && a !== '--dry-run' && a !== '--json');
   const id = args[0];
   const rawPath = args[1];
 
   if (!id || !rawPath) {
-    console.error('Usage: gbrain sources set-path <id> <path> [--force] [--dry-run] | gbrain sources set-path <id> --clear');
+    console.error('Usage: gbrain sources set-path <id> <path> [--force] [--dry-run] [--json] | gbrain sources set-path <id> --clear');
     console.error("  Sets the source's local_path — the on-disk directory gbrain treats as");
     console.error('  its write-through target and walks for sync/audit. Non-destructive: only');
     console.error('  updates the pointer, never touches files on disk.');
@@ -114,11 +117,19 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
     clearGManaged ? 'g_managed' : null,
   ].filter((k): k is string => k !== null);
 
+  // #13111: moving the pointer leaves the old folder's push hook and credential on. Say so first, and change nothing there.
+  const { backupStillOn, rememberBackup } = await import('../core/brain-repo-durability.ts');
+  const known = (await loadAllSources(engine, { includeArchived: true })).map(s => (s.id === id ? { ...s, local_path: path } : s));
+  const backup = pathChanged ? backupStillOn(priorPath, id, { knownSources: known }) : null;
+  if (backup) say(formatBackup(backup));
+  const report = () => { if (json) console.log(JSON.stringify({ source_id: id, dry_run: dryRun, previous_path: priorPath, path, backup_still_on: backup }, null, 2)); };
+
   if (dryRun) {
-    console.log(`Dry run: source "${id}" local_path would change: ${priorPath ?? '(NULL)'} -> ${path}. Nothing was changed.`);
+    say(`Dry run: source "${id}" local_path would change: ${priorPath ?? '(NULL)'} -> ${path}. Nothing was changed.`);
     if (clearManagedClone) {
-      console.log(`Dry run: config.managed_clone would be cleared so sync and sources restore will not re-clone over ${path}.`);
+      say(`Dry run: config.managed_clone would be cleared so sync and sources restore will not re-clone over ${path}.`);
     }
+    report();
     return;
   }
 
@@ -131,14 +142,16 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   );
 
   if (priorPath) {
-    console.log(`Updated source "${id}" local_path: ${priorPath} -> ${path}`);
+    say(`Updated source "${id}" local_path: ${priorPath} -> ${path}`);
   } else {
-    console.log(`Set source "${id}" local_path (was NULL) -> ${path}`);
+    say(`Set source "${id}" local_path (was NULL) -> ${path}`);
   }
   if (clearManagedClone) {
-    console.log(`Cleared managed_clone on source "${id}": sync and sources restore will not re-clone over ${path}.`);
+    say(`Cleared managed_clone on source "${id}": sync and sources restore will not re-clone over ${path}.`);
   }
-  console.log('Run `gbrain doctor` to confirm the change resolves any related warning.');
+  say('Run `gbrain doctor` to confirm the change resolves any related warning.');
+  if (backup) rememberBackup(backup);
+  report();
 }
 
 /** #5673: `gbrain sources set-path <id> --clear` for connector sources; #7630: and for any relative local_path. */

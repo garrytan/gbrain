@@ -31,6 +31,7 @@ import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesyst
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
 } from 'fs';
+import { createHash } from 'crypto';
 import { join, dirname, relative, resolve, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
@@ -43,16 +44,21 @@ import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
-import { classifyGitCheckout } from './git-checkout.ts';
+import { classifyGitCheckout, isMissing, locateCheckout } from './git-checkout.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 // Bundled into the --compile binary as the fallback taxonomy for repos that
 // don't ship their own — see resolveFilingRules().
 import filingRulesDoc from '../../skills/_brain-filing-rules.json';
-import { GIT_PATHSPEC_ENV_VARS, gitChildEnv } from './git-env.ts';
+import { gitChildEnv } from './git-env.ts';
+import { DURABILITY_PROTOCOL, HELPER_BANNER, HELPER_REL, PROTOCOL_LINE, renderCommitPushHelper } from './commit-push-helper.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
+import { describeBackup, formatBackup, pushesFolder, shq, unknownRoots, type BackupProbe, type BackupStillOn, type BackupUser } from './backup-still-on.ts';
+import { extractCronWrapperRepoPath, generateBrainPullPlist, hasCronMarker, plistMatchesWrapper, pullBranchOf, renderCronWrapper } from './brain-pull-schedule.ts';
 
+export { DURABILITY_PROTOCOL, renderCommitPushHelper } from './commit-push-helper.ts';
+export { extractCronWrapperRepoPath, generateBrainPullPlist, plistMatchesWrapper, renderCronWrapper } from './brain-pull-schedule.ts';
 export { execFileBounded, type BoundedExecOptions } from './bounded-child-exec.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -96,16 +102,22 @@ export interface UnhardenOpts {
   sourceId: string;
   dryRun?: boolean;
   verifyCronOwnership?: boolean;
+  /** Every source this brain knows, so shared wiring stays while one of them uses it. */
+  knownSources?: readonly KnownSource[];
+  /** More folders of this same source (a workspace and its brain folder). */
+  ownFolders?: readonly string[];
+  /** Gets what is still on afterwards. Without it, the logger gets the text. */
+  onBackup?: (backup: BackupStillOn) => void;
   logger?: (line: string) => void;
 }
+
+export interface KnownSource { id: string; local_path: string | null }
 
 // ── Banners / markers (idempotency keys) ────────────────────────────────────
 
 const HOOK_BANNER = '# gbrain brain-durability post-commit hook (v0.42.44+)';
-const HELPER_BANNER = '# gbrain brain-commit-push helper (v0.42.44+)';
 const AGENTS_BEGIN = '<!-- BEGIN gbrain-brain-durability (managed; do not edit between markers) -->';
 const AGENTS_END = '<!-- END gbrain-brain-durability -->';
-const HELPER_REL = 'scripts/brain-commit-push.sh';
 const CRED_MANAGED_KEY = 'gbrain.durability.managedcredential';
 
 /** CX2-8: resolves through the single gbrain-home choke point (config.ts
@@ -176,17 +188,10 @@ export function maintainPushLog(): void {
 // write-through commits on every hardened repo). The protocol revision lives
 // on its own `# gbrain-protocol:` line.
 
-export const DURABILITY_PROTOCOL = 2;
-const PROTOCOL_LINE = `# gbrain-protocol: ${DURABILITY_PROTOCOL}`;
-
 /** The protocol revision a rendered hook/helper declares; 1 for pre-#6530 files (no line). */
 export function durabilityProtocolOf(text: string): number {
   const m = /^# gbrain-protocol: (\d+)$/m.exec(text);
   return m ? Number(m[1]) : 1;
-}
-
-function shq(v: string): string {
-  return `'${v.replace(/'/g, `'\\''`)}'`;
 }
 
 function renderPostCommitHook(cli: string): string {
@@ -221,164 +226,6 @@ fi
 ( "$_cli" git commit-push --push-only --require-clean --scan-secrets ) </dev/null >/dev/null 2>&1 &
 disown 2>/dev/null || true
 exit 0
-`;
-}
-
-export function renderCommitPushHelper(): string {
-  return `#!/usr/bin/env bash
-${HELPER_BANNER}
-${PROTOCOL_LINE}
-# THE DURABILITY GUARANTEE: commit the named paths and push, safely, in a
-# checkout other agents share. Refuses to exit 0 without a confirmed push.
-#   scripts/brain-commit-push.sh "message" <path> [path ...]
-#   scripts/brain-commit-push.sh --push-only
-#   scripts/brain-commit-push.sh --pull
-# Delegates to a gbrain whose \`git commit-push\` scans every push (lock, path-scoped commit, in-memory
-# merge, fast-forward-only checkout). Without a capable gbrain it only commits
-# the paths under the lock and pushes nothing (only gbrain scans the unpublished
-# commits for secrets first), exiting 4. It never runs pull --rebase, stash or reset. Guide: docs/guides/shared-checkout-git.md
-set -euo pipefail
-unset $(git rev-parse --local-env-vars) 2>/dev/null || true
-unset ${GIT_PATHSPEC_ENV_VARS.join(' ')}
-
-_managed_git="$(git rev-parse --git-dir 2>/dev/null || echo .git)"
-if [ -e "$_managed_git/gbrain-managed.json" ] || [ -e .gbrain-managed ]; then
-  {
-    echo "Error [writer_coordinator_required]: this checkout is a managed canonical worktree; its persistence owner is the only Git writer of pages, so this helper committed nothing."
-    echo "Why: a page file committed around the owner, or left uncommitted, is out of step with the database."
-    echo "Fix: save pages through gbrain (put_page, edit_page, remember or capture; gbrain put <slug> with the page on stdin). Commit files that are not pages with gbrain git commit-push -m '<msg>' -- <paths>."
-    echo "Next: ask_user"
-    echo "Docs: docs/guides/shared-checkout-git.md#outcomes"
-  } >&2
-  exit 1
-fi
-
-_gbrain_cli() {
-  local c
-  for c in "$(command -v gbrain 2>/dev/null || true)" "$(git config --local --get gbrain.cliPath 2>/dev/null || true)"; do
-    [ -n "$c" ] && [ -x "$c" ] && "$c" git commit-push --help 2>&1 | grep -q -e '--scan-timeout' && { printf '%s' "$c"; return 0; }
-  done
-  return 1
-}
-
-_branch="$(git symbolic-ref --quiet --short HEAD)" || { echo "detached HEAD: check out a branch first" >&2; exit 1; }
-_run() {
-  local rc=0
-  "$_cli" git commit-push "$@" || rc=$?
-  if [ "$rc" -eq 4 ]; then
-    echo "PUSH FAILED — commit is local-only, NEEDS ATTENTION (see \${GBRAIN_HOME:-$HOME}/.gbrain/brain-push.log)" >&2
-  fi
-  exit "$rc"
-}
-if _cli="$(_gbrain_cli)"; then
-  case "\${1:-}" in
-    --push-only) if [ -n "\${2:-}" ]; then _run --push-only --scan-secrets --branch "$2"; else _run --push-only --scan-secrets; fi ;;
-    --pull) _run --pull ;;
-  esac
-  _msg="\${1:?usage: brain-commit-push.sh <message> <path> [paths...]}"; shift
-  [ "$#" -gt 0 ] || { echo "refusing a repo-wide commit: pass explicit path(s)" >&2; exit 2; }
-  _run -m "$_msg" -- "$@"
-fi
-
-# ── Fallback: no gbrain that knows \`git commit-push\` on this machine ──────────
-_branch="$(git symbolic-ref --quiet --short HEAD)" || { echo "detached HEAD: check out a branch first" >&2; exit 1; }
-# Named paths whose bytes HEAD lacks after the commit: git add stages nothing, exit 0, for an edit flagged
-# assume-unchanged or skip-worktree and for a file inside a nested repository (NUL-separated, so no path is quoted).
-_unindexed() {
-  local p
-  for p in "$@"; do
-    if [ -e "$p" ] && [ ! -d "$p" ] && ! git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then printf '%s\\n' "$p"; fi
-  done
-  return 0
-}
-_unstaged() {
-  local e p d disk
-  while IFS= read -r -d '' e; do
-    case "$e" in
-      [a-zS]\\ *) p="\${e#??}"
-        if [ -L "$p" ]; then disk="$(printf '%s' "$(readlink -- "$p")" | git hash-object --stdin)"
-        elif [ -e "$p" ]; then disk="$(git hash-object -- "$p")"
-        else case "$e" in [sS]*) continue ;; esac; disk=""; fi
-        [ "$disk" = "$(git rev-parse -q --verify "HEAD:./$p" || true)" ] || printf '%s\\n' "$p" ;;
-    esac
-  done < <(git ls-files -v -z -- "$@")
-  while IFS= read -r -d '' e; do
-    case "$e" in ?\\ *) ;; *) printf '%s\\n' "\${e#???}" ;; esac
-  done < <(git status --porcelain -z --untracked-files=all --no-renames -- "$@")
-  _unindexed "$@"
-  for p in "$@"; do
-    [ -d "$p" ] || continue
-    d="$(dirname -- "$p")"
-    while [ "$d" != "." ] && [ "$d" != "/" ]; do
-      if [ -e "$d/.git" ]; then printf '%s\\n' "$p"; break; fi
-      d="$(dirname -- "$d")"
-    done
-  done
-  return 0
-}
-_skipped=""
-_report_skipped() {
-  [ -n "$_skipped" ] || return 0
-  {
-    echo "Error [commit_paths_skipped]: git did not commit these named path(s); the other named paths were $1:"
-    printf '%s\\n' "$_skipped" | sed 's/^/  /'
-    echo "Why: git add stages nothing and still exits 0 for a modified file flagged assume-unchanged or skip-worktree, or a file inside a nested Git repository."
-    echo "Fix: read the flags with git ls-files -v -- <path> and ask the user (a skip-worktree flag is often set on purpose to keep local edits out of commits); to commit the edits clear them (git update-index --no-assume-unchanged -- <path>, and separately git update-index --no-skip-worktree -- <path>), or move the file out of the nested repository, then rerun."
-    echo "Next: ask_user"
-  } >&2
-}
-_finish() {
-  [ -z "$_skipped" ] && exit 0
-  _report_skipped "committed, and already on the remote"
-  exit 1
-}
-echo "[brain-commit-push] gbrain git commit-push unavailable; using the minimal locked commit, which pushes nothing" >&2
-_log="\${GBRAIN_HOME:-$HOME}/.gbrain/brain-push.log"
-mkdir -p "$(dirname "$_log")" 2>/dev/null || true
-# The absolute lock path, as gbrain spells it: the marker below must name this exact lock.
-_gp="$(git rev-parse --git-path brain-commit.lock)"
-_gd="$(cd "$(dirname "$_gp")" && pwd -P)"
-_lock="$_gd/brain-commit.lock"
-if command -v flock >/dev/null 2>&1; then
-  exec 8>"$_lock"
-  flock -w "\${GBRAIN_COMMIT_LOCK_WAIT_SECONDS:-\${GBRAIN_PUSH_LOCK_WAIT_SECONDS:-60}}" 8 || { echo "commit_lock_busy: another writer holds the commit lock" >&2; exit 1; }
-  exec 9>"$_gd/gbrain-push.lock"
-  flock -w "\${GBRAIN_COMMIT_LOCK_WAIT_SECONDS:-\${GBRAIN_PUSH_LOCK_WAIT_SECONDS:-60}}" 9 || { echo "commit_lock_busy: another writer holds the push lock" >&2; exit 1; }
-  export BRAIN_COMMIT_LOCK_HELD="$_lock" GBRAIN_COMMIT_VIA="$_lock"
-else
-  echo "[brain-commit-push] flock not found: committing without the writer lock (install gbrain or flock)" >&2
-fi
-case "\${1:-}" in
-  --pull)
-    git fetch --no-tags origin "$_branch"
-    exec git -c core.hooksPath=/dev/null merge --ff-only --no-autostash "origin/$_branch" ;;
-  --push-only) ;;
-  *)
-    _msg="\${1:?usage: brain-commit-push.sh <message> <path> [paths...]}"; shift
-    [ "$#" -gt 0 ] || { echo "refusing a repo-wide commit: pass explicit path(s)" >&2; exit 2; }
-    _specs=()
-    for _p in "$@"; do
-      [ -n "$_p" ] || { echo "refusing a repo-wide commit: empty path" >&2; exit 2; }
-      _specs+=(":(literal)$_p")
-    done
-    git add -A -- "\${_specs[@]}"
-    _commit=()
-    _orphans="$(_unindexed "$@")"
-    for _p in "$@"; do printf '%s\\n' "$_orphans" | grep -xF -- "$_p" >/dev/null || _commit+=(":(literal)$_p"); done
-    if [ "\${#_commit[@]}" -eq 0 ] || git diff --cached --quiet -- "\${_commit[@]}"; then echo "nothing to commit"; else git commit --only -m "$_msg" -- "\${_commit[@]}"; fi
-    _skipped="$(_unstaged "$@" | sort -u)" ;;
-esac
-_head="$(git rev-parse HEAD)"
-exec 9>&- 8>&-
-unset BRAIN_COMMIT_LOCK_HELD GBRAIN_COMMIT_VIA
-# Never push without gbrain: its push scans every unpublished commit for secrets first, and this script cannot.
-if [ "$(git ls-remote origin "refs/heads/$_branch" 2>/dev/null | cut -f1)" = "$_head" ]; then
-  echo "$(date -u +%FT%TZ) [push] ok-already-on-remote $_branch $(git rev-parse --short "$_head")" >>"$_log"; _finish
-fi
-echo "$(date -u +%FT%TZ) [push] LOCAL-ONLY, NEEDS ATTENTION: $_branch @ $(git rev-parse --short "$_head") not pushed: gbrain is not installed, and only gbrain scans the commits before it pushes. Run: gbrain git commit-push --push-only" >>"$_log"
-echo "NOT PUSHED — the commit is local-only. Install gbrain, then run: gbrain git commit-push --push-only (it scans the unpublished commits for secrets, then merges remote commits safely and pushes). Never git pull --rebase here." >&2
-_report_skipped "committed locally, not pushed"
-exit 4
 `;
 }
 
@@ -1001,27 +848,6 @@ export function durabilityJobStatus(
   return { kind, wrapperPresent, ...(live !== undefined ? { live } : {}), ...(logFresh !== undefined ? { logFresh } : {}) };
 }
 
-/** Pure cron-wrapper renderer (DB-free pull; secret-free — sources the shell
- *  profile rather than baking keys in). Exported for tests. */
-export function renderCronWrapper(sourceId: string, repoPath: string, branch: string, cli: string, logPath: string): string {
-  const q = (s: string) => s.replace(/'/g, "'\\''");
-  return `#!/bin/bash
-# Auto-generated by gbrain sources harden — DB-free durability pull (${sourceId}).
-# Sources the shell profile for secrets, then runs the hardened, DB-free pull.
-[ -f ~/.zshenv ] && source ~/.zshenv 2>/dev/null
-source ~/.zshrc 2>/dev/null || source ~/.bashrc 2>/dev/null || true
-# Self-disable when the captured checkout is no longer a git working tree:
-# gone, OR its path reused by a non-git directory. git rev-parse recognizes
-# both the classic .git-dir layout AND worktrees/submodules (where the git
-# marker is a FILE), so a bare dir test would wrongly disable a live worktree.
-if ! git -C '${q(repoPath)}' rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  printf '%s [cron] not a git work tree, skipping: %s\n' "$(date -u +%FT%TZ)" '${q(repoPath)}' >> '${q(logPath)}' 2>/dev/null || true
-  exit 0
-fi
-exec '${q(cli)}' sources pull --path '${q(repoPath)}' --branch '${q(branch)}'
-`;
-}
-
 function writeCronWrapper(sourceId: string, repoPath: string, branch: string): string {
   const wrapper = cronWrapperPath(sourceId);
   const body = renderCronWrapper(sourceId, repoPath, branch, resolveGbrainCliPath(), pushLogPath());
@@ -1029,25 +855,6 @@ function writeCronWrapper(sourceId: string, repoPath: string, branch: string): s
   writeFileSync(wrapper, body, { mode: 0o755 });
   return wrapper;
 }
-
-const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-export function generateBrainPullPlist(label: string, wrapperPath: string, gbrainDir: string, intervalSec: number): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${xmlEsc(label)}</string>
-  <key>ProgramArguments</key><array><string>${xmlEsc(wrapperPath)}</string></array>
-  <key>StartInterval</key><integer>${intervalSec}</integer>
-  <key>StandardOutPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.log</string>
-  <key>StandardErrorPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.err</string>
-</dict>
-</plist>`;
-}
-
-export const plistMatchesWrapper = (plistBody: string, wrapperPath: string): boolean =>
-  plistBody.includes(`<string>${xmlEsc(wrapperPath)}</string>`);
 
 export function installDurabilityCron(
   sourceId: string,
@@ -1102,46 +909,6 @@ export function installDurabilityCron(
   }
 }
 
-function hasCronMarker(line: string, marker: string): boolean {
-  let idx = line.indexOf(marker);
-  while (idx !== -1) {
-    const end = idx + marker.length;
-    if (end === line.length || /\s/.test(line[end]!)) return true;
-    idx = line.indexOf(marker, end);
-  }
-  return false;
-}
-
-function parseSingleQuotedShellArg(line: string, flag: string): string | null {
-  const needle = `${flag} '`;
-  const start = line.indexOf(needle);
-  if (start === -1) return null;
-  let i = start + needle.length;
-  let out = '';
-  while (i < line.length) {
-    if (line[i] === "'") {
-      if (line.slice(i, i + 4) === "'\\''") {
-        out += "'";
-        i += 4;
-        continue;
-      }
-      return out;
-    }
-    out += line[i]!;
-    i++;
-  }
-  return null;
-}
-
-export function extractCronWrapperRepoPath(body: string): string | null {
-  for (const line of body.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('exec ') || !trimmed.includes(' sources pull ')) continue;
-    return parseSingleQuotedShellArg(trimmed, '--path');
-  }
-  return null;
-}
-
 function canonicalComparePath(p: string): string {
   try {
     return realpathSync(p);
@@ -1170,12 +937,27 @@ function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string):
   return false;
 }
 
+function freeName(base: string): string {
+  let name = base;
+  for (let n = 2; existsSync(name); n++) name = `${base}-${n}`;
+  return name;
+}
+
+/** Deletes a file gbrain wrote. One somebody changed is moved aside, where nothing runs it. */
+function dropGenerated(file: string, isOurs: (body: string) => boolean): void {
+  if (isOurs(readFileSync(file, 'utf-8'))) return rmSync(file);
+  const kept = freeName(`${file}.removed`);
+  renameSync(file, kept);
+  console.error(`[gbrain] ${file} is not what this gbrain version writes, so it was kept as ${kept}.`);
+}
+
 export function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string, platform: NodeJS.Platform = process.platform): boolean {
   if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) return false;
   const runtimeEnv = process.env;
   const wrapper = cronWrapperPath(sourceId);
+  const wrapperIsOurs = (body: string) => body === renderCronWrapper(sourceId, extractCronWrapperRepoPath(body) ?? '', pullBranchOf(body), resolveGbrainCliPath(), pushLogPath());
   const defangWrapper = () => {
-    try { if (existsSync(wrapper)) rmSync(wrapper); } catch { // silent-read-ok: best-effort wrapper defang; preserve primary plist/crontab error
+    try { if (existsSync(wrapper)) dropGenerated(wrapper, wrapperIsOurs); } catch { // silent-read-ok: best-effort wrapper defang; preserve primary plist/crontab error
     }
   };
   let removed = false;
@@ -1192,7 +974,7 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
         if (!dryRun) {
           try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { // silent-read-ok: launchd job may already be unloaded
           }
-          try { rmSync(plistPath); } catch (err) { defangWrapper(); throw err; }
+          try { dropGenerated(plistPath, body => body === generateBrainPullPlist(cronLabel(sourceId), wrapper, gbrainHome(), DEFAULT_PULL_INTERVAL_SEC)); } catch (err) { defangWrapper(); throw err; }
         }
         removed = true;
       }
@@ -1214,7 +996,7 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
     }
   }
   if (existsSync(wrapper)) {
-    if (!dryRun) rmSync(wrapper);
+    if (!dryRun) dropGenerated(wrapper, wrapperIsOurs);
     removed = true;
   }
   return removed;
@@ -1380,6 +1162,7 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
       gitConfigSet(repoPath, 'pull.ff', 'only');
     } catch { /* best-effort: the helper still resolves gbrain from PATH */ }
     recordSourceRoot(repoPath, opts.repoPath);
+    forgetBackup(opts.repoPath);
   }
   // 4. committed helper
   push('helper', installHelper(repoPath, dryRun));
@@ -1445,8 +1228,110 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
   } catch { return false; }
 }
 
-/** Remove durability scaffolding: cron, local hook, credential wiring. Leaves
- *  committed content (helper, resolver block) intact. Idempotent. */
+// ── Backup that stays on (#13111) ────────────────────────────────────────────
+
+/** A strict Git read: null when the key is unset (exit 1). Every other failure throws, so it is never read as "off". */
+function gitRead(top: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', ['-C', top, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }) }).toString().trim();
+  } catch (err) { if ((err as { status?: number }).status === 1) return null; throw err; }
+}
+
+function hooksOf(top: string): { dir: string; common: string } {
+  const [common = '', dir = ''] = (gitRead(top, ['rev-parse', '--git-common-dir', '--git-path', 'hooks']) ?? '').split('\n').map(p => canonicalComparePath(isAbsolute(p) ? p : join(top, p))); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- paths Git itself reports for this checkout
+  return { dir, common };
+}
+
+/** What still pushes commits from this folder's repository. Reads only. */
+export function probeBackup(path: string): BackupProbe {
+  const probe: BackupProbe = { hook: 'off', repository: null, rel: '', hookPath: null, outside: false, roots: [], credential: null, hookCopy: null };
+  try {
+    const at = locateCheckout(path);
+    if (!at) return probe;
+    Object.assign(probe, { repository: at.top, rel: at.rel });
+    const { dir, common } = hooksOf(at.top);
+    const list = (key: string) => (gitRead(at.top, ['config', '--local', '--get-all', key]) ?? '').split('\n').filter(Boolean);
+    probe.hookPath = `${dir}/post-commit`;
+    probe.outside = !pathContains(at.top, dir) && !pathContains(common, dir);
+    probe.roots = list(SOURCE_ROOT_CONFIG).map(raw => ({ raw, rel: (isAbsolute(raw) ? relative(at.top, raw) : raw.trim()).split(sep).join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').replace(/^\.$/, '') }));
+    if (list(CRED_MANAGED_KEY).at(-1) === 'true') probe.credential = list('credential.helper').find(v => v.startsWith('store --file ')) ?? null;
+    let body = '';
+    try { body = readFileSync(probe.hookPath, 'utf-8'); } catch (err) { if (!isMissing(err)) throw err; }
+    if (body.includes(HOOK_BANNER)) Object.assign(probe, { hook: 'on', hookCopy: freeName(`${probe.hookPath}.gbrain-off`) });
+    else if (/^[^#\n]*\bpush\b/m.test(body)) Object.assign(probe, { hook: 'unknown', why: `${probe.hookPath} is not marked as gbrain's, but it mentions a push.` });
+  } catch (err) {
+    Object.assign(probe, { hook: 'unknown', why: `The repository could not be read (${asErrorCode(err)}).` });
+  }
+  return probe;
+}
+
+const asErrorCode = (err: unknown): string => String((err as { code?: unknown }).code ?? `git exit ${(err as { status?: unknown }).status ?? 'unknown'}`);
+
+/** Everyone else gbrain can see behind this hook: known sources, and push roots no known source explains. */
+function backupUsers(probe: BackupProbe, sourceId: string, folder: string, opts: Pick<UnhardenOpts, 'knownSources' | 'ownFolders'>): BackupUser[] {
+  // A folder this brain already let go of has no owner left, unless a source uses it again.
+  const released = rememberedBackups().map(r => r.folder).filter(f => !opts.knownSources?.some(k => k.local_path === f));
+  const own = [probe.rel, ...[...(opts.ownFolders ?? []), ...released].flatMap((f) => {
+    try { const at = locateCheckout(f); return at && at.top === probe.repository ? [at.rel] : []; } catch { return []; } // silent-read-ok: an unreadable folder owns no push root here, so the root counts as someone else's
+  })];
+  const users: BackupUser[] = [];
+  const hooks = probe.hook === 'on' && probe.repository ? hooksOf(probe.repository) : null;
+  for (const { id, local_path } of hooks ? opts.knownSources ?? [] : []) {
+    if (!local_path || !isHostAbsolutePath(local_path)) continue;
+    try {
+      const at = locateCheckout(local_path);
+      if (!at || (id === sourceId && canonicalComparePath(local_path) === canonicalComparePath(folder))) continue;
+      const theirs = at.top === probe.repository ? hooks! : hooksOf(at.top);
+      if (theirs.dir !== hooks!.dir) continue;
+      const same = theirs.common === hooks!.common;
+      if (!same || pushesFolder({ ...probe, rel: at.rel })) users.push({ source: id, folder: local_path, rel: same ? at.rel : null });
+    } catch { // silent-read-ok: a repository Git cannot read runs no hook of this one
+    }
+  }
+  return [...users, ...unknownRoots(probe, own, users)];
+}
+
+/** What is still on for a source's folder, for the user. Changes nothing. */
+export function backupStillOn(folder: string | null | undefined, sourceId: string, opts: Pick<UnhardenOpts, 'knownSources' | 'ownFolders'> = {}): BackupStillOn | null {
+  if (!folder || !isHostAbsolutePath(folder)) return null;
+  const probe = probeBackup(folder);
+  return describeBackup(probe, sourceId, folder, backupUsers(probe, sourceId, folder, opts));
+}
+
+/** What removing this source would leave on. Changes nothing. */
+export async function backupAfterRemoval(sourceId: string, repoPath: string | null | undefined, knownSources: readonly KnownSource[]): Promise<BackupStillOn | null> {
+  let backup: BackupStillOn | null = null;
+  if (repoPath) await unhardenBrainRepo({ repoPath, sourceId, knownSources, dryRun: true, verifyCronOwnership: true, onBackup: (b) => { backup = b; } });
+  return backup;
+}
+
+const rememberedDir = () => join(gbrainHome(), 'backup-still-on');
+
+/** Keeps the folder on this machine, so doctor can go on showing it after the source itself is gone. */
+export function rememberBackup(b: BackupStillOn): void {
+  mkdirSync(rememberedDir(), { recursive: true });
+  writeFileSync(join(rememberedDir(), `${createHash('sha256').update(`${b.source_id}\n${b.folder}`).digest('hex').slice(0, 24)}.json`), JSON.stringify({ source_id: b.source_id, folder: b.folder }));
+}
+
+/** Hardening a folder again makes its backup wanted, so doctor stops asking about it. */
+function forgetBackup(folder: string): void {
+  if (!existsSync(rememberedDir())) return;
+  for (const f of readdirSync(rememberedDir())) {
+    const file = join(rememberedDir(), f);
+    if (canonicalComparePath((JSON.parse(readFileSync(file, 'utf-8')) as { folder: string }).folder) === canonicalComparePath(folder)) rmSync(file);
+  }
+}
+
+export function rememberedBackups(): { source_id: string; folder: string }[] {
+  if (!existsSync(rememberedDir())) return [];
+  return readdirSync(rememberedDir()).sort().map(f => JSON.parse(readFileSync(join(rememberedDir(), f), 'utf-8')) as { source_id: string; folder: string });
+}
+
+/**
+ * Turn a source's backup off: its scheduled pull, then the hook and the credential when the source is the whole
+ * repository and nobody else uses them. Otherwise both stay, and `onBackup` gets what is on (#13111). Committed content
+ * (helper, resolver block) stays. Idempotent.
+ */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
   const { repoPath, sourceId } = opts;
   const dryRun = opts.dryRun === true;
@@ -1463,10 +1348,24 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
     }
   };
   runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
-  const gitRepo = isGitRepo(repoPath);
-  runStep('hook', () => (gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false), 'hook', 'no gbrain hook');
-  runStep('credential', () => (gitRepo ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)) : false), 'credential wiring', 'no gbrain credential wiring');
+  let backup = backupStillOn(repoPath, sourceId, opts);
+  const alone = isGitRepo(repoPath) && backup?.code !== 'backup_state_unknown' && !backup?.also_used_by.length && !probeBackup(repoPath).outside;
+  if (alone) {
+    runStep('hook', () => (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)), 'hook', 'no gbrain hook');
+    runStep('credential', () => (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)), 'credential wiring', 'no gbrain credential wiring');
+    backup = dryRun ? null : backupStillOn(repoPath, sourceId, opts);
+  }
+  if (!alone || backup) {
+    const stays = (step: 'hook' | 'credential', what: string | null | undefined): DurabilityStep => (what
+      ? { step, status: 'needs_attention', detail: backup!.still_pushing === null && step === 'hook' ? `couldn't tell whether ${what} still pushes` : `still on: ${what}` }
+      : { step, status: 'skipped', detail: step === 'hook' ? 'no gbrain hook pushes this folder' : 'no gbrain credential wiring' });
+    steps.splice(1, steps.length, stays('hook', backup && (backup.hook ?? (backup.still_pushing === null ? 'a hook' : null))), stays('credential', backup?.credential));
+  }
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
+  if (backup) {
+    if (!dryRun) rememberBackup(backup);
+    if (opts.onBackup) opts.onBackup(backup); else opts.logger?.(formatBackup(backup));
+  }
   if (failures.length > 0) throw new Error(failures.map(f => f.message).join('; '));
   return steps;
 }
@@ -1476,18 +1375,23 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
  * Fail-closed on ownership: skips teardown when repoPath is absent/non-absolute,
  * and verifies the cron wrapper's captured --path matches repoPath before removing
  * any host crontab/launchd entry so a mounted brain cannot disable another brain's job.
+ * Returns what is still on (#13111).
  */
 export async function teardownDeletedSourceDurability(
   sourceId: string,
   repoPath: string | null | undefined,
   logger?: (line: string) => void,
-): Promise<void> {
-  if (!repoPath || !isHostAbsolutePath(repoPath)) return;
+  knownSources?: readonly KnownSource[],
+): Promise<BackupStillOn | null> {
+  if (!repoPath || !isHostAbsolutePath(repoPath)) return null;
+  let backup: BackupStillOn | null = null;
   try {
     await unhardenBrainRepo({
       repoPath,
       sourceId,
       verifyCronOwnership: true,
+      ...(knownSources ? { knownSources } : {}),
+      onBackup: (b) => { backup = b; },
       ...(logger ? { logger } : {}),
     });
   } catch (e) {
@@ -1496,4 +1400,5 @@ export async function teardownDeletedSourceDurability(
       `Residue may remain${repoPath ? ` at ${repoPath}` : ''} (git hardening / cron entry / stored credential) — \`gbrain doctor\` surfaces it.`,
     );
   }
+  return backup;
 }

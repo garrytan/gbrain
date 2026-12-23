@@ -24,8 +24,8 @@
  * boundary); this reports `git` there and the Git probe then fails, which
  * callers treat as unavailable: fail closed, never "not a checkout".
  */
-import { lstatSync, statSync, type Stats } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { lstatSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export type GitCheckoutClass = 'git' | 'not_git' | 'unknown';
 
@@ -67,5 +67,19 @@ export function classifyGitCheckout(dir: string, stat: (path: string) => Pick<St
     } catch {
       return 'unknown';
     }
+  }
+}
+
+export const isMissing = (err: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+
+/** The checkout around a folder, which may be gone: then the nearest folder that still exists decides. */
+export function locateCheckout(path: string): { top: string; rel: string } | null {
+  let from = resolve(path); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a registered source folder; only looks for the checkout around it
+  let real: string | undefined;
+  while (real === undefined) try { real = realpathSync(from); } catch (err) { if (!isMissing(err) || dirname(from) === from) throw err; from = dirname(from); }
+  const folder = join(real, relative(from, path)); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- compared, never opened
+  for (let top = real; ; top = dirname(top)) {
+    try { lstatSync(`${top}/.git`); return { top, rel: relative(top, folder).split(sep).join('/') }; } catch (err) { if (!isMissing(err)) throw err; }
+    if (dirname(top) === top) return null;
   }
 }

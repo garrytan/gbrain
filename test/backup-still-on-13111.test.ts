@@ -1,0 +1,300 @@
+/**
+ * #13111: removing, unhardening or moving a source left its repository's push hook and credential on, and gbrain said
+ * nothing. Now it says so first, names what is on and who else uses it, and gives commands. It deletes no more than before.
+ * Every printed command runs here in a real repository, also with a second source next to it.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { BackupStillOn } from '../src/core/backup-still-on.ts';
+import { backupStillOn, installDurabilityCron, removeDurabilityCron, unhardenBrainRepo } from '../src/core/brain-repo-durability.ts';
+import { removeSource } from '../src/core/sources-ops.ts';
+import { runSources } from '../src/commands/sources.ts';
+import { backupStillOnEntry } from '../src/commands/doctor/checks/backup-still-on.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import type { Check } from '../src/commands/doctor.ts';
+import { durabilityFixture } from './helpers/durability-fixture.ts';
+
+const fx = durabilityFixture('gbrain-13111-');
+const { runGit, gitConfigAll, hardeningState, makeWorkspaceRepo, captureRun, waitForOrigin, withDurabilityEnv, registerSource, hardenLocal } = fx;
+beforeAll(fx.start, 120_000);
+afterAll(fx.stop, 60_000);
+
+const T = 90_000;
+const hookOf = (work: string) => join(work, '.git', 'hooks', 'post-commit');
+const sh = (command: string) => execFileSync('sh', ['-c', command], { encoding: 'utf8', env: process.env });
+const json = (out: string) => JSON.parse(out) as { backup_still_on: BackupStillOn | null };
+const doctor = async (engine: BrainEngine) => (await backupStillOnEntry.run({ engine, progress: { heartbeat() {} } } as unknown as DoctorContext) as Check[])[0];
+
+function commitIn(work: string, folder: string, text: string): string {
+  writeFileSync(join(work, folder, 'note.md'), `# ${text}\n`);
+  runGit(work, 'add', '.');
+  runGit(work, 'commit', '-q', '-m', text);
+  return runGit(work, 'rev-parse', 'HEAD');
+}
+
+/** Commits what hardening wrote and publishes it, as `sources harden` does, with the hook standing down. */
+function publish(work: string): void {
+  runGit(work, 'add', '.');
+  execFileSync('git', ['-C', work, 'commit', '-q', '-m', 'scaffolding'], { env: { ...process.env, BRAIN_COMMIT_LOCK_HELD: '1' } });
+  runGit(work, 'push', '-q', 'origin', 'main');
+}
+
+/** Well past the second or two a push takes in this file. */
+async function notPushed(bare: string, sha: string): Promise<void> { expect(await waitForOrigin(bare, sha, 10_000)).toBe(false); }
+
+async function onEachEngine(name: string, ids: string[], fn: (engine: BrainEngine, home: string) => Promise<void>): Promise<void> {
+  expect(fx.engines.length).toBe(process.env.DATABASE_URL ? 2 : 1);
+  for (const engine of fx.engines) {
+    for (const id of ids) await engine.executeRaw('DELETE FROM sources WHERE id = $1', [id]);
+    await withDurabilityEnv(name, home => fn(engine, home));
+    for (const id of ids) await engine.executeRaw('DELETE FROM sources WHERE id = $1', [id]);
+  }
+}
+
+describe('#13111 backup that stays on', () => {
+  test('sources remove says first that a subfolder still pushes, and the printed commands turn it off', () => onEachEngine('remove', ['wiki-13111'], async (engine) => {
+    const { work, bare } = makeWorkspaceRepo('remove', ['wiki']);
+    await registerSource(engine, 'wiki-13111', join(work, 'wiki'));
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    publish(work);
+    runGit(work, 'config', '--local', '--add', 'credential.helper', 'cache --timeout=4321');
+    const before = readFileSync(hookOf(work), 'utf8');
+
+    const run = await captureRun(() => runSources(engine, ['remove', 'wiki-13111', '--yes']));
+    expect(run.exit).toBeNull();
+    expect(run.out.split('\n')[0]).toStartWith(`Backup is still on: commits in ${work} are still pushed.`);
+    for (const part of [hookOf(work), 'credential.helper = store --file ', `Folder: ${join(work, 'wiki')}.`, 'gbrain knows no other source', 'Next: ask_user', 'Removed source "wiki-13111"']) expect(run.out).toContain(part);
+    expect(readFileSync(hookOf(work), 'utf8')).toBe(before);
+    expect(hardeningState(work).managedCredential).toBe(true);
+    const pushed = commitIn(work, 'wiki', 'after the removal');
+    expect(await waitForOrigin(bare, pushed)).toBe(true);
+
+    const warning = await doctor(engine);
+    expect(warning?.status).toBe('warn');
+    expect(warning?.message).toContain(`commits in ${work} are still pushed`);
+    const backup = (warning!.details as { backups: BackupStillOn[] }).backups[0]!;
+    expect(backup.fix.next).toBe('ask_user');
+    expect(backup.fix.argv).toEqual(['sh', '-c', backup.commands.map(c => c.command).join(' && ')]);
+    expect(backup.commands).toHaveLength(2);
+    for (const c of backup.commands) { expect(run.out).toContain(c.command); expect(run.out).toContain(c.effect); sh(c.command); }
+
+    expect(existsSync(hookOf(work))).toBe(false);
+    expect(readFileSync(`${hookOf(work)}.gbrain-off`, 'utf8')).toBe(before);
+    expect(gitConfigAll(work, 'credential.helper')).toEqual(['cache --timeout=4321']);
+    expect(hardeningState(work).managedCredential).toBe(false);
+    await notPushed(bare, commitIn(work, 'wiki', 'after the commands'));
+    expect((await doctor(engine))?.status).toBe('ok');
+  }), T * 2);
+
+  test('with a second source in the repository the printed command stops only the removed one', () => onEachEngine('second', ['wiki-13111', 'notes-13111'], async (engine) => {
+    for (const older of [false, true]) {
+      const { work, bare } = makeWorkspaceRepo('second', ['wiki', 'notes']);
+      for (const [id, dir] of [['wiki-13111', 'wiki'], ['notes-13111', 'notes']] as const) {
+        await engine.executeRaw('DELETE FROM sources WHERE id = $1', [id]);
+        await registerSource(engine, id, join(work, dir));
+        await hardenLocal(join(work, dir), id);
+      }
+      publish(work);
+      // An install from before push roots were recorded pushes the whole repository.
+      if (older) runGit(work, 'config', '--local', '--unset-all', 'gbrain.sourceRoot');
+
+      const run = await captureRun(() => runSources(engine, ['remove', 'wiki-13111', '--yes', '--json']));
+      const backup = json(run.out).backup_still_on!;
+      expect(backup.also_used_by).toEqual([{ source: 'notes-13111', folder: join(work, 'notes') }]);
+      expect(backup.message).toContain(`Also used by: source "notes-13111" (${join(work, 'notes')}).`);
+      expect(backup.commands).toHaveLength(1);
+      expect(backup.commands[0]!.effect).toContain('Keeps pushing notes and stops pushing wiki.');
+      expect(hardeningState(work)).toMatchObject({ hook: true, managedCredential: true });
+      sh(backup.commands[0]!.command);
+
+      expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['notes']);
+      expect(hardeningState(work)).toMatchObject({ hook: true, managedCredential: true });
+      expect(await waitForOrigin(bare, commitIn(work, 'notes', 'the other source'))).toBe(true);
+      await notPushed(bare, commitIn(work, 'wiki', 'the removed source'));
+      expect((await doctor(engine))?.status).toBe('ok');
+
+      // Once the second one goes too, nobody is left and the commands turn everything off.
+      const last = json((await captureRun(() => runSources(engine, ['remove', 'notes-13111', '--yes', '--json']))).out).backup_still_on!;
+      expect(last.also_used_by).toEqual([]);
+      sh(last.fix.argv!.at(-1)!);
+      expect(hardeningState(work)).toMatchObject({ hook: false, managedCredential: false, credHelper: '' });
+      expect((await doctor(engine))?.status).toBe('ok');
+    }
+  }), T * 4);
+
+  test('set-path says the old folder still pushes and deletes nothing', () => onEachEngine('setpath', ['wiki-13111'], async (engine) => {
+    for (const sub of ['wiki', '']) {
+      await engine.executeRaw('DELETE FROM sources WHERE id = $1', ['wiki-13111']);
+      const { work } = makeWorkspaceRepo('old', ['wiki']);
+      const { work: next } = makeWorkspaceRepo('new', ['wiki']);
+      await registerSource(engine, 'wiki-13111', join(work, sub));
+      await hardenLocal(join(work, sub), 'wiki-13111');
+      // The new folder is backed up already, by another brain on this machine.
+      await hardenLocal(join(next, sub), 'wiki-13111');
+      const [was, wasNext] = [hardeningState(work), hardeningState(next)];
+      const table = fx.readCronTable();
+
+      const run = await captureRun(() => runSources(engine, ['set-path', 'wiki-13111', join(next, sub)]));
+      expect(run.out.split('\n')[0]).toStartWith(`Backup is still on: commits in ${work} are still pushed.`);
+      expect([hardeningState(work), hardeningState(next)]).toEqual([was, wasNext]);
+      expect(fx.readCronTable()).toBe(table);
+      expect((await doctor(engine))?.message).toContain(work);
+      const back = json((await captureRun(() => runSources(engine, ['set-path', 'wiki-13111', join(work, sub), '--json']))).out);
+      expect(back.backup_still_on?.repository).toBe(next);
+    }
+  }), T * 2);
+
+  test('a source that is the whole repository and used by nobody else is turned off as before', () => onEachEngine('alone', ['wiki-13111'], async (engine) => {
+    const { work } = makeWorkspaceRepo('alone');
+    await registerSource(engine, 'wiki-13111', work);
+    await hardenLocal(work, 'wiki-13111');
+    const run = await captureRun(() => runSources(engine, ['remove', 'wiki-13111', '--yes', '--json']));
+    expect(json(run.out).backup_still_on).toBeNull();
+    expect(hardeningState(work)).toMatchObject({ hook: false, hookFile: false, managedCredential: false, credHelper: '' });
+    expect(await doctor(engine)).toBeUndefined();
+  }), T);
+
+  test('a whole-repository source leaves the hook alone while another source, repository or push root uses it', () => onEachEngine('shared', ['wiki-13111', 'notes-13111'], async (engine) => {
+    const top = makeWorkspaceRepo('top', ['notes']).work;
+    await registerSource(engine, 'wiki-13111', top);
+    await registerSource(engine, 'notes-13111', join(top, 'notes'));
+    await hardenLocal(top, 'wiki-13111');
+    let backup = json((await captureRun(() => runSources(engine, ['unharden', 'wiki-13111', '--json']))).out).backup_still_on!;
+    expect(backup.also_used_by[0]?.source).toBe('notes-13111');
+    expect(hardeningState(top)).toMatchObject({ hook: true, managedCredential: true });
+
+    // Another repository runs this one's hooks.
+    const other = makeWorkspaceRepo('other').work;
+    runGit(other, 'config', 'core.hooksPath', join(top, '.git', 'hooks'));
+    await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [other, 'notes-13111']);
+    backup = json((await captureRun(() => runSources(engine, ['unharden', 'wiki-13111', '--json']))).out).backup_still_on!;
+    expect(backup).toMatchObject({ also_used_by: [{ source: 'notes-13111', folder: other }], commands: [] });
+    expect(hardeningState(top).hook).toBe(true);
+    // And from the other side, where the folder is not even its own.
+    backup = json((await captureRun(() => runSources(engine, ['remove', 'notes-13111', '--yes', '--json']))).out).backup_still_on!;
+    expect(backup).toMatchObject({ still_pushing: true, commands: [] });
+    expect(hardeningState(top).hook).toBe(true);
+
+    // A push root no source of this brain explains, such as another brain's.
+    runGit(top, 'config', '--local', '--add', 'gbrain.sourceRoot', '.');
+    runGit(top, 'config', '--local', '--add', 'gbrain.sourceRoot', 'elsewhere');
+    backup = json((await captureRun(() => runSources(engine, ['unharden', 'wiki-13111', '--json']))).out).backup_still_on!;
+    expect(backup.also_used_by).toEqual([{ source: null, folder: join(top, 'elsewhere') }]);
+    expect(hardeningState(top).hook).toBe(true);
+  }), T * 2);
+
+  test('it never says "no hook" while the repository still pushes', () => withDurabilityEnv('truth', async () => {
+    const setup = async (name: string) => {
+      const { work } = makeWorkspaceRepo(name, ['wiki']);
+      await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+      return { work, folder: join(work, 'wiki') };
+    };
+    const off = async (folder: string, id = 'wiki-13111') => {
+      let backup: BackupStillOn | null = null;
+      const steps = await unhardenBrainRepo({ repoPath: folder, sourceId: id, onBackup: (b) => { backup = b; } });
+      return { backup: backup as BackupStillOn | null, hook: steps.find(s => s.step === 'hook')! };
+    };
+
+    let at = await setup('renamed-id');
+    expect((await off(at.folder, 'new-id')).backup?.still_pushing).toBe(true);
+
+    at = await setup('gone');
+    rmSync(at.folder, { recursive: true });
+    expect((await off(at.folder)).backup?.still_pushing).toBe(true);
+
+    at = await setup('replaced');
+    renameSync(at.folder, join(at.work, 'old'));
+    symlinkSync(join(at.work, 'old'), at.folder);
+    expect((await off(at.folder)).backup?.still_pushing).toBe(true);
+
+    const { work } = makeWorkspaceRepo('link', ['real']);
+    symlinkSync(join(work, 'real'), join(work, 'link'));
+    await hardenLocal(join(work, 'link'), 'wiki-13111');
+    rmSync(join(work, 'link'));
+    expect((await off(join(work, 'link'))).backup?.still_pushing).toBe(true);
+
+    at = await setup('stripped');
+    writeFileSync(hookOf(at.work), readFileSync(hookOf(at.work), 'utf8').split('\n').filter(l => !l.startsWith('# ')).join('\n'));
+    let got = await off(at.folder);
+    expect(got.backup).toMatchObject({ code: 'backup_state_unknown', still_pushing: null, commands: [] });
+    expect(got.backup?.message).toStartWith("Couldn't tell whether backup is still on");
+    expect(got.hook).toMatchObject({ status: 'needs_attention' });
+
+    at = await setup('broken');
+    writeFileSync(join(at.work, '.git', 'config'), '[broken\n');
+    got = await off(at.folder);
+    expect(got.backup?.code).toBe('backup_state_unknown');
+
+    // The user's own saved hook is a copy of the push hook: removal puts it back, so it is still on.
+    const top = makeWorkspaceRepo('copy').work;
+    await hardenLocal(top, 'wiki-13111');
+    copyFileSync(hookOf(top), `${hookOf(top)}.bak`);
+    chmodSync(`${hookOf(top)}.bak`, 0o755);
+    expect((await off(top)).backup?.still_pushing).toBe(true);
+  }), T * 2);
+
+  test('a source that was never backed up, and one another source backs up, are not reported', () => withDurabilityEnv('quiet', async () => {
+    const { work } = makeWorkspaceRepo('quiet', ['wiki', 'notes']);
+    const known = [{ id: 'wiki-13111', local_path: join(work, 'wiki') }, { id: 'notes-13111', local_path: join(work, 'notes') }];
+    const steps = await unhardenBrainRepo({ repoPath: join(work, 'wiki'), sourceId: 'wiki-13111', knownSources: known });
+    expect(steps.map(s => s.status)).toEqual(['skipped', 'skipped', 'skipped']);
+    await hardenLocal(join(work, 'notes'), 'notes-13111');
+    expect(backupStillOn(join(work, 'wiki'), 'wiki-13111', { knownSources: known })).toBeNull();
+    expect(backupStillOn(join(fx.tmpRoot, 'no-repository'), 'wiki-13111', { knownSources: known })).toBeNull();
+  }), T);
+
+  test('a remote caller learns that backup is on, but not who else is on the machine', () => onEachEngine('remote', ['wiki-13111', 'notes-13111'], async (engine) => {
+    const { work } = makeWorkspaceRepo('remote', ['wiki', 'notes']);
+    for (const [id, dir] of [['wiki-13111', 'wiki'], ['notes-13111', 'notes']] as const) {
+      await registerSource(engine, id, join(work, dir));
+      await hardenLocal(join(work, dir), id);
+    }
+    const result = await removeSource(engine, { id: 'wiki-13111', confirmDestructive: true, remote: true });
+    expect(result.backup_still_on).toMatchObject({ code: 'backup_still_on', still_pushing: true, fix: { next: 'ask_user' } });
+    expect(JSON.stringify(result.backup_still_on)).not.toMatch(/notes|post-commit|store --file/);
+    expect(hardeningState(work)).toMatchObject({ hook: true, managedCredential: true });
+    expect((await doctor(engine))?.message).toContain(work);
+
+    const local = await removeSource(engine, { id: 'notes-13111', confirmDestructive: true, remote: false });
+    expect((local.backup_still_on as BackupStillOn).commands.length).toBeGreaterThan(0);
+  }), T * 2);
+
+  test('hardening the folder again clears the warning', () => onEachEngine('again', ['wiki-13111'], async (engine) => {
+    const { work } = makeWorkspaceRepo('again', ['wiki']);
+    await registerSource(engine, 'wiki-13111', join(work, 'wiki'));
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    await captureRun(() => runSources(engine, ['unharden', 'wiki-13111']));
+    expect((await doctor(engine))?.status).toBe('warn');
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    expect(await doctor(engine)).toBeUndefined();
+  }), T);
+
+  test('bootstrap uninstall still turns off a workspace whose brain folder was hardened too', () => withDurabilityEnv('uninstall', async () => {
+    const { work } = makeWorkspaceRepo('uninstall', ['brain']);
+    await hardenLocal(work, 'workspace');
+    await hardenLocal(join(work, 'brain'), 'workspace');
+    const steps = await unhardenBrainRepo({ repoPath: work, sourceId: 'workspace', ownFolders: [join(work, 'brain')] });
+    expect(steps.filter(s => s.status === 'fixed').map(s => s.step)).toEqual(['hook', 'credential']);
+    expect(hardeningState(work).hook).toBe(false);
+  }), T);
+
+  test('a pull script or macOS job the user changed is moved aside, not deleted', () => withDurabilityEnv('edited', async (home) => {
+    const { work } = makeWorkspaceRepo('edited');
+    const script = join(home, '.gbrain', 'brain-pull-wiki-13111.sh');
+    const plist = join(home, 'Library', 'LaunchAgents', 'com.gbrain.brain-pull.wiki-13111.plist');
+    for (const platform of ['linux', 'darwin'] as const) {
+      installDurabilityCron('wiki-13111', work, 'main', 1800, false, platform);
+      const files = platform === 'darwin' ? [script, plist] : [script];
+      expect(removeDurabilityCron('wiki-13111', false, work, platform)).toBe(true);
+      for (const f of files) expect([existsSync(f), existsSync(`${f}.removed`)]).toEqual([false, false]);
+
+      installDurabilityCron('wiki-13111', work, 'main', 1800, false, platform);
+      const edited = files.map((f) => { const body = readFileSync(f, 'utf8').replace('<array>', '<array><string>/usr/local/bin/backup</string>').replace("exec '", "/usr/local/bin/mine\nexec '"); writeFileSync(f, body); return body; });
+      expect(removeDurabilityCron('wiki-13111', false, work, platform)).toBe(true);
+      files.forEach((f, n) => { expect(existsSync(f)).toBe(false); expect(readFileSync(`${f}.removed`, 'utf8')).toBe(edited[n]!); rmSync(`${f}.removed`); });
+    }
+  }), T);
+});

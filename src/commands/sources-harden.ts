@@ -4,7 +4,7 @@
  *   gbrain sources harden   <id|--all> [--pat-file <p>] [--branch <b>]
  *                                      [--no-cron] [--no-verify] [--dry-run] [--json]
  *   gbrain sources pull     <id> | --path <dir> [--branch <b>]
- *   gbrain sources unharden <id>
+ *   gbrain sources unharden <id> [--dry-run] [--json]
  *
  * `harden`/`unharden` write executables, an OS cron, and a credential helper on
  * the host → CLI-only (never MCP). `pull --path` is DB-free (the cron's entry):
@@ -18,7 +18,8 @@ import {
   type DurabilityReport,
 } from '../core/brain-repo-durability.ts';
 import { divergenceSafePull, detectDefaultBranch, isInsideGitRepo, pullStrategyOf, type PullStrategy } from '../core/git-remote.ts';
-import { parseSourceConfig } from '../core/sources-load.ts';
+import { loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
+import { formatBackup, type BackupStillOn } from '../core/backup-still-on.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { invalidateBackupStatus } from '../core/backup/status-file.ts';
 import { existsSync } from 'fs';
@@ -194,10 +195,13 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
 // ── unharden ────────────────────────────────────────────────────────────────
 
 export async function runUnharden(engine: BrainEngine, args: string[]): Promise<void> {
+  const json = args.includes('--json');
+  const say = (line: string) => (json ? console.error(line) : console.log(line));
+  let backup: BackupStillOn | null = null;
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const id = firstPositionalArg(args);
   if (!id) {
-    console.error('Usage: gbrain sources unharden <id>');
+    console.error('Usage: gbrain sources unharden <id> [--dry-run] [--json]');
     process.exit(2);
   }
   const rows = await engine.executeRaw<SourceRow>(`SELECT id, local_path, config FROM sources WHERE id = $1`, [id]);
@@ -209,11 +213,15 @@ export async function runUnharden(engine: BrainEngine, args: string[]): Promise<
     repoPath: rows[0].local_path ?? '',
     sourceId: rows[0].id,
     dryRun,
+    knownSources: await loadAllSources(engine, { includeArchived: true }),
+    onBackup: (b) => { backup = b; },
     logger: (l) => console.error(l),
   });
+  if (backup) say(formatBackup(backup));
   for (const s of steps) {
     const mark = s.status === 'fixed' ? '+' : '·';
-    console.log(`  ${mark} ${s.step}: ${s.detail}`);
+    say(`  ${mark} ${s.step}: ${s.detail}`);
   }
-  if (dryRun) console.log('(dry-run; no side effects)');
+  if (dryRun) say('(dry-run; no side effects)');
+  if (json) console.log(JSON.stringify({ source_id: id, dry_run: dryRun, steps, backup_still_on: backup }, null, 2));
 }
