@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { withAISendCheck } from '../ai/invocation-guard.ts';
 import { ALLOWED_TYPES, pageTypesForAllowed } from '../facts/conversation-types.ts';
 import { UnrecoverableError } from '../minions/errors.ts';
 import type { SubagentHandlerData } from '../minions/types.ts';
@@ -152,11 +153,14 @@ export async function excludedConversationPages(engine: BrainEngine, where: stri
   return excluded;
 }
 
-/** The excluded conversation pages among `slugs`, in any source, deleted ones included. */
-export async function excludedConversationSlugs(engine: BrainEngine, slugs: string[]): Promise<Set<string>> {
+/**
+ * The excluded conversation pages among `slugs`, deleted ones included. Pass `sourceId` only where nothing but that
+ * source is read; a synthesis tool can read several, so its results are tested against the slug in any source.
+ */
+export async function excludedConversationSlugs(engine: BrainEngine, slugs: string[], sourceId?: string): Promise<Set<string>> {
   const patterns = await loadConversationExclusions(engine);
   if (slugs.length === 0) return new Set();
-  return new Set((await excludedConversationPages(engine, 'p.slug = ANY($1::text[])', [slugs], patterns)).map(page => page.slug));
+  return new Set((await excludedConversationPages(engine, `p.slug = ANY($1::text[])${sourceId ? ' AND p.source_id = $2' : ''}`, sourceId ? [slugs, sourceId] : [slugs], patterns)).map(page => page.slug));
 }
 
 /**
@@ -185,6 +189,10 @@ export const isSynthesisChild = (data: Partial<SubagentHandlerData>): boolean =>
 export async function refuseExcludedSynthesis(engine: BrainEngine, data: SubagentHandlerData): Promise<void> {
   if (!isSynthesisChild(data)) return;
   if (data.exclusion_rules === exclusionRulesId(await loadConversationExclusions(engine))) return;
-  throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, or an older gbrain queued it, so nothing was sent to a model or written. ' +
+  throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, or an older gbrain queued it, so nothing more is sent to a model. ' +
     'The next dream run queues the conversation again if it is still allowed.');
 }
+
+/** Runs a dream synthesis child with that check before every model call, not only at the start: its prompt and what its tools returned are sent again on each turn. */
+export const withSynthesisExclusions = <T>(engine: BrainEngine, data: SubagentHandlerData, run: () => Promise<T>): Promise<T> =>
+  isSynthesisChild(data) ? withAISendCheck(() => refuseExcludedSynthesis(engine, data), run) : run();

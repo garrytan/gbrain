@@ -136,7 +136,7 @@ export async function buildLinkManifest(
       }
     }
 
-    const excluded = await excludedConversationSlugs(engine, candidates);
+    const excluded = await excludedConversationSlugs(engine, candidates, opts.sourceId);
     const top = candidates.filter(slug => !excluded.has(slug)).slice(0, MANIFEST_MAX_PAGES), patterns = await loadConversationExclusions(engine);
     if (top.length === 0) return { block: '', slugs: [] };
 

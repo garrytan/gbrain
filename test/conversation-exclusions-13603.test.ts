@@ -359,7 +359,7 @@ for (const backend of testBackends()) {
     }, 180_000);
 
     test("a synthesis prompt's link list never quotes an excluded conversation", async () => {
-      await world(async w => {
+      await plainWorld(async w => {
         await page(w, 'medical', 'conversation', 'conversations/alice-example');
         await plainPage(w, 'conversations/therapy-alice-example');
         await page(w, 'ordinary', 'person', 'people/alice-example');
@@ -368,6 +368,9 @@ for (const backend of testBackends()) {
         const { block, slugs } = await list();
         expect(slugs).toEqual(['people/alice-example']);
         expect(block).not.toMatch(/medical|therapy/);
+        await w.engine.executeRaw("INSERT INTO sources (id, name) VALUES ('other-source', 'other-source')");
+        await w.engine.putPage('people/alice-example', { type: 'conversation', title: 'A medical talk', compiled_truth: text('medical') }, { sourceId: 'other-source' });
+        expect((await list()).slugs).toEqual(['people/alice-example']); // another source's page with the same slug says nothing about this one
         const restore = failing(w.engine, EXCLUDE_PATTERNS_KEY);
         try { expect((await list()).block).toBe(''); } finally { restore.mockRestore(); }
       });
@@ -452,6 +455,49 @@ for (const backend of testBackends()) {
         words.length = 0;
         await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
         expect(words).toContain('child'); // allowed again: the refused conversation is queued again
+      });
+    }, 180_000);
+
+    test('a running synthesis child sends nothing more once the exclusions change or cannot be read, on every route', async () => {
+      await world(async w => {
+        await w.engine.setConfig('models.dream.synthesize', MODEL);
+        await w.engine.setConfig('models.dream.triage', MODEL);
+        await page(w, 'acmeword', 'conversation', 'conversations/visit-a');
+        const toolUse = { type: 'tool_use', id: 'call-1', name: 'brain_get_page', input: { slug: 'conversations/visit-a', include_content: true } };
+        for (const route of ['gateway', 'direct', 'oneshot'] as const) {
+          for (const change of ['added', 'unreadable', 'none'] as const) {
+            await w.engine.setConfig('agent.use_gateway_loop', route === 'direct' ? 'false' : 'true');
+            await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+            let broken: ReturnType<typeof failing> | undefined;
+            let calls = 0;
+            const afterFirst = async () => {
+              if (++calls > 1) return false;
+              if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]');
+              if (change === 'unreadable') broken = failing(w.engine, EXCLUDE_PATTERNS_KEY);
+              return true;
+            };
+            __setChatTransportForTests(async () => {
+              if (!await afterFirst()) return reply('done');
+              if (route === 'oneshot') return reply('no usable answer');
+              return { ...reply(''), blocks: [{ type: 'tool-call', toolCallId: toolUse.id, toolName: toolUse.name, input: toolUse.input }], stopReason: 'tool_calls' } as ChatResult;
+            });
+            const client = { create: async () => {
+              const first = await afterFirst();
+              return { id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: first ? [toolUse] : [{ type: 'text', text: 'done' }],
+                stop_reason: first ? 'tool_use' : 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
+            } };
+            const [row] = await w.engine.executeRaw<{ id: number }>(`INSERT INTO minion_jobs (submission_authority, name, status, data, queue, priority, created_at)
+              VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'active', '{}'::jsonb, 'default', 0, now()) RETURNING id`);
+            const data = { prompt: 'Read the page.', model: MODEL, source_id: 'default', oneshot_slug_suffix: 'abc123', allowed_slug_prefixes: ['wiki/*'], ...(route === 'oneshot' ? { mode: 'oneshot' } : {}),
+              exclusion_rules: exclusionRulesId(await loadConversationExclusions(w.engine)) } as unknown as SubagentHandlerData;
+            const ctx = { id: row!.id, name: 'subagent', data, attempts_made: 1, signal: new AbortController().signal, deadlineAtMs: null, shutdownSignal: new AbortController().signal,
+              updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as unknown as MinionJobContext;
+            const outcome = await makeSubagentHandler({ engine: w.engine, client: client as never, config: { engine: w.engine.kind } as never })(ctx).then(() => 'ran', (e: Error) => e.message);
+            broken?.mockRestore();
+            expect([route, change, change === 'none' ? calls > 1 : calls]).toEqual([route, change, change === 'none' ? true : 1]);
+            if (change !== 'none') expect(outcome).toContain(change === 'added' ? 'conversation_exclusions_changed' : 'could not be read');
+          }
+        }
       });
     }, 180_000);
 
