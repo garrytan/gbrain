@@ -301,16 +301,25 @@ describe('GST-6693 Surface A1 — cross-modal batch unpriced paid vs local $0 vs
 });
 
 describe('GST-6693 Surface C2 — real SDK fake HTTP: 1 dispatch per capped reservation, uncapped defaults preserved', () => {
-  test('BudgetTracker with active cap forces 1 HTTP dispatch on retry-then-success and suppresses unreserved schemaless retry; uncapped gateway.chat keeps SDK retries', async () => {
+  test('BudgetTracker with active cap resends only a refused request inside its one reservation and suppresses unreserved schemaless retry; uncapped gateway.chat keeps SDK retries', async () => {
     // Uncapped control -> retains SDK default 3 HTTP dispatches
     setFakeFetch([httpErr(503), httpErr(503), anthropicOk('uncapped-ok', 200, 20)]);
     const uncapped = await gw.chat({ model: 'anthropic:claude-haiku-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 32, allowFallback: false });
     expect(uncapped.text).toBe('uncapped-ok');
     expect(fetchLog.length).toBe(3);
 
-    // Capped BudgetTracker (default providerRetries: undefined) -> strictly 1 HTTP dispatch!
+    // Capped BudgetTracker: a 503 was refused unbilled, so it is sent again under the same reservation (#13159)
+    const refused = new btMod.BudgetTracker({ label: 'cap-refused', maxCostUsd: 0.001, capSource: 'user' });
+    setFakeFetch([httpErr(503), httpErr(503), anthropicOk('capped-ok', 200, 20)]);
+    const capped = await gw.withBudgetTracker(refused, () =>
+      gw.chat({ model: 'anthropic:claude-haiku-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 1000, allowFallback: false }));
+    expect(capped.text).toBe('capped-ok');
+    expect(fetchLog.length).toBe(3);
+    expect(refused.snapshot().callsRecorded).toBe(1);
+
+    // A failure that may have billed -> strictly 1 HTTP dispatch!
     const tracker = new btMod.BudgetTracker({ label: 'cap-1', maxCostUsd: 0.001, capSource: 'user' });
-    setFakeFetch([httpErr(503), httpErr(503), anthropicOk('should-not-dispatch', 200, 20)]);
+    setFakeFetch([httpErr(500), httpErr(500), anthropicOk('should-not-dispatch', 200, 20)]);
     await expect(gw.withBudgetTracker(tracker, () =>
       gw.chat({ model: 'anthropic:claude-haiku-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 1000, allowFallback: false }),
     )).rejects.toThrow();
