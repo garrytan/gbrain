@@ -429,7 +429,8 @@ const KEPT_WHEN_MERGED: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Accounts gbrain uses that a project's .env often names too. A key says whose
+ * Accounts gbrain or one of its integration recipes uses that a project's .env
+ * often names too. A key says whose
  * account receives the person's notes and questions, so gbrain takes none of
  * them from a cwd .env and only names them. Bun may have merged them after a
  * plain `bun src/cli.ts`; the quarantine leaves them there, because dropping one
@@ -443,6 +444,7 @@ export const CWD_DOTENV_REFUSED_ACCOUNT_KEYS: readonly string[] = [
   'OPENROUTER_API_KEY', 'PARTICLE_API_KEY', 'PERPLEXITY_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY',
   'VOYAGE_API_KEY', 'WAKESHIFT_API_KEY', 'ZHIPUAI_API_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
   'DEEPGRAM_API_KEY', 'EXA_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'X_API_BEARER_TOKEN',
+  'CIRCLEBACK_TOKEN', 'CLAWVISOR_AGENT_TOKEN', 'CLAWVISOR_URL', 'NGROK_AUTHTOKEN', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'X_HANDLE',
 ];
 const REFUSED_ACCOUNTS: ReadonlySet<string> = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
 
