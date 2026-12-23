@@ -18,13 +18,13 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
-import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY } from '../../src/core/cycle/conversation-exclusions.ts';
+import { EXCLUDE_PATTERNS_KEY } from '../../src/core/cycle/conversation-exclusions.ts';
 import { EXTRACT_ATOMS_BUDGET_KEY } from '../../src/core/cycle/extract-atoms-limits.ts';
 import { resolveTierDefault } from '../../src/core/model-config.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import type { ChatResult, ChatOpts } from '../../src/core/ai/gateway.ts';
 
-const SEND_KEYS = [EXCLUDE_PATTERNS_KEY, DISABLED_DEFAULT_EXCLUSIONS_KEY, EXTRACT_ATOMS_BUDGET_KEY];
+const SEND_KEYS = [EXCLUDE_PATTERNS_KEY, EXTRACT_ATOMS_BUDGET_KEY];
 
 let engine: PGLiteEngine;
 

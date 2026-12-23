@@ -51,7 +51,7 @@ import {
   CHARS_PER_TOKEN,
   type TriageFileReport,
 } from '../core/cycle/synthesize.ts';
-import { exclusionRulesId, loadConversationExclusions, requireSameExclusions } from '../core/cycle/conversation-exclusions.ts';
+import { exclusionRulesId, loadSynthesisExclusions, requireSameExclusions } from '../core/cycle/conversation-exclusions.ts';
 import { discoverTranscripts, conversationPagesOptedIn, withConversationPages, type DiscoveredTranscript } from '../core/cycle/transcript-discovery.ts';
 import { passesTriageGate, rescueConfigOf } from '../core/cycle/triage-rescue.ts';
 import { estimateTriageDecideUsd, resolveTriageDecide } from '../core/cycle/triage-decide.ts';
@@ -294,7 +294,7 @@ function refuse(args: readonly string[], e: OperationError): void {
 
 /** The session files and conversation pages no exclusion keeps out, each carrying the exclusions it was tested under. */
 async function allowedTranscripts(engine: BrainEngine, config: Awaited<ReturnType<typeof loadSynthConfig>>, sourceId: string): Promise<DiscoveredTranscript[]> {
-  const excludePatterns = await loadConversationExclusions(engine), exclusionRules = exclusionRulesId(excludePatterns);
+  const excludePatterns = await loadSynthesisExclusions(engine), exclusionRules = exclusionRulesId(excludePatterns);
   const files = config.corpusDir ? discoverTranscripts({ corpusDir: config.corpusDir, meetingTranscriptsDir: config.meetingTranscriptsDir ?? undefined,
     minChars: config.minChars, excludePatterns }) : [];
   return (await withConversationPages(engine, { sourceId }, { ...config, excludePatterns }, files)).map(t => ({ ...t, exclusionRules }));

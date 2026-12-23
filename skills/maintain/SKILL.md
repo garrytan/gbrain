@@ -254,15 +254,15 @@ cannot submit subagent jobs at all. Editing the JSON is the only way to add
 a new directory the synthesizer can write to.
 
 **Idempotency + privacy:** transcripts are keyed by `(file_path, content_hash)`,
-so re-running on the same content is a no-op. The built-in
-exclusions `medical` and `therapy` keep a transcript or imported conversation
-page out of synthesis and atom extraction before any LLM call, by its text or
-its name. For atoms that includes meeting, Slack, email and iMessage pages, not
-notes; `gbrain doctor --only extract_atoms_backlog` counts them by type. Other steps (facts, takes, the Life Chronicle, concepts, patterns,
-embeddings) do not use this list yet.
-`dream.synthesize.exclude_patterns` adds your own (a JSON list); only
-`dream.synthesize.disabled_default_exclusions '["medical"]'` turns a built-in
-one off. If a list cannot be read, nothing is sent and the phase says so.
+so re-running on the same content is a no-op. `dream.synthesize.exclude_patterns`
+(a JSON list, or plain words separated by commas) keeps a transcript or imported
+conversation page out of synthesis and atom extraction before any LLM call, by
+its text or its name. For atoms that includes meeting, Slack, email and iMessage
+pages, not notes; `gbrain doctor --only extract_atoms_backlog` counts them by
+type. Without a list, synthesis skips `medical` and `therapy` and atom
+extraction skips nothing. Other steps (facts, takes, the Life Chronicle,
+concepts, patterns, embeddings) do not use this list yet. If the list cannot be
+read, nothing is sent and the phase says so.
 Each entry is auto-wrapped as a word-boundary regex (e.g. `medical` matches
 "medical advice" but NOT "comedical"). Power users may pass full regex.
 

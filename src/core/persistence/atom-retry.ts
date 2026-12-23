@@ -150,7 +150,7 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
       const excluded = item.kind === 'page' ? page !== undefined && isExcludedPage(page, patterns)
         : isExcludedConversation([item.content], patterns, transcriptNames(item.filePath, [await readSendSetting(engine, 'dream.synthesize.session_corpus_dir'), await readSendSetting(engine, 'dream.synthesize.meeting_transcripts_dir')]));
       if (excluded) throw opError('invalid_params', `The conversation of atom batch ${requestId} matches an exclusion, so it was not sent to a model.`,
-        `A built-in exclusion or one in dream.synthesize.exclude_patterns keeps this conversation of source ${sourceId} away from every model; nothing was started. Leave it unless the user wants this conversation extracted.`,
+        `An exclusion in dream.synthesize.exclude_patterns keeps this conversation of source ${sourceId} away from every model; nothing was started. Leave it unless the user wants this conversation extracted.`,
         { fix: receiptFix(requestId) });
       const { runPhaseExtractAtoms } = await import('../cycle/extract-atoms.ts');
       check();

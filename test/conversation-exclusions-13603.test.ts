@@ -9,7 +9,7 @@
  * again right before each call, and a synthesis prompt or its tools never
  * quote another conversation that is excluded.
  *
- * The built-in words stay on next to the owner's own list, a setting that
+ * Only the owner's own list excludes anything. A setting that
  * cannot be read sends nothing, and so does a budget that cannot be read.
  * Runs on PGLite and, with DATABASE_URL, Postgres.
  */
@@ -22,7 +22,7 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
-import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY, exclusionRulesId, isExcludedConversation, loadConversationExclusions } from '../src/core/cycle/conversation-exclusions.ts';
+import { EXCLUDE_PATTERNS_KEY, exclusionRulesId, isExcludedConversation, loadConversationExclusions, loadSynthesisExclusions } from '../src/core/cycle/conversation-exclusions.ts';
 import { buildLinkManifest, buildManifestContext } from '../src/core/cycle/link-manifest.ts';
 import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
@@ -46,6 +46,8 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { withEnv } from './helpers/with-env.ts';
 
 const MODEL = 'anthropic:claude-haiku-5-5';
+/** The owner's list every world here starts with. */
+const OWN = '["medical","therapy"]';
 const BUDGET_KEY = 'cycle.extract_atoms.budget_usd';
 const text = (word: string) => `[user]\nMade-up ${word} conversation about planning a visit.\n\n${'[assistant]\nNoted, we will look at it again in two weeks.\n\n'.repeat(60)}`;
 
@@ -80,6 +82,7 @@ for (const backend of testBackends()) {
   const inWorld = (run: (w: World) => Promise<void>) => async ({ engine, ctx, root }: Pick<World, 'engine' | 'ctx' | 'root'>) => {
     const [corpus, meetings] = ['corpus', 'meetings'].map(name => join(dirname(root), name));
     for (const dir of [corpus, meetings]) mkdirSync(dir!);
+    await engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
     await engine.setConfig('dream.synthesize.session_corpus_dir', corpus!);
     await engine.setConfig('dream.synthesize.meeting_transcripts_dir', meetings!);
     await engine.setConfig('dream.synthesize.cooldown_hours', '0');
@@ -107,6 +110,16 @@ for (const backend of testBackends()) {
         for (const word of ['therapy', 'weekly']) file(w, word, w.meetings);
         await atoms(w);
         expect(w.sent.sort()).toEqual(['ordinary', 'weekly']);
+      });
+    }, 180_000);
+
+    test('extract_atoms: without an own list every conversation is used', async () => {
+      await world(async w => {
+        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        file(w, 'medical');
+        await page(w, 'therapy');
+        await atoms(w);
+        expect(w.sent.sort()).toEqual(['medical', 'therapy']);
       });
     }, 180_000);
 
@@ -168,9 +181,9 @@ for (const backend of testBackends()) {
     test('an explicit retry refuses an excluded transcript and an excluded conversation page', async () => {
       await world(async w => {
         const failed = async (items: Record<string, unknown>) => {
-          await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["medical","therapy"]');
+          await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '[]');
           await runPhaseExtractAtoms(w.engine, { sourceId: 'default', _pages: [], _transcripts: [], ...items, _chat: async () => reply('not valid output') });
-          await w.engine.unsetConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY);
+          await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
           await disposePersistenceConsumer(w.engine);
           const [row] = await w.engine.executeRaw<{ id: string }>(
             "SELECT completed_keys->0->>'requestId' AS id FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'failure' IS NOT NULL ORDER BY updated_at DESC LIMIT 1");
@@ -193,9 +206,9 @@ for (const backend of testBackends()) {
       });
     }, 180_000);
 
-    test('synthesize: files and conversation pages, with an own list that names no built-in word', async () => {
+    test('synthesize: files and conversation pages', async () => {
       await world(async w => {
-        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]');
         for (const word of ['medical', 'acmeword', 'ordinary']) file(w, word);
         for (const word of ['therapy', 'imported']) await page(w, word);
         const result = await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
@@ -235,11 +248,9 @@ for (const backend of testBackends()) {
           expect(w.sent).toEqual([]);
         };
         for (const value of ['two words, acmeword', '{"a":1}', '["ok",3]', '["(unclosed"]']) { await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, value); await both(); }
-        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
-        for (const key of [EXCLUDE_PATTERNS_KEY, DISABLED_DEFAULT_EXCLUSIONS_KEY]) {
-          const restore = failing(w.engine, key);
-          try { await both(); } finally { restore.mockRestore(); }
-        }
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
+        const restore = failing(w.engine, EXCLUDE_PATTERNS_KEY);
+        try { await both(); } finally { restore.mockRestore(); }
         await atoms(w);
         expect(w.sent.sort()).toEqual(['imported', 'ordinary']);
       });
@@ -291,8 +302,8 @@ for (const backend of testBackends()) {
           return w.sent;
         };
         expect(await during(async () => {}, {})).toEqual(['first', 'acmeword']);
-        expect(await during(() => w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'), {})).toEqual(['first']);
-        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        expect(await during(() => w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]'), {})).toEqual(['first']);
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
         let restore: ReturnType<typeof failing> | undefined;
         try { expect(await during(async () => { restore ??= failing(w.engine, EXCLUDE_PATTERNS_KEY); }, {})).toEqual(['first']); } finally { restore?.mockRestore(); }
         const note = await page(w, 'medical', 'note', 'notes/visit');
@@ -317,7 +328,7 @@ for (const backend of testBackends()) {
 
     test('the batch route tests each item again before it is counted and uploaded', async () => {
       for (const change of [
-        (w: World) => w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'),
+        (w: World) => w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]'),
         async (w: World) => { failing(w.engine, EXCLUDE_PATTERNS_KEY); },
       ]) await world(async w => {
         await w.engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
@@ -425,7 +436,7 @@ for (const backend of testBackends()) {
         __setChatTransportForTests(async (o: ChatOpts) => {
           const triage = String(o.system ?? '').startsWith('You triage');
           words.push(triage ? 'triage' : 'child');
-          if (triage) await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]');
+          if (triage) await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]');
           return reply('{"score":0.9,"content_type":"reflection","segments":[],"entities":[],"reasons":["x"]}');
         });
         const result = await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
@@ -452,7 +463,7 @@ for (const backend of testBackends()) {
         await child({ exclusion_rules: exclusionRulesId(await loadConversationExclusions(w.engine)) });
         expect(words[0]).toBe('child');
 
-        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
         words.length = 0;
         await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
         expect(words).toContain('child'); // allowed again: the refused conversation is queued again
@@ -471,13 +482,13 @@ for (const backend of testBackends()) {
         for (const route of ['gateway', 'direct', 'oneshot'] as const) {
           for (const change of ['added', 'unreadable', 'none'] as const) {
             await w.engine.setConfig('agent.use_gateway_loop', route === 'direct' ? 'false' : 'true');
-            await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+            await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
             let broken: ReturnType<typeof failing> | undefined;
             calls = 0;
             classified.length = 0;
             const afterFirst = async () => {
               if (++calls > 1) return false;
-              if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]');
+              if (change === 'added') await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]');
               if (change === 'unreadable') broken = failing(w.engine, EXCLUDE_PATTERNS_KEY);
               return true;
             };
@@ -513,7 +524,7 @@ for (const backend of testBackends()) {
 
     test('a pattern with ^ or $ is tested on each text by itself, in every step', async () => {
       await world(async w => {
-        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["^private:","canary$"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","^private:","canary$"]');
         const put = async (slug: string, body: string, timeline = '') => { await operationsByName.put_page!.handler(w.ctx, { slug, content: `---\ntype: conversation\ntitle: A talk\ndate: 2026-12-01\n---\n${body}${timeline}` });
           return (await w.engine.getPage(slug, { sourceId: 'default' }))!; };
         const pages = [await put('conversations/start', `private: ${text('hidden')}`), await put('endvisit', `${text('hidden')}canary`, '\n\n<!-- timeline -->\n\n- **2026-12-01** | Someone called\n')];
@@ -582,7 +593,7 @@ for (const backend of testBackends()) {
       await world(async w => {
         const [first, gone] = [await page(w, 'first'), await page(w, 'acmeword')];
         const input = [first, gone].map(p => ({ slug: p.slug, content: p.compiled_truth, contentHash: p.content_hash! }));
-        await atoms(w, { _transcripts: [], _pages: input, dryRun: true, _chat: async (o: ChatOpts) => { w.sent.push(wordIn(o)); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'); await w.engine.softDeletePage(gone.slug, { sourceId: 'default' }); return reply('{"atoms":[]}'); } });
+        await atoms(w, { _transcripts: [], _pages: input, dryRun: true, _chat: async (o: ChatOpts) => { w.sent.push(wordIn(o)); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]'); await w.engine.softDeletePage(gone.slug, { sourceId: 'default' }); return reply('{"atoms":[]}'); } });
         expect(w.sent).toEqual(['first']);
         expect(await atomSendDecision(w.engine, { kind: 'page', ...input[1]! }, null)).toBe('excluded'); // a brain without a writer sends what it captured
       });
@@ -592,7 +603,7 @@ for (const backend of testBackends()) {
         await page(w, 'acmeword');
         const fake = new FakeBatches(), real = BatchLane.prototype.submit;
         let captured = 0;
-        const spy = spyOn(BatchLane.prototype, 'submit').mockImplementation(async function (this: BatchLane, ...args) { await change(w); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'); const report = await real.apply(this, args); captured = report.captured; return report; });
+        const spy = spyOn(BatchLane.prototype, 'submit').mockImplementation(async function (this: BatchLane, ...args) { await change(w); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]'); const report = await real.apply(this, args); captured = report.captured; return report; });
         try { await atoms(w, { _batchDeps: { transport: () => fake } }); } finally { spy.mockRestore(); }
         expect(captured).toBe(1);
         expect(fake.created).toEqual([]);
@@ -609,7 +620,7 @@ for (const backend of testBackends()) {
       for (const [title, body, events, change] of cases) await plainWorld(async w => {
         for (const n of ['a', 'b']) await put(w, n, 'conversation', title, `${body}\nPart ${n}.`, events);
         let calls = 0;
-        await atoms(w, { dryRun: true, _chat: async () => { calls++; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]'); for (const n of ['a', 'b']) await change(w, n); return reply('{"atoms":[]}'); } });
+        await atoms(w, { dryRun: true, _chat: async () => { calls++; await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword"]'); for (const n of ['a', 'b']) await change(w, n); return reply('{"atoms":[]}'); } });
         expect(calls).toBe(1);
       });
     }, 180_000);
@@ -621,32 +632,32 @@ for (const backend of testBackends()) {
         writeFileSync(filePath, plain);
         await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default', inputFile: filePath });
         expect(w.sent).toEqual([]);
-        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["therapy"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical"]');
         await atoms(w, { _pages: [], _transcripts: [{ filePath, content: plain, contentHash: sha256(plain) }], _chat: async () => reply('not valid output') });
         await disposePersistenceConsumer(w.engine);
-        await w.engine.unsetConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY);
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
         const [row] = await w.engine.executeRaw<{ id: string }>("SELECT completed_keys->0->>'requestId' AS id FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'failure' IS NOT NULL");
         await expect(retryManagedAtomBatch(w.engine, 'default', row!.id, 'job:folder')).rejects.toThrow('matches an exclusion');
         expect(w.sent).toEqual([]);
       });
     }, 180_000);
 
-    test('the run and doctor say how many pages were left out, by type, and how to turn a built-in word off', async () => {
+    test('the run and doctor say how many pages were left out, by type, without naming the words', async () => {
       await world(async w => {
-        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["secretname"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","secretname"]');
         for (const [word, type] of [['medical', 'meeting'], ['therapy', 'meeting'], ['medical', 'email'], ['secretname', 'conversation'], ['medical', 'note'], ['ordinary', 'meeting']] as const) await page(w, word, type);
-        const left = { total: 4, by_type: { conversation: 1, email: 1, meeting: 2 }, by_built_in_word: { medical: 2, therapy: 1 }, own_patterns: 1 };
+        const left = { total: 4, by_type: { conversation: 1, email: 1, meeting: 2 } };
         const ran = await atoms(w);
         expect(ran.details?.excluded_conversations).toMatchObject(left);
-        expect(ran.summary).toContain(`gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'`);
+        expect(ran.summary).toContain('dream.synthesize.exclude_patterns');
         const check = await computeExtractAtomsBacklogCheck(w.engine);
         expect(check.details?.excluded_conversations).toMatchObject(left);
         expect(check.message).toContain('meeting 2');
         expect(JSON.stringify([ran.summary, ran.details, check])).not.toContain('secretname');
-        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["medical","therapy"]');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '[]');
         w.sent.length = 0;
         await atoms(w);
-        expect(w.sent.sort()).toEqual(['medical', 'medical', 'therapy']);
+        expect(w.sent.sort()).toEqual(['medical', 'medical', 'secretname', 'therapy']);
       });
     }, 180_000);
 
@@ -656,9 +667,9 @@ for (const backend of testBackends()) {
         await w.engine.setConfig('dream.triage.concurrency', '1');
         const run = async (step: () => Promise<unknown>) => {
           const sent: string[] = [];
-          __setChatTransportForTests(async (o: ChatOpts) => { sent.push(wordIn(o)); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword","first","third"]'); return reply('{"score":0.01,"content_type":"other","segments":[],"entities":[],"reasons":["x"]}'); });
+          __setChatTransportForTests(async (o: ChatOpts) => { sent.push(wordIn(o)); await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical","therapy","acmeword","first","third"]'); return reply('{"score":0.01,"content_type":"other","segments":[],"entities":[],"reasons":["x"]}'); });
           await step().catch(() => {});
-          await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+          await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, OWN);
           return sent.length;
         };
         expect(await run(() => runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' }))).toBe(1);
@@ -672,18 +683,19 @@ for (const backend of testBackends()) {
 describe('#13603 which words are excluded', () => {
   const load = (settings: Record<string, string>) => loadConversationExclusions({ getConfig: async key => settings[key] ?? null } as BrainEngine);
 
-  test('the built-in words stay on next to an own list, an empty one included', async () => {
-    expect(await load({})).toEqual(['medical', 'therapy']);
-    expect(await load({ [EXCLUDE_PATTERNS_KEY]: '["acmeword","medical"]' })).toEqual(['medical', 'therapy', 'acmeword']);
-    expect(await load({ [EXCLUDE_PATTERNS_KEY]: '[]' })).toEqual(['medical', 'therapy']);
-    expect(await load({ [EXCLUDE_PATTERNS_KEY]: 'acmeword, other-word' })).toEqual(['medical', 'therapy', 'acmeword', 'other-word']);
+  test("only the owner's own list counts: without one, or with an empty one, nothing is excluded", async () => {
+    expect(await load({})).toEqual([]);
+    expect(await load({ [EXCLUDE_PATTERNS_KEY]: '[]' })).toEqual([]);
+    expect(await load({ [EXCLUDE_PATTERNS_KEY]: '["acmeword","medical","acmeword"]' })).toEqual(['acmeword', 'medical']);
+    expect(await load({ [EXCLUDE_PATTERNS_KEY]: 'acmeword, other-word' })).toEqual(['acmeword', 'other-word']);
   });
 
-  test('only the named setting turns a built-in word off, and a mistake there stops the step', async () => {
-    expect(await load({ [DISABLED_DEFAULT_EXCLUSIONS_KEY]: '["medical"]' })).toEqual(['therapy']);
-    for (const value of ['["medicla"]', '["medical","medicla"]', '{"medical":true}', '["medical",3]']) {
-      await expect(load({ [DISABLED_DEFAULT_EXCLUSIONS_KEY]: value })).rejects.toThrow('is not a list of built-in exclusions');
-    }
+  test('synthesis keeps its two default words when no list is set, and an own list replaces them', async () => {
+    const synthesis = (value: string | null) => loadSynthesisExclusions({ getConfig: async () => value } as unknown as BrainEngine);
+    expect(await synthesis(null)).toEqual(['medical', 'therapy']);
+    expect(await synthesis('["acmeword"]')).toEqual(['acmeword']);
+    expect(await synthesis('[]')).toEqual([]);
+    await expect(synthesis('two words, acmeword')).rejects.toThrow('is not a list of patterns');
   });
 
   test('a word that ends in a hyphen matches before a space, a stop and the end', () => {

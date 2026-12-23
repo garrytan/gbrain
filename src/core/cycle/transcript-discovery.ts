@@ -191,7 +191,7 @@ export function isDreamOutput(content: string, bypass = false): boolean {
 /**
  * Sensitivity categories dream excludes from transcript ingestion by default.
  * The single source for this vocabulary: `dream.synthesize.exclude_patterns`
- * adds to it at runtime (conversation-exclusions.ts), and test/frontmatter-inference.test.ts asserts no
+ * overrides it at runtime, and test/frontmatter-inference.test.ts asserts no
  * shipped DIRECTORY_RULE binds a path to one of these.
  */
 export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = ['medical', 'therapy'];
@@ -240,8 +240,6 @@ export function compileExcludePatterns(patterns: string[] | undefined): RegExp[]
  * any transcript content: the patterns exist precisely because the matching
  * files are sensitive.
  */
-const CHANGE_EXCLUSIONS = `dream.synthesize.exclude_patterns adds your own words, dream.synthesize.disabled_default_exclusions '["medical"]' turns a built-in one off`;
-
 class ExcludeTally {
   private excluded = 0;
   private readonly byLabel = new Map<string, number>();
@@ -255,7 +253,8 @@ class ExcludeTally {
     if (this.excluded === 0) return;
     const detail = [...this.byLabel.entries()].map(([label, n]) => `${label}: ${n}`).join(', ');
     process.stderr.write(
-      `[dream] excluded ${this.excluded} transcript(s) matching exclude_patterns (${detail}); ${CHANGE_EXCLUSIONS}\n`,
+      `[dream] excluded ${this.excluded} transcript(s) matching exclude_patterns (${detail}); ` +
+      `set dream.synthesize.exclude_patterns to change\n`,
     );
   }
 }
@@ -630,7 +629,7 @@ export async function discoverConversationPages(
     });
   }
   if (excluded > 0) {
-    process.stderr.write(`[dream] excluded ${excluded} conversation page(s) matching exclude_patterns; ${CHANGE_EXCLUSIONS}\n`);
+    process.stderr.write(`[dream] excluded ${excluded} conversation page(s) matching exclude_patterns; set dream.synthesize.exclude_patterns to change\n`);
   }
   if (guarded > 0) {
     process.stderr.write(`[dream] skipped ${guarded} conversation page(s): dream output or gbrain's own sessions (self-consumption guard)\n`);
