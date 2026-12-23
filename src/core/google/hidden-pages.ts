@@ -52,16 +52,28 @@ async function keepFromOlderPurge(exec: Pick<BrainEngine, 'executeRaw'>, sourceI
 }
 
 /**
+ * SQL: extract-conversation-facts wrote the fact `f` and nobody confirmed it, decided on it, or linked it to a person since: these change the row in
+ * place, and a link leaves a note in its context. The source alone does not tell, since it is free text of whoever saved a fact; the session does too.
+ */
+const EXTRACTED_SQL = `(starts_with(f.source, '${CONVERSATION_FACTS_SOURCE_PREFIX}') AND starts_with(COALESCE(f.source_session, ''), '${CONVERSATION_FACTS_SOURCE_PREFIX}:')
+      AND f.trust_tier <> 'user_confirmed' AND NOT COALESCE(f.write_origin ? 'owner_decision', false)
+      AND COALESCE(f.context, '') !~ 'relinked from |promoted from candidate |owner entity moved')`;
+
+/**
+ * SQL: the nightly run put the entry `te` of an ended event on the page `p`, and its event page still is what that run wrote: it has the hash the run
+ * recorded, as the run itself asks before it takes an event back. A purge of `p` takes the pages made from it along, so an event page somebody changed keeps `p`.
+ */
+const NIGHTLY_ENTRY_SQL = `EXISTS (SELECT 1 FROM pages ev JOIN chronicle_page_state c ON ev.content_hash = ANY(c.event_hashes) WHERE ev.id = te.event_page_id AND c.source_id = p.source_id AND c.page_id = p.id)`;
+
+/**
  * SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved, carried by a later render or not.
- * What gbrain made from the page itself does not count: the entry of an ended event (`event_page_id`), and the rows of extract-conversation-facts.
- * The source of a fact is free text of whoever saved it, so it counts unless its session is the extractor's too.
+ * What gbrain made from the page itself does not count while nobody touched it: the entry of an ended event, and what extract-conversation-facts wrote.
  */
 const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
   OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, '${FACTS_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${TAKES_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${OWN_TEXT_BEGIN}') > 0 END
   OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
-  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug
-    AND NOT (starts_with(f.source, '${CONVERSATION_FACTS_SOURCE_PREFIX}') AND starts_with(COALESCE(f.source_session, ''), '${CONVERSATION_FACTS_SOURCE_PREFIX}:')))
-  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id AND te.event_page_id IS NULL)
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND NOT ${EXTRACTED_SQL})
+  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id AND NOT ${NIGHTLY_ENTRY_SQL})
   OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
   OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual'))`;
 

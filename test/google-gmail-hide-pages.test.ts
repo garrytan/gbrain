@@ -23,6 +23,10 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { recordHiddenGooglePages } from '../src/core/google/hidden-pages.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
+import { runConversationRelink } from '../src/core/facts/conversation-relink.ts';
+import { PROMOTE_NOTE } from '../src/core/facts/conversation-relink-carry.ts';
+import { OWNER_MOVE_NOTE } from '../src/core/facts/conversation-owner-guard.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
@@ -1716,9 +1720,9 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
   });
   const EXTRACTOR = 'cli:extract-conversation-facts';
   /** The nightly extraction of facts from the thread's mail, with a made-up answer of the model. */
-  const extractFacts = async (engine: BrainEngine, sourceId: string, slug: string) => {
+  const extractFacts = async (engine: BrainEngine, sourceId: string, slug: string, fact = 'Foxgloves go by the wall') => {
     await runExtractConversationFactsCore(engine, { sourceId, slugs: [slug], sleepMs: 0, overrideDisabled: true, noEmbed: true,
-      extractor: async () => [{ fact: 'Foxgloves go by the wall', kind: 'fact', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high' } as ExtractedFact] });
+      extractor: async () => [{ fact, kind: 'fact', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high' } as ExtractedFact] });
     if (mode === 'managed') await settleConnectorWrites(engine, sourceId);
     return (await engine.executeRaw<{ source: string }>('SELECT source FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 ORDER BY source', [sourceId, slug])).map((row) => row.source);
   };
@@ -1753,7 +1757,37 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await outcome(engine, box, await box.sync([PEER], true))).toEqual(KEPT);
   }), 120_000);
 
-  for (const added of [false, true]) test(`the nightly entry for a past event ${added ? 'does not hide what a person added' : 'does not keep its page'}`, () => each(mode, async (engine) => {
+  const ON_EXTRACTED: Record<string, (engine: BrainEngine, sourceId: string, slug: string, id: number) => Promise<unknown>> = {
+    'was confirmed': (engine, sourceId, _slug, id) => setRowTier(engine, { table: 'facts', id, sourceId, tier: 'user_confirmed', ceiling: 'user_confirmed' }),
+    'was marked down': (engine, sourceId, _slug, id) => setRowTier(engine, { table: 'facts', id, sourceId, tier: 'external_untrusted' }),
+    'was linked to a person': async (engine, sourceId, slug) => {
+      await direct(engine, () => engine.putPage('people/fern-example', { type: 'person', title: 'Fern Example', compiled_truth: 'Grows foxgloves.', timeline: '', frontmatter: {} } as never, { sourceId }));
+      expect(await runConversationRelink(engine, { engine: engine.kind } as never, { sourceId, slugs: [slug] })).toMatchObject({ linked: 1 });
+    },
+    'was moved to a person by promoting a candidate': (engine, _sourceId, _slug, id) => direct(engine, () => engine.executeRaw('UPDATE facts SET context = concat_ws($2, context, $3::text) WHERE id = $1', [id, '; ', `${PROMOTE_NOTE} 0123abcd`])),
+    'was moved with its owner': (engine, _sourceId, _slug, id) => direct(engine, () => engine.executeRaw('UPDATE facts SET context = concat_ws($2, context, $3::text) WHERE id = $1', [id, '; ', OWNER_MOVE_NOTE])),
+  };
+  for (const [name, change] of Object.entries(ON_EXTRACTED)) test(`a fact gbrain took from the mail keeps the page once it ${name}`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), m2({ from: OWNER, to: ALICE, ms: NOW - 6 * DAY + 60_000 }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await extractFacts(engine, box.id, slug, 'Fern Example plants foxgloves by the wall');
+    const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source=$3', [box.id, slug, EXTRACTOR]);
+    await change(engine, box.id, slug, Number(fact!.id));
+    expect(await outcome(engine, box, await box.sync([PEER], true))).toEqual(KEPT);
+    expect(await engine.executeRaw('SELECT fact FROM facts WHERE id=$1', [fact!.id])).toEqual([{ fact: 'Fern Example plants foxgloves by the wall' }]);
+  }), 120_000);
+
+  const ON_EVENT: Record<string, ((box: Awaited<ReturnType<typeof directory>>, engine: BrainEngine, slug: string, event: string) => Promise<unknown>) | null> = {
+    'does not keep its page': null,
+    'does not hide what a person added': (box, engine, slug) => direct(engine, () => engine.addTimelineEntry(slug, { date: '2026-05-01', source: 'user said', summary: 'Planted the beds' }, { sourceId: box.id })),
+    'keeps its page once a person wrote on the event page': async (box, engine, _slug, event) => {
+      const page = (await engine.getPage(event, { sourceId: box.id }))!;
+      await box.op('put_page', { slug: event, content: serializePageToMarkdown({ ...page, compiled_truth: `${page.compiled_truth}\n\nWe agreed on tulips.` }, []) });
+    },
+    'keeps its page once a person tagged the event page': (box, _engine, _slug, event) => box.op('add_tag', { slug: event, tag: 'keep-me' }),
+  };
+  for (const [name, change] of Object.entries(ON_EVENT)) test(`the nightly entry for a past event ${name}`, () => each(mode, async (engine) => {
     const box = await directory(engine, 'event');
     await direct(engine, () => engine.setConfig('auto_chronicle', 'true'));
     try {
@@ -1761,13 +1795,23 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       await box.sync([{ ...box.item('one', 'Marigolds go by the gate and foxgloves by the wall; bring the plan and the list of plants to order.') as object, start: at(NOW - 3 * 3_600_000), end: at(NOW - 2 * 3_600_000) }]);
       const { slug } = await box.only();
       await direct(engine, () => engine.setConfig('chronicle.activated_at', new Date(NOW - DAY).toISOString()));
-      for (let night = 0; night < 2; night++) {
+      const nightly = async () => {
         await engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at=now()-interval '1 second' WHERE state='pending'");
         await runPhaseChronicle(engine, { judge: async () => { throw new Error('no model reads an invite'); }, now: () => new Date(Date.now() + 3_600_000) });
-      }
+      };
+      for (let night = 0; night < 2; night++) await nightly();
       expect((await engine.getTimeline(slug, { sourceId: box.id })).map((entry) => entry.summary)).toEqual(['Scheduled: Garden planning']);
-      if (added) await direct(engine, () => engine.addTimelineEntry(slug, { date: '2026-05-01', source: 'user said', summary: 'Planted the beds' }, { sourceId: box.id }));
-      expect(await outcome(engine, box, await box.sync([box.gone('one')]))).toEqual(added ? KEPT : GIVEN_UP);
+      const events = () => engine.executeRaw<{ slug: string; compiled_truth: string }>("SELECT slug, compiled_truth FROM pages WHERE source_id=$1 AND type='event' AND deleted_at IS NULL", [box.id]);
+      const [event] = await events();
+      await change?.(box, engine, slug, event!.slug);
+      const before = await events();
+      expect(await outcome(engine, box, await box.sync([box.gone('one')]))).toEqual(change ? KEPT : GIVEN_UP);
+      if (name.startsWith('keeps')) {
+        await nightly();
+        await age(engine, box.id);
+        await cleanup(engine, box);
+        expect(await events()).toEqual(before);
+      }
     } finally {
       await direct(engine, () => engine.setConfig('auto_chronicle', 'false'));
     }
