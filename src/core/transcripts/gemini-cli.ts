@@ -398,6 +398,13 @@ function saidBy(msg: GeminiMessage | undefined): string {
   return text && `${msg!.type}:${text}`;
 }
 
+/** The ids of the tool calls a message makes or answers. */
+function toolCallIds(msg: GeminiMessage | undefined): string[] {
+  const parts = Array.isArray(msg?.content) ? (msg.content as Array<Record<string, { id?: unknown } | undefined> | null>) : [];
+  const calls = Array.isArray(msg?.toolCalls) ? (msg.toolCalls as Array<{ id?: unknown } | null>) : [];
+  return [...calls.map((call) => call?.id), ...parts.map((part) => part?.functionCall?.id ?? part?.functionResponse?.id)].filter((id): id is string => typeof id === 'string' && id !== '');
+}
+
 /** A list or a patch carries what the model is sent for a turn, which can say less than was said: then the turn stays as it is. */
 const saysMore = (msg: GeminiMessage, than: GeminiMessage | undefined) => saidBy(msg).length > saidBy(than).length;
 
@@ -437,8 +444,6 @@ class GeminiLog {
   private last = new Map<string, GeminiMessage>();
   /** What the model is sent for a turn, where that says less than the turn: what a copy of it says. */
   private shortened = new Map<string, string>();
-  /** Each history written anew, as the model was sent it. */
-  private histories: string[][] = [];
   private withoutId = new Map<string, number>();
   private pendingRewind: string | null = null;
 
@@ -557,8 +562,10 @@ class GeminiLog {
   private replaceSent(ids: Iterable<string>, added: string[]): void {
     // A copy says what the model was sent for the turn, or the whole turn.
     const turns = [...ids].map((id) => ({ id, what: this.sentText(id), whole: saidBy(this.messages.get(id)) })).filter(({ what }) => what);
-    if (!turns.length) return;
+    const calls = [...ids].map((id) => ({ id, type: this.messages.get(id)?.type, calls: toolCallIds(this.messages.get(id)) })).filter((one) => one.calls.length);
+    if (!turns.length && !calls.length) return;
     const free = new Set(turns);
+    const freeCalls = new Set(calls);
     const news = added.map((id) => this.messages.get(id));
     const found = new Map<string, string | null>();
     // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
@@ -568,7 +575,18 @@ class GeminiLog {
         continue;
       }
       const what = saidBy(news[i]);
-      const turn = what ? turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what)) : undefined;
+      if (!what) {
+        // Tool calls and their results say nothing; the call's id tells which one is copied.
+        const same = toolCallIds(news[i]);
+        const copied = calls.filter((one) => one.calls.some((call) => same.includes(call)));
+        const call = copied.findLast((one) => freeCalls.has(one) && one.type === news[i]!.type) ?? copied.at(-1);
+        if (call) {
+          freeCalls.delete(call);
+          found.set(added[i]!, call.id);
+        }
+        continue;
+      }
+      const turn = turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what));
       if (!turn) continue;
       free.delete(turn);
       found.set(added[i]!, this.standIns.has(turn.id) ? null : turn.id);
@@ -583,7 +601,6 @@ class GeminiLog {
       this.messages.delete(id);
     }
     if (added.length) for (const { id } of free) this.summed.add(id);
-    if (added.length) this.histories.push([...this.sent]);
   }
 
   /** Whose rewind it is shows only in the record after it, so it waits for that one (`next`) or the end of the log. */
@@ -605,15 +622,18 @@ class GeminiLog {
   private applyRewind(rewindId: string, byUser: boolean): void {
     const at = this.sent.indexOf(rewindId);
     // A rewind to a copy takes back the turn it copies, one to a summary the first turn sent after it, and with it what
-    // was said later. A turn the model is still sent was not taken back, nor what was said before that; the copy of a tool
-    // call matches no turn, says nothing and stands behind them all, so it does not show how far they reach.
+    // was said later. A turn the model is still sent was not taken back, nor what was said before that. The copy of a
+    // tool call can say nothing and match no call, and then stands behind them all; what a history left out after the call,
+    // before the first turn that says something, was not taken back either.
     const dropped = (at < 0 ? [] : this.sent.splice(at)).map((id) => this.turnOf(id)).filter((id) => id !== null);
     const says = (id: string) => saidBy(this.messages.get(id)) !== '';
     const ids = [...this.messages.keys()];
     const still = new Set(this.sent.map((id) => this.turnOf(id)));
-    const named = dropped.length ? Math.min(...[dropped[0]!, dropped.find(says) ?? dropped[0]!].map((id) => ids.indexOf(id))) : -1;
-    const from = Math.max(named, ids.findLastIndex((id) => still.has(id) && says(id)) + 1);
-    const later = named < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
+    const spoken = dropped.some(says) ? ids.indexOf(dropped.find(says)!) : Infinity;
+    const first = dropped.length ? Math.min(ids.indexOf(dropped[0]!), spoken) : -1;
+    const left = first === spoken ? -1 : ids.findLastIndex((id, i) => i < spoken && this.summed.has(id));
+    const from = Math.max(first, left + 1, ids.findLastIndex((id) => still.has(id) && says(id)) + 1);
+    const later = first < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
     // A history written anew left out only turns before those it copies. With one of them after the turn named here, a copy
     // was matched with the wrong turn, or is of two at once: it does not show what was taken back, so everything stays.
     const back = later.some((id) => this.summed.has(id)) ? [] : later;
@@ -622,9 +642,6 @@ class GeminiLog {
       return;
     }
     const goes = new Set(back);
-    // With the copy of a tool call goes the call: it says nothing and stands right before the first turn that goes.
-    const silent = (id: string) => !still.has(id) && !says(id) && isRecognizedNonTextTurn(this.messages.get(id)!);
-    if (back.length && !says(dropped[0]!)) for (let i = from - 1; i >= 0 && silent(ids[i]!); i--) this.messages.delete(ids[i]!);
     if (later.length > back.length || dropped.some((id) => this.unmatched.has(id) || (says(id) && !goes.has(id)))) this.unclearRemovals++;
     for (const id of back) {
       this.messages.delete(id);
@@ -633,26 +650,24 @@ class GeminiLog {
 
   /**
    * The turns that follow text the model read from a reference library, or null when it read none. The result of a tool
-   * call can stand only in a copy, so every version of a turn counts, and so does its place in a history written anew.
+   * call can stand only in a copy of it, so every version of a turn counts.
    */
   afterLibraryText(): Set<string> | null {
     const read = new LibraryMarkTracker();
     const versions = new Map<string, GeminiMessage[]>();
-    const add = (id: string, msg: GeminiMessage) => versions.set(id, versions.get(id)?.concat(msg) ?? [msg]);
     for (const { id, msg } of this.recorded) {
       read.observe(msg);
-      add(id, msg);
-      if (this.standIns.get(id)) add(this.standIns.get(id)!, msg);
+      const turn = this.turnOf(id) ?? id;
+      const all = versions.get(turn);
+      if (all) all.push(msg);
+      else versions.set(turn, [msg]);
     }
     if (!read.marked) return null;
     const after = new Set<string>();
-    for (const order of [[...this.messages.keys()], ...this.histories]) {
-      const library = new LibraryMarkTracker();
-      for (const id of order) {
-        for (const msg of versions.get(id) ?? []) library.observe(msg);
-        const turn = this.turnOf(id) ?? '';
-        if (library.marked && this.messages.has(turn)) after.add(turn);
-      }
+    const library = new LibraryMarkTracker();
+    for (const id of this.messages.keys()) {
+      for (const msg of versions.get(id) ?? []) library.observe(msg);
+      if (library.marked) after.add(id);
     }
     return after;
   }

@@ -499,3 +499,18 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     for (const m of said(early)) expect(await archived()).toContain(m[2]!);
   }, 120_000);
 });
+
+test('the copy of a tool call belongs to that call: a rewind to it leaves an earlier call alone, and an answer copied as only its call is shown once', async () => {
+  const tool = (id: string, minute: number, call: string, text = '') => ({ ...say(id, minute, 'gemini', text), toolCalls: [{ id: call, name: 'read_file', status: 'success' }] });
+  const answer = say('t2', 10, 'gemini', 'The file is empty.');
+  const chat = [...early, tool('t0', 7, 'one'), tool('t1', 9, 'two'), answer];
+  const history = [summary('s1', 20), ack('a1', 20), tool('d1', 20, 'two'), { ...answer, id: 'd2', timestamp: at(20) }];
+  const late = { $patch: { id: 't0', content: [{ text: 'Nothing in there.' }] } };
+  const spoken = [tool('m6b', 7, 'three', 'Let me check.')];
+  for (const [i, compress] of [swap(chat.map(m => m.id), history, 20), [{ $set: { messages: history } }]].entries()) {
+    expect(await turns([...live(chat), ...compress, { $rewindTo: 'd1' }, late, ...live(next)])).toEqual(said([...early, say('t0', 7, 'gemini', 'Nothing in there.'), ...next]));
+    const copies = [summary('s1', 20), ack('a1', 20), tool('d3', 20, 'three')];
+    const again = i ? [{ $set: { messages: copies } }] : swap([...early, ...spoken].map(m => m.id), copies, 20);
+    expect(await turns([...live([...early, ...spoken]), ...again, tool('d3', 20, 'three', 'Let me check.'), tick(21), ...live(next)])).toEqual(said([...early, ...spoken, ...next]));
+  }
+});

@@ -385,6 +385,24 @@ describe('Gemini CLI: a chat that compressed itself', () => {
     }
   });
 
+  test('withholds two answers in a row when the result is only in a history that joins them', async () => {
+    const told = [...early.slice(0, 3), cite({ ...early[3]!, content: '' }), early[5]!, say('m7', 7, 'gemini', 'It was in May.')];
+    const history = [...copies.slice(0, 2), cite({ ...copies[2]!, content: '' }, EXCERPT), say('j1', 20, 'gemini', 'It was 1906.\nIt was in May.')];
+    for (const log of [[...told, ...compress(history)], [...told, { $set: { messages: history } }]]) {
+      const got = spoken([await read([...log, ...next])]);
+      expect(got.slice(0, 5)).toEqual([...KEPT, OMITTED, OMITTED]);
+      expect(got.join()).not.toMatch(/1906|May|tents/);
+    }
+  });
+
+  test('keeps withholding after a rewind to the copy of a later tool call that has nothing to do with the library', async () => {
+    const file = { ...say('m8', 8, 'gemini', ''), toolCalls: [{ id: 't2', name: 'read_file', args: {}, result: [{ functionResponse: { id: 't2', name: 'read_file', response: { output: '' } } }] }] };
+    const told = [...early.slice(0, 3), cite({ ...early[3]!, content: '' }, EXCERPT), file, say('m9', 9, 'gemini', 'The file is empty.')];
+    const history = [...copies.slice(0, 2), { ...file, id: 'c8', timestamp: ts(20) }, say('c9', 20, 'gemini', 'The file is empty.')];
+    for (const log of [[...told, ...history, { $patch: { removeIds: told.map((m) => m.id) } }, { $set: { lastUpdated: ts(20) } }], [...told, { $set: { messages: history } }]])
+      expect(spoken([await read([...log, { $rewindTo: 'c8' }, ...next])])).toEqual([...KEPT, 'user: Thanks.', OMITTED]);
+  });
+
   test('keeps the replies after the user rewinds past the copy of a tool call that says nothing', async () => {
     const silent = early.map((m) => (m.id === 'm4' ? cite({ ...m, content: '' }, EXCERPT) : m));
     const history = [...copies.slice(0, 2), cite({ ...copies[2]!, content: '' }, EXCERPT), ...copies.slice(3)];
