@@ -9866,6 +9866,13 @@
       },
       {
         "kind": "function",
+        "name": "trimBody",
+        "signature": [
+          "(text: string) => string"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "validatorFrontmatterFence",
         "signature": [
           "(lines: readonly string[]) => { firstNonEmpty: number; opens: boolean; closeLine: number; }"
