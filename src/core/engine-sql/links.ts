@@ -24,7 +24,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
-import { isTemporalLinkType, relationshipFilterSql, temporalLinkJoinSql, TEMPORAL_LINK_SELECT_SQL, annotateTemporalRow } from '../link-validity.ts';
+import { isTemporalLinkType, relationshipFilter, temporalLinkJoinSql, TEMPORAL_LINK_SELECT_SQL, annotateTemporalRow } from '../link-validity.ts';
 import type { LinkReadScope } from '../link-validity.ts';
 import { refreshRelationshipsSql } from './link-temporal.ts';
 
@@ -42,7 +42,7 @@ async function runLinkRead(exec: ScopedRead, opts: LinkReadScope | undefined, st
 
 /** WHERE fragment that keeps only edges matching the caller's temporal policy (walks and fanout). */
 function temporalWalkFilter(alias: string, opts?: LinkReadScope) {
-  return opts?.temporal ? trustedSql(`AND ${relationshipFilterSql(alias, { ...opts.temporal, excludePrivate: opts.excludePrivate })}`) : sqlFragment``;
+  return opts?.temporal ? sqlFragment`AND ${relationshipFilter(alias, { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : sqlFragment``;
 }
 
 const liveLinkEndpoints = sqlFragment`f.deleted_at IS NULL AND t.deleted_at IS NULL
@@ -81,7 +81,7 @@ function linkPageSql(opts: LinkReadScope | undefined, near: 'from' | 'to') {
     ? sqlFragment``
     : rel.keep === 'match'
       ? sqlFragment` ${temporalWalkFilter('l', { temporal: rel.policy, excludePrivate: opts?.excludePrivate })}`
-      : sqlFragment` ${trustedSql(`AND NOT (${relationshipFilterSql('l', { ...rel.policy, excludePrivate: opts?.excludePrivate })})`)}`;
+      : sqlFragment` AND NOT (${relationshipFilter('l', { ...rel.policy, excludePrivate: opts?.excludePrivate })})`;
   const linkType = page.linkType !== undefined ? sqlFragment` AND l.link_type = ${page.linkType}` : sqlFragment``;
   const ft = page.fromType;
   const fromType = !ft
