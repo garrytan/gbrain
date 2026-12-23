@@ -307,7 +307,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw('CREATE SCHEMA other_app_example');
       await engine.transaction(async tx => {
         await tx.executeRaw('SET LOCAL search_path TO other_app_example, public');
-        expect(await assertTableNamesFree(kind, q => tx.executeRaw(q))).toEqual({ holdsBrain: true });
+        expect(await assertTableNamesFree(kind, q => tx.executeRaw(q))).toEqual({ holdsBrain: false });
         await tx.executeRaw('CREATE TABLE other_app_example.facts (id int)');
         expect((await refusal(assertTableNamesFree(kind, q => tx.executeRaw(q)))).detail).toBe('other_app_example.facts');
         await tx.executeRaw('SET LOCAL search_path TO public, other_app_example');
@@ -323,9 +323,19 @@ for (const kind of testBackends()) {
       expect(error.fix?.user_message).toContain('move nothing: check the database URL, or restore the tables it lost');
     }, 300_000);
 
-    test.if(kind === 'postgres')('a table another application creates while setup waits for the schema lock is refused', async () => {
+    test.if(kind === 'postgres').each([
+      ['', ''],
+      [', also when a schema further along the search path has a brain table', 'archive_example'],
+    ])('a table another application creates while setup waits for the schema lock is refused%s', async (_name, archive) => {
       const where = await create();
-      const engine = await connect(where);
+      let engine = await connect(where);
+      if (archive) {
+        await engine.executeRaw(`CREATE SCHEMA ${archive}`);
+        await engine.executeRaw(`CREATE TABLE ${archive}.gbrain_cycle_locks (holder_pid int, ttl_expires_at timestamptz)`);
+        await engine.executeRaw(`ALTER DATABASE ${where} SET search_path TO public, ${archive}`);
+        await close(engine);
+        engine = await connect(where);
+      }
       const other = postgres(databaseUrl(where), { max: 1, prepare: false });
       try {
         await other.unsafe(`SELECT pg_advisory_lock(${INIT_SCHEMA_LOCK_KEY})`);
@@ -355,6 +365,7 @@ for (const kind of testBackends()) {
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '7'), ('search.mode', 'theirs')"],
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', '2024'), ('search.mode', 'theirs')"],
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('version', 'v7'), ('search.mode', 'theirs')"],
+        ['CREATE TABLE config (key text PRIMARY KEY, value text)', `INSERT INTO config VALUES ('version', '${LATEST_VERSION}.1'), ('search.mode', 'theirs')`],
         ['CREATE TABLE config (key text PRIMARY KEY, value text)', "INSERT INTO config VALUES ('search.mode', 'theirs')"],
         ['CREATE TABLE config (id int PRIMARY KEY, data jsonb)', "INSERT INTO config VALUES (1, '{}')"],
       ];

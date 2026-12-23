@@ -61,27 +61,28 @@ function takenNamesError(names: readonly string[]): OperationError {
   const move = `${one ? 'move that table' : 'move each of those tables'} to a schema of its own (not public, and not on gbrain's search_path) with ALTER TABLE ${names[0]} SET SCHEMA <other_schema> ` +
     '(its indexes and constraints move with it) and point that application there';
   return opError('foreign_table',
-    `Schema setup stopped before changing anything: ${shown} already exist${one ? 's' : ''} and gbrain found no brain of its own in this database. ` +
+    `Schema setup stopped before changing anything: ${shown} already exist${one ? 's' : ''} and gbrain doesn't recognise ${one ? 'it' : 'them'} as part of a brain. ` +
     `gbrain creates ${one ? 'a table' : 'tables'} with ${one ? 'that name' : 'those names'}, so ${one ? 'this one is' : 'these are'} probably another application's. ` +
     `If your brain should already be here, move nothing: check the database URL, or restore the tables it lost. Otherwise give gbrain its own database, or ${move}; then run the same gbrain command again.`,
     `Ask the user before changing ${one ? 'that table' : 'those tables'}: ${one ? 'it holds' : 'they hold'} another application's data, and moving ${one ? 'it' : 'them'} affects that application.`,
     { detail: shown, fix: {
       ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
       why: `Once ${one ? 'the name is' : 'the names are'} free, the same command creates gbrain's own ${one ? 'table' : 'tables'}.`,
-      user_message: `Your database already has ${shown}, and gbrain found no brain of its own there; ${one ? 'that table is' : 'those tables are'} probably another application's. ` +
+      user_message: `Your database already has ${shown}, and gbrain doesn't recognise ${one ? 'it' : 'them'} as part of a brain; ${one ? 'it is' : 'they are'} probably another application's. ` +
         `gbrain stopped before changing anything. If your brain should already be in this database, move nothing: check the database URL, or restore the tables it lost. Otherwise either give gbrain its own database, or ${move}. Then run the same gbrain command again.`,
     } });
 }
 
 /**
  * Throws `foreign_table` when the schema gbrain creates its tables in holds no brain, and any schema in reach without one
- * already has one of gbrain's names. `holdsBrain` says whether a brain is why nothing was refused.
+ * already has one of gbrain's names. `holdsBrain` is about that first schema only: without a brain in it, setup is a
+ * first setup and asks again once it holds the schema lock.
  */
 export async function assertTableNamesFree(kind: SqlEngineKind, query: Query): Promise<{ holdsBrain: boolean }> {
   const reached = await query(takenNamesSql(kind));
   if (reached.some(row => row.home && row.holds_brain)) return { holdsBrain: true };
   const taken = reached.filter(row => !row.holds_brain);
-  if (taken.length === 0) return { holdsBrain: reached.length > 0 };
+  if (taken.length === 0) return { holdsBrain: false };
   if (taken.length === 1) await assertOwnedTableShapes(async sql => (await query(sql))[0], { firstSetup: true }); // names the column that differs
   throw takenNamesError(taken.map(row => String(row.name)));
 }
