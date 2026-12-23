@@ -118,6 +118,13 @@ export function archiveDayBaseSlug(harness: TranscriptFormat, day: string, label
   return 'conversations/' + harness + '/' + day + '/' + safe + '-' + transcriptSlugId(conversationKey).slice(0, 8);
 }
 
+/** The slug of a day's part: the base slug, then -p2, -p3 and on. */
+export const archivePartSlug = (baseSlug: string, part: number): string => (part === 1 ? baseSlug : baseSlug + '-p' + part);
+
+/** The slugs of a day's parts from first to last. */
+export const dayPartSlugs = (baseSlug: string, first: number, last: number): string[] =>
+  Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => archivePartSlug(baseSlug, first + i));
+
 export function archiveDayId(harness: TranscriptFormat, conversationKey: string, day: string, part: number): string {
   return harness + '-' + transcriptFullId(conversationKey) + '-d' + day.replace(/-/g, '') + '-p' + part;
 }
@@ -154,11 +161,14 @@ export interface ArchiveDayInput {
   owner?: SpeakerOwnerStamp;
   /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
   omitCronJobStamp?: boolean;
+  /** Pages already hold the start of this day under slug: render these messages as its parts from first on. */
+  after?: { slug: string; first: number };
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
 }
 
-export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
+/** last: the number of the day's last part. */
+export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number; last: number }
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
@@ -169,12 +179,13 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
   };
-  const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
+  const rendered = renderSessionParts(sub, { sourcePath: '', layout: input.after ? 'split' : 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
   const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
   const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues);
-  const baseSlug = archiveDayBaseSlug(harness, day, label, conversationKey);
+  const baseSlug = input.after?.slug ?? archiveDayBaseSlug(harness, day, label, conversationKey);
   const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
-  const single = rendered.parts.length === 1;
+  const before = (input.after?.first ?? 1) - 1;
+  const single = !before && rendered.parts.length === 1;
   const archive = {
     layout: 'day',
     harness,
@@ -191,22 +202,23 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(input.embeddingHold ? { embedding_hold: input.embeddingHold } : {}),
   };
   const parts = rendered.parts.map((part): RenderedPart => {
-    const slug = part.part === 1 ? baseSlug : baseSlug + '-p' + part.part;
-    const frontmatterId = archiveDayId(harness, conversationKey, day, part.part);
+    const number = before + part.part;
+    const slug = archivePartSlug(baseSlug, number);
+    const frontmatterId = archiveDayId(harness, conversationKey, day, number);
     const imported = part.frontmatter.transcript_import as Record<string, unknown>;
     const frontmatter: Record<string, unknown> = {
       type: 'conversation',
-      title: harness + ' ' + label + ' ' + day + (single ? '' : ' (part ' + part.part + ')'),
+      title: harness + ' ' + label + ' ' + day + (single ? '' : ' (part ' + number + ')'),
       date: day,
       id: frontmatterId,
       ...(input.readableBy ? { readable_by: input.readableBy } : {}),
-      transcript_import: { ...imported, layout: 'day', day },
+      transcript_import: { ...imported, part: number, layout: 'day', day },
       transcript_archive: archive,
       ...(part.frontmatter[SPEAKER_OWNER_KEY] ? { [SPEAKER_OWNER_KEY]: part.frontmatter[SPEAKER_OWNER_KEY] } : {}),
     };
-    return { ...part, slug, frontmatterId, frontmatter, content: renderPartContent(frontmatter, part.body) };
+    return { ...part, part: number, slug, frontmatterId, frontmatter, content: renderPartContent(frontmatter, part.body) };
   });
-  return { baseSlug, parts, messages: slice.messages.length };
+  return { baseSlug, parts, messages: slice.messages.length, last: before + parts.length };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
