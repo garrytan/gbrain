@@ -26,6 +26,7 @@ import { fileHasTimes, transcriptFullId, transcriptSlugId } from './types.ts';
 import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import type { KnownRedaction } from './known-secrets.ts';
 import { holdsContextMarks, keepSavedTurns, readSavedTurns, sameWords } from './saved-turns.ts';
+import type { PageFile } from './saved-page.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -162,6 +163,8 @@ export interface ArchiveDayInput {
   omitCronJobStamp?: boolean;
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
+  /** The page's file, when the archive writes into a git checkout. */
+  onDisk?: PageFile;
 }
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
@@ -255,7 +258,7 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
     const { pending: { hash, complete, requests }, ...rest } = before;
     if (states.length === requests.length && states.every(s => s === 'committed')) before = { ...rest, hash, complete };
   }
-  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), input.slice.messages) : null;
+  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), input.slice.messages, input.onDisk) : null;
   if (!saved) return { ...write, before, state: lost && before.hash ? 'kept' : 'write' };
   // A file without message times (Grok) dates its last message by the chat's last activity, so that one was saved under the page's last time.
   // After a refused write the ledger can name messages that were never saved.

@@ -499,3 +499,69 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     for (const m of said(early)) expect(await archived()).toContain(m[2]!);
   }, 120_000);
 });
+
+test('the copy of a tool call belongs to that call: a rewind to it leaves an earlier call alone, and an answer copied as only its call is shown once', async () => {
+  const tool = (id: string, minute: number, call: string, text = '') => ({ ...say(id, minute, 'gemini', text), toolCalls: [{ id: call, name: 'read_file', status: 'success' }] });
+  const answer = say('t2', 10, 'gemini', 'The file is empty.');
+  const chat = [...early, tool('t0', 7, 'one'), tool('t1', 9, 'two'), answer];
+  const history = [summary('s1', 20), ack('a1', 20), tool('d1', 20, 'two'), { ...answer, id: 'd2', timestamp: at(20) }];
+  const late = { $patch: { id: 't0', content: [{ text: 'Nothing in there.' }] } };
+  const spoken = [tool('m6b', 7, 'three', 'Let me check.')];
+  for (const [i, compress] of [swap(chat.map(m => m.id), history, 20), [{ $set: { messages: history } }]].entries()) {
+    expect(await turns([...live(chat), ...compress, { $rewindTo: 'd1' }, late, ...live(next)])).toEqual(said([...early, say('t0', 7, 'gemini', 'Nothing in there.'), ...next]));
+    const copies = [summary('s1', 20), ack('a1', 20), tool('d3', 20, 'three')];
+    const again = i ? [{ $set: { messages: copies } }] : swap([...early, ...spoken].map(m => m.id), copies, 20);
+    expect(await turns([...live([...early, ...spoken]), ...again, tool('d3', 20, 'three', 'Let me check.'), tick(21), ...live(next)])).toEqual(said([...early, ...spoken, ...next]));
+    // What the copy says later is its own turn, unless it is what the call said.
+    for (const other of [tool('d3', 20, 'three', 'No.'), tool('d3', 20, 'three', 'No results in the whole folder.')])
+      for (const later of [{ $patch: { id: 'd3', content: other.content } }, { $set: { messages: [...copies.slice(0, 2), other] } }, other]) {
+        const session = await parse([...live([...early, ...spoken]), ...again, later, tick(21)]);
+        expect(session.messages.map(m => [m.timestamp, m.role, m.text])).toEqual(said([...early, ...spoken, other]));
+        expect(session.filteredMessageIds ?? []).not.toContain(archiveMessageId({ role: 'assistant', timestamp: at(20), text: said([other])[0]![2]! }));
+      }
+  }
+});
+
+describe('a spoken tool call that is copied without its text', () => {
+  const TEXT = 'Let me check all the files in the folder.';
+  const call = (id: string, minute: number, text: string) => ({ ...say(id, minute, 'gemini', text), toolCalls: [{ id: 'three', name: 'read_file', status: 'success' }] });
+  const chat = [...early, call('m7', 7, TEXT), say('m8', 8, 'user', 'And?'), say('m9', 9, 'gemini', 'All good.')];
+  const copies = [...compressed, call('c7', 20, ''), say('c8', 20, 'user', 'And?'), say('c9', 20, 'gemini', 'All good.')];
+  const logs = [swap(chat.map(m => m.id), copies, 20), [{ $set: { messages: copies } }]].map(compress => [...live(chat), ...compress]);
+
+  test('is still that call: a rewind to it, or past it, takes back what the user chose', async () => {
+    for (const log of logs)
+      for (const [to, kept] of [['s1', 4], ['c5', 4], ['c7', 6], ['c8', 7]] as const) {
+        const rewound = [...log, { $rewindTo: to }, ...live(next)];
+        expect(await turns(rewound)).toEqual(said([...chat.slice(0, kept), ...next]));
+        expect(await unclear(rewound)).toBe(0);
+      }
+  });
+
+  test('keeps another answer that is written under the copy bit by bit', async () => {
+    for (const log of logs)
+      for (const [parts, own] of [[['Let me', 'Let me try again.'], [say('c7', 20, 'gemini', 'Let me try again.')]], [['Let me', 'Let me check all'], []], [[TEXT, 'Let me check …'], []]] as const) {
+        const session = await parse([...log, ...parts.map(text => ({ $patch: { id: 'c7', content: [{ text }] } })), tick(21)]);
+        expect(session.messages.map(m => [m.timestamp, m.role, m.text])).toEqual(said([...chat, ...own]));
+        for (const m of own) expect(session.filteredMessageIds ?? []).not.toContain(archiveMessageId({ role: 'assistant', timestamp: m.timestamp, text: 'Let me try again.' }));
+      }
+  });
+});
+
+test('the answer to a copied tool call does not stand for the call, so a rewind past both keeps an earlier turn with the same words', async () => {
+  const fn = (key: 'functionCall' | 'functionResponse') => ({ [key]: { id: 't1', name: 'read_file', ...(key === 'functionCall' ? { args: {} } : { response: { output: 'owner: Alice' } }) } });
+  const call = { ...say('m4', 4, 'gemini', 'Let me check.'), toolCalls: [{ id: 't1', name: 'read_file', args: {}, result: [fn('functionResponse')] }] };
+  for (const [first, joined] of [['Let me check.', true], ['Let me check.', false], ['One moment.', true]] as const) {
+    const chat = [say('m1', 1, 'user', 'Check the file.'), say('m2', 2, 'gemini', first), call, say('m5', 5, 'gemini', 'The file is clean.')];
+    const middle = joined ? [{ ...say('c4', 30, 'gemini', ''), content: [{ text: 'Let me check.' }, fn('functionCall')] }, { ...say('r4', 30, 'user', ''), content: [fn('functionResponse')] }]
+      : [say('c2', 30, 'gemini', 'Let me check.'), { ...say('c4', 30, 'gemini', ''), content: [fn('functionCall')] }, { ...say('r4', 30, 'user', ''), content: [fn('functionResponse')] }];
+    const history = [summary('s2', 30), ack('a2', 30), ...middle, say('c5', 30, 'gemini', 'The file is clean.')];
+    const kept = joined ? 2 : 1;
+    for (const compress of [swap(chat.map(m => m.id), history, 30), [{ $set: { messages: history } }]]) {
+      const log = [...live(chat), ...compress];
+      expect(await turns(log)).toEqual(said(chat));
+      const last = say('n1', 31, 'user', 'What is next?');
+      expect(await turns([...log, { $rewindTo: 's2' }, ...live([last])])).toEqual(said([...chat.slice(0, kept), last]));
+    }
+  }
+});

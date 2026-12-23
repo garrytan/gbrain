@@ -8,6 +8,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { TRUSTED_IMPORTER_VIAS } from '../persistence/content-author-schema.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { bodyLines } from '../page-body/segment-lines.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { isDatedTimelineLine } from '../timeline-citations.ts';
@@ -74,8 +75,11 @@ export function pageTurns(lines: readonly string[]): { above: string; turns: Sav
   };
 }
 
+/** The text of a page's file, where the archive writes files into a git checkout: someone may have edited one that no sync has read yet. */
+export type PageFile = (slug: string) => string | null;
+
 /** The live pages `baseSlug`, `baseSlug-p2`, ... with the ids `${idPrefix}1`, ..., in order. */
-export async function readSavedParts(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string): Promise<SavedPart[]> {
+export async function readSavedParts(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, onDisk?: PageFile): Promise<SavedPart[]> {
   const wrote = (legacy: boolean) => TRUSTED_IMPORTER_VIAS.map((_, i) => importerWroteLiveTextSql('p', `$${i + 4}`, { legacy })).join(' OR ');
   const rows = await engine.executeRaw<{ id: number; slug: string; fid: string; revision: string; segmented: boolean; imported: boolean; owner_known: boolean; last_ts: string | null; readable_by: unknown }>(
     `SELECT p.id, p.slug, p.frontmatter->>'id' AS fid, p.knowledge_revision::text AS revision, p.body_storage = 'segmented' AS segmented, COALESCE(${wrote(false)}, false) AS imported,
@@ -85,7 +89,7 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
   const partOf = (row: { fid: string }) => (row.fid?.startsWith(idPrefix) ? Number(row.fid.slice(idPrefix.length)) : NaN);
   const out: SavedPart[] = [];
   for (const row of rows.filter(one => Number.isSafeInteger(partOf(one))).sort((a, b) => partOf(a) - partOf(b))) {
-    const [lines, timeline]: [string[], string[]] = [[], []];
+    let [lines, timeline]: [string[], string[]] = [[], []];
     if (row.segmented) {
       const page = { id: Number(row.id), slug: row.slug, source_id: sourceId };
       for await (const block of bodyLines(engine, page, { regions: ['truth'] })) for (const line of block) lines.push(line);
@@ -95,10 +99,14 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
       lines.push(...regions.truth.split('\n'));
       timeline.push(...regions.timeline.split('\n'));
     }
+    const file = onDisk?.(row.slug);
+    const now = file ? parseMarkdown(file) : undefined;
+    const changed = !!now && (now.compiled_truth !== lines.join('\n').trim() || now.timeline !== timeline.join('\n').trim());
+    if (changed) [lines, timeline] = [now.compiled_truth.split('\n'), now.timeline.split('\n')];
     // A `## Timeline` line in the text put what follows it into the page's timeline; dated rows alone are a timeline of the page's own.
     const said = timeline.some(line => MESSAGE_ANCHOR_RE.test(line)) || !timeline.some(isDatedTimelineLine);
     out.push({
-      slug: row.slug, part: partOf(row), revision: row.revision, edited: !row.imported, ownerKnown: row.owner_known === true,
+      slug: row.slug, part: partOf(row), revision: row.revision, edited: changed || !row.imported, ownerKnown: !changed && row.owner_known === true,
       ...(row.last_ts ? { lastTime: row.last_ts } : {}), ...(Array.isArray(row.readable_by) ? { readableBy: row.readable_by.map(String) } : {}),
       ...pageTurns(said ? [...lines, ...timeline] : lines), timeline: said ? '' : timeline.join('\n').trim(),
     });
@@ -152,13 +160,13 @@ export async function withoutAddedText(engine: BrainEngine, sourceId: string, pa
  * that no longer has a part of its own gives its text to the last one. The revision goes along, so that a write that
  * checks it refuses when someone wrote on the page in between.
  */
-export async function keepAddedText(engine: BrainEngine, sourceId: string, baseSlug: string, parts: readonly RenderedPart[]): Promise<void> {
+export async function keepAddedText(engine: BrainEngine, sourceId: string, baseSlug: string, parts: readonly RenderedPart[], onDisk?: PageFile): Promise<void> {
   const first = parts[0];
   if (!first) return;
   const now = parts.flatMap(part => pageTurns(part.body.split('\n')).turns);
   const notes = parts.map((): string[] => []);
   const rows = parts.map((): string[] => []);
-  for (const saved of await readSavedParts(engine, sourceId, baseSlug, first.frontmatterId.replace(/\d+$/, ''))) {
+  for (const saved of await readSavedParts(engine, sourceId, baseSlug, first.frontmatterId.replace(/\d+$/, ''), onDisk)) {
     const to = Math.min(saved.part, parts.length) - 1;
     if (parts[to]!.slug === saved.slug) parts[to]!.revision = saved.revision;
     const own = await ownLengths(engine, sourceId, saved, now);

@@ -31,6 +31,7 @@ import {
   type TranscriptAdapter,
   type TranscriptMessage,
 } from './types.ts';
+import { LibraryMarkTracker, withholdReply } from '../libraries/session-mark.ts';
 
 export const SPEC_TARGET: HostSpecTarget = {
   id: 'gemini-cli-transcript-2026-12',
@@ -61,6 +62,7 @@ interface GeminiMessage {
   type?: string;
   content?: unknown;
   displayContent?: unknown;
+  toolCalls?: unknown;
 }
 
 interface GeminiMetadata {
@@ -398,6 +400,13 @@ function saidBy(msg: GeminiMessage | undefined): string {
   return text && `${msg!.type}:${text}`;
 }
 
+/** The tool calls a message makes or answers, each by its id and tool. */
+function toolCallIds(msg: GeminiMessage | undefined): string[] {
+  const parts = Array.isArray(msg?.content) ? (msg.content as Array<Record<string, { id?: unknown; name?: unknown } | undefined> | null>) : [];
+  const calls = Array.isArray(msg?.toolCalls) ? (msg.toolCalls as Array<{ id?: unknown; name?: unknown } | null>) : [];
+  return [...calls, ...parts.map((part) => part?.functionCall ?? part?.functionResponse)].flatMap((call) => (typeof call?.id === 'string' && call.id ? [JSON.stringify([call.id, call.name])] : []));
+}
+
 /** A list or a patch carries what the model is sent for a turn, which can say less than was said: then the turn stays as it is. */
 const saysMore = (msg: GeminiMessage, than: GeminiMessage | undefined) => saidBy(msg).length > saidBy(than).length;
 
@@ -422,11 +431,13 @@ const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefi
 class GeminiLog {
   readonly messages = new Map<string, GeminiMessage>();
   /** Every version of every message the log ever held: an archived day may lose one of these when it is no longer a turn. */
-  readonly recorded: GeminiMessage[] = [];
+  readonly recorded: Array<{ id: string; msg: GeminiMessage }> = [];
   /** `$rewindTo` records that may not be the user's, so the turns they name are kept. */
   unclearRemovals = 0;
   /** A copy's id with the id of the turn it copies; a summary's or its acknowledgement's with null. */
   private standIns = new Map<string, string | null>();
+  /** Copies known only by the id of their tool call: they said nothing, so what one says later can be its own. */
+  private silentCopies = new Set<string>();
   /** Messages of a history written anew that match no turn: two turns can be sent as one. */
   private unmatched = new Set<string>();
   /** Turns a history written anew left out: they were said before the ones it copies. */
@@ -449,16 +460,17 @@ class GeminiLog {
       this.withoutId.set(key, nth + 1);
       id = `__msg_${nth}_${key}`;
     }
-    const known = this.last.has(id);
+    const before = this.last.get(id);
     this.last.set(id, msg);
-    this.recorded.push(msg);
+    this.recorded.push({ id, msg });
     const original = this.standIns.get(id);
     if (original !== undefined) {
       // A copy is written again when its tool call ends, or with the rest of the answer: still the same turn, unless it
       // now says something else.
       const turn = this.messages.get(original ?? '');
-      const completes = !!turn && saidBy(msg).startsWith(saidBy(turn));
-      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && !saysMore(msg, turn))) {
+      const completes = !!turn && !!saidBy(turn) && saidBy(msg).startsWith(saidBy(turn));
+      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && saidBy(before) && !this.silentCopies.has(id) && !saysMore(msg, turn))) {
+        if (completes) this.silentCopies.delete(id);
         if (completes && saysMore(msg, turn)) this.keep(original!, { ...msg, id: turn.id, timestamp: turn.timestamp });
         if (original !== null) this.sentAs(original, msg);
         return id;
@@ -471,14 +483,14 @@ class GeminiLog {
       return id;
     }
     this.shortened.delete(id);
-    if (from === 'turn' && !(known && this.sent.includes(id))) this.sent.push(id);
+    if (from === 'turn' && !(before && this.sent.includes(id))) this.sent.push(id);
     this.keep(id, earlier && !utcTimestamp(msg.timestamp) ? { ...msg, timestamp: earlier.timestamp } : msg);
     return id;
   }
 
   private keep(id: string, turn: GeminiMessage): void {
     this.messages.set(id, turn);
-    this.recorded.push(turn);
+    this.recorded.push({ id, msg: turn });
   }
 
   private sentAs(id: string, msg: GeminiMessage): void {
@@ -555,8 +567,10 @@ class GeminiLog {
   private replaceSent(ids: Iterable<string>, added: string[]): void {
     // A copy says what the model was sent for the turn, or the whole turn.
     const turns = [...ids].map((id) => ({ id, what: this.sentText(id), whole: saidBy(this.messages.get(id)) })).filter(({ what }) => what);
-    if (!turns.length) return;
+    const calls = [...ids].map((id) => ({ id, type: this.messages.get(id)?.type, calls: toolCallIds(this.messages.get(id)) })).filter((one) => one.calls.length);
+    if (!turns.length && !calls.length) return;
     const free = new Set(turns);
+    const freeCalls = new Set(calls);
     const news = added.map((id) => this.messages.get(id));
     const found = new Map<string, string | null>();
     // Latest first: the copies are of the latest turns, and an answer given twice is copied from its last place.
@@ -566,7 +580,23 @@ class GeminiLog {
         continue;
       }
       const what = saidBy(news[i]);
-      const turn = what ? turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what)) : undefined;
+      if (!what) {
+        // A tool call or its result can say nothing; then the call's id tells what it is a copy of.
+        const same = toolCallIds(news[i]);
+        const copied = calls.filter((one) => one.calls.some((call) => same.includes(call)));
+        const call = copied.findLast((one) => freeCalls.has(one) && one.type === news[i]!.type) ?? copied.at(-1);
+        if (call) {
+          freeCalls.delete(call);
+          // The answer to a call is no copy of it: the call's own copy, before it, can still say what the call said.
+          if (call.type === news[i]!.type) for (const turn of free) if (turn.id === call.id) free.delete(turn);
+          this.silentCopies.add(added[i]!);
+          found.set(added[i]!, call.id);
+        }
+        continue;
+      }
+      const ofCall = new Set(calls.filter((one) => one.calls.some((call) => toolCallIds(news[i]).includes(call))).map((one) => one.id));
+      const same = turns.filter((one) => free.has(one) && (one.what === what || one.whole === what));
+      const turn = same.findLast((one) => ofCall.has(one.id)) ?? same.at(-1);
       if (!turn) continue;
       free.delete(turn);
       found.set(added[i]!, this.standIns.has(turn.id) ? null : turn.id);
@@ -601,17 +631,19 @@ class GeminiLog {
 
   private applyRewind(rewindId: string, byUser: boolean): void {
     const at = this.sent.indexOf(rewindId);
-    const turnOf = (id: string) => (this.standIns.has(id) ? this.standIns.get(id)! : id);
     // A rewind to a copy takes back the turn it copies, one to a summary the first turn sent after it, and with it what
-    // was said later. A turn the model is still sent was not taken back, nor what was said before that; the copy of a tool
-    // call matches no turn, says nothing and stands behind them all, so it does not show how far they reach.
-    const dropped = (at < 0 ? [] : this.sent.splice(at)).map(turnOf).filter((id) => id !== null);
+    // was said later. A turn the model is still sent was not taken back, nor what was said before that. The copy of a
+    // tool call can say nothing and match no call, and then stands behind them all; what a history left out after the call,
+    // before the first turn that says something, was not taken back either.
+    const dropped = (at < 0 ? [] : this.sent.splice(at)).map((id) => this.turnOf(id)).filter((id) => id !== null);
     const says = (id: string) => saidBy(this.messages.get(id)) !== '';
     const ids = [...this.messages.keys()];
-    const still = new Set(this.sent.map(turnOf));
-    const named = dropped.length ? Math.min(...[dropped[0]!, dropped.find(says) ?? dropped[0]!].map((id) => ids.indexOf(id))) : -1;
-    const from = Math.max(named, ids.findLastIndex((id) => still.has(id) && says(id)) + 1);
-    const later = named < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
+    const still = new Set(this.sent.map((id) => this.turnOf(id)));
+    const spoken = dropped.some(says) ? ids.indexOf(dropped.find(says)!) : Infinity;
+    const first = dropped.length ? Math.min(ids.indexOf(dropped[0]!), spoken) : -1;
+    const left = first === spoken ? -1 : ids.findLastIndex((id, i) => i < spoken && this.summed.has(id));
+    const from = Math.max(first, left + 1, ids.findLastIndex((id) => still.has(id) && says(id)) + 1);
+    const later = first < 0 ? [] : ids.slice(from).filter((id) => !still.has(id));
     // A history written anew left out only turns before those it copies. With one of them after the turn named here, a copy
     // was matched with the wrong turn, or is of two at once: it does not show what was taken back, so everything stays.
     const back = later.some((id) => this.summed.has(id)) ? [] : later;
@@ -624,6 +656,48 @@ class GeminiLog {
     for (const id of back) {
       this.messages.delete(id);
     }
+  }
+
+  /**
+   * The turns that follow text the model read from a reference library, or null when it read none. The result can stand
+   * only in a copy of the call, whatever the copy says, so it counts from the first message with that call's id on.
+   */
+  afterLibraryText(): Set<string> | null {
+    const read = new LibraryMarkTracker();
+    const versions = new Map<string, GeminiMessage[]>();
+    const results = new Map<string, GeminiMessage[]>();
+    const caller = new Map<string, string>();
+    const add = (to: Map<string, GeminiMessage[]>, id: string, msg: GeminiMessage) => {
+      const all = to.get(id);
+      if (all) all.push(msg);
+      else to.set(id, [msg]);
+    };
+    for (const { id, msg } of this.recorded) {
+      read.observe(msg);
+      const turn = this.turnOf(id) ?? id;
+      add(versions, turn, msg);
+      for (const call of toolCallIds(msg)) {
+        const by = caller.get(call);
+        if (by === undefined) {
+          // A call the user took back read nothing for the turns that are left; a copy they took back can still hold what a call read.
+          if (this.messages.has(turn)) caller.set(call, turn);
+        } else if (by !== turn) add(this.messages.get(by)!.type === msg.type ? versions : results, by, msg);
+      }
+    }
+    if (!read.marked) return null;
+    const after = new Set<string>();
+    const library = new LibraryMarkTracker();
+    for (const id of this.messages.keys()) {
+      for (const msg of versions.get(id) ?? []) library.observe(msg);
+      if (library.marked) after.add(id);
+      for (const msg of results.get(id) ?? []) library.observe(msg);
+    }
+    return after;
+  }
+
+  /** The turn a message is or copies; null for a summary and its acknowledgement. */
+  turnOf(id: string): string | null {
+    return this.standIns.has(id) ? this.standIns.get(id)! : id;
   }
 
   /** With the turns it replaced no longer in the log, a summary is all that is left of them: kept, but not as the user's words. */
@@ -836,17 +910,25 @@ export const geminiCliAdapter: TranscriptAdapter = {
     };
     const summaries = log.loneSummaries();
     const turns: TranscriptMessage[] = [];
-    for (const msg of log.messages.values()) {
+    // From the first text out of a reference library on, the assistant's replies are left out (libraries/session-mark.ts).
+    const afterLibrary = log.afterLibraryText();
+    const leftOut = (id: string, turn: TranscriptMessage) => turn.role === 'assistant' && afterLibrary?.has(log.turnOf(id) ?? id) === true;
+    for (const [id, msg] of log.messages) {
       const turn = toTurn(msg);
-      if (turn) turns.push(summaries.has(msg) ? { ...turn, role: 'assistant' } : turn);
+      if (turn && summaries.has(msg)) turn.role = 'assistant';
+      if (turn) turns.push(leftOut(id, turn) ? withholdReply(turn) : turn);
       else if ((msg.type === 'user' || msg.type === 'gemini') && !isRecognizedNonTextTurn(msg)) malformedTurns++;
     }
     // An archived day may lose only what the log took out, and only when every line of it was read.
     const kept = new Set(turns.map(archiveMessageId));
-    const removed = skippedLines || malformedTurns ? [] : log.recorded
-      .flatMap((msg) => toTurn(msg) ?? [])
+    const removed = skippedLines || malformedTurns ? [] : log.recorded.flatMap(({ id, msg }) => {
+      const turn = toTurn(msg);
+      if (!turn) return [];
       // A summary read before the log said what it replaces was kept as the assistant's.
-      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn])).filter((turn) => !kept.has(archiveMessageId(turn)));
+      const saved = turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn];
+      // A reply left out now may stand in full on a page saved before; the text put in its place holds nothing to lose.
+      return saved.flatMap((one) => [...(leftOut(id, one) ? [] : [one]), ...(afterLibrary && one.role === 'assistant' ? [withholdReply(one)] : [])]);
+    }).filter((turn) => !kept.has(archiveMessageId(turn)));
 
     const ancestry = resolveChatAncestry(path);
     const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;

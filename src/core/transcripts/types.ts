@@ -25,6 +25,7 @@ import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
 import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
+import { carryWithheld } from '../libraries/session-mark.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 
 export type TranscriptFormat =
@@ -64,6 +65,10 @@ function collectConflictRefs(a: TranscriptMessage, b: TranscriptMessage): string
 }
 
 export function mergeMessageVoiceMetadata(cur: TranscriptMessage, incoming: TranscriptMessage): TranscriptMessage {
+  return carryWithheld(incoming, carryWithheld(cur, mergedVoice(cur, incoming)));
+}
+
+function mergedVoice(cur: TranscriptMessage, incoming: TranscriptMessage): TranscriptMessage {
   if (cur.voiceRefConflict || incoming.voiceRefConflict) {
     const refs = collectConflictRefs(cur, incoming);
     const sameRefs = (cur.voiceRefConflictRefs ?? []).length === refs.length &&

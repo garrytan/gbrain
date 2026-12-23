@@ -66,3 +66,19 @@ test('archive commits only its day files, pushes them, and the synced database m
   expect(again.written).toBe(0);
   expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
 }, 180_000);
+
+test.each(['committed', 'not committed'])('text someone wrote into a day file stays when the day goes on (%s, not synced)', async how => {
+  const day = how === 'committed' ? '2026-11-10' : '2026-11-11';
+  const env = { ...identity, GBRAIN_JOB_CHILD_CLI: cli, GBRAIN_HOME: join(dir, 'home') };
+  const run = (...more: Array<['user', string, string]>) => withEnv(env, () => runTranscriptArchive(engine, { mode: 'backfill', from: day, to: day, now: new Date('2026-11-12T00:00:00Z'),
+    readers: [staticReader('codex', [conversation('codex', `codex-repo-${day}`, [['user', `${day}T08:00:00.000Z`, 'plan the garden'], ['assistant', `${day}T08:01:00.000Z`, 'tomatoes first'], ...more])])] }));
+  expect(await run()).toMatchObject({ write_mode: 'repo', written: 1, errors: [] });
+  const { slug } = (await archivedPages(engine)).find(p => p.slug.includes(`/codex/${day}/`))!;
+  const file = join(root, `${slug}.md`);
+  writeFileSync(file, `${readFileSync(file, 'utf8').trimEnd()}\n\nMy own note.\n\n<!-- timeline -->\n\n- **2026-11-11** | Bought seeds\n`);
+  if (how === 'committed') { git(root, 'commit', '-qm', 'note', '--', file); git(root, 'push', '-q'); }
+  expect(await run(['user', `${day}T09:00:00.000Z`, 'and the beans?'])).toMatchObject({ written: 1, errors: [] });
+  const [, body] = readFileSync(file, 'utf8').split('\n---\n');
+  expect(body!.trim().split(/\n{2,}/).map(block => block.replace(/ \(.*?\)/, ''))).toEqual(
+    ['My own note.', '**User**: plan the garden', '**Assistant**: tomatoes first', '**User**: and the beans?', '<!-- timeline -->', '- **2026-11-11** | Bought seeds']);
+}, 180_000);

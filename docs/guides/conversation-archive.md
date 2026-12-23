@@ -339,6 +339,11 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - A turn is removed only when the chat file shows that you took it back (`/rewind` in Gemini CLI), or
   when you delete the page.
 - When you edit a message or ask for a new answer inside a chat, the page can show both versions, the older one first.
+- What you or an agent added to the page stays too: a note, a dated timeline entry, tags, links, facts and takes. A note
+  written under a message moves above the chat, so that it is never read as something a speaker said. Text written into a
+  message itself is replaced by the chat's words, and a line you add in the form of a chat message counts as a turn.
+- A reply that an earlier version saved in full stays when gbrain now leaves out replies that follow text from a
+  [reference library](libraries.md).
 - When gbrain cannot tell whether two turns are the same one, it keeps both. A turn can then appear twice, for example
   one that an older gbrain version saved in another form, or a short answer in a Grok chat, whose file has no message
   times. Two identical, very long messages in a row can become one.

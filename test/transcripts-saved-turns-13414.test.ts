@@ -14,6 +14,8 @@ import { fmtSummary } from '../src/commands/transcripts.ts';
 import { addGroup, addMember, removeGroup } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
+import { LIBRARY_REPLY_WITHHELD, withholdReply } from '../src/core/libraries/session-mark.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -126,6 +128,29 @@ describe('lining up a saved page with a shorter chat file', () => {
     const undated = chat([full[5]!, say(6, 'five')]);
     setFilteredMessages(undated, [{ role: 'user', timestamp: '', text: 'one' }]);
     expect(again(bodies(chat(full)), undated)).toMatchObject({ kept: 5, removed: 0 });
+  });
+
+  test('a reply saved in full stays when the file now has a note in its place, and the note is not saved beside it', () => {
+    const asked = [say(0, 'one'), say(1, 'Tents stood in the park.'), say(2, 'ok'), say(3, 'More tents came.'), say(4, 'yes'), say(4, 'And blankets.', 'assistant')];
+    const omit = (list: TranscriptMessage[]) => list.map(m => (m.role === 'assistant' ? withholdReply(m) : m));
+    const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
+    for (const [stamp, meta] of [[(m: TranscriptMessage) => m, ['codex']], [start, ['grok', GROK]]] as const) {
+      const as = (list: TranscriptMessage[]) => chat(list.map(stamp), ...(meta as unknown as ['grok', typeof GROK]));
+      const page = bodies(as(asked));
+      expect(again(page, as(omit(asked)))).toMatchObject({ kept: 3, added: 0 });
+      expect(texts(again(page, as(omit(asked))))).toEqual(asked.map(m => m.text));
+      const more = [...omit(asked), say(6, 'And the next day?'), withholdReply(say(7, 'More of them.'))];
+      expect(texts(again(page, as(more)))).toEqual([...asked.map(m => m.text), 'And the next day?', LIBRARY_REPLY_WITHHELD]);
+      // A page that has the notes itself: nothing to keep, and a reply the file has again replaces its note.
+      expect(again(bodies(as(omit(asked))), as(more))).toBeNull();
+      expect(again(bodies(as(omit(asked))), as(asked))).toBeNull();
+    }
+    // At another time the note stands for a reply the page does not have; it proves nothing about the turns around it.
+    expect(texts(again(bodies(chat(asked)), chat([say(300, 'ok'), withholdReply(say(301, 'x'))])))).toEqual([...asked.map(m => m.text), 'ok', LIBRARY_REPLY_WITHHELD]);
+    // A reply taken back is not kept because a note of the same minute stands for the next one.
+    const retried = chat([asked[0]!, withholdReply(say(1, 'Another answer.'))]);
+    setFilteredMessages(retried, [asked[1]!]);
+    expect(again(bodies(chat(asked.slice(0, 2))), retried)).toBeNull();
   });
 
   test('a message taken back, though the log records it more than once, takes one turn off the page', async () => {
@@ -375,10 +400,15 @@ function writeGrok(turns: string[], lastActive: number) {
     ? { type: 'user', content: [{ type: 'text', text: t }] } : t.startsWith('SUMMARY') ? { type: 'user', synthetic_reason: 'compaction_meta', content: [{ type: 'text', text: t }] } : { type: 'assistant', content: t, model_id: 'm' }))]));
   writeFileSync(join(dirname(grokFile), 'summary.json'), JSON.stringify({ info: { id: ID, cwd: '/w' }, created_at: at(0), last_active_at: at(lastActive) }));
 }
+/** What a tool gives when gbrain answers from a reference library. */
+const LIBRARY = fenceLibraryExcerpt({ librarySlug: 'lib-a', citationId: 'cit:v1:lib-a:0123456789abcdef:doc:p1#raw_bytes=0-9;slice=0123456789abcdef', text: 'Synthetic report of tents.' });
 function writeCodex(turns: Array<[number, string]>, padding = 0) {
   const rows: unknown[] = [{ timestamp: at(0), type: 'session_meta', payload: { id: ID, timestamp: at(0), cwd: '/w', originator: 'codex_cli_rs', cli_version: '1', source: 'cli' } }];
   for (const [minute, text] of turns) {
-    rows.push(text.endsWith('?') ? { timestamp: at(minute), type: 'event_msg', payload: { type: 'user_message', message: text } }
+    if (text === LIBRARY) rows.push(
+      { timestamp: at(minute), type: 'response_item', payload: { type: 'function_call', name: 'mcp__gbrain__query', call_id: 'c', arguments: '{}' } },
+      { timestamp: at(minute), type: 'response_item', payload: { type: 'function_call_output', call_id: 'c', output: JSON.stringify({ content: [{ type: 'text', text: LIBRARY }] }) } });
+    else rows.push(text.endsWith('?') ? { timestamp: at(minute), type: 'event_msg', payload: { type: 'user_message', message: text } }
       : { timestamp: at(minute), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } });
     if (padding) rows.push({ timestamp: at(minute), type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(padding) } });
   }
@@ -509,6 +539,26 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       await ingest(codexFile);
       expect((await imported())[0]!.fm.speaker_owner).toBeUndefined();
     }
+  }, 180_000);
+
+  test('replies after library text that an older version saved in full stay, imported and archived', async () => {
+    const turns = [...EARLY, ...LATE].map((t, i): [number, string] => [i * 2, t]);
+    writeCodex(turns.slice(0, 4));
+    await ingest(codexFile);
+    await archive(13, files('codex'));
+    const now: Array<[number, string]> = [...turns.slice(0, 1), [1, LIBRARY], ...turns.slice(1)];
+    writeCodex(now.slice(0, 5));
+    expect(await ingest(codexFile)).toMatchObject({ keptTurns: 2, cleanScan: true });
+    expect((await archive(14, files('codex'))).days.map(d => d.status)).toEqual(['kept']);
+    for (const page of [(await imported())[0]!.body, await archived()]) expect(said(page)).toEqual(EARLY);
+    writeCodex(now);
+    await ingest(codexFile);
+    expect(await archive(15, files('codex'))).toMatchObject({ written: 1, errors: [] });
+    for (const page of [(await imported())[0]!.body, await archived()]) expect(said(page)).toEqual([...EARLY, LATE[0]!, LIBRARY_REPLY_WITHHELD]);
+    const settled = [await imported(), await archivedPages(engine)];
+    await ingest(codexFile);
+    expect(await archive(16, files('codex'))).toMatchObject({ written: 0, errors: [] });
+    expect([await imported(), await archivedPages(engine)]).toEqual(settled);
   }, 180_000);
 
   test('an archived day a reset left with less keeps its page; new messages after it are added', async () => {

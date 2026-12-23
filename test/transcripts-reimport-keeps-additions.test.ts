@@ -17,7 +17,9 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
-import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { runTranscriptsIngest, submitTranscriptPart } from '../src/core/transcripts/ingest.ts';
+import { redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
+import { keepAddedText } from '../src/core/transcripts/saved-page.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -160,5 +162,48 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await archive(15, [...MORE.slice(4), ...last])).toMatchObject({ written: 1, errors: [] });
     await holds('conversations', [...MORE, ...last]);
     expect(await archive(16, [...MORE.slice(4), ...last])).toMatchObject({ written: 0, errors: [] });
+  }, 180_000);
+
+  test('a tag and a link set on the page stay on both kinds of page', async () => {
+    for (const source of ['default', 'conversations']) {
+      await (source === 'default' ? ingest(FIRST) : archive(12, FIRST));
+      const { slug } = await page(source);
+      await call(source, 'put_page', { slug: 'plants/lettuce', content: '---\ntype: note\ntitle: Lettuce\n---\nGreen.', request_id: randomUUID() });
+      await call(source, 'add_tag', { slug, tag: 'garden' });
+      await call(source, 'add_link', { from: slug, to: 'plants/lettuce', link_type: 'related_to', context: 'sown in August' });
+      await (source === 'default' ? ingest(MORE) : archive(14, MORE));
+      expect((await page(source)).text).toContain('How deep?');
+      expect(await engine.getTags(slug, { sourceId: source })).toEqual(['garden']);
+      expect((await engine.getLinks(slug, { sourceId: source })).map(link => [link.to_slug, link.link_type])).toEqual([['plants/lettuce', 'related_to']]);
+    }
+  }, 180_000);
+
+  test('a note on every page of a chat split over several stays, also when the pages are then cut elsewhere', async () => {
+    const long: Said[] = Array.from({ length: 30 }, (_, i): Said => [i, i % 2 ? 'assistant' : 'user', `Part ${i}. ${`word${i} `.repeat(9_000)}`.trim()]);
+    const parts = async () => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND type = 'conversation' AND deleted_at IS NULL ORDER BY slug")).map(row => row.slug);
+    const text = async (slug: string) => (await materializedPage(engine, (await engine.getPage(slug, { sourceId: 'default' }))!)).compiled_truth ?? '';
+    await engine.setConfig('pages.max_bytes', '1048576');
+    await ingest(long);
+    const before = await parts();
+    expect(before.length).toBeGreaterThan(1);
+    for (const [i, slug] of before.entries()) await call('default', 'append_page', { slug, text: `\nNote ${i}.`, region: 'truth', request_id: randomUUID() });
+    await ingest([...long, [40, 'user', 'And then?']]);
+    const pages = await Promise.all((await parts()).map(text));
+    const above = pages.map(body => body.split(/^\*\*(?:User|Assistant)\*\* \(/m)[0]!.trim());
+    expect(above.filter(Boolean).sort()).toEqual(before.map((_, i) => `Note ${i}.`).sort());
+    expect(pages.join('\n').match(/^Note \d+\.$/gm)).toHaveLength(before.length);
+    for (let i = 0; i < long.length; i++) expect(pages.some(body => body.includes(`: Part ${i}. word${i} `))).toBe(true);
+  }, 180_000);
+
+  test('a note written while an import runs is not overwritten on a brain with a writer', async () => {
+    if (!managed) return;
+    await ingest(FIRST);
+    const { slug } = await page('default');
+    const parts = renderSessionParts(redactSession({ meta: { harness: 'codex', sessionId: '019a0000-0000-7000-8000-000000013821', startedAt: at(0) },
+      messages: MORE.map(([minute, role, text]) => ({ role, timestamp: at(minute), text })) }, { patterns: [] }), { sourcePath: file, layout: 'single' }).parts;
+    await keepAddedText(engine, 'default', slug, parts);
+    await call('default', 'append_page', { slug, text: `\n${NOTE}`, region: 'truth', request_id: randomUUID() });
+    await expect(local(async () => submitTranscriptPart(await context('default'), engine, 'default', { ...parts[0]!, slug }, { source_kind: 'transcript:codex', source_uri: file, ingested_via: 'cli:transcripts-ingest' }))).rejects.toMatchObject({ code: 'revision_conflict' });
+    expect((await page('default')).text).toContain(NOTE);
   }, 180_000);
 });
