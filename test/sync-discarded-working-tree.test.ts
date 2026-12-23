@@ -596,6 +596,95 @@ for (const backend of testBackends()) {
         await expectCarried(made, 'notes/final');
       }, 120_000);
 
+      describe('the page goes to no other file', () => {
+        const page2 = async (slug: string, summary: string) => {
+          await engine.addTimelineEntry(slug, { date: '2026-12-01', summary, source: 'agent' }, { sourceId: 'notes' });
+          return (await page(slug))!;
+        };
+        const timeline = async (slug: string) => (await engine.getTimeline(slug, { sourceId: 'notes' })).map(entry => entry.summary);
+        const [same, forms] = [idea('The same text.', ''), ['--working-tree', '--full']];
+        const extra = (how: string) => how === '--full' ? { full: true } : { workingTree: true };
+
+        for (const how of forms) test(`one that only quotes its id in the text (${how})`, async () => {
+          await sync(); const made = await draft();
+          unlinkSync(at('notes/idea.md'));
+          writeFileSync(at('projects/idea.md'), '---\ntitle: Template\n---\n\nStart a note with:\n\n```\nid: idea-1\n```\n');
+          await sync(extra(how));
+          expect(await page('projects/idea')).not.toBe(made);
+          expect(await timeline('projects/idea')).toEqual([]);
+          expect(await page('notes/idea')).toBeUndefined();
+        }, 120_000);
+
+        for (const how of ['plain', ...forms]) test(`a committed one that was there before it (${how})`, async () => {
+          mkdirSync(at('projects')); writeFileSync(at('projects/old.md'), same); commit(); await sync();
+          await engine.executeRaw("DELETE FROM pages WHERE source_id='notes' AND slug='projects/old'");
+          writeFileSync(at('notes/draft.md'), same); await sync({ workingTree: true });
+          const made = await page2('notes/draft', 'From the draft');
+          unlinkSync(at('notes/draft.md')); await sync(how === 'plain' ? {} : extra(how));
+          expect(await page('notes/draft')).toBeUndefined();
+          expect(await page('projects/old')).not.toBe(made);
+          expect(await engine.executeRaw("SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NOT NULL", [made])).toHaveLength(1);
+        }, 120_000);
+
+        for (const how of forms) test(`one of two with the same text that was moved gets its own page (${how})`, async () => {
+          await sync(); mkdirSync(at('projects'));
+          for (const name of ['a', 'b']) writeFileSync(at(`notes/${name}.md`), same);
+          await sync({ workingTree: true });
+          await page2('notes/a', 'From a'); const b = await page2('notes/b', 'From b');
+          unlinkSync(at('notes/a.md')); renameSync(at('notes/b.md'), at('projects/b.md')); await sync(extra(how));
+          expect(await page('projects/b')).toBe(b);
+          expect(await timeline('projects/b')).toEqual(['From b']);
+          expect(await page('notes/a')).toBeUndefined();
+        }, 120_000);
+
+        for (const how of forms) test(`when two fit it both pages stay, and so does their history (${how})`, async () => {
+          await sync(); mkdirSync(at('projects'));
+          for (const name of ['a', 'b']) writeFileSync(at(`notes/${name}.md`), same);
+          await sync({ workingTree: true });
+          const made = [await page2('notes/a', 'From a'), await page2('notes/b', 'From b')];
+          unlinkSync(at('notes/a.md')); renameSync(at('notes/b.md'), at('projects/new.md'));
+          await sync(extra(how)); await sync();
+          expect([await page('notes/a'), await page('notes/b')]).toEqual(made);
+          expect([await timeline('notes/a'), await timeline('notes/b'), await timeline('projects/new')]).toEqual([['From a'], ['From b'], []]);
+        }, 120_000);
+
+        for (const how of forms) test(`a page deleted at the new name stays deleted there, and the moved note's page stays (${how})`, async () => {
+          mkdirSync(at('projects')); writeFileSync(at('projects/idea.md'), '# Old\n\nAn old idea.\n'); commit(); await sync();
+          const old = (await page('projects/idea'))!;
+          git('rm', '-q', 'projects/idea.md'); git('commit', '-qm', 'drop it'); await sync();
+          const made = await draft();
+          move(); await sync(extra(how)); await sync();
+          expect(await page('notes/idea')).toBe(made);
+          expect(await timeline('notes/idea')).toEqual(['Shown to the team']);
+          expect(made).not.toBe(old);
+        }, 120_000);
+      });
+
+      for (const how of ['--working-tree', 'plain, once committed']) test(`a number as its id counts too (${how})`, async () => {
+        await sync(); const made = await draft('1001');
+        move(); writeFileSync(at('projects/idea.md'), idea('Third text.', '1001')); if (how !== '--working-tree') commit();
+        await sync(how === '--working-tree' ? { workingTree: true } : {});
+        await expectCarried(made, 'projects/idea', 'Third text.');
+      }, 120_000);
+
+      test('into a storage.db_only folder keeps its page once the local copy is cleared and the folder no longer declared', async () => {
+        await sync(); const made = await draft();
+        writeFileSync(at('gbrain.yml'), 'storage:\n  db_only:\n    - projects/\n'); git('add', 'gbrain.yml'); git('commit', '-qm', 'declare it'); await sync();
+        move(); await sync({ workingTree: true });
+        expect(await page('projects/idea')).toBe(made);
+        unlinkSync(at('projects/idea.md')); await sync();
+        git('rm', '-q', 'gbrain.yml'); git('commit', '-qm', 'no longer'); await sync();
+        expect(await page('projects/idea')).toBe(made);
+      }, 120_000);
+
+      test('and then removed before it could be imported leaves the brain', async () => {
+        await sync(); await draft();
+        move(); writeFileSync(at('projects/idea.md'), '---\nid: idea-1\ntitle: Idea\naliases: [open\n---\n\nThird text.\n');
+        await sync({ workingTree: true });
+        unlinkSync(at('projects/idea.md')); await sync();
+        expect(await pages()).toEqual(COMMITTED);
+      }, 120_000);
+
       test('control: a page the database changed since its import is not taken for the import', async () => {
         await sync(); const made = await draft('');
         await engine.addTag('notes/idea', 'agent-tag', { sourceId: 'notes' });
