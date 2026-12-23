@@ -10,6 +10,7 @@ import { findFreshExtractionOutcomes, runExtractConversationFactsCore } from '..
 import type { BrainEngine } from '../src/core/engine.ts';
 import { publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
 import { terminalAuditFact } from '../src/core/facts/conversation-window-extract.ts';
+import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -56,6 +57,7 @@ function brain(e: BrainEngine) {
       e.putPage(slug, { type: 'conversation', title: 'Plan sync', compiled_truth: text, timeline: '', frontmatter }, { sourceId: 'default' }),
     extract: (slug: string) => runExtractConversationFactsCore(e, { sourceId: 'default', slugs: [slug], sleepMs: 0, overrideDisabled: true }),
     active: async (slug: string) => (await rows(slug)).filter(r => r.active).map(r => `${r.visibility}: ${r.fact}`),
+    forgetId: (id: number) => forgetFactInFence(e, id, { sourceId: 'default' }),
     forget: async (slug: string, fact: string) => forgetFactInFence(e, await idOf(slug, fact), { sourceId: 'default' }),
     purge: async (id: number, on = ctx()) => {
       const dry = await operationsByName.purge_fact!.handler(on, { id, dry_run: true }) as Record<string, unknown>;
@@ -92,14 +94,20 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
     expect(await b.active(slug)).toEqual([]);
   }, 60_000);
 
-  test('a claim forgotten about a person is not kept without its subject', async () => {
-    const slug = 'conversations/subject', claim = 'Carol Example plays the cello';
+  for (const how of ['forgotten', 'purged'] as const) for (const inference of ['on', 'off']) test(`a claim ${how} about a person is not kept without its subject (inference ${inference})`, async () => {
+    const slug = `conversations/subject-${how}-${inference}`, claim = `Carol Example plays the ${how} ${inference} cello`;
     await e.putPage('people/carol-example', { type: 'person', title: 'Carol Example', compiled_truth: 'Notes.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await b.defaults('private'); says({ fact: claim, entity: 'people/carol-example' });
-    await b.put(slug, body(slug)); await b.extract(slug); await b.forget(slug, claim);
-    await b.defaults('world'); says(claim);
-    await b.put(slug, body(slug, ' Edited.')); await b.extract(slug);
-    expect(await b.active(slug)).toEqual([]);
+    await b.put(slug, body(slug)); await b.extract(slug);
+    if (how === 'forgotten') await b.forget(slug, claim); else await b.purge(await b.idOf(slug, claim));
+    await e.setConfig('facts.entity_inference', inference);
+    try {
+      for (const [i, visibility] of VISIBILITIES.entries()) {
+        await b.defaults(visibility); says(claim);
+        await b.put(slug, body(slug, ` Edited ${i}.`)); await b.extract(slug);
+        expect(await b.active(slug)).toEqual([]);
+      }
+    } finally { await e.unsetConfig('facts.entity_inference'); }
   }, 60_000);
 
   for (const remote of [false, true]) test(`a purged claim cannot be remembered again (remote ${remote})`, async () => {
@@ -127,12 +135,51 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
     expect(calls).toBe(before);
   }, 60_000);
 
+  test("an answer that holds only copies of another page's facts keeps the page's own", async () => {
+    const slug = 'conversations/copies', other = 'conversations/copied-from', shared = 'Alice Example speaks Welsh', gone = 'Alice Example speaks Dutch', kept = 'Alice Example speaks Greek';
+    await b.defaults('world'); says(shared); await b.put(other, body(other)); await b.extract(other);
+    says(gone, kept); await b.put(slug, body(slug)); await b.extract(slug); await b.forget(slug, gone);
+    for (const [i, facts] of [[gone, shared], [shared]].entries()) {
+      says(...facts); await b.put(slug, body(slug, ` Edited ${i}.`)); await b.extract(slug);
+      expect(await b.active(slug)).toEqual([`world: ${kept}`]);
+    }
+    expect(await b.active(other)).toEqual([`world: ${shared}`]);
+  }, 60_000);
+
   test('an answer that holds a new fact still replaces the earlier ones', async () => {
     const slug = 'conversations/replaced'; await b.defaults('world'); says('Alice Example rides a tram', 'Alice Example rides a bus');
     await b.put(slug, body(slug)); await b.extract(slug); await b.forget(slug, 'Alice Example rides a tram');
     says('Alice Example rides a tram', 'Alice Example rides a train');
     await b.put(slug, body(slug, ' Edited.')); await b.extract(slug);
     expect(await b.active(slug)).toEqual(['world: Alice Example rides a train']);
+  }, 60_000);
+
+  if (backend === 'postgres') test('a forget made while another page is published is seen by it, or waits for it', async () => {
+    const first = 'conversations/race-a', second = 'conversations/race-b', claim = 'Alice Example keeps a parrot';
+    await b.defaults('private'); says(claim); await b.put(first, body(first)); await b.extract(first);
+    const id = await b.idOf(first, claim);
+    await b.defaults('world'); await b.put(second, body(second));
+    let reached = () => {}, settled = false, before: boolean | null = null;
+    const atInsert = new Promise<void>(resolve => { reached = resolve; });
+    // Started here, outside the publication's own async context, once the publication has read the ledger.
+    const forget = atInsert.then(() => b.forgetId(id)).then(() => { settled = true; });
+    const { transaction } = e;
+    e.transaction = (function (this: BrainEngine, fn: Parameters<typeof transaction>[0], opts?: Parameters<typeof transaction>[1]) { return transaction.call(this, async tx => {
+      const { insertFacts } = tx;
+      tx.insertFacts = (async (...args: Parameters<typeof insertFacts>) => {
+        if (before === null && args[0].some(row => row.fact === claim)) {
+          reached();
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          before = settled;
+        }
+        return insertFacts.apply(tx, args);
+      }) as typeof insertFacts;
+      return fn(tx);
+    }, opts); }) as typeof transaction;
+    try { await b.extract(second); } finally { e.transaction = transaction; }
+    expect(before).not.toBeNull();
+    await forget;
+    expect(before! && (await b.active(second)).length > 0).toBe(false);
   }, 60_000);
 
   test('the counters name what a publication left out', async () => {
@@ -172,6 +219,13 @@ for (const backend of testBackends()) describe(`[${backend}]`, () => {
       await e.executeRaw(session, [slug, stale]);
       expect(await fresh()).toBe(false);
     }
+  }, 60_000);
+
+  for (const how of ['forgotten', 'purged'] as const) test(`mail extraction does not save a ${how} claim again`, async () => {
+    const slug = `conversations/mail-${how}`, claim = `Alice Example owes the ${how} deck`;
+    await b.defaults('world'); says(claim); await b.put(slug, body(slug)); await b.extract(slug);
+    if (how === 'forgotten') await b.forget(slug, claim); else await b.purge(await b.idOf(slug, claim));
+    await expect(writeSingleFact(e, 'default', { fact: claim, provenance: 'fixture', visibility: 'private', remote: false })).rejects.toThrow('fact_withdrawn');
   }, 60_000);
 
   test('a managed brain keeps forgotten and purged claims out too', async () => {

@@ -179,8 +179,6 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
       next = { ...next, entity_slug: owner.entity, context: appendContextNote(next.context, OWNER_FALLBACK_NOTE) };
       ownerBound.add(i);
     }
-    // A claim withdrawn or purged on the subject inference found, at any visibility, is not kept without a subject.
-    if (miss?.reason === 'withdrawn') continue;
     const from = preGuardSlug;
     if (from && from !== next.entity_slug && await isFactWithdrawn(run.engine, run.sourceId, null, row.fact, from)) continue;
     // If an owner-fallback candidate (generic self-ref or raw-null on a sole-human window) stayed unbound (e.g.
