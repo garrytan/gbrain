@@ -44,6 +44,7 @@ import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import { getFactsQueue, __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
 import { runFactsDrain, __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
+import { renderLinksFence, replaceOrInsertLinksFence } from '../src/core/links-fence.ts';
 import { runPhaseFactsDrain } from '../src/core/cycle/facts-drain.ts';
 import { OwnerShutdown } from '../src/core/abort-signals.ts';
 import { buildJobContext } from '../src/core/minions/job-context.ts';
@@ -447,8 +448,9 @@ for (const backend of testBackends()) {
       expect([calls, (await coverage(page.id)).outcome]).toEqual([1, 'ambiguous_held']);
     });
 
-    test('a tag edit on a page an upgrade marked as already extracted does not pay for its text again', async () => {
+    for (const shape of ['plain text', 'text above a managed Links fence'] as const) test(`a tag edit on a page an upgrade marked as already extracted does not pay for its text again (${shape})`, async () => {
       const page = await insertPage('meetings/seeded-tagged-example');
+      if (shape !== 'plain text') await engine.executeRaw('UPDATE pages SET compiled_truth = $2 WHERE id = $1', [page.id, replaceOrInsertLinksFence(BODY, renderLinksFence([{ to: 'companies/acme-example', type: 'works_at', source: 'manual', context: '' }]))]);
       await markedByUpgrade(page);
       // The watermark is why the migration marked it.
       await engine.executeRaw(

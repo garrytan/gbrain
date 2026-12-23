@@ -194,6 +194,8 @@ export function computeExtractableWatermarkSha256Variants(compiledTruth: string)
   const set = new Set<string>([exact]);
   set.add(createHash('sha256').update(trimmed, 'utf8').digest('hex'));
   set.add(createHash('sha256').update(withNl, 'utf8').digest('hex'));
+  // Before fences were stripped, a watermark hashed the stored body as it is; migration v358 marks pages by that hash too.
+  set.add(createHash('sha256').update(compiledTruth, 'utf8').digest('hex'));
   return [...set];
 }
 
