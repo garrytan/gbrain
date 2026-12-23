@@ -5,12 +5,14 @@
  * Real Google importer against made-up contacts, unmanaged and with the managed writer.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { retireAllPersonFacts } from '../src/core/apple-contacts/person-facts.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { strictFactsOutsideGitEntry } from '../src/commands/doctor/checks/strict-facts-outside-git.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { FACTS_FENCE_BEGIN, parseFactsFence, upsertFactRow } from '../src/core/facts-fence.ts';
@@ -30,6 +32,8 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { applyOwnerAction, previewOwnerAction } from '../src/core/trust/owner-actions.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { durableGitRepo } from './helpers/git-publication.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
 import { asUserFolder, contact, githubConfig, githubFetch, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -304,3 +308,16 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   }), 180_000);
 });
+
+for (const backend of testBackends()) test(`[${backend}] a fact held for a page that a connector then writes stays on the holding page, and nothing is reported as unfinished`, () => managedBrain(async ({ engine, ctx }) => {
+  await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+  const call = (name: string, params: Record<string, unknown>) => operations.find(o => o.name === name)!.handler(ctx, { request_id: randomUUID(), ...params });
+  expect(await call('remember', { fact: CLAIM, entity: SLUG, provenance: 'chat (synthetic)' })).toMatchObject({ page: 'memory/unattributed', write_through: { held_for: SLUG } });
+  await call('put_page', { slug: SLUG, content: '---\ntype: person\ntitle: Alice Example\ngoogle_contact_id: people/c1\n---\n\nA contact.\n' });
+  await engine.executeRaw(`UPDATE sources SET config = config || '{"kind":"google"}'::jsonb WHERE id='default'`);
+  const result = await runExtractFacts(engine, { sourceId: 'default' });
+  expect(result.heldFactsMoved).toBeUndefined();
+  expect(result.warnings).toEqual([]);
+  expect(await engine.executeRaw('SELECT entity_slug, source_markdown_slug FROM facts WHERE fact=$1 AND expired_at IS NULL', [CLAIM])).toEqual([{ entity_slug: SLUG, source_markdown_slug: 'memory/unattributed' }]);
+  expect(await strictFactsOutsideGitEntry.run({ engine, progress: { heartbeat() {} }, args: [] } as never)).toMatchObject([{ name: 'strict_facts_outside_git', status: 'ok' }]);
+}, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined, setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 240_000);

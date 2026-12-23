@@ -318,7 +318,7 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
         const [page] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
           'SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug], reads);
         if (!page) { unmovable(slug, group.map(r => r.id), kind === 'rehome' ? 'holding_page_deleted' : 'entity_page_deleted'); continue; }
-        if (await isConnectorPage(engine, sourceId, slug)) { unmovable(slug, group.map(r => r.id), 'connector_page'); continue; }
+        if (await isConnectorPage(engine, sourceId, slug)) continue; // It takes no rows, so the holding page stays the fact's home.
         // A held row in Git moved into a page kept out of Git would be struck there with no file holding the fact; a row
         // re-homed because a folder rule now covers it moves whatever the folder's storage class (the rule applies at once).
         const [held] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(

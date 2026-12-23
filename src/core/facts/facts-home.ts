@@ -29,7 +29,7 @@ import { holdingSlugSql, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { adoptableClaim, pageHasFile, planPageFence, type UnfencedFactRow } from './unfenced-facts.ts';
-import { connectorPages, isConnectorPage } from './connector-pages.ts';
+import { connectorPages } from './connector-pages.ts';
 import { ambiguousHeldReason, heldFactTarget, holdingHome, holdingPageFor } from './held-fact-move.ts';
 
 export const FACTS_HOME_DOCS = 'docs/guides/repair.md#facts-home';
@@ -108,7 +108,9 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
     if (!row.old) continue;
     add({ id: Number(row.id), entity_slug: row.entity_slug, group: 'held_over_30_days', nearest: await nearestPage(engine, sourceId, row.entity_slug!), held_since: row.held_since });
   }
+  const settled = await connectorPages(engine, sourceId, [...waiting.keys()]);
   for (const [slug, group] of waiting) {
+    if (settled.has(slug)) continue; // The page takes no rows: the holding page is the fact's home, and nothing is left to do.
     for (const [id, reason] of await heldUnmovable(engine, sourceId, slug, group)) add({ id, entity_slug: slug, group: reason ? 'held_fact_unmovable' : 'entity_page_exists', ...(reason ? { reason } : {}) });
   }
   const orphaned = await engine.executeRaw<{ id: number; slug: string }>(`SELECT f.id, f.source_markdown_slug AS slug FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL
@@ -129,7 +131,6 @@ async function nearestPage(engine: BrainEngine, sourceId: string, slug: string):
 
 /** Each held row of `slug` with why its page cannot take it (null: the upkeep move takes it), planned read-only as the move plans it. */
 async function heldUnmovable(engine: BrainEngine, sourceId: string, slug: string, group: Array<UnfencedFactRow & { from_slug: string }>): Promise<Array<[number, string | null]>> {
-  if (await isConnectorPage(engine, sourceId, slug)) return group.map(row => [Number(row.id), 'connector_page']);
   const planned = await planPageFence(engine, sourceId, slug, group);
   if (!planned) return group.map(row => [Number(row.id), null]);
   // A held row in Git does not move into a page kept out of Git (a row a database-only holding page holds does).

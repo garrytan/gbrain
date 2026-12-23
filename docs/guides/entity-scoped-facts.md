@@ -118,8 +118,10 @@ gbrain finds itself.
   rebuild gbrain can also find a claim again that you had forgotten, if the
   source still states it.
 - A `## Facts` table that an earlier version put on such a page stays, and is
-  still read. `forget` and a replacement strike its rows as before. Git history
-  keeps the old text of a file, also after a purge.
+  still read. `forget` and a replacement strike its rows as before. If a row of
+  it was so far only in the database's copy of the page, it goes into the file
+  when the connector next rewrites the page. Git history keeps the old text of a
+  file, also after a purge.
 - To have a fact in a file, save it about a page you wrote yourself.
 
 The reply tells you when that happened. A fact that landed on a page names it
