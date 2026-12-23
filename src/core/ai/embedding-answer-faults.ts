@@ -36,19 +36,21 @@ export function stopAtWrongWidth(run: { reason?: string }, error: unknown, say: 
 
 /** Long enough that an import or a nightly run pays once, short enough that a long-lived process notices a repaired provider. */
 const WRONG_WIDTH_PAUSE_MS = 5 * 60_000;
+/** How long the first request holds the others back: one that hangs must not stop every embedding of the process. */
+const FIRST_ANSWER_WAIT_MS = 5_000;
 
 /** What is known about the width one `provider:model:requested width` answers with. */
 interface WidthCheck {
   right?: boolean;
   wrong?: { error: EmbeddingWidthError; until: number };
-  /** Settles with the request that finds out. */
-  asking?: Promise<void>;
+  /** Settles with the request that finds out, sent at `since`. */
+  asking?: { answered: Promise<void>; since: number };
 }
 export type WidthChecks = Map<string, WidthCheck>;
 
 /**
  * Send one document request that is already admitted. While the model's width is unknown, it goes out alone and the
- * requests beside it wait for its answer; after a wrong width (`wrongWidth` names it), the next ones are refused here
+ * requests beside it wait for its answer, `FIRST_ANSWER_WAIT_MS` at most; after a wrong width (`wrongWidth` names it), the next ones are refused here
  * without being sent until the pause is over. A query is always sent: it is one input.
  */
 export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputType: string | undefined, signal: AbortSignal | undefined,
@@ -56,10 +58,10 @@ export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputTy
   if (inputType === 'query') return send();
   const check = checks.get(key) ?? {};
   checks.set(key, check);
-  if (check.asking) await settledOrAborted(check.asking, signal);
+  if (check.asking) await answeredOrGivenUp(check.asking, signal);
   if (check.wrong && Date.now() < check.wrong.until) throw new EmbeddingWidthError(check.wrong.error.message, check.wrong.error.fix!);
   let settled: (() => void) | undefined;
-  if (!check.right && !check.asking) check.asking = new Promise<void>(resolve => { settled = resolve; });
+  if (!check.right && !check.asking) check.asking = { answered: new Promise<void>(resolve => { settled = resolve; }), since: Date.now() };
   try {
     const answer = await send();
     let error: EmbeddingWidthError | undefined;
@@ -73,13 +75,14 @@ export async function askWidthFirst<T>(checks: WidthChecks, key: string, inputTy
   }
 }
 
-function settledOrAborted(request: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
-  if (!signal) return request;
+function answeredOrGivenUp(asking: { answered: Promise<void>; since: number }, signal: AbortSignal | undefined): Promise<void> {
+  const left = asking.since + FIRST_ANSWER_WAIT_MS - Date.now();
+  if (left <= 0 || signal?.aborted) return Promise.resolve();
   return new Promise(resolve => {
-    const done = () => { signal.removeEventListener('abort', done); resolve(); };
-    if (signal.aborted) { resolve(); return; }
-    signal.addEventListener('abort', done, { once: true });
-    void request.then(done);
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, left);
+    signal?.addEventListener('abort', done, { once: true });
+    void asking.answered.then(done);
   });
 }
 

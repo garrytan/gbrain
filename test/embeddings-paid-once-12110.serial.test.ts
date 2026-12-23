@@ -113,6 +113,25 @@ describe('#12110 gateway', () => {
     expect(requests).toHaveLength(6);
   });
 
+  test('a first request that hangs holds the others back for five seconds, and later ones not at all', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let asked = 0;
+    const slow = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async req => { const { input } = await req.json() as { input: string[] }; if (++asked === 1) await held; return respond(input); } });
+    try {
+      freshGateway(slow.port);
+      const start = Date.now();
+      const first = embed(['chunk 1']);
+      expect(tags(await embed(['chunk 2']))).toEqual([3]);
+      const waited = Date.now() - start;
+      expect(waited).toBeGreaterThanOrEqual(4_900);
+      expect(tags(await embed(['chunk 3']))).toEqual([4]);
+      expect(Date.now() - start - waited).toBeLessThan(4_000);
+      release();
+      expect(tags(await first)).toEqual([2]);
+    } finally { release(); void slow.stop(true); }
+  }, 30_000);
+
   test('an aborted caller stops waiting for the first answer', async () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
