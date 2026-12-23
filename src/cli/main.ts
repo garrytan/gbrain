@@ -2524,7 +2524,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   // answers in status-only mode instead of exiting; it re-probes through the throw-only connect.
   // Engine graduation (§6.4): a serve (re)launched while a run owns the host brain exits 75 with graduation_in_progress.
   const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null;
-  const serveIsHost = serveStatus ? await serveStatus.resolveServeStartupBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
+  const serveIsHost = serveStatus ? await serveStatus.settleServeBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
   if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {
@@ -2725,8 +2725,8 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // the source axis in makeContext. connectEngine is the single choke point
   // every local CLI command routes through (shared ops, CLI-only commands,
   // and the search-dashboard path), so routing lands here once.
-  const { resolveBrainId } = await import('../core/brain-resolver.ts');
-  const cliOpts = getCliOptions(), brainId = resolveBrainId(cliOpts.brain);
+  const { resolveOpenedBrain } = await import('../core/brain-storage.ts');
+  const cliOpts = getCliOptions(), brainId = resolveOpenedBrain(cliOpts.brain);
   if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
 
   const config = loadConfig();
@@ -2790,6 +2790,14 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   if (!opts.oneShotRead) try { await (await import('../core/persistence/deactivation.ts')).cleanupRetiredManagedMarkers(engine); } catch { /* status reports pending markers */ }
 
   await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' });
+
+  // The owner's send rules in force now keep applying until the owner releases them (policy/saved-rules.ts).
+  if (!opts.oneShotRead) try { await (await import('../core/policy/saved-rules.ts')).holdSavedRules(engine); } catch (err) {
+    // A command that could change what a rule applies to stops here; serve checks again before each write, and policy and doctor are how the owner repairs it.
+    const message = `The saved send rules could not be copied while enforcement is on: ${(err as Error).message}.`;
+    if (!['serve', 'policy', 'doctor'].includes(dispatchedCommand)) throw opError('unavailable', message, 'Nothing ran. Try again; if it keeps failing, run gbrain doctor --json.');
+    process.stderr.write(`[policy] ${message}\n`);
+  }
 
   // The one-time behavior-change disclosure on the CLI channel (stderr). `serve`
   // delivers it per MCP channel; `doctor` reads it without marking it shown.
