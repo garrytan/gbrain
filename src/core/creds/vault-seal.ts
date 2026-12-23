@@ -54,6 +54,7 @@ export function parseSealedVault(raw: string): SealedVaultFile | null {
   let value: Partial<SealedVaultFile> | null;
   try { value = JSON.parse(raw) as Partial<SealedVaultFile> | null; } catch { return null; } // silent-read-ok: the reader of the unencrypted form refuses it by name
   if (!value || typeof value !== 'object' || value.version !== SEALED_VERSION) return null;
+  if (value.key_id === undefined && value.locked_key === undefined && value.body === undefined) return null; // not one of ours, and the reader of the unencrypted form refuses the version
   const text = (item: unknown): item is string => typeof item === 'string' && item !== '';
   if (!text(value.key_id) || !text(value.locked_key) || !text(value.body) || !text(value.machine_key?.id) || !text(value.machine_key?.path)) throw damaged();
   return value as SealedVaultFile;

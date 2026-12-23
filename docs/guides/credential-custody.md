@@ -16,7 +16,8 @@ gbrain custody backup --out ~/gbrain-credentials.age
 ```
 
 It needs no account, no server and no brain. Nothing leaves your machine unless you set up storage or copy a file yourself.
-It is separate from [`gbrain creds`](credential-vault.md), which holds sign-ins that gbrain itself renews, and from the
+**Confirming the recovery key also encrypts [the keys and sign-ins saved with `gbrain creds`](credential-vault.md#encryption).**
+Their file stays separate; its key is stored here under the name `saved-keys`. The store is also separate from the
 [secret store](secret-store.md), which holds text that gbrain redacted from pages.
 
 ## The two keys
