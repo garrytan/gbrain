@@ -257,7 +257,8 @@ export function safeFolder(way: string, use: keyof typeof WHERE): string {
   if (missing) refuse(reason === 'new_folder_in_shared_place' ? `Other users can add names in ${shown}, so one of them could put a link at ${shellPath(missing)} before gbrain makes that folder.` : `gbrain would have to make the folder ${shellPath(missing)}, and with the settings here other users could change what is in it.`, `Make the folder yourself first with mkdir -m 700 ${shellPath(missing)} and run this again.`);
   if (reason === 'folder_of_another_user') refuse(`${shown} belongs to another user, who could make gbrain write somewhere else.`, `${place} If that user is you as well, run the command as that user.`);
   if (reason === 'folder_unknown') refuse(`gbrain cannot check who can change the folder ${shown} or what is in it.`, place);
-  return refuse(`Other users can change what is in the folder ${shown}, so one of them could put a different folder there while gbrain writes.`, `${place} If nobody else needs to write there, its owner can also run ${process.platform === 'darwin' ? `chmod -N ${shown} and ` : ''}chmod go-w ${shown} and you can try again.`);
+  const mac = process.platform === 'darwin';
+  return refuse(`Other users can change what is in the folder ${shown}, so one of them could put a different folder there while gbrain writes.`, `${place} If nobody else needs to write there, its owner can also run ${mac ? `chmod -N ${shown} and ` : ''}chmod go-w ${shown} and you can try again.${mac ? '' : ` If others do, as on a volume that a group shares, its owner can run chmod +t ${shown} instead. Then make your own folder there with mkdir -m 700 and use that.`}`);
 }
 
 /** Refuses before anything is written when others could read what goes to `path`. */

@@ -104,8 +104,9 @@ describe('which folders are refused', () => {
     const at = root(), open = folder(join(at, 'open'), 0o777), below = folder(join(open, 'mine'), 0o700);
     for (const path of [join(open, 'a'), join(below, 'a'), join(below, 'new', 'a')]) {
       const { reason, message, next } = answer(path);
-      expect([path, reason, message.includes(`${shellPath(open)}, so`), message.includes('Nothing was written'), next.includes(`chmod go-w ${shellPath(open)}`)]).toEqual([path, 'folder_open_to_others', true, true, true]);
+      expect([path, reason, message.includes(`${shellPath(open)}, so`), message.includes('Nothing was written'), next.includes(`chmod go-w ${shellPath(open)}`), next.includes(`chmod +t ${shellPath(open)}`)]).toEqual([path, 'folder_open_to_others', true, true, true, process.platform !== 'darwin']);
     }
+    if (process.platform !== 'darwin') { chmodSync(open, 0o1777); expect(answer(join(below, 'new', 'a')).reason).toBeNull(); }
     chmodSync(open, 0o755);
     expect(answer(join(below, 'new', 'a')).reason).toBeNull();
     expect(readdirSync(below)).toEqual([]);
