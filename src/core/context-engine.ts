@@ -1308,8 +1308,7 @@ export function createGBrainContextEngine(ctx: {
       // the in-flight extraction must stop too, not run on abandoned.
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
       const deadlinePoll = setInterval(() => { if (deadlineHit()) abort.abort(); }, 250);
-      let r: Awaited<ReturnType<typeof runFactsPipeline>>;
-      let refused: object | undefined;
+      let r: Awaited<ReturnType<typeof runFactsPipeline>>, refused: object | undefined;
       try {
         ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
           engine: pg,
