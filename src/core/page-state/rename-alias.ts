@@ -4,7 +4,7 @@ import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
-import { movePageRows } from '../engine-sql/page-move.ts';
+import { movePageRows, type ProvisionalPage } from '../engine-sql/page-move.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -145,10 +145,10 @@ export async function movePageIdReferences(
   tx: Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   fromPageId: number,
   toPageId: number,
-  /** The repair's provisional page: the slug its records are filed under; its text replaces the surviving page's. */
-  fromSlug: string | null = null,
+  /** Set by the repair, where the old page is the provisional one. */
+  provisional: ProvisionalPage | null = null,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
-  await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, fromSlug));
+  await withTrustKeep(tx, ['takes', 'timeline_entries'], () => movePageRows(tx, fromPageId, toPageId, provisional));
   await carryHoldsToPage(tx, fromPageId, toPageId);
 }

@@ -1,6 +1,6 @@
 **A page keeps its records when a rename moves it to another page's place.**
 
-When sync renamed a file to a name that already had a page, it moved the links, timeline, versions and attachments to that page, but left takes with their outcomes, attached raw data and other records on the old page. They were hidden with it and deleted 72 hours later.
+Takes with their outcomes and decisions, attached raw data, relationship answers, ratings, identity and version history now move along with the page. This applies to `gbrain repair rename-identity` and to sync on sources whose Git checkout GBrain doesn't manage.
 
 ### Fixed
-- When sync takes this path, and in `gbrain repair rename-identity`, every record of the page now moves along. If both pages hold the same record it stays one record, and if they differ both are kept.
+- Every record of a page moves along when the page takes another page's place. If both pages hold the same record it stays one record, and if they differ both are kept.
