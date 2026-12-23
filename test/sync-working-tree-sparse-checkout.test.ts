@@ -86,6 +86,8 @@ for (const backend of testBackends()) describe(`[${backend}] a working-tree sync
     git(root, 'add', '--sparse', 'far/c.md', 'far/e.md'); git(root, 'rm', '-q', '--sparse', 'far/d.md'); git(root, 'commit', '-qm', 'upstream');
     git(root, 'sparse-checkout', 'reapply');
     expect(existsSync(join(root, 'far'))).toBe(false);
+    // Sync never vouches for a file changed less than two seconds before it hashed it, so on a fast machine the last sync would read these again.
+    await Bun.sleep(2_500);
     expect(await sync()).toMatchObject({ status: 'synced', deleted: 1 });
     expect(await live(engine)).toEqual(['far/c', 'far/e', 'notes/a', 'notes/b']);
     expect(await idOf(engine, 'far/c')).toBe(id!);
