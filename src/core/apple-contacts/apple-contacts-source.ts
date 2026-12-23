@@ -123,6 +123,14 @@ export async function runAppleContactsSync(engine: BrainEngine, sourceId: string
   return result;
 }
 
+/** The file of the contact's live page, not of somebody's own page that names the contact. */
+async function contactPagePath(engine: BrainEngine, sourceId: string, id: string, contactsDir: string): Promise<string | null> {
+  const pages = await engine.executeRaw<{ source_path: string; slug: string; type: string; title: string; frontmatter: unknown; text: boolean }>(
+    `SELECT source_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL
+      AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 ORDER BY id`, [sourceId, id]);
+  return pages.find(page => isPageOfItem(page, { [APPLE_CONTACT_ID_KEY]: id }, contactsDir))?.source_path ?? null;
+}
+
 async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContactsSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, deps: AppleContactsSyncDeps): Promise<SyncResult> {
   const now = deps.now ?? Date.now;
@@ -171,9 +179,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     }
     return null;
   };
-  const existingPath = async (id: string) => (await engine.executeRaw<{ source_path: string; slug: string; type: string; title: string; frontmatter: unknown; text: boolean }>(
-    `SELECT source_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL
-      AND frontmatter->>'${APPLE_CONTACT_ID_KEY}'=$2 ORDER BY id`, [sourceId, id])).find(page => isPageOfItem(page, { [APPLE_CONTACT_ID_KEY]: id }, cfg.contactsDir))?.source_path ?? null;
+  const existingPath = (id: string) => contactPagePath(engine, sourceId, id, cfg.contactsDir);
   const ownedContacts = async () => new Set((await engine.executeRaw<{ id: string }>(
     `SELECT frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [sourceId])).map(r => r.id));
 
