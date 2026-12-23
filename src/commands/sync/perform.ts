@@ -59,6 +59,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   const sourceId = opts.sourceId ?? 'default';
   if (
     isPreBookmarkPartialStop(result)
+    || result.reason === 'admission_paused'
     || baseSignal?.aborted
     || opts.yieldSignal?.aborted
     || result.drain?.stop_reason === 'deadline'
@@ -297,8 +298,8 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
   const { currentDrainLease, withDrainLease, leaseHeldResult, readDrainHolder } = await import('../../core/persistence/sync-lease.ts');
   const { deadlinePassed } = await import('../../core/persistence/sync-drain.ts');
   const lockKey = syncLockId(sourceId), remote = currentSubmissionAuthority()?.kind === 'remote_generic';
-  /** A slice that stopped before the run's end (more to import, a paused or lost lease) settles nothing: the slice or sync that ends the run does. */
-  const unfinished = (result: SyncResult) => slice !== undefined && result.status === 'partial';
+  /** A paused sync, and a slice that stopped before the run's end (more to import, a lost lease), settle nothing: the slice or sync that ends the run does. */
+  const unfinished = (result: SyncResult) => result.status === 'partial' && (slice !== undefined || result.reason === 'admission_paused');
   // GBRA-133: the settles an idle-clear tick leaves nothing to do (persistence/sync-idle-skips.ts), read inside the lease.
   let skips: ReadonlySet<IdleSkip> = new Set();
   const work = async (leaseSignal: AbortSignal | undefined): Promise<SyncResult> => {

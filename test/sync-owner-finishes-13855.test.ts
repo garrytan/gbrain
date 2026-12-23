@@ -16,6 +16,7 @@ import { performSync, type SyncResult } from '../src/commands/sync.ts';
 import { performOwnerSlice } from '../src/commands/sync/perform.ts';
 import { decisionId, decisionPath, serializeDecision } from '../src/core/entities/identity-decisions.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -25,6 +26,8 @@ import { readSyncTail, recordPassTail, SYNC_TAIL_REST } from '../src/core/persis
 import { drainSyncTailBacklog, runSyncTail } from '../src/core/persistence/sync-tail.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { dropOriginIndex } from './helpers/origin-index.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const setup = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
 const commit = (root: string, files: Record<string, string>) => {
@@ -136,6 +139,19 @@ describe('links of a sync handed to the server (#13855)', () => {
     expect(await readSyncTail(engine, 'default')).toBeNull();
   }, { setup }), 180_000);
 
+  test('a refresh whose link step is skipped, fails or dies leaves the reminder to the next sync', () => managedBrain(async ({ engine, root }) => {
+    commit(root, ring(3));
+    await performSync(engine, { ...options, noExtract: true });
+    await recordPassTail(engine, 'default', SYNC_TAIL_REST, { changed: 0, extract: true, resumed: true });
+    // The refresh spends this share later, once its lock is released; until then the pages are still owed.
+    const tail = await runSyncTail(engine, 'default', { deferBacklog: true });
+    expect(await readSyncTail(engine, 'default')).toMatchObject([{ run_id: SYNC_TAIL_REST }]);
+    expect(await linked(engine)).toBe(0);
+    await drainSyncTailBacklog(engine, 'default', tail!.backlog!);
+    expect(await linked(engine)).toBe(3);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+  }, { setup }), 180_000);
+
   test('a refresh does not keep a reminder for pages whose links can never be made', () => managedBrain(async ({ engine }) => {
     await recordPassTail(engine, 'default', randomUUID(), { changed: 0, extract: true, resumed: true });
     const stuck = new Proxy(engine, { get: (target, prop, receiver) => prop === 'countStalePagesForExtraction' ? async () => 1_001
@@ -162,15 +178,6 @@ describe('the last slice of a handed sync', () => {
     await handed(engine, root);
     expect(await holds(engine)).toBe(0);
     expect(await readSyncTail(engine, 'default')).toBeNull();
-  }, { setup }), 180_000);
-
-  test('does none of the last steps while sync is paused', () => managedBrain(async ({ engine, ctx, root }) => {
-    await put(ctx, 'people/alice-example', 'Alice Example'); await put(ctx, 'people/alice-e-example', 'Alice E. Example'); await settleManagedGitEffects(engine);
-    await handed(engine, root);
-    await engine.setConfig('sync.admission', 'classify_only');
-    commit(root, decision());
-    expect(await slice(engine, root)).toMatchObject({ status: 'partial', reason: 'admission_paused' });
-    expect((await engine.listIdentityDecisions()).decisions).toEqual([]);
   }, { setup }), 180_000);
 });
 
@@ -220,5 +227,35 @@ for (const [lane, sync] of [['by itself', direct], ['handed to the server', hand
     commit(root, decision());
     await sync(engine, root);
     expect((await engine.listIdentityDecisions()).decisions.map(decision => decision.verdict)).toEqual(['different']);
+  }, { setup }), 180_000);
+
+  test('none of them happens while sync is paused', () => managedBrain(async ({ engine, ctx, root }) => {
+    await put(ctx, 'people/alice-example', 'Alice Example'); await put(ctx, 'people/alice-e-example', 'Alice E. Example'); await settleManagedGitEffects(engine);
+    await sync(engine, root);
+    await engine.setConfig('sync.admission', 'classify_only');
+    commit(root, decision());
+    const result = lane === 'by itself' ? await performSync(engine, options) : await slice(engine, root);
+    expect(result).toMatchObject({ status: 'partial', reason: 'admission_paused' });
+    expect((await engine.listIdentityDecisions()).decisions).toEqual([]);
+  }, { setup }), 180_000);
+
+  test('a sync that may delete nothing leaves a duplicate page alone, and merges it once deletes are allowed', () => managedBrain(async ({ engine, root }) => {
+    commit(root, ring(3));
+    await sync(engine, root);
+    await dropOriginIndex(engine);
+    const [first] = await engine.executeRaw<{ compiled_truth: string; trust_tier: string }>("SELECT compiled_truth, trust_tier::text AS trust_tier FROM pages WHERE slug='notes/n0'");
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw("SELECT set_config('gbrain.write_trust_tier', $1, true)", [first!.trust_tier]);
+      await tx.putPage('notes/copy', { type: 'note', title: 'Note 0', compiled_truth: first!.compiled_truth, timeline: '', frontmatter: {}, content_hash: randomUUID() }, { sourceId: 'default' });
+      await tx.executeRaw("UPDATE pages SET source_path='notes/n0.md' WHERE source_id='default' AND slug='notes/copy'");
+    }, TEST_WRITE_ATTRIBUTION));
+    commit(root, { 'notes/n1.md': '---\ntitle: Note 1\ntype: note\n---\n\nEdited.\n' });
+    const deleted = async () => (await engine.executeRaw<{ gone: boolean }>("SELECT deleted_at IS NOT NULL AS gone FROM pages WHERE slug='notes/copy'"))[0]!.gone;
+    await engine.setConfig('sync.admission', 'imports_only');
+    expect((await sync(engine, root)).result).toMatchObject({ status: 'synced', origin_twins_resolved: { skipped: 'deletes_paused', twins_merged: 0 } });
+    expect(await deleted()).toBe(false);
+    await engine.setConfig('sync.admission', 'normal');
+    await sync(engine, root);
+    expect(await deleted()).toBe(true);
   }, { setup }), 180_000);
 });

@@ -13,7 +13,7 @@ import { refreshProjectionStatistics } from '../search/projection-statistics.ts'
 import { extractManagedStaleLinks, type ManagedLinkExtraction } from './links-maintenance.ts';
 import { faultPoint } from './fault-points.ts';
 import { currentDrainLease } from './sync-lease.ts';
-import { readSyncTail, recordPassTail, SYNC_TAIL_OP, SYNC_TAIL_REST, type TailObligation } from './sync-tail-record.ts';
+import { readSyncTail, SYNC_TAIL_OP, SYNC_TAIL_REST, type TailObligation } from './sync-tail-record.ts';
 import type { SyncResult } from '../../commands/sync.ts';
 
 /** The tail's link-extraction budget (it was the governed pass's `FINISH_BUDGET_MS`); a caller deadline shortens it. */
@@ -47,8 +47,8 @@ export interface SyncTailReport {
  * `failed` status and its notice. The obligation is cleared (compare-and-swap) only when every step ran; a checkpoint
  * that committed meanwhile keeps its own.
  */
-/** `owed`: the share spends an owed rest, so what it leaves is owed again. */
-export interface TailBacklogShare { maxPages: number; deadlineAtMs: number; owed?: true }
+/** `owed`: the rest this share spends. It stays owed until the share is done, so a drain that is skipped, fails or dies loses nothing. */
+export interface TailBacklogShare { maxPages: number; deadlineAtMs: number; owed?: TailObligation[] }
 
 /**
  * The pages the owed runs imported, as many as one tail takes, each with how many there are in all: a cursor run's from its manifest, a pass's from its committed import receipts.
@@ -106,25 +106,29 @@ export async function runSyncTail(engine: BrainEngine, sourceId: string, opts: {
   // that derived none of the pages it reached (they wait for a person's page) would reach the same ones again: a full one
   // leaves nothing owed, one cut by time gets a second try.
   const stalled = links?.pages === 0 && reached > 0;
-  const left: TailObligation[] = !extract ? owedLinks : cut && (own > 0 || rest && stale > 0) && !(stalled && (capped || owedLinks.some(item => item.stalled)))
-    ? [{ run_id: SYNC_TAIL_REST, changed: 0, extract: true, at: last.at, resumed: true, ...(stalled ? { stalled: true as const } : {}) }] : [];
-  if (ran) await engine.executeRaw(left.length
+  const deferred = opts.deferBacklog === true && !cut && rest && stale > 0;
+  const left: TailObligation[] = !extract ? owedLinks : deferred || cut && (own > 0 || rest && stale > 0) && !(stalled && (capped || owedLinks.some(item => item.stalled)))
+    ? [{ run_id: SYNC_TAIL_REST, changed: 0, extract: true, at: last.at, resumed: true, ...(stalled && cut ? { stalled: true as const } : {}) }] : [];
+  if (ran) await settleTail(engine, sourceId, owed, left);
+  const status: SyncTailReport['status'] = failure !== null ? 'failed' : !ran ? 'deferred' : truncated ? 'truncated' : statistics === 'failed' ? 'degraded' : 'done';
+  const backlog = opts.deferBacklog && links ? { maxPages: SYNC_TAIL_MAX_PAGES - reached, deadlineAtMs: deadlineAt, ...(deferred ? { owed: left } : {}) } : null;
+  return { status, runs: owed.length, statistics, ...(links ? { links, underived, ...(whole ? { whole_source: true as const } : {}) } : {}), ...(backlog && backlog.maxPages > 0 && backlog.deadlineAtMs > Date.now() ? { backlog } : {}),
+    ...(status === 'done' ? {} : { notice: tailNotice(sourceId, status, { statistics, underived, failure, whole, owed: left.length > 0 }) }) };
+}
+
+/** Replaces what the source owes with `left`, unless a checkpoint committed meanwhile added to it. */
+async function settleTail(engine: BrainEngine, sourceId: string, owed: TailObligation[], left: TailObligation[]): Promise<void> {
+  await engine.executeRaw(left.length
     ? 'UPDATE op_checkpoints SET completed_keys=$4::text::jsonb,updated_at=now() WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb'
     : 'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb',
   [SYNC_TAIL_OP, sourceId, JSON.stringify(owed), ...(left.length ? [JSON.stringify(left)] : [])]).catch(() => undefined);
-  const status: SyncTailReport['status'] = failure !== null ? 'failed' : !ran ? 'deferred' : truncated ? 'truncated' : statistics === 'failed' ? 'degraded' : 'done';
-  const backlog = opts.deferBacklog && links ? { maxPages: SYNC_TAIL_MAX_PAGES - reached, deadlineAtMs: deadlineAt, ...(rest && !left.length ? { owed: true as const } : {}) } : null;
-  return { status, runs: owed.length, statistics, ...(links ? { links, underived, ...(whole ? { whole_source: true as const } : {}) } : {}), ...(backlog && backlog.maxPages > 0 && backlog.deadlineAtMs > Date.now() ? { backlog } : {}),
-    ...(status === 'done' ? {} : { notice: tailNotice(sourceId, status, { statistics, underived, failure, whole, owed: left.length > 0 }) }) };
 }
 
 /** The stale-link backlog share a deferred tail left (`runSyncTail` with `deferBacklog`): the tail's unspent page cap, until its deadline. */
 export async function drainSyncTailBacklog(engine: BrainEngine, sourceId: string, share: TailBacklogShare, signal?: AbortSignal): Promise<ManagedLinkExtraction> {
   const links = await extractManagedStaleLinks(engine, { sourceId, maxPages: share.maxPages, timeBudgetMs: Math.max(1, share.deadlineAtMs - Date.now()), signal, mentions: false });
   const cut = (links.reached ?? 0) >= share.maxPages || Date.now() >= share.deadlineAtMs;
-  if (share.owed && cut && links.pages > 0 && links.remaining > links.skipped) {
-    await recordPassTail(engine, sourceId, SYNC_TAIL_REST, { changed: 0, extract: true, resumed: true });
-  }
+  if (share.owed && !(cut && links.pages > 0 && links.remaining > links.skipped)) await settleTail(engine, sourceId, share.owed, []);
   return links;
 }
 

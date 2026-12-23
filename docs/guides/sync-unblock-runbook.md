@@ -457,8 +457,9 @@ not finish, so the pass wrote nothing). All three end `blocked` with
 **`sync.admission`** (`normal` | `imports_only` | `classify_only`) is the
 owner's brake on what sync writes, brain-wide. `imports_only` admits no
 deletes and no keep_db writes (they wait as paused deletes and
-`paused_keep_db`); `classify_only` reads and classifies and writes only the
-pass row. It is read at the pin and in every group's admission, and a delete
+`paused_keep_db`), and merges no duplicate page; `classify_only` reads and
+classifies and writes only the pass row, and skips the steps after the
+import. It is read at the pin and in every group's admission, and a delete
 or keep_db write already admitted re-reads it when it publishes, so nothing
 destructive lands after the change takes effect (`admission.effective` in
 `sync status`). Doctor `sync_admission_restricted` warns while it is not
