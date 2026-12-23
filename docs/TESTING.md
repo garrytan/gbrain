@@ -58,7 +58,7 @@ Ubicloud API token.
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
 | Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Jobs with secrets or write access, watchers, harness check, forks | `ubuntu-latest` | GitHub-hosted |
+| Jobs with secrets or write access, watchers, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
