@@ -36,7 +36,8 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
-import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFence, strikeFactRowInPage } from '../facts-fence.ts';
+import { factsFenceView, hasRepeatedFactsFenceMarker, parseFactsFenceFor, strikeFactRowInPage } from '../facts-fence.ts';
+import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { coordinatedDatabaseWrite } from '../persistence/database-write.ts';
@@ -68,6 +69,8 @@ export interface DuplicateGroup {
   segmented: DuplicateRow[];
   /** Fenced copies on a page with repeated facts fence markers; listed as `repeated_fence`, never retired. */
   repeated_fence: DuplicateRow[];
+  /** Fenced copies on a page whose facts fence cannot be rewritten losslessly; listed as `fence_unreadable`, never retired. */
+  fence_unreadable: DuplicateRow[];
 }
 
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
@@ -92,7 +95,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     const rowKey = JSON.stringify([row.source_id, row.visibility, row.fp, row.speaker]);
     if (rowKey !== key) {
       key = rowKey;
-      groups.push({ source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [] });
+      groups.push({ source_id: row.source_id, visibility: row.visibility, fingerprint: row.fp, claim: row.fact, class: 'same_entity', kept: dup, retire: [], held: [], segmented: [], repeated_fence: [], fence_unreadable: [] });
       continue;
     }
     const group = groups[groups.length - 1]!;
@@ -106,6 +109,7 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
     WHERE p.body_storage = 'segmented' AND p.deleted_at IS NULL`, [fenced.map(f => f[0]), fenced.map(f => f[1])])).map(r => JSON.stringify([r.source_id, r.slug])));
   const repeatedFence = new Set<string>();
+  const unreadableFence = new Set<string>();
   const checked = new Set<string>();
   for (const [sourceId, slug] of fenced) {
     const pageKey = JSON.stringify([sourceId, slug]);
@@ -113,12 +117,18 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
     checked.add(pageKey);
     const snap = await engine.readPageSnapshot(slug, { sourceId });
     if (!snap || isSegmentedPage(snap.page)) continue;
-    if (Object.values(factsFenceView(snap.page).repeated).some(Boolean)) repeatedFence.add(pageKey);
+    const view = factsFenceView(snap.page);
+    if (Object.values(view.repeated).some(Boolean)) {
+      repeatedFence.add(pageKey);
+    } else if (view.unreadable && Object.values(view.unreadable).some(Boolean)) {
+      unreadableFence.add(pageKey);
+    }
   }
   for (const g of groups) {
     g.segmented = g.retire.filter(r => r.fence_page && segmented.has(JSON.stringify([g.source_id, r.fence_page])));
     g.repeated_fence = g.retire.filter(r => r.fence_page && repeatedFence.has(JSON.stringify([g.source_id, r.fence_page])));
-    g.retire = g.retire.filter(r => !g.segmented.includes(r) && !g.repeated_fence.includes(r));
+    g.fence_unreadable = g.retire.filter(r => r.fence_page && unreadableFence.has(JSON.stringify([g.source_id, r.fence_page])));
+    g.retire = g.retire.filter(r => !g.segmented.includes(r) && !g.repeated_fence.includes(r) && !g.fence_unreadable.includes(r));
   }
   return groups;
 }
@@ -170,15 +180,19 @@ export const duplicateFactsRepair: RepairHandler = {
           detail: `${keeps}; ${ids(g.segmented)} sit in the Facts table of segmented page ${g.kept.fence_page}, which this repair does not rewrite, so they are kept (forget them in their page)` });
         if (g.repeated_fence.length) listing.push({ item: where, class: 'repeated_fence',
           detail: `${keeps}; ${ids(g.repeated_fence)} sit on page ${g.kept.fence_page}, which has repeated facts fence markers and cannot be rewritten safely until merged into one ## Facts table` });
+        if (g.fence_unreadable.length) listing.push({ item: where, class: 'fence_unreadable',
+          detail: `${keeps}; ${ids(g.fence_unreadable)} sit on page ${g.kept.fence_page}, whose facts fence cannot be rewritten losslessly (edit the fence by hand first)` });
       }
       const count = (pick: (g: DuplicateGroup) => boolean) => groups.filter(pick).length;
       const repeatedFenceCopies = groups.reduce((n, g) => n + g.repeated_fence.length, 0);
+      const unreadableFenceCopies = groups.reduce((n, g) => n + g.fence_unreadable.length, 0);
       return { items: selected.map((g, index) => item(g, index, hash, index === selected.length - 1)), preview_hash: hash, listing,
         residuals: { same_entity_groups: count(g => g.class === 'same_entity'), cross_entity_groups: count(g => g.class === 'cross_entity'),
           copies_to_retire: selected.reduce((n, g) => n + g.retire.length, 0),
           cross_entity_copies_held: includeCrossEntity ? 0 : groups.filter(g => g.class === 'cross_entity').reduce((n, g) => n + g.retire.length, 0),
           fence_kept_elsewhere: groups.reduce((n, g) => n + g.held.length, 0), segmented_page: groups.reduce((n, g) => n + g.segmented.length, 0),
-          ...(repeatedFenceCopies ? { repeated_fence: repeatedFenceCopies } : {}) } };
+          ...(repeatedFenceCopies ? { repeated_fence: repeatedFenceCopies } : {}),
+          ...(unreadableFenceCopies ? { fence_unreadable: unreadableFenceCopies } : {}) } };
     }
     if (!opts.expect) {
       throw new OperationError('invalid_params', 'gbrain repair duplicate-facts --apply retires only the set a preview printed.',
@@ -194,17 +208,18 @@ export const duplicateFactsRepair: RepairHandler = {
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
     const { group, hash, last } = entry as GroupItem;
-    const { retired, segmented, repeatedFence } = await retireGroup(ctx, entry, group);
+    const { retired, segmented, repeatedFence, unreadableFence } = await retireGroup(ctx, entry, group);
     if (last) await clearApprovedSet(ctx.engine, { command: 'duplicate-facts', hash });
-    const changed = group.retire.filter(r => !retired.includes(r.id) && !segmented.includes(r.id) && !repeatedFence.includes(r.id)).map(r => r.id);
+    const changed = group.retire.filter(r => !retired.includes(r.id) && !segmented.includes(r.id) && !repeatedFence.includes(r.id) && !unreadableFence.includes(r.id)).map(r => r.id);
     const reasons = [
       ...(segmented.length ? [`kept on a segmented page: ${segmented.join(', ')}`] : []),
       ...(repeatedFence.length ? [`kept on a page with repeated facts fence markers (merge into one ## Facts table first): ${repeatedFence.join(', ')}`] : []),
+      ...(unreadableFence.length ? [`kept on a page whose facts fence cannot be rewritten losslessly: ${unreadableFence.join(', ')}`] : []),
       ...(changed.length ? [`kept as changed since the preview: ${changed.join(', ')}`] : []),
     ];
     return { applied: retired.length > 0,
-      outcome: retired.length ? (reasons.length ? 'partially_superseded' : 'superseded') : changed.length ? 'changed_since_preview' : segmented.length ? 'segmented_page' : 'repeated_fence',
-      detail: { kept: group.kept.id, superseded: retired.length, ...(segmented.length ? { segmented_page: segmented.length } : {}), ...(repeatedFence.length ? { repeated_fence: repeatedFence.length } : {}) },
+      outcome: retired.length ? (reasons.length ? 'partially_superseded' : 'superseded') : changed.length ? 'changed_since_preview' : segmented.length ? 'segmented_page' : repeatedFence.length ? 'repeated_fence' : 'fence_unreadable',
+      detail: { kept: group.kept.id, superseded: retired.length, ...(segmented.length ? { segmented_page: segmented.length } : {}), ...(repeatedFence.length ? { repeated_fence: repeatedFence.length } : {}), ...(unreadableFence.length ? { fence_unreadable: unreadableFence.length } : {}) },
       ...(reasons.length ? { reason: reasons.join('; ') } : {}) };
   },
 };
@@ -232,9 +247,9 @@ async function databaseWrite(ctx: RepairContext, group: DuplicateGroup, keys: st
   return managed ? managed.value : maintenanceTransaction(ctx.engine, write);
 }
 
-async function retireGroup(ctx: RepairContext, entry: RepairItem, group: DuplicateGroup): Promise<{ retired: number[]; segmented: number[]; repeatedFence: number[] }> {
+async function retireGroup(ctx: RepairContext, entry: RepairItem, group: DuplicateGroup): Promise<{ retired: number[]; segmented: number[]; repeatedFence: number[]; unreadableFence: number[] }> {
   const engine = ctx.engine;
-  if (!(await unchanged(engine, group, [group.kept])).length) return { retired: [], segmented: [], repeatedFence: [] };
+  if (!(await unchanged(engine, group, [group.kept])).length) return { retired: [], segmented: [], repeatedFence: [], unreadableFence: [] };
   const live = await unchanged(engine, group, group.retire);
   const retired: number[] = [];
   const dbOnly = live.filter(r => r.fence_page === null);
@@ -242,25 +257,29 @@ async function retireGroup(ctx: RepairContext, entry: RepairItem, group: Duplica
     retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], tx => tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint)));
   }
   const fenced = live.filter(r => r.fence_page !== null);
-  if (!fenced.length) return { retired, segmented: [], repeatedFence: [] };
+  if (!fenced.length) return { retired, segmented: [], repeatedFence: [], unreadableFence: [] };
   const struck = await strikeFencedCopies(ctx, entry, group, fenced);
-  if (struck === 'segmented') return { retired, segmented: fenced.map(r => r.id), repeatedFence: [] };
-  if (struck === 'repeated_fence') return { retired, segmented: [], repeatedFence: fenced.map(r => r.id) };
-  return { retired: [...retired, ...struck], segmented: [], repeatedFence: [] };
+  if (struck === 'segmented') return { retired, segmented: fenced.map(r => r.id), repeatedFence: [], unreadableFence: [] };
+  if (struck === 'repeated_fence') return { retired, segmented: [], repeatedFence: fenced.map(r => r.id), unreadableFence: [] };
+  if (struck === 'fence_unreadable') return { retired, segmented: [], repeatedFence: [], unreadableFence: fenced.map(r => r.id) };
+  return { retired: [...retired, ...struck], segmented: [], repeatedFence: [], unreadableFence: [] };
 }
 
 /**
  * Fenced copies on the kept row's page: struck as `superseded by #<kept row>` in one revision-bound put_page, whose
  * projection expires them; their `superseded_by` is then linked to the kept row, as the fence's reference resolves.
  */
-async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: DuplicateGroup, rows: DuplicateRow[]): Promise<number[] | 'segmented' | 'repeated_fence'> {
+async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: DuplicateGroup, rows: DuplicateRow[]): Promise<number[] | 'segmented' | 'repeated_fence' | 'fence_unreadable'> {
   const slug = group.kept.fence_page!;
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId: group.source_id });
   if (!snapshot) return [];
   if (isSegmentedPage(snapshot.page)) return 'segmented';
   let page = { ...snapshot.page, compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '' };
   if (hasRepeatedFactsFenceMarker(page.compiled_truth) || hasRepeatedFactsFenceMarker(page.timeline)) return 'repeated_fence';
-  const fence = [...parseFactsFence(page.compiled_truth).facts, ...parseFactsFence(page.timeline).facts];
+  const parsedBody = parseFactsFenceFor(page.compiled_truth, { slug });
+  const parsedTimeline = parseFactsFenceFor(page.timeline, { slug });
+  if (fenceRewriteWarnings(parsedBody).length > 0 || fenceRewriteWarnings(parsedTimeline).length > 0) return 'fence_unreadable';
+  const fence = [...parsedBody.facts, ...parsedTimeline.facts];
   if (!fence.some(f => f.rowNum === group.kept.row_num && f.active)) return [];
   const struck = rows.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
   if (!struck.length) return [];
