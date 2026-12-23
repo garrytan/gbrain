@@ -24,8 +24,7 @@
 import { consentGate } from '../core/consent-cli.ts';
 import { otherKeyInUseNotice, savedKeySavedNotice } from '../core/ai/saved-key-report.ts';
 import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId } from '../core/ai/saved-provider-keys.ts';
-import { GitHubSourceRefusal, previewGitHubSource } from '../core/github-saved-key.ts';
-import type { RepoAccess } from '../core/github-source.ts';
+import { GitHubSourceRefusal, previewGitHubSource, type RepoAccess } from '../core/github-saved-key.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
@@ -56,6 +55,7 @@ import {
   type CredentialKind,
   type CredentialVault,
   type ProviderClientRecord,
+  type GitHubSourceYes,
 } from '../core/creds/vault.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { readStdinPayload, type StdinPayload } from '../core/stdin-read.ts';
@@ -705,6 +705,7 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
   const [name, mode, extra] = args.filter((a, i) => !a.startsWith('--') && !valued.includes(args[i - 1] ?? ''));
   const provider = ALL_SAVED_KEY_PROVIDERS.find(p => p.provider === name);
   const sourceId = flag('--source');
+  const secrets: string[] = [];
   try {
     if (!provider || (mode !== 'on' && mode !== 'off') || extra !== undefined || (sourceId !== undefined && provider.provider !== 'github')) {
       throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds use <${ALL_SAVED_KEY_PROVIDERS.map(p => p.provider).join('|')}> on|off; --source <id> only with github)`);
@@ -713,6 +714,7 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
     if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has no switch)');
     const entry = await rt.vault.get(id);
     if (!entry) throw new CredentialError('not_connected', ` for ${id}`);
+    if (entry.secret.token) secrets.push(entry.secret.token);
     if (sourceId !== undefined) return await runUseForSource(sourceId, mode === 'on', entry, rt.vault, flag('--expect'), args, rt);
     if (mode === 'on' && !entry.meta.use_allowed_at) {
       const consent = await consentGate({
@@ -730,22 +732,22 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
     if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
     else rt.stdout(mode === 'on'
       ? `${provider.provider in USE_RISK ? savedKeySavedNotice(provider.provider, {}) : `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.`}${notice ? ` ${notice}` : ''}\n`
-      : `GBrain no longer uses the saved ${provider.name} key (${id}). The key is still saved.${notice ? ` ${notice}` : ''}\n`);
+      : `GBrain no longer uses the saved ${provider.name} key (${id}). The key is still saved.${provider.provider === 'github' ? ' Each GitHub source needs your yes again before it reads with it.' : ''}${notice ? ` ${notice}` : ''}\n`);
     return 0;
   } catch (err) {
-    return handleUnexpectedCredsError(err, { command: 'creds use', json, secrets: [], rt });
+    return handleUnexpectedCredsError(err, { command: 'creds use', json, secrets, rt });
   }
 }
 
 /** One GitHub source reading with the saved key: shows the repositories first, and `--yes` counts only for the list that was shown (`--expect`). */
 async function runUseForSource(sourceId: string, on: boolean, entry: CredentialEntry, vault: FileVaultBackend, expect: string | undefined, args: string[], rt: ResolvedCredsRuntime): Promise<number> {
   const json = args.includes('--json');
-  let privateRepos: string[] | null = null;
+  let yes: GitHubSourceYes | null = null;
   if (on) {
-    const shown = await withBrain(engine => previewGitHubSource(engine, sourceId, entry.secret.token ?? '')).catch((err: unknown) => {
+    const shown = await withBrain(engine => previewGitHubSource(engine, sourceId, entry)).catch((err: unknown) => {
       throw err instanceof GitHubSourceRefusal ? new CredentialError('creds_input_invalid', ` (${err.message})`) : err;
     });
-    const named = (visibility: RepoAccess['visibility']) => shown.repositories.filter(r => r.visibility === visibility).map(r => r.name).join(', ') || 'none';
+    const named = (visibility: RepoAccess['visibility']) => shown.repositories.filter(r => r.visibility === visibility).map(r => r.renamed_to ? `${r.name} (now ${r.renamed_to})` : r.name).join(', ') || 'none';
     const consent = await consentGate({
       command: 'creds use', effects: ['credentials'], actor: 'user',
       what: `Let the GitHub source "${sourceId}" read these repositories with the saved key. Private: ${named('private')}. Public: ${named('public')}. Not found with this key: ${named('not_found')}`,
@@ -756,11 +758,11 @@ async function runUseForSource(sourceId: string, on: boolean, entry: CredentialE
       args: expect === shown.confirm ? args : args.filter(a => a !== '--yes'),
     }, { json, env: { preapprovals: {} } });
     if (!consent) return 3;
-    privateRepos = shown.privateRepos;
+    yes = shown.yes;
   }
-  if (!await vault.setGitHubSourceUse(sourceId, privateRepos, on ? grantGeneration(entry) : undefined)) throw new CredentialError('not_connected', ` for ${entry.id}`);
+  if (!await vault.setGitHubSourceUse(sourceId, yes, on ? grantGeneration(entry) : undefined)) throw new CredentialError('not_connected', ` for ${entry.id}`);
   const notice = otherKeyInUseNotice('github', rt.env);
-  if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: entry.id, source_id: sourceId, use: on ? 'on' : 'off', private_repositories: privateRepos ?? [], notice }, null, 2) + '\n');
+  if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: entry.id, source_id: sourceId, use: on ? 'on' : 'off', private_repositories: yes?.private_repos.map(r => r.name) ?? [], notice }, null, 2) + '\n');
   else rt.stdout(`GitHub source "${sourceId}" ${on ? 'now reads' : 'no longer reads'} with the saved key.${on ? ` To read it now: gbrain sync --source ${sourceId}` : ' What it read before stays in the brain.'}${notice ? ` ${notice}` : ''}\n`);
   return 0;
 }

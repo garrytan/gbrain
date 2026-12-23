@@ -23,7 +23,7 @@ import { getCliOptions } from '../cli-options.ts';
 import { configPath } from '../config.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
 import { readConfigFileStrict } from '../gbrain-home-guard.ts';
-import { credentialsPath, parseVaultFile, readUsedKeys, usedKeysPath, type CredentialEntry } from '../creds/vault.ts';
+import { credentialsPath, parseVaultFile, readUsedKeys, usedKeysPath, type CredentialEntry, type GitHubSourceYes } from '../creds/vault.ts';
 
 export interface SavedKeyProvider { provider: string; name: string; env: string }
 
@@ -171,12 +171,15 @@ export function savedServiceKey(provider: 'exa' | 'github'): string | null {
   return status.state === 'usable' ? readVault().entries![status.id]!.secret.token!.trim() : null;
 }
 
+export interface SourceIdentity { id: string; created_at: Date | string }
+
 /** The saved GitHub key and the private repositories its owner allowed for this source, or null when the source may not use it. */
-export function savedGitHubUse(sourceId: string): { token: string; privateRepos: string[] } | null {
+export function savedGitHubUse(source: SourceIdentity): { token: string; privateRepos: GitHubSourceYes['private_repos'] } | null {
   const token = savedServiceKey('github');
   const sources = readVault().entries?.[savedKeyId('github')]?.meta?.github_sources;
-  const yes = sources && Object.hasOwn(sources, sourceId) ? sources[sourceId] : undefined;
-  return token && Array.isArray(yes?.private_repos) ? { token, privateRepos: yes.private_repos } : null;
+  const yes = sources && Object.hasOwn(sources, source.id) ? sources[source.id] : undefined;
+  const same = !!yes && Date.parse(yes.source_created_at) === new Date(source.created_at).getTime();
+  return token && same && Array.isArray(yes.private_repos) ? { token, privateRepos: yes.private_repos } : null;
 }
 
 const STAYS = (name: string): string => `so GBrain no longer calls ${name} and doesn't move that work to another key or provider.`;

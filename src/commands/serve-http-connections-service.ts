@@ -10,9 +10,9 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
 import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
-import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedGitHubUse } from '../core/ai/saved-provider-keys.ts';
-import { DEFAULT_GITHUB_TOKEN_ENV, gitHubSourceKey, GitHubSourceRefusal, previewGitHubSource, type GitHubSourcePreview } from '../core/github-saved-key.ts';
-import { isGitHubSourceConfig, parseGitHubSourceConfig, type RepoAccess } from '../core/github-source.ts';
+import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId } from '../core/ai/saved-provider-keys.ts';
+import { DEFAULT_GITHUB_TOKEN_ENV, type RepoAccess } from '../core/github-saved-key.ts';
+import { setGitHubSource, withGitHubSources } from './serve-http-connections-github.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
 import {
@@ -340,7 +340,7 @@ export class ConnectionsService {
     const ai = await providerKeyReport(provider, this.env, this.engine);
     if (ai) {
       const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
-      return provider === 'github' ? this.withGitHubSources(row) : row;
+      return provider === 'github' ? withGitHubSources(row, this.engine, this.env) : row;
     }
     const shadow = detectEnvShadow(provider, this.env);
     const connector = isConnectorStoreProvider(provider);
@@ -361,28 +361,6 @@ export class ConnectionsService {
       used_for: [], background_jobs: [], sources: null, spending_limits: [],
       sources_using_other_keys: await this.sourcesWithOwnKey(provider),
     };
-  }
-
-  /** GitHub is read source by source, each with its owner's own yes. */
-  private async withGitHubSources(row: ProviderRow): Promise<ProviderRow> {
-    if (!this.engine) return { ...row, github_sources: [] };
-    try {
-      const github_sources = (await loadAllSources(this.engine)).flatMap((s) => {
-        const config = parseSourceConfig(s.config);
-        if (s.archived || !isGitHubSourceConfig(config)) return [];
-        const key = gitHubSourceKey(s.id, parseGitHubSourceConfig(config, s.local_path ?? ''), this.env);
-        return [{ source_id: s.id, key, private_repositories: key === 'saved' ? savedGitHubUse(s.id)!.privateRepos : [] }];
-      });
-      const waiting = github_sources.filter((s) => s.key === 'needs_yes').length;
-      return {
-        ...row, github_sources,
-        background_jobs: github_sources.some((s) => s.key === 'saved') ? [{ name: 'connector-sync', label: 'Bring in new items from connected apps' }] : [],
-        saved_key_note: row.saved_key_note ?? (row.saved_key === 'on' && waiting > 0 ? `${waiting} GitHub source${waiting === 1 ? " doesn't" : "s don't"} read with this key until you allow it.` : null),
-      };
-    } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
-      rethrowCapabilityRefusal(err);
-      return { ...row, github_sources: null };
-    }
   }
 
   private async sourcesWithOwnKey(provider: string): Promise<ProviderRow['sources_using_other_keys']> {
@@ -425,26 +403,9 @@ export class ConnectionsService {
       }));
     }
     const expected = body.enabled ? parseExpectedGeneration(body, correlationId) : undefined;
-    let shown: GitHubSourcePreview | null = null;
-    let entry: CredentialEntry | null;
-    if (body.source_id === undefined) entry = await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, expected);
-    else {
-      if (parsed.provider !== 'github' || typeof body.source_id !== 'string' || !this.engine) {
-        throw new ConnectionProblemError(buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'source_id must be the id of a GitHub source, with the connection github:default.', correlationId }));
-      }
-      entry = await this.vault.get(parsed.credentialId);
-      if (entry && body.enabled) {
-        shown = await previewGitHubSource(this.engine, body.source_id, entry.secret.token ?? '', this.fetchImpl).catch((err: unknown) => {
-          throw new ConnectionProblemError(buildProblemDetails({ code: err instanceof GitHubSourceRefusal ? 'INVALID_REQUEST' : 'UPSTREAM_ERROR',
-            detail: err instanceof GitHubSourceRefusal ? err.message : "GitHub didn't give the list of repositories for this key. Nothing was changed.", upstream: 'github', correlationId }), err);
-        });
-      }
-      if (entry && (!shown || body.confirm === shown.confirm)) {
-        const readWith = entry.meta.grant_generation ?? 0;
-        entry = await this.vault.setGitHubSourceUse(body.source_id, shown?.privateRepos ?? null, shown ? expected ?? readWith : undefined);
-        shown = null;
-      }
-    }
+    const { entry, shown } = body.source_id === undefined
+      ? { entry: await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, expected), shown: null }
+      : await setGitHubSource(this.vault, this.engine, this.fetchImpl, { ...parsed, sourceId: body.source_id, enabled: body.enabled, confirm: body.confirm, expected, correlationId });
     if (!entry) {
       throw new ConnectionProblemError(buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: `No saved key for ${parsed.credentialId}.`, upstream: parsed.provider, correlationId }));
     }

@@ -56,6 +56,9 @@ export interface CredentialSecret {
   token?: string;
 }
 
+/** One GitHub source's yes. It is for the source created at that time, not for a later one with the same id, and for private repositories by GitHub's own number, not by a name another one can take over. */
+export interface GitHubSourceYes { source_created_at: string; private_repos: Array<{ id: number; name: string }> }
+
 export interface CredentialMetaFields {
   /** Account identity, e.g. the Google account email. */
   account?: string;
@@ -79,8 +82,8 @@ export interface CredentialMetaFields {
   use_allowed_at?: string;
   /** When the owner last said no to that. It stays through a replacement or an import until they say yes. */
   use_declined_at?: string;
-  /** `github:default` only: the sources its owner allowed to read with this key, and which private repositories each may read (core/github-saved-key.ts). */
-  github_sources?: Record<string, { allowed_at: string; private_repos: string[] }>;
+  /** `github:default` only: the owner's yes per source (core/github-saved-key.ts). It lasts while the key stays switched on. */
+  github_sources?: Record<string, GitHubSourceYes & { allowed_at: string }>;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
@@ -659,11 +662,11 @@ function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
   try { return readUsedKeys(vaultPath); } catch { return null; } // silent-read-ok: savedKeyStatuses reports it as 'unreadable'
 }
 
-/** Writes `entry` (or, null, removes `id`). The owner's no, and the GitHub sources they allowed, carry over to the next key. */
+/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the GitHub sources they allowed when both keys are switched on. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
   const before = shape.credentials[id]?.meta;
   if (entry) {
-    const kept = { ...(before?.use_declined_at && !entry.meta.use_allowed_at ? { use_declined_at: before.use_declined_at } : {}), ...(before?.github_sources ? { github_sources: before.github_sources } : {}) };
+    const kept = { ...(before?.use_declined_at && !entry.meta.use_allowed_at ? { use_declined_at: before.use_declined_at } : {}), ...(before?.use_allowed_at && entry.meta.use_allowed_at && before.github_sources ? { github_sources: before.github_sources } : {}) };
     shape.credentials[id] = Object.keys(kept).length > 0 ? { ...entry, meta: { ...kept, ...entry.meta } } : entry;
   }
   else delete shape.credentials[id];
@@ -962,8 +965,8 @@ export class FileVaultBackend implements GrantVault {
   }
 
   /**
-   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such
-   * entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
+   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. A stop also ends every GitHub
+   * source's yes. Returns null when there is no such entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
    * yes that was given for a key replaced since.
    */
   async setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
@@ -976,8 +979,8 @@ export class FileVaultBackend implements GrantVault {
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
       }
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
-      const { use_allowed_at: _allowed, use_declined_at: _declined, ...meta } = current.meta;
-      const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), grant_generation: next } };
+      const { use_allowed_at: on, use_declined_at: _declined, github_sources, ...meta } = current.meta;
+      const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), ...(allowed && on && github_sources ? { github_sources } : {}), grant_generation: next } };
       setEntry(shape, id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       this.write(shape);
@@ -986,11 +989,11 @@ export class FileVaultBackend implements GrantVault {
   }
 
   /**
-   * The owner's yes (with the private repositories they were shown) or no (null) to one GitHub source reading with the
-   * saved key. A yes also switches the key on. Returns null when no GitHub key is saved; `expectedGeneration` refuses a
-   * yes that was given for a key replaced since.
+   * The owner's yes or no (null) to one GitHub source reading with the saved key. A yes also switches the key on, for
+   * this source only. Returns null when no GitHub key is saved. Counts as a new generation; `expectedGeneration` refuses
+   * a yes that was being given while the key or any source's yes changed.
    */
-  async setGitHubSourceUse(sourceId: string, privateRepos: readonly string[] | null, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
+  async setGitHubSourceUse(sourceId: string, yes: GitHubSourceYes | null, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
     const id = 'github:default';
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
@@ -1000,15 +1003,15 @@ export class FileVaultBackend implements GrantVault {
       if (expectedGeneration !== undefined && currentGen !== expectedGeneration) {
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
       }
-      const { [sourceId]: _before, ...others } = current.meta.github_sources ?? {};
+      const next = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
+      const { [sourceId]: _before, ...others } = (current.meta.use_allowed_at && current.meta.github_sources) || {};
       const now = new Date().toISOString();
-      const meta: CredentialMetaFields = { ...current.meta, github_sources: privateRepos ? { ...others, [sourceId]: { allowed_at: now, private_repos: [...privateRepos] } } : others };
-      if (privateRepos && !meta.use_allowed_at) {
+      const meta: CredentialMetaFields = { ...current.meta, github_sources: yes ? { ...others, [sourceId]: { ...yes, allowed_at: now } } : others, grant_generation: next };
+      if (yes && !meta.use_allowed_at) {
         delete meta.use_declined_at;
         meta.use_allowed_at = now;
-        meta.grant_generation = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
-        shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: meta.grant_generation };
       }
+      shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       shape.credentials[id] = { ...current, meta };
       this.write(shape);
       return shape.credentials[id]!;

@@ -326,7 +326,8 @@ export function linkNextUrl(link: string): string | null {
 
 // ── Scope resolution ─────────────────────────────────────────────────────────
 
-interface RawRepo {
+export interface RawRepo {
+  id: number;
   full_name: string;
   private: boolean;
   archived: boolean;
@@ -369,25 +370,6 @@ export async function resolveScopeRepos(
         )
       ).map((r) => r.full_name.toLowerCase());
   return [...new Set(names)].sort();
-}
-
-export interface RepoAccess { name: string; visibility: 'public' | 'private' | 'not_found' }
-
-/** The source's repositories and whether this token sees each as public. Anything GitHub doesn't call public counts as private. */
-export async function listRepoAccess(cfg: GitHubSourceConfig, client: GitHubClient, signal?: AbortSignal): Promise<RepoAccess[]> {
-  const of = (name: string, repo: RawRepo): RepoAccess => ({ name, visibility: repo.private === false ? 'public' : 'private' });
-  if (cfg.scope === 'auto') {
-    const rows = await client.fetchAllPages<RawRepo>('/user/repos?affiliation=owner,collaborator,organization_member&sort=full_name', { signal });
-    return [...new Map(rows.map(r => [r.full_name.toLowerCase(), of(r.full_name.toLowerCase(), r)])).values()].sort((a, b) => a.name < b.name ? -1 : 1);
-  }
-  const out: RepoAccess[] = [];
-  for (const name of await resolveScopeRepos(cfg, client, signal)) {
-    try { out.push(of(name, await client.fetchJSON<RawRepo>(`/repos/${name}`, { signal }))); } catch (err) {
-      if (!(err instanceof Error && err.message.startsWith('GitHub API HTTP 404 '))) throw err;
-      out.push({ name, visibility: 'not_found' });
-    }
-  }
-  return out;
 }
 
 // ── Item enumeration ─────────────────────────────────────────────────────────
@@ -1098,11 +1080,10 @@ export async function runGitHubSync(
 async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: GitHubSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, fetchImpl?: FetchImpl): Promise<import('../commands/sync.ts').SyncResult> {
   // Credential source: a GitHub App (auto-minted hourly installation tokens)
-  // wins when configured; otherwise cfg.tokenEnv, and for the default
-  // GH_TOKEN the saved key its owner allowed for this source. A custom
-  // --token-env that is unset fails loudly instead of silently using a
-  // different token scope (codex LOW).
-  const own = cfg.app ? null : gitHubTokenFor(sourceId, cfg);
+  // wins when configured; otherwise cfg.tokenEnv, and for GH_TOKEN the saved key
+  // its owner allowed for this source. A custom --token-env that is unset fails
+  // loudly instead of silently using a different token scope (codex LOW).
+  const own = cfg.app ? null : await gitHubTokenFor(engine, sourceId, cfg);
   const appTokens = cfg.app ? new AppTokenProvider(cfg.app, fetchImpl ?? fetch) : null;
   const client = new GitHubClient(appTokens ?? own!.token, fetchImpl, (message) => console.error(message));
   if (managed) await managed.assertAccount(await resolveGitHubAccount(cfg, client, appTokens, opts.signal)); // #5686 installation/login pin

@@ -282,7 +282,7 @@ describe('saved Exa and GitHub keys', () => {
     const sent: string[] = [];
     gitHub = async (url, init) => {
       sent.push(new Headers(init?.headers).get('authorization') ?? '');
-      return new Response(JSON.stringify(new URL(url).pathname === '/user/repos' ? Object.entries(repos).map(([full_name, p]) => ({ full_name, private: p, archived: false, default_branch: 'main' })) : []), { headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify(new URL(url).pathname === '/user/repos' ? Object.entries(repos).map(([full_name, p]) => ({ id: Number(Bun.hash.crc32(full_name)), full_name, private: p, archived: false, default_branch: 'main' })) : []), { headers: { 'content-type': 'application/json' } });
     };
     await withEnv(clean({ TEAM_TOKEN: undefined }), async () => {
       const add = (id: string, tokenEnv: string) => addSource(engine, { id, name: id, github: { tokenEnv, handle: '', scope: 'auto', repos: [], dir: join(home, id), involvement: true } } as Parameters<typeof addSource>[1]);
@@ -323,7 +323,10 @@ describe('saved Exa and GitHub keys', () => {
         gitHub = async () => new Response(`bad key ${KEY_A}`, { status: 401 });
         const refused = await post('github:default/use', { enabled: true, source_id: 'gh' });
         expect(refused.status).toBeGreaterThanOrEqual(400);
-        expect([refused.text, ...logs].join('\n')).not.toContain(KEY_A);
+        gitHub = async () => { throw new Error(`socket closed while sending ${KEY_A}`); };
+        const cut = await post('github:default/use', { enabled: true, source_id: 'gh' });
+        expect(cut.status).toBeGreaterThanOrEqual(400);
+        expect([refused.text, cut.text, ...logs].join('\n')).not.toContain(KEY_A);
       } finally { await engine.executeRaw("DELETE FROM sources WHERE id IN ('gh', 'gh-team')"); }
     });
   });

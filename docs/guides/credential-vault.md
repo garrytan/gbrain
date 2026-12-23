@@ -69,9 +69,9 @@ The points above also hold for these two keys, with these differences:
 
 - **Exa** is only called by `gbrain dedupe classes --exa` and `gbrain dedupe sample --exa`, after you turn on `dedupe.exa` and within its two caps ([web search](duplicate-people.md#web-search-exa)). If you stop the key during a run, no further search is sent.
 - **GitHub** needs one more yes, for each source. Saving the key or switching it on lets no source read anything. `gbrain creds use github on --source <id>` asks GitHub which repositories the source would read, shows them, and asks you. Your yes counts for exactly that list.
-- **A private repository that wasn't on the list isn't read,** also when it is added later, a public one turns private, or you replace the key with one that sees more. Run the command again to see it and decide. Public repositories the source covers are read without asking again.
+- **A private repository that wasn't on the list isn't read,** also when it is added later, a public one turns private, another one takes over an allowed name, or you replace the key with one that sees more. Run the command again to see it and decide. Public repositories the source covers are read without asking again.
 - **Only sources on the default `GH_TOKEN` can use the saved key,** and only while that variable is empty. A source with a GitHub App or its own `--token-env` keeps it.
-- **To stop one source,** run `gbrain creds use github off --source <id>`. What it read before stays in the brain.
+- **To stop one source,** run `gbrain creds use github off --source <id>`. What it read before stays in the brain. If you switch off or remove the key itself, every source needs your yes again, and so does a new source with the name of one you removed.
 
 ### Fail-closed custody rules
 
