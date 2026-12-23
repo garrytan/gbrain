@@ -54,6 +54,7 @@ Both are read by the same rules, whatever the machine's timezone:
   Until you do, dots are read day first (5 June) and slashes and dashes month
   first (6 May). A fact whose end date is unclear keeps the later of its two
   days, so it isn't closed too early.
+- A word beside a whole date changes nothing: `Wed 2024-06-05` and `until 2024-06-05` are 5 June.
 - Text that names no month or day, such as `end of 2027`, is not used as a date.
 - A timeline line files an entry only when its date is written `2024-06-05` or
   `2024年6月5日`.

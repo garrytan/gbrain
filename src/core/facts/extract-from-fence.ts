@@ -122,12 +122,12 @@ export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
 
 /**
  * #13158: a valid_from or valid_until cell, read by the one written-date reader. An end date with two possible days
- * takes the later one, so a fact that still holds never leaves recall early; an end that names only a part of a month
- * or year ("end of June 2027") is no date. Undefined when the cell names none (the caller decides what stands in).
+ * takes the later one, so a fact that still holds never leaves recall early; an end that names no whole day beside its
+ * words ("end of June 2027") is no date. Undefined when the cell names none (the caller decides what stands in).
  */
 export function readFactDateCell(cell: string | undefined, end: boolean, dates: DateReading = {}): (WrittenDate & { at: Date }) | undefined {
   const written = cell ? readWrittenDate(cell, dates) : null;
-  if (!written || (end && written.loose)) return undefined;
+  if (!written || (end && written.loose && !written.wholeDay)) return undefined;
   return { ...written, at: end && written.other && written.other > written.date ? written.other : written.date };
 }
 

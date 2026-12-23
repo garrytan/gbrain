@@ -79,6 +79,8 @@ function isWeekday(word: string): boolean {
   return weekdays.has(word);
 }
 
+const isFiller = (word: string) => FILLERS.has(word) || isWeekday(word);
+
 /** A UTC calendar date, or null when Y/M/D does not name a real day (2024-02-30). */
 export function utcCalendarDate(year: number, month: number, day: number, h = 0, m = 0, sec = 0, ms = 0): Date | null {
   const d = new Date(Date.UTC(2000, 0, 1, h, m, sec, ms));
@@ -103,11 +105,13 @@ const ISO_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(
 const NUMERIC_RE = /^(\d{1,2})([./-])\s?(\d{1,2})\2\s?(\d{4}|\d{2})\.?$/;
 const NUMERIC_MONTH_RE = /^(?:(\d{4})[-./](\d{1,2})|(\d{1,2})[./](\d{4}))$/;
 const CJK_RE = /^(\d{4})\s*[年년]\s*(\d{1,2})\s*[月월](?:\s*(\d{1,2})\s*[日일]?)?$/;
-const YEAR_RE = /^((?:circa|ca|c|about|around|approx|approximately)\.?\s*)?(\d{4})$/i;
+const YEAR_RE = /^[^\p{L}\d]*(?:(?:circa|ca|c|about|around|approx|approximately|since|from|in)\.?\s*)?(\d{4})[^\p{L}\d]*$/iu;
+/** The one date in numbers among words or marks ("Wed 2024-06-05", "until 05.06.2024", "2024-06-05?"). */
+const AMONG_WORDS_RE = /^(?:\D*[^\p{L}\d./-])?(\d{1,4}([-./])\s?\d{1,4}(?:\2\s?\d{1,4})?)(?!\p{L})\D*$/u;
 /** Chat-export style "1:56 pm on 8 May, 2023": the clock time is dropped and the date read. */
 const TIME_ON_PREFIX_RE = /^\d{1,2}:\d{2}\s*(?:am|pm)?\s+on\s+/i;
 /** A clock time in or after the date, with the offset or US zone name that may follow it. */
-const CLOCK_RE = /(?:^|[\s,T])(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(am|pm)?\s*(z|(?:utc|gmt)(?:[+-]\d{2}:?\d{2})?|[ecmp][sd]t|[+-]\d{2}:?\d{2})?(?=$|\s)/i;
+const CLOCK_RE = /(?:^|[\s,T])(?:at\s+)?(\d{1,2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*(am|pm)?\s*(z|(?:utc|gmt)(?:[+-]\d{2}:?\d{2})?|[ecmp][sd]t|[+-]\d{2}:?\d{2})?(?=[.,?!]*(?:$|\s))/i;
 /** A zone after a date with no clock time ("May 1, 2026 PDT"): the day starts at that zone's midnight. */
 const ZONE_RE = /\s(utc|gmt|[ecmp][sd]t)$/i;
 const US_ZONES: Record<string, string> = { est: '-0500', edt: '-0400', cst: '-0600', cdt: '-0500', mst: '-0700', mdt: '-0600', pst: '-0800', pdt: '-0700' };
@@ -140,7 +144,7 @@ function readNamed(text: string): Day | null {
     if (month) {
       if (named) return null;
       named = month; english = word in MONTHS_EN;
-    } else if (!FILLERS.has(word) && !isWeekday(word)) loose = true;
+    } else if (!isFiller(word)) loose = true;
   }
   if (!named || (loose && !named.whole) || numbers.some(n => n.length > 4 || n.length === 3)) return null;
   const years = numbers.filter(n => n.length === 4), days = numbers.filter(n => n.length < 3);
@@ -164,8 +168,15 @@ function readDay(text: string, dateOrder: DateOrder | undefined): Day | null {
   const cjk = CJK_RE.exec(text);
   if (cjk) { const date = utcCalendarDate(+cjk[1]!, +cjk[2]!, +(cjk[3] ?? 1)); return date && { date, wholeDay: cjk[3] !== undefined, loose: false, settled: false }; }
   const year = YEAR_RE.exec(text);
-  if (year) { const date = utcCalendarDate(+year[2]!, 1, 1); return date && { date, wholeDay: false, loose: year[1] !== undefined, settled: false }; }
-  return readNamed(text);
+  if (year) { const date = utcCalendarDate(+year[1]!, 1, 1); return date && { date, wholeDay: false, loose: !/^\d{4}[.,]?$/.test(text), settled: false }; }
+  return readNamed(text) ?? readAmongWords(text, dateOrder);
+}
+
+/** A date in numbers with words or marks beside it reads as it does alone. */
+function readAmongWords(text: string, dateOrder: DateOrder | undefined): Day | null {
+  const written = AMONG_WORDS_RE.exec(text)?.[1];
+  const day = written && written !== text ? readDay(written, dateOrder) : null;
+  return day && { ...day, loose: (text.match(/\p{L}[\p{L}\p{M}]*/gu) ?? []).some(word => !isFiller(plain(word))), settled: false };
 }
 
 /** The date `text` names, or null when it names none this reader is sure of. */
@@ -189,7 +200,7 @@ export function readWrittenDate(text: string, { timeZone, dateOrder }: DateReadi
   if (!clock) {
     const zone = ZONE_RE.exec(dated);
     const day = zone && readDay(dated.slice(0, zone.index), dateOrder);
-    if (!day?.wholeDay) return readDay(dated, dateOrder);
+    if (!day?.wholeDay) return day || readDay(dated, dateOrder);
     const offset = US_ZONES[zone![1]!.toLowerCase()] ?? 'z';
     return { ...day, date: at(day.date, offset), ...(day.other ? { other: at(day.other, offset) } : {}), settled: false };
   }

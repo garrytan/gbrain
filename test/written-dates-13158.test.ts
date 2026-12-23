@@ -52,7 +52,13 @@ const KEPT: Array<[string, string]> = [
   ['05/06/2024', '2024-05-06'], ['05/06/24', '2024-05-06'], ['06/15/2024', '2024-06-15'], ['06.15.2024', '2024-06-15'],
   ['March 2024', '2024-03-01'], ['15-Mar-2024', '2024-03-15'], ['early June 2024', '2024-06-01'], ['circa 2019', '2019-01-01'],
 ];
-const NO_DATE = ['24-06-05', '31.02.2024', '31 juin 2024', 'end of 2027', 'fin 2027', 'spring 2024', "June '24", '12 április 2024'];
+/** A date in numbers with a word or a mark beside it is that date, as master reads it. */
+const AMONG_WORDS: Array<[string, string]> = [
+  ['Wed 2024-06-05', '2024-06-05'], ['Published on 2024-06-05', '2024-06-05'], ['since 2024/06/05', '2024-06-05'], ['until: 2024-06-05', '2024-06-05'], ['on/about 2024-06-05', '2024-06-05'],
+  ['Sat, 06/15/2024', '2024-06-15'], ['Updated 05/06/2024', '2024-05-06'], ['bis 05.06.2024', '2024-06-05'], ['mar 11.06.2024', '2024-06-11'], ['2024-06-05?', '2024-06-05'], ['~ 2024-06-05', '2024-06-05'], ['2024-06-05,', '2024-06-05'],
+  ['since 2024-06', '2024-06-01'], ['since 2019', '2019-01-01'], ['2019?', '2019-01-01'],
+];
+const NO_DATE = ['until 31.02.2024', '2024-06-05 to 2024-07-01', 'v2 2024-06-05', 'until 2027', '24-06-05', '31.02.2024', '31 juin 2024', 'end of 2027', 'fin 2027', 'spring 2024', "June '24", '12 április 2024'];
 
 const FENCE_HEAD = `## Facts
 
@@ -67,7 +73,7 @@ const cells = (from: string, until: string) => extractFactsFromFenceText(parseFa
 describe('one reader for written dates', () => {
   test.each(['UTC', 'Europe/Paris', 'Asia/Tokyo', 'America/Los_Angeles'])('every form is its calendar day on a host in %s', async (TZ) => {
     await withEnv({ TZ }, () => {
-      const all = [...FORMS, ...KEPT];
+      const all = [...FORMS, ...KEPT, ...AMONG_WORDS];
       expect(all.map(([text]) => [text, parseDateLoose(text)?.toISOString() ?? null])).toEqual(all.map(([text, day]) => [text, `${day}T00:00:00.000Z`]));
     });
   });
@@ -81,6 +87,8 @@ describe('one reader for written dates', () => {
     expect(parseDateLoose('June 5, 2024 10:30 PM', 'Europe/Paris')?.toISOString()).toBe('2024-06-05T20:30:00.000Z');
     expect(parseDateLoose('Wed Jun 05 2024 10:30:00 GMT+0200 (CEST)')?.toISOString()).toBe('2024-06-05T08:30:00.000Z');
     expect(parseDateLoose('June 5, 2024 PDT', 'Europe/Rome')?.toISOString()).toBe('2024-06-05T07:00:00.000Z');
+    expect(parseDateLoose('Wed 2024-06-05 10:30', 'Europe/Paris')?.toISOString()).toBe('2024-06-05T08:30:00.000Z');
+    expect(parseDateLoose('Sat 06/15/2024 3:30 PM.')?.toISOString()).toBe('2024-06-15T15:30:00.000Z');
     expect(parseDateLoose('2024-06-05 10:30:00.123+00')?.toISOString()).toBe('2024-06-05T10:30:00.123Z');
   });
 
@@ -114,7 +122,12 @@ describe('one reader for written dates', () => {
   test('an end date with two possible days takes the later one, and one that names none closes nothing', () => {
     expect(['01.12.2027', '12.01.2027', '01/12/2027', '12/01/2027'].map(text => cells('', text).valid_until?.toISOString().slice(0, 10)))
       .toEqual(['2027-12-01', '2027-12-01', '2027-12-01', '2027-12-01']);
-    expect(['end of 2027', 'fin 2027', 'end of June 2027'].map(text => cells('', text).valid_until)).toEqual([null, null, null]);
+    expect(['end of 2027', 'fin 2027', 'end of June 2027', 'until 2027', 'until 2027-06'].map(text => cells('', text).valid_until)).toEqual([null, null, null, null, null]);
+  });
+
+  test('an end that names its day closes the fact on it, whatever word stands before', () => {
+    const ends = ['until 2027-06-05', 'by 2027-06-05', 'Sat 2027-06-05', 'until June 5, 2027', 'by 5 June 2027', 'until 05/06/2027'];
+    expect(ends.map(text => [text, cells('', text).valid_until?.toISOString()])).toEqual(ends.map(text => [text, '2027-06-05T00:00:00.000Z']));
   });
 });
 
