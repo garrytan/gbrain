@@ -6,6 +6,7 @@ import type { BrainEngine } from '../engine.ts';
 import { maintenanceTransaction } from './attribution.ts';
 import { withTrustKeep } from './context.ts';
 import { SOURCE_DELETE_TOMBSTONE_OP, UNRECORDED_KINDS } from './source-delete-hold.ts';
+import { recordKeptDeletions } from './sync-delete-tombstones.ts';
 
 /** `deletedBy`: the source kind. */
 export interface SourceDelete { deletedBy: string }
@@ -24,7 +25,11 @@ export async function softDeleteSourcePagesInTransaction(tx: BrainEngine, source
   return deleted;
 }
 
-/** The same outside a transaction, for a brain without managed persistence. */
+/** The same outside a transaction, for a brain without managed persistence; a sync under an unexplained claim keeps every page of it (#13375). */
 export function softDeleteSourcePages(engine: BrainEngine, sourceId: string, slugs: readonly string[], del: SourceDelete): Promise<string[]> {
-  return maintenanceTransaction(engine, tx => softDeleteSourcePagesInTransaction(tx, sourceId, slugs, del));
+  return maintenanceTransaction(engine, async tx => {
+    const deleted = await softDeleteSourcePagesInTransaction(tx, sourceId, slugs, del);
+    await recordKeptDeletions(tx, sourceId, deleted);
+    return deleted;
+  });
 }

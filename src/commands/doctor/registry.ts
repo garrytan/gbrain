@@ -38,6 +38,7 @@ import {
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
+import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -200,6 +201,7 @@ import { renameIdentityDowngradesEntry } from './checks/rename-identity-downgrad
 import { legacySlugSpellingsEntry } from './checks/legacy-slug-spellings.ts';
 import { unindexedFilesEntry } from './checks/unindexed-files.ts';
 import { syncLandingGapsEntry } from './checks/landing-gaps.ts';
+import { claimedFolderSyncEntry } from './checks/claimed-folder-sync.ts';
 import { derivedOriginParkedEntry, keptDeletedPagesEntry, purgeParkedPagesEntry } from './checks/purge-parks.ts';
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
@@ -254,6 +256,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
   mountPathBoundaryEntry,
+  relayParentCardsEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
   providerConsentEntry,
@@ -416,6 +419,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   purgeParkedPagesEntry,
   derivedOriginParkedEntry,
   keptDeletedPagesEntry,
+  claimedFolderSyncEntry,
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,
