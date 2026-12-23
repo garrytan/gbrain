@@ -32,6 +32,7 @@ import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import { upsertChronicleRow } from './ledger.ts';
+import { parseSince } from '../since.ts';
 
 export interface ChronicleBackfillOpts {
   /** Only pages updated on/after this date (YYYY-MM-DD). */
@@ -98,10 +99,27 @@ function quote(value: string): string {
   return /^[\w.:/@+=-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
+/**
+ * The instant a date filter names (the shared `--since` grammar), or none when the flag is absent. An unreadable date used
+ * to compare false with every page, and a blank one (an unset shell variable) read as no filter: both queued every page (#13482).
+ */
+function filterDate(flag: string, value: string | undefined, now: Date): string | undefined {
+  if (value === undefined) return undefined;
+  let at: string | undefined;
+  try { at = parseSince(value, flag, now.getTime()); } catch { /* refused below */ }
+  if (!at) {
+    throw opError('invalid_params', `${flag} ${value.trim() ? `"${value}" is not a date gbrain can read` : 'needs a date'}. Nothing was queued.`,
+      `Pass a date like ${flag} 2026-03-01, or an age like ${flag} 7d.`);
+  }
+  return at;
+}
+
 export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleBackfillOpts): Promise<ChronicleBackfillResult> {
   const dryRun = opts.dryRun === true;
   const limit = opts.limit && opts.limit > 0 ? Math.floor(opts.limit) : DEFAULT_LIMIT;
   const now = opts.now ?? new Date();
+  const since = filterDate('--since', opts.since, now)?.slice(0, 10); // pages are matched by update day
+  const datedSince = filterDate('--dated-since', opts.datedSince, now);
   const settings = await chronicleSettings(engine);
   const overrides = await loadPricingOverrides(engine);
   const maxUsd = opts.maxUsd ?? null;
@@ -115,10 +133,9 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const perPage = ceiling === null ? null : campaignPageWorstCaseUsd({ attemptCapUsd: settings.jobBudgetUsd, maxAttempts }, ceiling);
   const stamp: ChronicleCampaignStamp | null = maxUsd !== null && !dryRun && opts.yes
     ? { campaignId: randomUUID(), attemptCapUsd: settings.jobBudgetUsd, maxAttempts, maxUsd } : null;
-  const datedSince = opts.datedSince ? new Date(opts.datedSince) : null;
   const batch = {
     types: [...CHRONICLE_TYPES], slugPatterns: RESCUE_SLUG_PREFIXES.map((p) => `${p}%`), extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
-    sourceIds: opts.sourceIds, sourceId: opts.sourceId, since: opts.since,
+    sourceIds: opts.sourceIds, sourceId: opts.sourceId, since,
   };
 
   const result: ChronicleBackfillResult = {
@@ -147,7 +164,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       if (!eligible.ok) { skip(eligible.reason.startsWith('kind:') ? 'not_chronicle_shaped' : eligible.reason); continue; }
       if (datedSince) {
         const dated = chroniclePageDate({ effectiveDate: page.effective_date, effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter });
-        if (!dated || dated.getTime() < datedSince.getTime()) { skip('before_dated_since'); continue; }
+        if (!dated || dated.getTime() < Date.parse(datedSince)) { skip('before_dated_since'); continue; }
       }
       if (!page.content_hash) { skip('no_content_hash'); continue; }
       result.eligible++;
@@ -178,8 +195,8 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const multiSource = explicitMultiSource || (!singleSource && hasNamedSources);
   const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
   const selectionFlags = [
-    opts.since ? `--since ${quote(opts.since)}` : '',
-    opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
+    since ? `--since ${since}` : '',
+    datedSince ? `--dated-since ${datedSince.replace('T00:00:00.000Z', '')}` : '',
     opts.recent ? '--recent' : '',
     `--limit ${limit}`,
   ].filter(Boolean).join(' ');

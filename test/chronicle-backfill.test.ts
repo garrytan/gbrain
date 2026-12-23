@@ -5,7 +5,7 @@
  * phase executes; it needs explicit consent (--yes) and a dry run changes
  * nothing; discovery finds rescue-prefix pages of any type; --limit is one
  * global cap; --since filters on the update date and --dated-since on the
- * page's own date; --recent applies the recency window; the dry run reports
+ * page's own date, and an unreadable or blank date is refused (#13482); --recent applies the recency window; the dry run reports
  * an estimated cost and skip reasons; repeat runs progress through every page
  * (#5329) and never re-queue content already extracted or queued.
  * Seams: none; in-memory PGLite.
@@ -15,6 +15,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
+import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
+import type { ChronicleJudge } from '../src/core/chronicle/extract-events.ts';
 
 let engine: PGLiteEngine;
 const mkCtx = (): OperationContext => ({ engine, remote: false, sourceId: 'default' } as unknown as OperationContext);
@@ -111,6 +113,39 @@ describe('#5876 discovery and filters (D6/E10)', () => {
     expect((await run({ dry_run: true, since: '2020-01-01' })).queued).toBe(2); // both were updated today
     expect((await run({ dry_run: true, recent: true }))).toMatchObject({ queued: 1, skipped: { history: 1 } });
     expect((await run({ dry_run: true })).queued).toBe(2); // backfill is the history path: no recency by default
+  });
+
+  // #13482: an unreadable or blank date used to select every page, and --yes queued them all for a paid call.
+  test('#13482: an unreadable or blank date is refused with an example, queues nothing and starts no model call', async () => {
+    for (const n of [1, 2]) await engine.putPage(`meetings/m${n}`, { type: 'meeting', title: `m${n}`, compiled_truth: LONG, frontmatter: { date: '2024-01-05' } });
+    let calls = 0;
+    const judge: ChronicleJudge = async () => { calls++; return { events: [] }; };
+    for (const flag of ['dated_since', 'since']) {
+      const name = `--${flag.replace('_', '-')}`;
+      for (const bad of ['last week', 'week 3', 'last week 2026', '2026-13-45', '2026-02-30', '', '  ']) {
+        for (const mode of [{ yes: true }, { yes: true, max_usd: 5 }, { dry_run: true }]) {
+          const error = await run({ [flag]: bad, ...mode }).then((r) => ({ accepted: r.queued }), (e) => e);
+          expect({ flag, bad, mode, error: error instanceof Error ? error : null, accepted: error.accepted }).toMatchObject({
+            error: { code: 'invalid_params', message: expect.stringContaining(`${name} `), suggestion: expect.stringContaining(`${name} 2026-03-01`) }, accepted: undefined });
+        }
+      }
+    }
+    expect(await queued()).toEqual([]);
+    await runPhaseChronicle(engine, { judge });
+    expect(calls).toBe(0);
+  });
+
+  test('#13482: a readable date still filters, and an age is printed as the date it named', async () => {
+    const now = new Date('2026-03-10T12:00:00Z');
+    await engine.putPage('meetings/old', { type: 'meeting', title: 'old', compiled_truth: LONG, frontmatter: { date: '2024-01-05' } });
+    await engine.putPage('meetings/new', { type: 'meeting', title: 'new', compiled_truth: LONG, frontmatter: { date: '2026-03-05' } });
+    for (const datedSince of ['2026-03-01', '2026-03-01T00:00:00Z', '9d']) {
+      expect(await runChronicleBackfill(engine, { dryRun: true, datedSince, now })).toMatchObject({ queued: 1, skipped: { before_dated_since: 1 } });
+    }
+    const r = await runChronicleBackfill(engine, { dryRun: true, sourceId: 'default', since: '7d', datedSince: '2026-03-01', now });
+    expect(r.next_command).toContain('--since 2026-03-03 --dated-since 2026-03-01 ');
+    expect((await run({ yes: true, dated_since: '2026-03-01' })).queued).toBe(1);
+    expect(await queued()).toEqual(['default:meetings/new']);
   });
 
   test('a dry run estimates USD at the model price, or says unpriced', async () => {

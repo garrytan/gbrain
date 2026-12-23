@@ -196,8 +196,10 @@ gbrain chronicle-backfill --since 2026-09-01 --limit 50 --dry-run
 gbrain chronicle-backfill --since 2026-09-01 --limit 50 --yes
 ```
 
-`--since` filters on the page's last update, not its own date. Re-running is
-safe: content already extracted is not paid for again.
+`--since` filters on the page's last update; `--dated-since` on its own date. Both
+take `YYYY-MM-DD`, a time or an age such as `7d`; a date gbrain can't read, or a
+blank one, is refused before anything is queued. Re-running is safe: content
+already extracted is not paid for again.
 
 ### Bound the spend with `--max-usd`
 

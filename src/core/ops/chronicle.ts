@@ -493,8 +493,8 @@ const chronicle_backfill: Operation = {
   mutating: true,
   localOnly: true,
   params: {
-    since: { type: 'string', description: 'Only pages UPDATED on/after this date (YYYY-MM-DD). Use --dated-since for the page\'s own date.' },
-    dated_since: { type: 'string', description: "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD)." },
+    since: { type: 'string', description: 'Only pages UPDATED on/after this date (YYYY-MM-DD, or an age like 7d). Use --dated-since for the page\'s own date.' },
+    dated_since: { type: 'string', description: "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD, or an age like 7d)." },
     recent: { type: 'boolean', description: 'Only pages within chronicle.auto_recent_days (the automatic path\'s window).' },
     limit: { type: 'number', description: 'Max pages queued in this run, across all types and sources (default 1000).' },
     dry_run: { type: 'boolean', description: 'Count candidates, estimate cost and report skip reasons without queuing.' },
