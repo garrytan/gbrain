@@ -98,7 +98,7 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     }
   });
 
-  for (const [key, line] of [['trust_tier', 'trust_tier: external'], ['embed_skip', 'embed_skip: {reason: manual}']] as const) {
+  for (const [key, line] of [['trust_tier', 'trust_tier: external_untrusted'], ['embed_skip', 'embed_skip: {reason: manual}']] as const) {
     brain(`a typed ${key} is still there when the advice was followed and the folder is imported again`, async f => {
       const frontmatter = async () => (await f.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.frontmatter;
       f.save(FILE, withLine(f.own(), line), f.root);
@@ -129,6 +129,38 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
       expect(await frontmatter()).not.toContainKey(key);
     });
   }
+
+  brain('a marker the file states with a new text counts, whatever the brain did with the old one, and a lower trust label set in the brain stays', async f => {
+    const SKIP = 'embed_skip: {reason: manual}';
+    const page = async () => (await f.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.frontmatter;
+    const tier = async () => (await f.engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE slug = $1', [PAGE]))[0]!.trust_tier;
+    const unmarked = () => f.own().split('\n').filter(text => !/^(trust_tier|embed_skip|  reason):/.test(text)).join('\n');
+    const inBrain = async (...lines: string[]) => { f.save(FILE, lines.reduce(withLine, unmarked()), f.root); expect((await f.run(join(f.root, FILE))).refused).toEqual([]); };
+    let n = 0;
+    const inFolder = async (flags: readonly string[], ...lines: string[]) => {
+      f.save(FILE, lines.reduce(withLine, NOTE.replace('sales', `office ${++n}`)));
+      expect((await f.run(f.dir, ...flags)).refused).toEqual([]);
+      expect(await f.text()).toContain(`office ${n}`);
+    };
+    for (const flags of [[], ['--fresh']]) {
+      await inFolder(flags, 'trust_tier: external_untrusted', SKIP);
+      for (const set of [[], ['trust_tier: user_confirmed'], ['trust_tier: tool_observed']]) {
+        await inBrain(...set);
+        await inFolder(flags, 'trust_tier: external_untrusted', SKIP);
+        expect(await page()).toMatchObject({ trust_tier: 'external_untrusted', embed_skip: { reason: 'manual' } });
+        expect(await tier()).toBe('external_untrusted');
+        expect(f.own()).toContain('trust_tier: external_untrusted');
+      }
+      await inFolder(flags, 'trust_tier: tool_observed');
+      await inBrain('trust_tier: external_untrusted');
+      await inFolder(flags, 'trust_tier: tool_observed');
+      expect(await page()).toMatchObject({ trust_tier: 'external_untrusted' });
+      expect(await tier()).toBe('external_untrusted');
+      await inBrain('trust_tier: user_confirmed');
+      await inFolder(flags);
+      expect(await page()).not.toContainKey('trust_tier');
+    }
+  });
 
   brain('keeps a new note that has no page yet', async f => {
     f.save('inbox.md', '# Inbox\n\nCall the printer.\n', f.root);

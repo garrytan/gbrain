@@ -18,6 +18,7 @@ import { opError } from '../ops/contract.ts';
 import { extractAndStripManagedFences, MANAGED_FENCES, preserveDbOnlyBodyFences, type ManagedFenceKind } from '../page-state/db-only-fences.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { realpathOrResolve } from '../path-confine.ts';
+import { compareTrust, isTrustTier } from '../trust/tier.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { digest, sha256 } from './digest.ts';
 import { EDIT_KEYS, storedLabelsToKeep } from './label-edit.ts';
@@ -64,8 +65,8 @@ function holdsNoText(page: PageText, slug: string): boolean {
 type Fields = Record<string, unknown>;
 /** Gate and trust markers describe the page's text, so they are not merged key by key. The capture dates beside them in the hash rule are ordinary keys. */
 const MARKER_KEYS = HASH_EPHEMERAL_FRONTMATTER_KEYS.filter(key => key !== 'captured_at' && key !== 'ingested_at');
-/** The markers a person sets too. The gate's own `embed_skip` says `oversized` and is worked out again from the text. */
-const setByHand = (fields: Fields, key: string) => key === 'trust_tier' || key === EMBED_SKIP_KEY && (fields[key] as { reason?: unknown } | null | undefined)?.reason !== 'oversized';
+/** The markers a person sets for the page, whatever its text. `user_confirmed` confirms one text, and the gate's own `embed_skip` (`oversized`) is worked out again from the text. */
+const setByHand = (fields: Fields, key: string) => key === 'trust_tier' && fields[key] !== 'user_confirmed' || key === EMBED_SKIP_KEY && (fields[key] as { reason?: unknown } | null | undefined)?.reason !== 'oversized';
 const fieldsOf = (page: PageText): Fields => ({ ...comparableFrontmatter(page.frontmatter), title: page.title, type: page.type });
 const unmarked = (fields: Fields): Fields => Object.fromEntries(Object.entries(fields).filter(([key]) => !MARKER_KEYS.includes(key)));
 const mark = (fields: Fields, key: string) => Object.hasOwn(fields, key) ? short(fields[key] ?? null) : undefined;
@@ -248,15 +249,15 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const { title, type, ...frontmatter } = merged.fields as { title: string; type: ParsedPage['type'] } & Fields;
     file.title = title; file.type = type;
     // Markers come with the text they describe: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
-    // A marker someone set or took out in the brain without changing the text is about the page, so that stays too, unless the file's own changed as well.
+    // One set in the brain without changing the text is about the page, so it stays too. A marker the file states still counts, but it never raises such a trust label.
     const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part)), own: Fields = page.frontmatter ?? {};
     const sameText = brain.text === (base ? base.page.text : read.file.text);
     for (const key of MARKER_KEYS) {
-      const inPage = Object.hasOwn(own, key), before = base?.fields[short(key)];
-      const set = sameText && setByHand(inPage ? own : file.frontmatter, key) && mark(fields, key) === before && (inPage ? !leftBy(base, own, key) : before !== undefined);
-      const value = textSide === 'page' || set || tables && file.frontmatter[key] === undefined ? own[key] : file.frontmatter[key];
+      const mine = own[key], theirs = file.frontmatter[key], set = mine !== undefined && sameText && setByHand(own, key) && !leftBy(base, own, key);
+      const stays = theirs === undefined ? tables || set : set && isTrustTier(mine) && isTrustTier(theirs) && compareTrust(mine, theirs) < 0;
+      const value = textSide === 'page' || stays ? mine : theirs;
       if (value === undefined) delete frontmatter[key]; else frontmatter[key] = value;
-      keptFields ||= set;
+      keptFields ||= set && stays;
     }
     file.frontmatter = frontmatter;
   }
