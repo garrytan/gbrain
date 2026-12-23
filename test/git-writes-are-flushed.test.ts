@@ -60,7 +60,7 @@ test('the background commit of a page flushes its objects and the branch', async
 test('the commit of a brain without the managed writer flushes too', async () => {
   const root = repo();
   try {
-    expectFlushed(await flushes(async () => expect(commitWriteThroughFile(root, join(root, 'a.md'), 'a', 'update')).toBe(true)), ['add', 'commit']);
+    expectFlushed(await flushes(async () => expect(commitWriteThroughFile(root, join(root, 'a.md'), 'a')).toBe(true)), ['add', 'commit']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
