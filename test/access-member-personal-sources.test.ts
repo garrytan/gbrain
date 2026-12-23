@@ -250,6 +250,7 @@ for (const kind of testBackends()) {
       expect(await readsNow('owner')).toEqual(['default', ...Object.values(PAGES).map(p => p.source)].sort());
       expect(await readsNow('quin-named')).toEqual([PAGES.pat.source, PAGES.team.source].sort());
       expect((await accessCheck(engine, { token: 'quin', as: 'quin-example' })).reads_now.slice().sort()).toEqual(['default', PAGES.quin.source, PAGES.team.source].sort());
+      expect((await accessCheck(engine, { token: 'shared', as: 'quin-example' })).reads_now.slice().sort()).toEqual(['default', PAGES.quin.source, PAGES.team.source].sort());
     }, 120_000);
   });
 }

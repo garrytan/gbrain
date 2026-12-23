@@ -324,7 +324,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         scopes: grant.scopes,
         sourceId,
         ...(grant.allowedOperations === null ? {} : { allowedOperations: grant.allowedOperations }),
-        ...(allowedSources ? { allowedSources } : {}), ...privatePagesAuth(grant), ...readShared,
+        ...(allowedSources ? { allowedSources } : {}), hasSourceGrant, ...privatePagesAuth(grant), ...readShared,
         ...(storedMinTrust(row.min_trust) ? { minTrust: storedMinTrust(row.min_trust) } : {}),
       };
       return {
@@ -497,14 +497,14 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       if (method === 'resources/list' || method === 'resources/read') {
-        const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
-          auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
+        const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http', auth: auth.auth!, sourceId: auth.sourceId ?? 'default',
+          allowedOps: surfaceAllowedOps, surface, config: operationConfig, onBehalfOf: { header: req.headers.get(ON_BEHALF_OF_HEADER) ?? undefined } }));
         try {
           const result = method === 'resources/list'
             ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
             : params?.uri === CAPABILITIES_URI
               ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind }, { surfaceCeiling: surface })) }] }
-              : await resources.read(params?.uri);
+              : await resources.read(params?.uri, params?._meta);
           logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
           return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
         } catch {
