@@ -42,13 +42,39 @@ class Rejected extends Error {}
 const refused = (e: unknown): CallToolResult => ({ isError: true, content: [{ type: 'text',
   text: JSON.stringify(toAgentError(e, { transport: 'stdio', render: { transport: 'stdio', isCallable: () => false, preapproved: () => false } })) }] });
 
+/** `text` without the escapes of URLs and JSON, and where each character stood. A plus sign counts as a space, as in a query. */
+function unescaped(text: string): { plain: string; from: number[]; to: number[] } {
+  let plain = '';
+  const from: number[] = [], to: number[] = [];
+  for (const m of text.matchAll(/\\+(?:u00([0-9a-f]{2}))?|%(?:25)*([0-9a-f]{2})|[^\\%]+|%/gi)) {
+    const code = m[1] ?? m[2];
+    const one = code !== undefined || m[0] === '%';
+    const chars = code !== undefined ? String.fromCharCode(parseInt(code, 16)) : m[0];
+    if (chars[0] === '\\') continue;
+    plain += chars.replaceAll('+', ' ');
+    for (let i = 0; i < chars.length; i++) { from.push(m.index + i); to.push(one ? m.index + m[0].length : m.index + i + 1); }
+  }
+  return { plain, from, to };
+}
+
 /** Remove the secret from every string and object key, also where a service nested it in JSON text or a URL. */
 export function withoutSecret<T>(value: T, secret: string): T {
   if (secret === '') return value;
   const forms = [secret, encodeURIComponent(secret)];
   for (let i = 0, form = secret; i < 3; i++) forms.push(form = JSON.stringify(form).slice(1, -1));
   forms.sort((a, b) => b.length - a.length);
-  const clean = (text: string) => forms.reduce((out, form) => out.replaceAll(form, '[REDACTED]'), text);
+  const bare = unescaped(secret).plain;
+  const clean = (raw: string) => {
+    const text = forms.reduce((out, form) => out.replaceAll(form, '[REDACTED]'), raw);
+    if (bare === '' || !/[\\%+]/.test(text)) return text;
+    const { plain, from, to } = unescaped(text);
+    let out = '', done = 0;
+    for (let i = plain.indexOf(bare); i >= 0; i = plain.indexOf(bare, i + bare.length)) {
+      out += `${text.slice(done, from[i])}[REDACTED]`;
+      done = to[i + bare.length - 1]!;
+    }
+    return out + text.slice(done);
+  };
   const walk = (v: unknown): unknown => typeof v === 'string' ? clean(v)
     : Array.isArray(v) ? v.map(walk)
       : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [clean(k), walk(x)]))
@@ -64,12 +90,15 @@ function notRun(e: unknown): boolean {
   return code === 'ConnectionRefused' || code === 'ECONNREFUSED' || code === 'ENOTFOUND';
 }
 
+interface Limits { withinMs?: number; signal?: AbortSignal }
+
 /**
  * Run `use` on a connection that lives only as long as it does. The SDK gets no
  * redirects and no GET stream, and after `use` it may only end the session: it
  * would otherwise answer a service's pings with a key the owner has revoked.
+ * If the agent cancels before `use`, nothing more is sent.
  */
-async function connected<T>(service: ServiceAccount, secret: string, withinMs: number, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
+async function connected<T>(service: ServiceAccount, secret: string, { withinMs = CONNECT_TIMEOUT_MS, signal }: Limits, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
   let open = true;
   const reach = serviceFetch(service.url, method => { if (!open && method !== 'DELETE') throw new Error('connection closed'); });
   const send = async (url: string | URL, init?: RequestInit) => init?.method === 'GET' ? new Response(null, { status: 405 }) : reach(url, init);
@@ -83,6 +112,9 @@ async function connected<T>(service: ServiceAccount, secret: string, withinMs: n
     const tools: Tool[] = [];
     // Closing ends every wait below, also one the SDK gives no time limit.
     const deadline = setTimeout(() => void client.close(), withinMs);
+    const cancel = () => { open = false; void client.close(); };
+    signal?.addEventListener('abort', cancel);
+    if (signal?.aborted) cancel();
     try {
       await client.connect(transport, { timeout: withinMs });
       let cursor: string | undefined;
@@ -97,6 +129,7 @@ async function connected<T>(service: ServiceAccount, secret: string, withinMs: n
       throw agentRefusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
     } finally {
       clearTimeout(deadline);
+      signal?.removeEventListener('abort', cancel);
     }
     return await use(client, tools);
   } finally {
@@ -107,12 +140,12 @@ async function connected<T>(service: ServiceAccount, secret: string, withinMs: n
 }
 
 /** One session with a service. A secret it refuses while connecting is renewed once; `use` runs at most once. */
-export async function withService<T>(vault: CredentialVault, service: ServiceAccount, use: (client: Client, tools: Tool[], secret: string) => Promise<T>, withinMs = CONNECT_TIMEOUT_MS): Promise<T> {
+export async function withService<T>(vault: CredentialVault, service: ServiceAccount, use: (client: Client, tools: Tool[], secret: string) => Promise<T>, limits: Limits = {}): Promise<T> {
   let rejected: string | undefined;
   for (;;) {
     const secret = await secretFor(vault, service, rejected);
     try {
-      return await connected(service, secret, withinMs, (client, tools) => use(client, tools, secret));
+      return await connected(service, secret, limits, (client, tools) => use(client, tools, secret));
     } catch (e) {
       if (!(e instanceof Rejected)) throw e;
       if (rejected !== undefined) throw agentRefusal('service_unavailable', `${service.name} refused a login it had just renewed, so the call was not sent.`, 'Try again later. Other services are not affected.');
@@ -130,10 +163,10 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
 
-  async function list(service: GrantedService): Promise<Tool[]> {
+  async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
     try {
       const listed = withService(vault, service, async (_client, tools, secret) =>
-        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), LIST_TIMEOUT_MS);
+        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), { withinMs: LIST_TIMEOUT_MS, signal });
       // A login that is being renewed can take longer than the connection. It is still saved after the list has gone out.
       const late = Bun.sleep(LIST_TIMEOUT_MS).then(() => { throw agentRefusal('service_unavailable', `${service.name} did not answer in time.`, 'List the tools again.'); });
       return await Promise.race([listed, late]);
@@ -167,14 +200,14 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
         if (notRun(e)) throw agentRefusal('service_unavailable', `${service.name} did not accept the call.`, 'Try again later. If it keeps failing, ask the owner to check the login.');
         throw agentRefusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
       }
-    });
+    }, { signal });
   }
 
   const server = new Server({ name: 'gbrain-connect', version: VERSION }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, { signal }) => {
     pending++;
     try {
-      return { tools: (await Promise.all([...grants().values()].map(list))).flat() };
+      return { tools: (await Promise.all([...grants().values()].map(service => list(service, signal)))).flat() };
     } catch (e) {
       log(`[gbrain-connect] ${e instanceof OperationError ? `${e.code}: ${e.message}` : 'internal_error'}`);
       return { tools: [] };
