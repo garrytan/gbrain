@@ -554,11 +554,13 @@ export function normalizeClaimWhitespace(text: string): string {
 /**
  * #13216, #13167: whether two claims are the same statement. An embedding puts "leaves before breakfast" and "leaves
  * after breakfast" as close together as two rewordings, in every language, and a merge drops one of the two for good, so
- * only equal text counts. No smaller difference is safe: "No, more tests are needed" is not "No more tests are needed",
+ * only equal text counts, apart from extra spaces and the capital of a first word of four letters or more ("Said hello",
+ * "said  hello"; "Mg" is not "mg"). No other difference is safe: "No, more tests are needed" is not "No more tests are needed",
  * `x²` is not `x2`, and "is in the red" is not "is in red".
  */
 export function sameClaimText(a: string, b: string): boolean {
-  return normalizeClaimWhitespace(a) === normalizeClaimWhitespace(b);
+  const written = (text: string) => normalizeClaimWhitespace(text).replace(/[^\S\n]+/g, ' ').replace(/^\p{Lu}(?=\p{Ll}{3})/u, first => first.toLowerCase());
+  return written(a) === written(b);
 }
 
 /**
