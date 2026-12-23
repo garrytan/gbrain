@@ -14,8 +14,9 @@ import { importFromContent, verifyPageReadable, type ParsedPage } from '../impor
 import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
 import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
 export { frontmatterDriftWrite } from './frontmatter-splice.ts';
+import { keptWithoutTag } from './kept-import-file.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
-import { applyInference } from '../frontmatter-inference.ts';
+import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
 import { addsOnlyPageWrite, committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
@@ -79,7 +80,7 @@ import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projectio
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
 import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
-import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
+import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } from './visibility-request.ts';
@@ -106,7 +107,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
-import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
+import { labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted } from './sync-markers.ts';
@@ -275,19 +276,6 @@ export function publishesDatabaseOnly(root: string, slug: string, snapshot: { pa
   return isSourceDbOnlySlug(root, slug, 'refuse') || isNeverFiledDerivedPage(slug, snapshot.page);
 }
 /**
- * #6605: a canonical file read the way the importer reads it. A file with no frontmatter under a
- * directory-inference rule is imported with the frontmatter and tags inferred from its path
- * (`applyInference` after stripping a BOM: import-prepare.ts, import-file.ts), so comparing its raw bytes
- * with the stored row reads every untouched file as drift. `sourcePath` is the path the importer infers
- * from (`scannerSourcePath`). Inference is deterministic, so this reproduces what the import stored;
- * `inferred` is false when no rule applies (the bytes are read as they are).
- */
-export function readCanonicalAsImported(bytes: string, sourcePath: string): { content: string; inferred: boolean } {
-  const inference = applyInference(sourcePath, bytes.replace(/^\uFEFF/, ''));
-  return inference.inferred.skipped === true ? { content: bytes, inferred: false } : { content: inference.content, inferred: true };
-}
-
-/**
  * Whether file bytes hold the snapshot's page: the canonical (format-insensitive)
  * comparison prepareFileTarget applies before replacing a canonical file. Lint
  * uses it to bind a repair to the revision it read before reading the file.
@@ -337,23 +325,6 @@ export function labelEditFile(slug: string, before: Buffer | FileBytes, content:
   const fit = labelEditFit(slug, before, content, edit, snapshot, activePack);
   if (typeof fit === 'string') return fit;
   throw labelEditRefused(snapshot.page, fit.keys, edit);
-}
-/**
- * GST-2603: a label write's refusal when the page's file holds the page but cannot take `edit` line by line (`keys`: what
- * still differs, empty when the label line itself cannot be edited). Repairs count `label_edit_refused` as the page declining
- * the write, never toward the run's systemic-failure stop (repair/core.ts), whether the preview's check, the apply's check or
- * the managed publish (labelEditFile) refuses.
- */
-export function labelEditRefused(page: { source_id: string; slug: string }, keys: string[], edit: LabelEdit): OperationError {
-  const ref = `${page.source_id}:${page.slug}`;
-  const labels = [...Object.keys(edit.set), ...edit.remove].join(', ') || 'the label';
-  return keys.length
-    ? opError('label_edit_refused', `${ref} was not written: with only its label lines edited, its file still differs from the page in ${keys.join(', ')}.`,
-      `In the page's file, make ${keys.join(', ')} match the page (gbrain get --source ${page.source_id} -- ${page.slug} prints it), commit it, run gbrain sync --source ${page.source_id}, then preview the repair again.`,
-      { reason: 'file_differs', detail: keys.join(',') })
-    : opError('label_edit_refused', `${ref} was not written: its file's ${labels} line cannot be edited as one line.`,
-      `In the page's file, write ${labels} as one plain line in the frontmatter block (no block or multi-line value, no duplicate key; add a frontmatter block if the file has none), commit it, run gbrain sync --source ${page.source_id}, then preview the repair again.`,
-      { reason: 'label_line', detail: labels });
 }
 /**
  * labelEditFile without the refusal: the file to publish, or the fields that keep the edited file from reading as `content`
@@ -601,8 +572,12 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const beforeUtf8 = !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
       ? (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8') : null;
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
-    const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
+    const directMatch = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped);
+    // #13398: exactly the file an import left without a tag of the page is no local edit.
+    const keptNoTag = !directMatch && beforeUtf8 !== null
+      && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped);
+    const matches = directMatch || keptNoTag;
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache
@@ -669,7 +644,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       const edited = labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack);
       return { path, root, content: edited, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(edited !== content ? { unverifiedRawFrontmatter: true } : {}) };
     }
-    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, allowCanonicalFallbackForErasure: options.allowCanonicalFallbackForErasure, clock: options.clock });
+    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, allowCanonicalFallbackForErasure: options.allowCanonicalFallbackForErasure, allowCanonicalFallbackForKeptImport: keptNoTag, clock: options.clock });
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);
@@ -1235,12 +1210,12 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   enterClaimStep(clock, 'timeline_policy', undefined, 'db');
   if (timelinePolicy && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: p, remote: row.authority.remote, writer,
     slug: row.slug, sourceId: row.source_id, content, prior: snapshot, operation: row.operation === 'capture' ? 'capture' : 'put_page' });
-  // #5567: database-only timeline rows are written back into the page before
-  // the no-op check, digest, rendering and chunking see the body.
+  // #5567: database-only timeline rows are written back into the page before the no-op check, digest, rendering and chunking see the body.
+  let timelineRows: number[] = [];
   if (projected && snapshot && !replacesTombstone && typeof content === 'string') {
     const parsed = parseMarkdown(content,row.slug);
     enterClaimStep(clock, 'materialize_timeline', undefined, 'db');
-    const { timeline, materialized } = await materializeTimeline(engine,parsed,row.slug,snapshot,writer,timelinePolicy);
+    const { timeline, materialized, rows } = await materializeTimeline(engine,parsed,row.slug,snapshot,writer,timelinePolicy); timelineRows = rows;
     if (materialized) content = serializePageToMarkdown({...snapshot.page,...parsed,timeline,type:parsed.typeExplicit ? parsed.type : snapshot.page.type},parsed.tags);
   }
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
@@ -1371,7 +1346,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const pinMode = sourcePath && mintMode && scannerSourcePath(file!.root, file!.root) && !await readSlugRootMode(engine, row.source_id) ? mintMode : undefined;
   const publication: PreparedMutation = { observedRevision, noop, additionalPageKeys:links?.pageKeys, file, ...databaseOnly,
     ...(p.defer_embedding === true && !row.authority.remote ? { deferEmbedding: true } : {}), ...(core ? { exclusiveSources: core.exclusiveSources } : {}), ...(trust ? { trust } : {}), ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
-    validate: async tx => { await ready.validate(tx); await core?.validate(tx); if ((!noop || heldLabels !== null) && snapshot) assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
+    validate: async tx => { await ready.validate(tx); await core?.validate(tx); await assertTimelineRowsShown(tx, timelineRows); if ((!noop || heldLabels !== null) && snapshot) assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
     apply: async (tx, preimage) => {
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
     let removedTimeline: TimelineRowsRemoved | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;

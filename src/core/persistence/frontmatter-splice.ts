@@ -1011,17 +1011,18 @@ export async function finalizeMatchedFileTarget(
     activePack?: ParseOpts['activePack'];
     exactContent?: boolean;
     allowCanonicalFallbackForErasure?: boolean;
+    allowCanonicalFallbackForKeptImport?: boolean;
     clock?: ClaimPhaseClock;
   },
 ): Promise<{ path: string; root: string; content: string | Uint8Array | StreamedFileContent | null; expectedBeforeHash: string; expectedHeadPin?: GitHeadPin; unverifiedRawFrontmatter?: boolean }> {
-  const { slug, root, path, snapshot, before, beforeUtf8, beforeHash, content, matches, expectedHeadPin, activePack, exactContent, allowCanonicalFallbackForErasure, clock } = args;
+  const { slug, root, path, snapshot, before, beforeUtf8, beforeHash, content, matches, expectedHeadPin, activePack, exactContent, allowCanonicalFallbackForErasure, allowCanonicalFallbackForKeptImport, clock } = args;
   const pin = expectedHeadPin ? { expectedHeadPin } : {};
   if (matches && !exactContent && typeof content === 'string') {
     const res = beforeUtf8 !== null
       ? preserveMatchedFileFrontmatterResult(beforeUtf8, content, slug, { activePack }, snapshot.page)
       : preservePrefixFileFrontmatterResult(before, content, slug, { activePack }, snapshot.page);
     if (res.kind === 'unspliceable') {
-      if (!allowCanonicalFallbackForErasure) {
+      if (!allowCanonicalFallbackForErasure && !allowCanonicalFallbackForKeptImport) {
         throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
       }
     }
@@ -1036,7 +1037,7 @@ export async function finalizeMatchedFileTarget(
   if (matches && !exactContent && isStreamedContent(content)) {
     const streamed = await preserveStreamedFileFrontmatter(engine, before, content, slug, { activePack }, snapshot.page);
     if (streamed.kind === 'unspliceable') {
-      if (!allowCanonicalFallbackForErasure) {
+      if (!allowCanonicalFallbackForErasure && !allowCanonicalFallbackForKeptImport) {
         throw opError('source_changed', 'Cannot safely update frontmatter without rewriting raw YAML syntax or comments.', FRONTMATTER_SPLICE_REFUSED_SUGGESTION, { detail: 'frontmatter_splice_refused' });
       }
     }

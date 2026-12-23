@@ -54,6 +54,15 @@ gbrain query "earthquake relief committees April 1906" --since 1906-04-19 --unti
 gbrain library cite "cit:v1:sf-newspapers-1906:..."
 ```
 
+### Archives without a manifest
+
+- A file the adapter can't read, such as a README, is passed over and named in the output
+  (`files_without_records` in `--json`). A damaged record in an archive file still stops the index.
+- Exact copies of a file are indexed once.
+- A run stops at 5,000 requests or 512 MiB of downloads. Run the same command again and it goes on where it
+  stopped, or raise the limits with `--max-requests` and `--max-egress-bytes`.
+- When files were added, changed or removed, the next run reads the whole archive again.
+
 ## MCP & Harness Integration
 
 - `library_list` and `library_cite` are available on `starter` and `full` MCP surfaces; `query`, `search`, and `recall` return `library_evidence` on `core`, `starter`, and `full`.
@@ -78,7 +87,10 @@ state only alongside matching passages; name the library (`libraries`, `library_
 2. `incomplete_ocr` — the search covers pages with `partial` or `missing_text_layer` OCR, on the same terms.
 3. `unknown_inventory` — the corpus has `inventory_complete: false`, the dates fall outside its declared
    bounds, or nothing matched and the search covers uncertain items or a date filter cannot place pages
-   with no usable date.
+   with no usable date. A search without a match also reports it when it can't tell: the question or the
+   library has text the index can't split into words (Chinese, Japanese, Korean, Thai and similar scripts),
+   the question has no word to look up, or pages matched and the relevance check left them all out, for
+   example because the question was typed without accents.
 4. `searched_no_match` — inventory and OCR are verified complete for everything the search covered, with
    zero matching passages. It is the only state that supports "the archive has nothing on this".
 
@@ -105,6 +117,8 @@ error such as `library_range_not_supported`.
   when its text quotes an excerpt from a library that is or was attached here. Notes in the assistant's
   own words with the `cit:v1` id are saved, and the lines that carry the id are left out when gbrain
   takes facts from a page.
+- **An excerpt you kept is your own fact:** its page can be edited like any other, conversations that find it
+  are saved whole, and it stays when the library is disconnected or your access to it ends.
 - **No questions kept for replay:** once a library was attached to a brain, `eval.capture` saves no
   more questions there, because a follow-up question can repeat what an excerpt said.
 - **Granting a token or an OAuth client:** `client:<id>` takes the id `gbrain auth list` shows for a
@@ -124,7 +138,10 @@ error such as `library_range_not_supported`.
   Grok, Gemini CLI and Hermes, and Claude.ai and ChatGPT exports. A shell command that filters gbrain's
   output (`gbrain query … | jq …`) hides the excerpt marks, so it counts when it names a library or
   prints its `library_evidence`; one that does neither isn't noticed. Reading a file that merely
-  contains the excerpt format changes nothing, and nothing already saved is deleted.
+  contains the excerpt format changes nothing, and nothing already saved is deleted. When an account
+  export doesn't show clearly what a gbrain read returned, gbrain can't check that conversation: on a
+  brain that has had a library attached, or when the conversation itself shows library text,
+  `gbrain transcripts ingest` doesn't save it and says so.
 - **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
   removes the excerpts and results that repeat a passage from them, coverage notices, library lists and
