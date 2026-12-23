@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { checkedRelativePath, writeInstallReceipt } from '../src/core/agent-install/state.ts';
-import { readBackupManifest } from '../src/core/backup/archive.ts';
+import { extractFromBackup, readBackupManifest, writeBackupArchive } from '../src/core/backup/archive.ts';
 import { leaveOutActingFiles } from '../src/core/backup/restored-files.ts';
 import { collectOutsideFiles, giveBackNames, publishWithOutside, type BackupSize, type SkippedSources } from '../src/core/backup/source-files.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
@@ -132,6 +132,12 @@ describe.each(['new', 'previous release'] as const)('a %s brain', made => {
     const into = join(temporary, `restored-${made.replace(' ', '-')}`);
     const restored = await json(temporary, ['backup', 'restore', archive, '--into', into, '--json']);
     expect(restored.reconnect_required.join('\n')).toContain('Left out restored-sources/vault/.env');
+    // What the restore leaves out is named and can be fetched from the backup.
+    expect(restored.reconnect_required.join('\n')).toContain('gbrain backup extract <backup file> --file');
+    const env = join(temporary, `${made.replace(' ', '-')}.env`);
+    await cli(temporary, ['backup', 'extract', archive, '--file', 'restored-sources/vault/.env', '--output', env]);
+    expect(readFileSync(env, 'utf8')).toBe('KEY=value\n');
+    expect((await runCli(['backup', 'extract', archive, '--file', 'restored-sources/vault/.env', '--output', env], { home: temporary, env: keyless })).exitCode).toBe(1);
     const after = await tables(into);
     expect(Object.keys(after)).toEqual(Object.keys(before));
     expect(Object.keys(before).filter(name => !Bun.deepEquals(after[name], before[name], true)).filter(name => !CHANGED_BY_RESTORE.includes(name))).toEqual([]);
@@ -389,6 +395,29 @@ describe('backup after backup on PGLite', () => {
     const gone = await createBackup({ output: `${third}-gone.bak`, root: third });
     expect((gone.manifest.omitted as string[]).join()).toContain('External source notes: ');
   }, 180_000);
+});
+
+test('a file or folder can be copied out of a backup under the name the restore prints', async () => {
+  const at = mkdtempSync(join(temporary, 'extract-')), archive = join(at, 'x.bak');
+  put(at, { a: 'first', b: 'second', c: 'third' });
+  const write = (names: Record<string, string>, output = archive) => writeBackupArchive(output, { source_names: names }, [
+    { path: 'database.tar', file: join(at, 'a') }, { path: 'files/s/.git/HEAD', file: join(at, 'b') }, { path: 'files/s/.git/refs/x', file: join(at, 'c') }, { path: 'files/restored-names/1-_env', file: join(at, 'b') }]);
+  await write({ 'restored-names/1-_env': 's/What now?/.env' });
+  expect(extractFromBackup(archive, 's/.git', join(at, 'git')).files).toBe(2);
+  expect([readFileSync(join(at, 'git/HEAD'), 'utf8'), readFileSync(join(at, 'git/refs/x'), 'utf8')]).toEqual(['second', 'third']);
+  extractFromBackup(archive, 's/What now?/.env', join(at, 'env'));
+  expect(readFileSync(join(at, 'env'), 'utf8')).toBe('second');
+  expect(() => extractFromBackup(archive, 's/.gi', join(at, 'none'))).toThrow('is not in this backup');
+  expect(() => extractFromBackup(archive, 's/.git', join(at, 'git'))).toThrow('already exists');
+  // A name in a crafted backup cannot lead out of the new folder.
+  await write({ 'restored-names/1-_env': 's/../../escaped' }, join(at, 'crafted'));
+  expect(() => extractFromBackup(join(at, 'crafted'), 's', join(at, 'crafted-out'))).toThrow('Invalid file name inventory');
+  expect([existsSync(join(at, 'crafted-out')), existsSync(join(temporary, 'escaped'))]).toEqual([false, false]);
+  const bytes = readFileSync(archive);
+  bytes[bytes.length - 1]! ^= 1;
+  writeFileSync(join(at, 'damaged'), bytes);
+  expect(() => extractFromBackup(join(at, 'damaged'), 's/What now?/.env', join(at, 'bad'))).toThrow('checksum mismatch');
+  expect(existsSync(join(at, 'bad'))).toBe(false);
 });
 
 test.skipIf(process.platform === 'win32')('a source with only odd names still has its place in the backup', () => {

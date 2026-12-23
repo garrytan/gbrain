@@ -344,7 +344,9 @@ agents. Settings that only limit something come back, and so does every tool you
 policy tool map gates. It also leaves out `.git`
 entries, folders Git treats as a repository, `.env` files, `bunfig.toml`,
 `tsconfig.json` and `jsconfig.json`, because programs started in the folder take
-their settings from them. The output names each one, and the backup file still holds them. Set
+their settings from them. The output names each one, and the backup file still holds them. To get one out, run
+`gbrain backup extract <backup file> --file "<path as printed>" --output <new absolute path>`;
+it copies a file or a whole folder and never overwrites. Set
 again what you want here, for example your own proxy address with
 `gbrain config set provider_base_urls.openai <address>`. Standing rules and the owner
 policy come back unapproved, so approve what you want again (`gbrain rules list` and

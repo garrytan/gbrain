@@ -11,3 +11,5 @@ important: data-loss
 
 **Backups get larger.** They grow by the size of your source folders and local attachments, up to the archive's 8 GiB, and need that space twice while they are written. `gbrain backup create` prints the size, each folder's share and the free disk space before it copies them. To leave a folder out, use `--skip-source <id>`; to leave out all of them and the attachments, `--no-source-files`.
 <!-- behavior-change: backup_includes_source_files_gst6990 -->
+
+**Keep backups in a safe place.** They hold your source folders as they are, so also files such as `.env` with passwords or keys in them. A restore doesn't write `.env` files and a few other files that programs take settings from; it names each one. They stay in the backup, and `gbrain backup extract <backup file> --file "<path>" --output <new path>` gets them out.

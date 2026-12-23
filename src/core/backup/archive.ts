@@ -1,8 +1,9 @@
 /** Private, bounded, streaming backup container. Paths are data, never shell arguments. */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, existsSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readSync, rmSync, unlinkSync, writeSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { AgentInstallError, assertNoSymlinks, checkedRelativePath, confinedPath, syncDirectory } from '../agent-install/state.ts';
+import { opError } from '../ops/contract.ts';
 import { protectNewBackupPath } from './private-path.ts';
 
 const MAGIC = Buffer.from('GBRAIN-BACKUP-1\n');
@@ -161,21 +162,56 @@ export function readBackupArchive(archive: string, destination: string): Archive
     const total = position + value.entries.reduce((n, e) => n + e.size, 0);
     if (total !== fstatSync(fd).size) fail('Backup length does not match its inventory.');
     for (const entry of value.entries) {
-      const target = confinedPath(destination, entry.path);
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      const out = openSync(target, 'wx', 0o600);
-      const hash = createHash('sha256');
-      try {
-        let left = entry.size;
-        while (left) {
-          const block = readExactly(fd, Math.min(left, 1024 * 1024), position);
-          writeAll(out, block); hash.update(block); position += block.length; left -= block.length;
-        }
-        fsyncSync(out);
-      } finally { closeSync(out); }
-      if (hash.digest('hex') !== entry.sha256) fail(`Backup checksum mismatch: ${entry.path}`);
+      writeEntry(fd, entry, position, confinedPath(destination, entry.path));
+      position += entry.size;
     }
     return value;
+  } finally { closeSync(fd); }
+}
+
+function writeEntry(fd: number, entry: ArchiveEntry, start: number, target: string): void {
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  const out = openSync(target, 'wx', 0o600);
+  const hash = createHash('sha256');
+  try {
+    let position = start, left = entry.size;
+    while (left) {
+      const block = readExactly(fd, Math.min(left, 1024 * 1024), position);
+      writeAll(out, block); hash.update(block); position += block.length; left -= block.length;
+    }
+    fsyncSync(out);
+  } finally { closeSync(out); }
+  if (hash.digest('hex') !== entry.sha256) fail(`Backup checksum mismatch: ${entry.path}`);
+}
+
+/** Copies one archived file, or every file of an archived folder, to a new path. `path` is the one a restore prints. */
+export function extractFromBackup(archive: string, path: string, into: string): { output: string; files: number } {
+  if (!isAbsolute(into)) throw new AgentInstallError('absolute_output_required', 'The output must be an absolute path.');
+  const output = resolve(into);
+  assertNoSymlinks(output);
+  if (existsSync(output)) throw new AgentInstallError('output_exists', `${output} already exists; choose a new path. Nothing was written.`);
+  if (!existsSync(dirname(output))) throw new AgentInstallError('output_parent_missing', `The folder ${dirname(output)} does not exist. Nothing was written.`);
+  const manifest = readBackupManifest(archive), names = (manifest.source_names ?? {}) as Record<string, unknown>;
+  const wanted: Array<{ entry: ArchiveEntry; at: number; to: string }> = [];
+  const fd = openSync(archive, 'r');
+  try {
+    let at = fstatSync(fd).size - manifest.entries.reduce((n, e) => n + e.size, 0);
+    if (at < MAGIC.length + 4) fail('Truncated backup archive.');
+    for (const entry of manifest.entries) {
+      const stored = entry.path.startsWith('files/') ? entry.path.slice(6) : null;
+      for (const name of stored === null ? [] : [stored, Object.hasOwn(names, stored) ? names[stored] : undefined]) {
+        if (typeof name !== 'string' || (name !== path && !name.startsWith(`${path}/`))) continue;
+        const parts = name === path ? [] : name.slice(path.length + 1).split('/');
+        if (parts.some(part => !part || part === '.' || part === '..' || /[\0\\]/.test(part))) fail('Invalid file name inventory.');
+        wanted.push({ entry, at, to: join(output, ...parts) });
+        break;
+      }
+      at += entry.size;
+    }
+    if (!wanted.length) throw opError('invalid_params', `${path} is not in this backup. Nothing was written.`, 'Use the path as gbrain backup restore printed it.');
+    try { for (const { entry, at: start, to } of wanted) writeEntry(fd, entry, start, to); }
+    catch (error) { rmSync(output, { recursive: true, force: true }); throw error; }
+    return { output, files: wanted.length };
   } finally { closeSync(fd); }
 }
 

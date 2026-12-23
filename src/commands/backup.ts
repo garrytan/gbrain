@@ -15,7 +15,7 @@
  * back to the cached verdict + age (cache-derived exit code), never a crash;
  */
 
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { redactUrlsInText } from '../core/url-redact.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -42,6 +42,8 @@ const BACKUP_USAGE: Record<string, { usage: string; example: string }> = {
     example: 'gbrain backup create --output /srv/private/brain-2026-10-03.gbrain-backup' },
   'verify-store': { usage: 'gbrain backup verify-store /absolute/copied/brain.rust [--json]',
     example: 'gbrain backup verify-store /srv/restore-home/.gbrain/brain.rust --json' },
+  extract: { usage: 'gbrain backup extract ARCHIVE --file <path in the backup> --output /absolute/new/path [--json]',
+    example: 'gbrain backup extract /srv/private/brain-2026-10-03.gbrain-backup --file restored-sources/notes/.env --output /srv/private/notes.env' },
   restore: { usage: 'gbrain backup restore ARCHIVE --into /absolute/new-root [--mode new-brain|recovery] [--purge-mirror /absolute/purge-events.jsonl] [--confirm-quiesced] [--confirm-backup-compatible] [--confirm-authority-reviewed] [--json]',
     example: 'gbrain backup restore /srv/private/brain-2026-10-03.gbrain-backup --into /srv/gbrain-restored' },
 };
@@ -81,7 +83,7 @@ export interface BackupCliResult {
 }
 
 const HELP =
-  'gbrain backup <status|check|create|restore> [--json]\n\n' +
+  'gbrain backup <status|check|create|restore|extract> [--json]\n\n' +
   '  status   Configured repos and recently verified remote commits. Git alone\n' +
   '           is not a full database backup. Uses the\n' +
   '           cached verdict, including warnings, while remote evidence is fresh.\n' +
@@ -107,7 +109,10 @@ const HELP =
   '                        Quarantine unfinished jobs; never start automation.\n' +
   '                        Replays purges made after the archive from the original\n' +
   '                        brain\'s .gbrain/purge-events.jsonl, or the copy named by\n' +
-  '                        --purge-mirror ABS when that root is gone.\n\n' +
+  '                        --purge-mirror ABS when that root is gone.\n' +
+  '  extract ARCHIVE --file PATH --output ABS\n' +
+  '                        Copy one file or folder out of a backup to a new path, such as a\n' +
+  '                        .env file that restore left out. PATH is the one restore printed.\n\n' +
   '  --json   Structured verdict (includes the recovery field).\n\n' +
   'Exit codes: 0 ok / 1 warn / 2 usage error. Off switches: GBRAIN_BACKUP_CHECK=0 or\n' +
   '`gbrain config set backup.check_enabled false`. Interval:\n' +
@@ -222,7 +227,7 @@ export async function runBackupCli(
   }
   const sub = args[0];
   if (sub === 'verify-store') return runVerifyStore(args);
-  if (sub === 'create' || sub === 'restore') {
+  if (sub === 'create' || sub === 'restore' || sub === 'extract') {
     const json = args.includes('--json');
     try {
       const { resolveBrainId } = await import('../core/brain-resolver.ts');
@@ -234,7 +239,7 @@ export async function runBackupCli(
       for (let i = 1; i < args.length; i++) {
         const arg = args[i];
         if (arg === '--json') continue;
-        if (arg === '--output' || arg === '--into' || arg === '--mode' || arg === '--purge-mirror') {
+        if (arg === '--output' || arg === '--into' || arg === '--mode' || arg === '--purge-mirror' || (sub === 'extract' && arg === '--file')) {
           if (!args[i + 1] || args[i + 1].startsWith('--')) throw backupUsageError(sub, `Missing value for ${arg}.`);
           values[arg] = args[++i];
         } else if (sub === 'create' && arg === '--skip-source') {
@@ -244,6 +249,13 @@ export async function runBackupCli(
         else if (['--confirm-quiesced', '--confirm-backup-compatible', '--confirm-authority-reviewed'].includes(arg)) confirmations.add(arg);
         else if (arg.startsWith('-')) throw backupUsageError(sub, `Unknown backup option: ${arg}.`);
         else positional.push(arg);
+      }
+      if (sub === 'extract') {
+        if (!values['--file'] || !values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup extract takes one ARCHIVE, --file <path in the backup> and --output <absolute new path>.');
+        const { extractFromBackup } = await import('../core/backup/archive.ts');
+        const result = extractFromBackup(resolve(positional[0]), values['--file'], values['--output']);
+        console.log(json ? JSON.stringify({ ok: true, ...result }) : `Copied ${result.files} file${result.files === 1 ? '' : 's'} from the backup to ${result.output}`);
+        return { exitCode: 0 };
       }
       const { createBackup, restoreBackup } = await import('../core/backup/rust-snapshot.ts');
       if (sub === 'create') {
