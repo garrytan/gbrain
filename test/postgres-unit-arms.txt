@@ -834,6 +834,7 @@ test/origin-twins-6948.test.ts
 test/orphan-effect-diagnostics-7985.test.ts
 test/outside-wave-dec14-doctor-db.test.ts
 test/overwritten-edits-6712.test.ts
+test/own-text-reaches-models.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/owner-facts-review-gst3216.test.ts

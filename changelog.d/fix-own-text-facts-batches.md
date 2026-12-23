@@ -1,9 +1,0 @@
-**Your private facts, people candidates and chat transcripts now reach the models you set up in three more places without a second question.**
-
-### Changed
-
-- `gbrain facts relink` sends private facts to the configured fact-extraction model like all others. `--include-private` still works and no longer changes anything; the $1 default cap and `--no-llm` stay.
-- The people model check (`cycle.synthesize_people.enabled`, off by default) follows the model and sources you configure. Changing the model or adding a source used to stop it until you turned it on again. The daily cap stays.
-- With the Anthropic batch route on, private pages, owner-only sources and chat transcripts batch at half price like every other page. Turning the route on prints once how long Anthropic keeps a batch. `gbrain batch allow` is no longer needed and `gbrain batch revoke` fails, because it no longer holds anything back.
-
-<!-- behavior-change: own_text_facts_people_batches -->
