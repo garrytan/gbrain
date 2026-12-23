@@ -149,12 +149,12 @@ describe('keepAddress', () => {
         expect(database(other)).toBe('from-file');
         keepAddress(other, postgres(other));
         expect(() => database(url)).toThrow(refused);
-        process.env.PGDATABASE = 'from-file';
-        expect(() => database(url)).toThrow(refused);
-        delete process.env.PGDATABASE;
-        expect(database(url)).toBe('example');
-        expect(() => database(other)).toThrow(refused);
-        expect(database(`${other}-new`)).toBe('example');
+        await withEnv({ PGDATABASE: undefined }, async () => {
+          expect(database(url)).toBe('example');
+          expect(() => database(other)).toThrow(refused);
+          expect(database(`${other}-new`)).toBe('example');
+          await withEnv({ PGDATABASE: 'from-file' }, async () => { expect(() => database(url)).toThrow(refused); });
+        });
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
