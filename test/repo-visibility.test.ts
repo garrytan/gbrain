@@ -370,10 +370,10 @@ describe('remoteIsPublic (imported chats stay out of a public repository)', () =
 test('a login in the remote URL reaches neither the files, the warning nor the details', async () => {
   const home = mkdtempSync(join(tmpdir(), 'public-remote-'));
   await withEnv({ GBRAIN_HOME: home }, async () => {
-    for (const url of ['https://git.example.com/acme-example/brain.git?private_token=hidden-1#hidden-2', 'https://u:hidden-3@git.example.com/acme-example/brain.git', 'alice:hidden-4@git.example.com:acme-example/brain.git']) {
+    for (const url of ['https://git.example.com/acme-example/brain.git?private_token=hidden-1#hidden-2', 'https://u:hidden-3@git.example.com/acme-example/other-brain.git', 'alice:hidden-4@git.example.com:acme-example/brain.git']) {
       const verdict = await verifyRepoVisibility({ originUrl: url, env: {}, runner: fakeRunner({ git: { code: 128, stderr: url.includes('://') ? `fatal: unable to access '${url}/': The requested URL returned error: 403` : 'ssh: Could not resolve hostname alice' } }), fetchImpl: fakeFetch({ status: 0, throws: true }) });
       const text = noteRemoteVerdict(url, verdict, { seen: false });
-      if (url.includes('://')) expect(text).toContain('git.example.com/acme-example/brain.git');
+      if (url.includes('://')) expect(text).toMatch(/git\.example\.com\/acme-example\/(other-)?brain\.git/);
       expect(`${text}${JSON.stringify(verdict)}${readFileSync(join(visibilityCachePath(), '..', 'public-remotes.json'), 'utf8')}`).not.toContain('hidden-');
     }
   });
