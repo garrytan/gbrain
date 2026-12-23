@@ -43,6 +43,9 @@ import type { PGlite } from '@electric-sql/pglite';
 import type postgres from '#postgres';
 import { GRANT_COLUMNS_SQL } from '../grants/schema.ts';
 import { assertOwnedTableShapes } from '../owned-table-shapes.ts';
+import { OperationError } from '../ops/contract.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import type { BrainEngine } from '../engine.ts';
 
 type ProbeRow = Record<string, boolean>;
 
@@ -355,6 +358,18 @@ export function forwardReferenceGaps(probe: ProbeRow, dialect: ForwardReferenceB
 }
 
 type ForwardReferenceGaps = ReturnType<typeof forwardReferenceGaps>;
+
+/** Read-only foreign-table probe for doctor when schema_version is behind (#13148). Returns the foreign_table refusal, or null. */
+export async function probeOwnedTableShapeMismatch(engine: Pick<BrainEngine, 'executeRaw'> & object): Promise<OperationError | null> {
+  if (lacksRawSql(engine)) return null;
+  try {
+    await assertOwnedTableShapes(async (sql) => (await engine.executeRaw(sql))[0]);
+    return null;
+  } catch (err) {
+    if (err instanceof OperationError && err.code === 'foreign_table') return err;
+    throw err;
+  }
+}
 
 /** Probe once, then add every missing forward-referenced piece of state in master's order. */
 export async function applyForwardReferenceBootstrap(target: ForwardReferenceBootstrapTarget): Promise<void> {

@@ -147,7 +147,7 @@ A non-extractable marker is written only when all of the following are true:
 - cleanup of prior command-owned rows succeeded (or prior facts are preserved for `agent_noise_only`); and
 - the input snapshot was still current immediately before cleanup and write.
 
-Pages with a noise-tagged outcome (`agent_noise_only`, `noise_skipped_windows=`, or `noise_scrubbed_windows=`) also reopen automatically when the scrubber rules version changes or when the operator rolls back to `facts.agent_noise_scrubber=off` (and `shadow` reopens skipped windows) via `shouldReopenNoiseOutcome`.
+Pages with a noise-tagged outcome (`agent_noise_only`, `noise_skipped_windows=`, or `noise_scrubbed_windows=`) also reopen automatically when they were recorded under a rules version older than `AGENT_NOISE_SCRUBBER_SETTLED_VERSION` or when the operator rolls back to `facts.agent_noise_scrubber=off` (and `shadow` reopens skipped windows) via `shouldReopenNoiseOutcome`. Rules version 2 keeps the text typed after a slash command (#13131). Pages read under version 1 stay settled, because reading them again is a paid model pass: doctor `conversation_outcomes_stale` counts the ones that hold such text and prints the `--slugs ... --force --max-cost-usd 5` command that reads them again.
 
 A `no_match` result stays unfinished so a new parser pattern, optional fallback,
 or corrected input can recover it. Oversize pages, disappeared pages, lock

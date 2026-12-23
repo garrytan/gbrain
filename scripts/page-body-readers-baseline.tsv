@@ -11,6 +11,7 @@
 # A new whole-body reader never gets a row: use the segment reader, a bounded
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
+src/commands/doctor/checks/conversation-outcomes.ts	slashTextPages	sql	STREAM	counts pages whose body matches in SQL and returns no body; a segmented page is matched through its page_segment_texts in the same query (#13131)
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader

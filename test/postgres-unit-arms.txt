@@ -633,6 +633,7 @@ test/init-cold-home-embedding.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/keep-dropped-command-text-13131.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
@@ -1207,6 +1208,7 @@ test/shared-skills-import-closure.test.ts
 test/shared-skills-retention-capacity.test.ts
 test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
+test/slash-command-args-scrubber.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
@@ -1358,6 +1360,7 @@ test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
+test/upgrade-foreign-tasks-table.test.ts
 test/url-source-origin.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts

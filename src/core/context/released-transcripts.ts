@@ -3,13 +3,14 @@
  * untried one goes at. SessionEnd's cleanup cannot do that: the setting is in the database, which the hook never opens.
  *
  * Deleting is final, so only a file that is certainly this brain's own capture goes. A corpus directory may be shared with
- * a brain that still reads, and a folder the user chose holds their own files, so nothing goes there (#13401).
+ * a brain that still reads, and a folder the user chose holds their own files, so nothing goes there (#13401). One with
+ * slash-command text an earlier gbrain left out stays until the owner lets it go (#13131).
  */
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { configDir, loadConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
-import { CORPUS_UNINGESTED_RETENTION_FACTOR, corpusFileStarted, corpusRetentionDays, corpusSpoolDir, readCorpusFailure, readCorpusProgressFile } from './corpus-segments.ts';
+import { CORPUS_UNINGESTED_RETENTION_FACTOR, corpusFileStarted, corpusRetentionDays, corpusSpoolDir, holdsDroppedCommandText, readCorpusFailure, readCorpusProgressFile } from './corpus-segments.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { acquireCorpusClaim, CORPUS_CLAIM_SUFFIX } from '../sweep.ts';
 import { isOwnCorpusFolder, resolveCorpusFileSource } from './corpus-source.ts';
@@ -32,7 +33,7 @@ export async function releaseStartedTranscripts(engine: BrainEngine, dir: string
     for (const name of readdirSync(base).filter((entry) => entry.endsWith('.txt'))) {
       const full = join(base, name);
       const before = statSync(full, { throwIfNoEntry: false });
-      if (!before || now - before.mtimeMs <= ceiling || !corpusFileStarted(full)) continue;
+      if (!before || now - before.mtimeMs <= ceiling || !corpusFileStarted(full) || holdsDroppedCommandText(full, name)) continue;
       const incarnation = reader(full);
       const owner = incarnation ? await resolveCorpusFileSource(engine, dir, name, location, { readOnly: true }) : null;
       if (!owner?.ok || owner.incarnation !== incarnation || !(await acquireCorpusClaim(full + CORPUS_CLAIM_SUFFIX))) continue;

@@ -42,7 +42,7 @@ import {
   type SegmentDerivationInput,
   type SourceWindow,
 } from '../page-body/derivations.ts';
-import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../transcripts/agent-noise-scrubber.ts';
+import { AGENT_NOISE_SCRUBBER_RULES_VERSION, AGENT_NOISE_SCRUBBER_SETTLED_VERSION } from '../transcripts/agent-noise-scrubber.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { renderSegmentForExtraction } from './conversation-windows.ts';
 import { listRunPage } from './conversation-run-status.ts';
@@ -471,7 +471,8 @@ export async function buildWholePageProgressContext(
       since_iso: opts.sinceIso ?? null,
       visibility: opts.visibility,
       scrubber_mode: opts.scrubberMode,
-      scrubber_version: AGENT_NOISE_SCRUBBER_RULES_VERSION,
+      // An unfinished page resumes across a rules change, unless it holds slash-command text the older rules dropped (#13131).
+      scrubber_version: segments.some(seg => seg.messages.some(m => m.text.includes('<command-args>'))) ? AGENT_NOISE_SCRUBBER_RULES_VERSION : AGENT_NOISE_SCRUBBER_SETTLED_VERSION,
       model,
       gap_minutes: opts.gapMinutes ?? null,
       date: dates.fallbackDate,

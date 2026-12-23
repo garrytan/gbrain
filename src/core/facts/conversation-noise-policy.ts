@@ -10,7 +10,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import {
-  AGENT_NOISE_SCRUBBER_RULES_VERSION,
+  isSettledNoiseRulesVersion,
+  noiseRulesVersionOf,
   detectOpenClawCronPage,
   type AgentNoiseScrubberMode,
 } from '../transcripts/agent-noise-scrubber.ts';
@@ -90,7 +91,7 @@ export function parseIncludeCronFlag(
 }
 
 /** Pure pre-limit cron policy check (no stderr spam; used both before --limit and under page lock). */
-/** True when an outcome row settled under scrubber=on should reopen under off/shadow or a rules-version change. */
+/** True when an outcome row settled under scrubber=on should reopen under off/shadow or a rules version that no longer stands. */
 export function shouldReopenNoiseOutcome(context: string | null | undefined, scrubberMode?: AgentNoiseScrubberMode): boolean {
   if (!scrubberMode || typeof context !== 'string') return false;
   const hasSkipped = context.includes('agent_noise_only') || context.includes('noise_skipped_windows=');
@@ -98,7 +99,7 @@ export function shouldReopenNoiseOutcome(context: string | null | undefined, scr
   if (!hasSkipped && !hasScrubbed) return false;
   if (scrubberMode === 'off') return true;
   if (scrubberMode === 'shadow') return hasSkipped;
-  return !context.includes(`nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`);
+  return !isSettledNoiseRulesVersion(noiseRulesVersionOf(context));
 }
 
 export { cronExcludedPageSql } from './noise-scrubber-config.ts';

@@ -25167,10 +25167,23 @@ function findEnvelopeExclusionSpans(text, opts) {
     if (!match || match.end <= pos)
       break;
     const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+    if (match.kind === "claude_harness_tag" && text.startsWith(COMMAND_ARGS_OPEN, pos)) {
+      const argsStart = pos + COMMAND_ARGS_OPEN.length;
+      const argsEnd = text.indexOf(COMMAND_ARGS_CLOSE, argsStart);
+      if (argsEnd >= argsStart && text.slice(argsStart, argsEnd).trim().length > 0) {
+        const afterClose = argsEnd + COMMAND_ARGS_CLOSE.length;
+        const closeEnd = match.end < text.length ? afterClose : match.end;
+        spans.push({ start: spanStart, end: argsStart, kind: match.kind }, { start: argsEnd, end: closeEnd, kind: match.kind });
+        break;
+      }
+    }
     spans.push({ start: spanStart, end: match.end, kind: match.kind });
     pos = match.end;
   }
   return spans;
+}
+function hasCommandArgsText(text) {
+  return text.includes(COMMAND_ARGS_OPEN) && findEnvelopeExclusionSpans(text).some((s) => text.slice(s.start, s.end).endsWith(COMMAND_ARGS_OPEN));
 }
 function applyExclusionSpans(text, spans) {
   if (spans.length === 0)
@@ -25272,7 +25285,7 @@ function classifyNoiseTurn(text, opts) {
   }
   return { noise: false, reason: null, spans: pre.spans, scrubbed: pre.text, hasSurvivingText };
 }
-var MAX_ENVELOPE_CHARS = 16384, MAX_ENVELOPE_LINES = 128, MAX_ENVELOPE_JSON_DEPTH = 4, MAX_MEDIA_ATTACHED_CHARS = 512, MAX_IMAGE_BOILERPLATE_CHARS = 2048, MAX_POST_COMPACTION_CHARS = 4096, MAX_HARNESS_TAG_CHARS = 16384, MAX_ASSISTANT_BOILERPLATE_CHARS = 280, MAX_PRE_COMPACTION_FLUSH_CHARS = 600, FENCE_JSON = "```json", FENCE_CLOSE = "```", ENVELOPE_HEADERS, KNOWN_OPENCLAW_ENVELOPE_KEYS, CLAUDE_HARNESS_TAGS, IMAGE_BOILERPLATE_PREFIX = "To send an image back, prefer the message tool", IMAGE_BOILERPLATE_END = "Keep caption in the text body.", POST_COMPACTION_END = "after memory compaction.", HEARTBEAT_SENTINEL_RE, STANDALONE_CURRENT_TIME_RE, OPENCLAW_SYSTEM_NOTICE_RE, PRE_COMPACTION_FLUSH_RE, ASSISTANT_BOILERPLATE_CLAUSE_RE, META_GROUP_A, SUBSTANTIVE_CLAUSE_BREAK_RE, META_GROUP_B, META_GROUP_C;
+var MAX_ENVELOPE_CHARS = 16384, MAX_ENVELOPE_LINES = 128, MAX_ENVELOPE_JSON_DEPTH = 4, MAX_MEDIA_ATTACHED_CHARS = 512, MAX_IMAGE_BOILERPLATE_CHARS = 2048, MAX_POST_COMPACTION_CHARS = 4096, MAX_HARNESS_TAG_CHARS = 16384, MAX_ASSISTANT_BOILERPLATE_CHARS = 280, MAX_PRE_COMPACTION_FLUSH_CHARS = 600, FENCE_JSON = "```json", FENCE_CLOSE = "```", ENVELOPE_HEADERS, KNOWN_OPENCLAW_ENVELOPE_KEYS, CLAUDE_HARNESS_TAGS, COMMAND_ARGS_OPEN = "<command-args>", COMMAND_ARGS_CLOSE = "</command-args>", IMAGE_BOILERPLATE_PREFIX = "To send an image back, prefer the message tool", IMAGE_BOILERPLATE_END = "Keep caption in the text body.", POST_COMPACTION_END = "after memory compaction.", HEARTBEAT_SENTINEL_RE, STANDALONE_CURRENT_TIME_RE, OPENCLAW_SYSTEM_NOTICE_RE, PRE_COMPACTION_FLUSH_RE, ASSISTANT_BOILERPLATE_CLAUSE_RE, META_GROUP_A, SUBSTANTIVE_CLAUSE_BREAK_RE, META_GROUP_B, META_GROUP_C;
 var init_agent_noise_scrubber = __esm(() => {
   ENVELOPE_HEADERS = [
     { header: "Conversation info (untrusted metadata):", kind: "openclaw_conversation_info" },
@@ -25333,6 +25346,68 @@ var init_agent_noise_scrubber = __esm(() => {
   ];
 });
 
+// src/core/context/corpus-turns.ts
+import { createHash as createHash17 } from "node:crypto";
+function parseCorpusTurns(raw) {
+  const starts = [];
+  if (raw.startsWith(`[user]
+`))
+    starts.push({ at: 0, role: "user" });
+  else if (raw.startsWith(`[assistant]
+`))
+    starts.push({ at: 0, role: "assistant" });
+  const USER = `
+
+[user]
+`;
+  const ASSISTANT = `
+
+[assistant]
+`;
+  let nextUser = raw.indexOf(USER);
+  let nextAssistant = raw.indexOf(ASSISTANT);
+  while (nextUser >= 0 || nextAssistant >= 0) {
+    const isUser = nextAssistant < 0 || nextUser >= 0 && nextUser < nextAssistant;
+    const at = isUser ? nextUser : nextAssistant;
+    starts.push({ at: at + 2, role: isUser ? "user" : "assistant" });
+    if (isUser)
+      nextUser = raw.indexOf(USER, at + 2);
+    else
+      nextAssistant = raw.indexOf(ASSISTANT, at + 2);
+  }
+  let charAt = 0;
+  let byteAt = 0;
+  const bytes = (index) => {
+    byteAt += Buffer.byteLength(raw.slice(charAt, index), "utf8");
+    charAt = index;
+    return byteAt;
+  };
+  const turns = [];
+  const push = (role, from, to) => {
+    const span = raw.slice(from, to);
+    const header = role ? `[${role}]
+` : "";
+    const rawBody = span.slice(header.length);
+    const body = (role === "user" ? stripPastedContent(rawBody).text : rawBody).trim();
+    const start = bytes(from);
+    turns.push({ role, start, end: bytes(to), sha256: sha2562(span.trimEnd()), header, body });
+  };
+  const firstAt = starts.length ? starts[0].at : raw.length;
+  if (firstAt > 0) {
+    const preambleEnd = starts.length ? firstAt - 2 : raw.length;
+    if (raw.slice(0, preambleEnd).trim())
+      push(null, 0, preambleEnd);
+  }
+  for (let k = 0;k < starts.length; k++) {
+    push(starts[k].role, starts[k].at, k + 1 < starts.length ? starts[k + 1].at - 2 : raw.length);
+  }
+  return turns;
+}
+var sha2562 = (text) => createHash17("sha256").update(text).digest("hex");
+var init_corpus_turns = __esm(() => {
+  init_pasted_content();
+});
+
 // src/core/context/corpus-segments.ts
 var exports_corpus_segments = {};
 __export(exports_corpus_segments, {
@@ -25373,12 +25448,15 @@ __export(exports_corpus_segments, {
   corpusTextForExtraction: () => corpusTextForExtraction,
   coverageComplete: () => coverageComplete,
   decideCorpusMode: () => decideCorpusMode,
+  droppedCommandTurns: () => droppedCommandTurns,
   ensureCorpusSpoolDir: () => ensureCorpusSpoolDir,
   gcCorpusArtifacts: () => gcCorpusArtifacts,
   gcCorpusTurnFiles: () => gcCorpusTurnFiles,
+  holdsDroppedCommandText: () => holdsDroppedCommandText,
   isCorpusSourceStamp: () => isCorpusSourceStamp,
   ledgerFileName: () => ledgerFileName,
   listCorpusFailures: () => listCorpusFailures,
+  listDroppedCommandFiles: () => listDroppedCommandFiles,
   parseCorpusFailure: () => parseCorpusFailure,
   parseCorpusProgress: () => parseCorpusProgress,
   parseSegmentFileName: () => parseSegmentFileName,
@@ -25404,7 +25482,7 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
@@ -25412,7 +25490,7 @@ function safeIdComponent(id) {
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash17("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash18("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
@@ -25913,6 +25991,64 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   }
   return backlog;
 }
+function droppedCommandTurns(full, name) {
+  if (parseWbFileName(name))
+    return [];
+  const finished = corpusFileFinished(corpusFileCompletion(full, name));
+  if (finished) {
+    let sidecar = null;
+    try {
+      sidecar = JSON.parse(readFileSync18(full + INGESTED_SUFFIX, "utf8"));
+    } catch {}
+    if (NEVER_EXTRACTED_SKIPS.includes(sidecar?.skipped))
+      return [];
+    if (typeof sidecar?.ingested_at === "string" && Date.parse(sidecar.ingested_at) < COMMAND_TEXT_DROPPED_SINCE_MS)
+      return [];
+  }
+  let progress = null;
+  try {
+    progress = parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+  } catch (e) {
+    if (e.code !== "ENOENT")
+      throw e;
+  }
+  if (!finished && (!progress || CORPUS_NON_TERMINAL_SKIPS.includes(progress.skipped_reason ?? "")))
+    return [];
+  const raw = readFileSync18(full, "utf8");
+  if (!raw.includes("<command-args>"))
+    return [];
+  const settled = new Set([...progress?.retired_turns ?? [], ...progress?.command_args_read ?? []]);
+  const recorded = finished ? null : new Set([...progress.turns.map((t) => t.sha256), progress.continuation?.turn_sha256]);
+  return parseCorpusTurns(raw).filter((t) => t.role === "user" && !settled.has(t.sha256) && (!recorded || recorded.has(t.sha256)) && hasCommandArgsText(t.body));
+}
+function holdsDroppedCommandText(full, name) {
+  try {
+    return droppedCommandTurns(full, name).length > 0;
+  } catch {
+    return true;
+  }
+}
+function listDroppedCommandFiles(dir) {
+  const out = { files: [], unchecked: [] };
+  let names;
+  try {
+    names = readdirSync4(dir).filter((n) => n.endsWith(".txt")).sort();
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    const full = join20(dir, name);
+    try {
+      const turns = droppedCommandTurns(full, name);
+      if (turns.length)
+        out.files.push({ name, full, turns });
+    } catch {
+      if (existsSync16(full))
+        out.unchecked.push(name);
+    }
+  }
+  return out;
+}
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
     for (const name of readdirSync4(dir)) {
@@ -25925,7 +26061,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        if (age > ageLimit && (finished || !corpusFileStarted(p)) && !holdsDroppedCommandText(p, name))
           rmSync5(p, { force: true });
       } catch {}
     }
@@ -25985,19 +26121,22 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
     }
   } catch {}
 }
-var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
+var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused", COMMAND_TEXT_DROPPED_SINCE_MS, NEVER_EXTRACTED_SKIPS;
 var init_corpus_segments = __esm(() => {
   init_corpus_marks();
   init_claude_code_jsonl();
   init_openclaw();
   init_pasted_content();
   init_agent_noise_scrubber();
+  init_corpus_turns();
   init_session_mark();
   init_transcript_side_reads();
   SOURCE_STAMP_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
   SEAT_ORPHAN_GRACE_MS = 10 * 60 * 1000;
   CORPUS_NON_TERMINAL_SKIPS = ["chat_unavailable"];
   CORPUS_DETERMINISTIC_FAILURE_CODES = ["page_body_segmented"];
+  COMMAND_TEXT_DROPPED_SINCE_MS = Date.UTC(2026, 11, 7);
+  NEVER_EXTRACTED_SKIPS = ["writeback_off", "self_capture", "dream_output"];
 });
 
 // src/core/context/corpus-source.ts
@@ -26284,7 +26423,7 @@ var init_corpus_source = __esm(() => {
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
@@ -26325,7 +26464,7 @@ function homeSeat(dir) {
   } catch {
     real = resolve9(dir);
   }
-  return `home-${createHash18("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash19("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -26384,7 +26523,7 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
@@ -26605,7 +26744,7 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash19("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash20("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
@@ -27278,68 +27417,6 @@ var init_writeback_config = __esm(() => {
     "cron or autopilot sweeps (SessionEnd transcripts and the compaction backstop)",
     "any OpenClaw gateway hosting the gbrain context engine (compaction rungs 2 and 3)"
   ]);
-});
-
-// src/core/context/corpus-turns.ts
-import { createHash as createHash20 } from "node:crypto";
-function parseCorpusTurns(raw) {
-  const starts = [];
-  if (raw.startsWith(`[user]
-`))
-    starts.push({ at: 0, role: "user" });
-  else if (raw.startsWith(`[assistant]
-`))
-    starts.push({ at: 0, role: "assistant" });
-  const USER = `
-
-[user]
-`;
-  const ASSISTANT = `
-
-[assistant]
-`;
-  let nextUser = raw.indexOf(USER);
-  let nextAssistant = raw.indexOf(ASSISTANT);
-  while (nextUser >= 0 || nextAssistant >= 0) {
-    const isUser = nextAssistant < 0 || nextUser >= 0 && nextUser < nextAssistant;
-    const at = isUser ? nextUser : nextAssistant;
-    starts.push({ at: at + 2, role: isUser ? "user" : "assistant" });
-    if (isUser)
-      nextUser = raw.indexOf(USER, at + 2);
-    else
-      nextAssistant = raw.indexOf(ASSISTANT, at + 2);
-  }
-  let charAt = 0;
-  let byteAt = 0;
-  const bytes = (index) => {
-    byteAt += Buffer.byteLength(raw.slice(charAt, index), "utf8");
-    charAt = index;
-    return byteAt;
-  };
-  const turns = [];
-  const push = (role, from, to) => {
-    const span = raw.slice(from, to);
-    const header = role ? `[${role}]
-` : "";
-    const rawBody = span.slice(header.length);
-    const body = (role === "user" ? stripPastedContent(rawBody).text : rawBody).trim();
-    const start = bytes(from);
-    turns.push({ role, start, end: bytes(to), sha256: sha2562(span.trimEnd()), header, body });
-  };
-  const firstAt = starts.length ? starts[0].at : raw.length;
-  if (firstAt > 0) {
-    const preambleEnd = starts.length ? firstAt - 2 : raw.length;
-    if (raw.slice(0, preambleEnd).trim())
-      push(null, 0, preambleEnd);
-  }
-  for (let k = 0;k < starts.length; k++) {
-    push(starts[k].role, starts[k].at, k + 1 < starts.length ? starts[k + 1].at - 2 : raw.length);
-  }
-  return turns;
-}
-var sha2562 = (text) => createHash20("sha256").update(text).digest("hex");
-var init_corpus_turns = __esm(() => {
-  init_pasted_content();
 });
 
 // src/core/context/capture-consent.ts
