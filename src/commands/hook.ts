@@ -68,6 +68,7 @@ import {
   bankCompactSegment,
   bankWritebackTurn,
   decideCorpusMode,
+  redactCorpusText,
   gcCorpusArtifacts,
   gcCorpusTurnFiles,
   corpusRetentionDays,
@@ -1420,7 +1421,7 @@ async function hookCompact(io: HookIo): Promise<number> {
       if (!conf.ok) { outcome = 'degraded'; reason = `transcript_${conf.reason}`; return; }
       transcriptPath = conf.path;
       try {
-        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES });
+        const parsed = parseTranscript(conf.path, { maxBytes: USER_PROMPT_TRANSCRIPT_MAX_BYTES, checkSkippedForLibraries: true });
         allTurns = parsed.turns;
         boundaryTurnIndexes = parsed.boundaryTurnIndexes;
         turns = parsed.turns.slice(-COMPACT_WINDOW_TURNS);
@@ -1807,7 +1808,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
       // "conversations", and synthesize mints duplicate idea pages.
       segmentMode = 'self_transcript';
     } else {
-      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed });
+      const parsed = spec.parse(conf.path, { collectToolCalls: memorableAllowed, checkSkippedForLibraries: true });
       if (sessionId === 'unknown') {
         // Stdin payload carried no session_id (observed on codex): adopt the
         // transcript's own id so successive such sessions don't collapse onto
@@ -1872,7 +1873,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             // the moment the integration is on, the corpus scan runs with the
             // same highEntropy posture as the tool-calls JSON below — the
             // local-only default keeps the cheaper vendor-prefix-only scan.
-            const redacted = scan.redactFindings(text, memorableAllowed ? { highEntropy: true } : {});
+            const redacted = redactCorpusText(scan, corpusTurns, memorableAllowed ? { highEntropy: true } : {});
             text = redacted.text;
             // COUNT only — the findings themselves never land in telemetry [S3#7].
             redactionsN = redacted.redactions.length;
