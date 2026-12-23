@@ -342,81 +342,17 @@ export class BudgetMeter {
   /** Configured USD cap for this cycle (0 = spend nothing, Infinity = unlimited). */
   get budgetCapUsd(): number { return Math.max(0, this.opts.budgetUsd); }
 
-  /** Conservative USD cost estimate for one submit using this meter's pricing/fallback/allowUnpriced rules. */
-  estimateCostUsd(estimate: SubmitEstimate): number {
-    const priced = this.estimateCost(estimate);
-    if (priced !== null) return priced;
-    if (this.opts.allowUnpriced) return 0;
-    return (estimate.estimatedInputTokens / 1_000_000) * FALLBACK_PRICING.input +
-      (estimate.maxOutputTokens / 1_000_000) * FALLBACK_PRICING.output;
-  }
-
   /** Read-only check: whether `estimate` fits within the remaining budget without charging or logging. */
   canAfford(estimate: SubmitEstimate): boolean {
-    return this.cumulativeUsd + this.estimateCostUsd(estimate) <= this.budgetCapUsd;
-  }
-
-  /**
-   * Reconcile a completed call's reported token usage against its pre-call
-   * reservation. Adds only positive overages (e.g., when provider tokenization
-   * exceeds the prompt heuristic or a pricier model answered) so cumulative
-   * spend stays conservatively bounded without crediting below the reservation.
-   */
-  reconcileActual(
-    reserved: BudgetCheckResult,
-    actual: { modelId: string; inputTokens: number; outputTokens: number },
-  ): number {
-    if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
-    if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
-    const actualCost = this.estimateCostUsd({
-      modelId: actual.modelId,
-      estimatedInputTokens: actual.inputTokens,
-      maxOutputTokens: actual.outputTokens,
-    });
-    const overage = actualCost - reserved.estimatedCostUsd;
-    if (!Number.isFinite(overage) || overage <= 0) return 0;
-    this.cumulativeUsd += overage;
-    return overage;
-  }
-
-  /**
-   * Settle a conservative pre-call reservation to verified provider token usage.
-   * Releases unused headroom when actual < reserved, and adds overage when
-   * actual > reserved. Never call when usage is missing/unknown.
-   */
-  settleActual(
-    reserved: BudgetCheckResult,
-    actual: { modelId: string; inputTokens: number; outputTokens: number },
-  ): number {
-    if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
-    if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
-    const actualCost = this.estimateCostUsd({
-      modelId: actual.modelId,
-      estimatedInputTokens: actual.inputTokens,
-      maxOutputTokens: actual.outputTokens,
-    });
-    const delta = actualCost - reserved.estimatedCostUsd;
-    if (!Number.isFinite(delta)) return 0;
-    this.cumulativeUsd = Math.max(0, this.cumulativeUsd + delta);
-    return delta;
-  }
-
-  /** Charge an additional sent call (e.g. a refused fallback hop) directly to cumulative spend. */
-  recordExtraSpend(
-    actual: { modelId: string; inputTokens: number; outputTokens: number },
-    minCostUsd = 0,
-  ): number {
-    if (!Number.isFinite(actual.inputTokens) || actual.inputTokens < 0) return 0;
-    if (!Number.isFinite(actual.outputTokens) || actual.outputTokens < 0) return 0;
-    const actualCost = this.estimateCostUsd({
-      modelId: actual.modelId,
-      estimatedInputTokens: actual.inputTokens,
-      maxOutputTokens: actual.outputTokens,
-    });
-    const charge = Math.max(Number.isFinite(minCostUsd) && minCostUsd > 0 ? minCostUsd : 0, actualCost);
-    if (!Number.isFinite(charge) || charge <= 0) return 0;
-    this.cumulativeUsd += charge;
-    return charge;
+    const budgetUsd = this.budgetCapUsd;
+    const priced = this.estimateCost(estimate);
+    if (priced === null) {
+      if (this.opts.allowUnpriced) return true;
+      const fallback = (estimate.estimatedInputTokens / 1_000_000) * FALLBACK_PRICING.input +
+        (estimate.maxOutputTokens / 1_000_000) * FALLBACK_PRICING.output;
+      return this.cumulativeUsd + fallback <= budgetUsd;
+    }
+    return this.cumulativeUsd + priced <= budgetUsd;
   }
 
   /** Cumulative cost spent so far this cycle. */

@@ -178,33 +178,6 @@ export abstract class BaseCyclePhase {
     return this.meter.canAfford(estimate);
   }
 
-  /** Add any positive overage when actual provider usage exceeded a pre-call reservation. */
-  protected reconcileBudgetActual(
-    reserved: BudgetCheckResult,
-    actual: { modelId: string; inputTokens: number; outputTokens: number },
-  ): number {
-    if (!this.meter || typeof this.meter.reconcileActual !== 'function') return 0;
-    return this.meter.reconcileActual(reserved, actual);
-  }
-
-  /** Settle a conservative pre-call reservation to exact verified provider usage. */
-  protected settleBudgetActual(
-    reserved: BudgetCheckResult,
-    actual: { modelId: string; inputTokens: number; outputTokens: number },
-  ): number {
-    if (!this.meter || typeof this.meter.settleActual !== 'function') return this.reconcileBudgetActual(reserved, actual);
-    return this.meter.settleActual(reserved, actual);
-  }
-
-  /** Charge an additional sent call (e.g. a refused fallback attempt) directly against the phase meter. */
-  protected recordBudgetExtraSpend(
-    actual: { modelId: string; inputTokens: number; outputTokens: number },
-    minCostUsd = 0,
-  ): number {
-    if (!this.meter || typeof this.meter.recordExtraSpend !== 'function') return 0;
-    return this.meter.recordExtraSpend(actual, minCostUsd);
-  }
-
   /**
    * BudgetMeter instance for this run. Set by run() (or injected via opts.meter
    * for tests). Subclass accesses it via checkBudget() rather than directly.

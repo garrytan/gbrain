@@ -153,6 +153,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/cycle/patterns.ts', expr: 'key', why: P },
   { file: 'src/core/cycle/patterns.ts', expr: 'key', why: P },
   { file: 'src/core/cycle/phase-config-values.ts', expr: 'key', why: P },
+  { file: 'src/core/cycle/propose-takes.ts', expr: 'key', why: P },
   { file: 'src/core/cycle/synthesize.ts', expr: 'key', why: P },
   { file: 'src/core/cycle/synthesize.ts', expr: 'key', why: P },
   { file: 'src/core/eligibility/policy.ts', expr: 'key', why: P },

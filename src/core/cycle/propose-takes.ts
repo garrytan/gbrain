@@ -48,14 +48,7 @@ import { supersedeStalePendingProposals } from '../take-proposals.ts';
 import {
   PROPOSE_TAKES_CALL_TIMEOUT_KEY, PROPOSE_TAKES_CALL_TIMEOUT_MAX_MS, PROPOSE_TAKES_CALL_TIMEOUT_MIN_MS, readPhaseConfigNumber,
 } from './phase-config-values.ts';
-import {
-  chat as gatewayChat,
-  getChatFallbackChain,
-  getChatModel,
-  isChatFallbackOnRefusal,
-  type ChatFallbackAttemptRecord,
-} from '../ai/gateway.ts';
-import { chatFallbackAttempts } from '../ai/chat-fallback.ts';
+import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
 import { probeChatModelWithKey } from '../ai/chat-key-probe.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { normalizeModelId } from '../model-id.ts';
@@ -74,8 +67,6 @@ import type { OperationContext } from '../operations.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
-import { estimateTokens } from '../search/token-budget.ts';
-import type { BudgetCheckResult } from './budget-meter.ts';
 
 /**
  * Bump when the extractor prompt or the JSON output shape changes. Old
@@ -220,15 +211,6 @@ export type ProposeTakesExtractor = (input: {
    *  alike. The phase reads dream.propose_takes.call_timeout_ms and caps it
    *  by the phase time left. Absent: extractorCallTimeoutMs(maxTokens). */
   callBoundMs?: number;
-  /**
-   * Budget gate invoked before a truncation retry call. Returns 'allow' when
-   * the retry fits the remaining run cap, 'deferred' when only remaining run
-   * budget blocks it (page retries next cycle without counting toward hold), or
-   * 'exceeds_cap' when base + retry alone exceed cycle.propose_takes.budget_usd.
-   */
-  authorizeRetry?: (retryMaxTokens: number, observedInputTokens?: number) => 'allow' | 'deferred' | 'exceeds_cap';
-  /** Reports provider token usage after each completed call (and any prior fallback attempts) for budget reconciliation. */
-  onUsage?: (usage: { modelId?: string; inputTokens: number; outputTokens: number; unknownUsage?: boolean; unknownInput?: boolean; unknownOutput?: boolean; isRetry: boolean; isExtraAttempt?: boolean }) => void;
   /** #5425: include EXTRACT_TAKES_ATTRIBUTION_RULES (opt-in). */
   attributionRules?: boolean;
   /**
@@ -535,180 +517,9 @@ export class ExtractorTruncatedError extends Error {
 export class ExtractorUnparseableError extends Error {
   override readonly name = 'ExtractorUnparseableError';
 }
-/** Typed signal when remaining mid-run budget blocks a truncation retry; stops the phase loop cleanly without recording a page failure. */
-export class ExtractorRetryBudgetDeferredError extends Error {
-  override readonly name = 'ExtractorRetryBudgetDeferredError';
-}
 
 const FAILURE_HOLD_GUIDANCE =
   `after ${PROPOSE_TAKES_HOLD_RUNS} counted runs the page is held; release with gbrain takes propose --retry-failed`;
-
-/** Render the exact prompt sent to gatewayChat so pre-call budget estimates match what is transmitted. */
-export function buildProposeTakesPrompt(input: Pick<
-  Parameters<ProposeTakesExtractor>[0],
-  'pagePath' | 'pageBody' | 'existingTakes' | 'attributionRules' | 'dateGrounding' | 'observationDate'
->): string {
-  const template = input.attributionRules
-    ? EXTRACT_TAKES_PROMPT.replace('For each gradeable claim,', () => `${EXTRACT_TAKES_ATTRIBUTION_RULES}For each gradeable claim,`)
-    : EXTRACT_TAKES_PROMPT;
-  const existingJson = JSON.stringify(input.existingTakes, null, 2);
-  const proseMarker = input.dateGrounding
-    ? `${observationDateRule()}\n${observationDateLine(input.observationDate ?? resolveObservationDate({ slug: input.pagePath }))}\n\nPAGE PROSE:\n`
-    : 'PAGE PROSE:\n';
-  return template
-    .replace('{EXISTING_TAKES_JSON}', () => existingJson)
-    .replace('PAGE PROSE:\n', () => proseMarker)
-    .replace('{PAGE_BODY}', () => input.pageBody);
-}
-
-/** Parse a positive integer config token cap string, or null when unset/non-numeric. */
-function parseCapNumber(raw: string | null | undefined): number | null {
-  if (raw == null || String(raw).trim() === '') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.floor(n) : null;
-}
-
-/**
- * Conservative worst-case input token upper bound for pre-call budget checks (#13157):
- * byte-level BPE tokenizers emit at most 1 token per UTF-8 byte even on
- * symbol/code/CJK-dense text, so checking against byte length prevents a dense
- * final call from pushing spend over cycle.propose_takes.budget_usd.
- */
-export function conservativePromptTokens(prompt: string): number {
-  if (!prompt) return 0;
-  return Math.max(estimateTokens(prompt), Buffer.byteLength(prompt, 'utf8'));
-}
-
-/** Resolve the worst-case model and attempt count for one pre-call budget check. */
-function buildConservativeBudgetEstimate(args: {
-  modelId: string;
-  inputTokens: number;
-  maxOutputTokens: number;
-  label: string;
-  estimateCostUsd: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => number;
-  extraModels?: readonly string[];
-}): {
-  modelId: string;
-  estimatedInputTokens: number;
-  maxOutputTokens: number;
-  perRequestEstimates?: Array<{ estimatedInputTokens: number; maxOutputTokens: number; calls: number }>;
-  label: string;
-  attemptCount: number;
-} {
-  let chain: string[] = [];
-  let onRefusal = false;
-  try {
-    chain = getChatFallbackChain();
-    onRefusal = isChatFallbackOnRefusal();
-  } catch {
-    // Gateway not configured (injected test extractor).
-  }
-  const candidates = new Set<string>([args.modelId, ...chain, ...(args.extraModels ?? [])]);
-  let worstModel = args.modelId;
-  let worstCost = args.estimateCostUsd({
-    modelId: args.modelId, estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens,
-  });
-  for (const candidate of candidates) {
-    const cost = args.estimateCostUsd({
-      modelId: candidate, estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens,
-    });
-    if (cost > worstCost) {
-      worstCost = cost;
-      worstModel = candidate;
-    }
-  }
-  const attemptCount = onRefusal && chain.length > 0 ? chatFallbackAttempts(args.modelId, chain).length : 1;
-  return {
-    modelId: worstModel,
-    estimatedInputTokens: args.inputTokens * attemptCount,
-    maxOutputTokens: args.maxOutputTokens * attemptCount,
-    ...(attemptCount > 1
-      ? { perRequestEstimates: [{ estimatedInputTokens: args.inputTokens, maxOutputTokens: args.maxOutputTokens, calls: attemptCount }] }
-      : {}),
-    label: args.label,
-    attemptCount,
-  };
-}
-
-/** Build per-page onUsage + authorizeRetry hooks bound to one page reservation. */
-function makePageBudgetHooks(args: {
-  slug: string; modelId: string; estimatedInputTokens: number; baseMaxTokens: number; baseBudget: BudgetCheckResult;
-  baseAttemptCount: number;
-  checkBudget: (input: {
-    modelId: string; estimatedInputTokens: number; maxOutputTokens: number;
-    perRequestEstimates?: Array<{ estimatedInputTokens: number; maxOutputTokens: number; calls: number }>;
-    label: string;
-  }) => BudgetCheckResult;
-  reconcileActual: (reserved: BudgetCheckResult, actual: { modelId: string; inputTokens: number; outputTokens: number }) => number;
-  settleActual: (reserved: BudgetCheckResult, actual: { modelId: string; inputTokens: number; outputTokens: number }) => number;
-  recordExtraSpend: (actual: { modelId: string; inputTokens: number; outputTokens: number }, minCostUsd?: number) => number;
-  estimateCostUsd: (input: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => number;
-  onBudgetExhausted: () => void;
-}): Pick<Parameters<ProposeTakesExtractor>[0], 'onUsage' | 'authorizeRetry'> {
-  let baseCostUsd = args.baseBudget.estimatedCostUsd;
-  let servedBaseModel: string | undefined;
-  let retryReservation: BudgetCheckResult | null = null;
-  let retryAttemptCount = 1;
-  let retryInputTokens = args.estimatedInputTokens;
-  let retryMaxTokens = 0;
-  return {
-    onUsage: (u) => {
-      const target = u.isRetry ? retryReservation : args.baseBudget;
-      if (!target) return;
-      const attempts = u.isRetry ? retryAttemptCount : args.baseAttemptCount;
-      const estIn = u.isRetry ? retryInputTokens : args.estimatedInputTokens;
-      const estOut = u.isRetry ? retryMaxTokens : args.baseMaxTokens;
-      const rawIn = Number.isFinite(u.inputTokens) && u.inputTokens >= 0 ? u.inputTokens : 0;
-      const rawOut = Number.isFinite(u.outputTokens) && u.outputTokens >= 0 ? u.outputTokens : 0;
-      const hasUnknown = Boolean(u.unknownUsage || u.unknownInput || u.unknownOutput);
-      const inTok = u.unknownUsage || u.unknownInput ? Math.max(estIn, rawIn) : u.inputTokens;
-      const outTok = u.unknownUsage || u.unknownOutput ? Math.max(estOut, rawOut) : u.outputTokens;
-      const billedModel = u.modelId ?? args.modelId;
-      if (u.isExtraAttempt) {
-        const perAttemptReserved = target.estimatedCostUsd / Math.max(1, attempts);
-        const added = args.recordExtraSpend(
-          { modelId: billedModel, inputTokens: inTok, outputTokens: outTok },
-          hasUnknown ? perAttemptReserved : 0,
-        );
-        if (!u.isRetry) baseCostUsd += added;
-        return;
-      }
-      const delta = hasUnknown
-        ? args.reconcileActual(target, { modelId: billedModel, inputTokens: inTok, outputTokens: outTok })
-        : args.settleActual(target, { modelId: billedModel, inputTokens: inTok, outputTokens: outTok });
-      if (!u.isRetry) {
-        baseCostUsd = Math.max(0, baseCostUsd + delta);
-        if (u.modelId) servedBaseModel = u.modelId;
-      }
-    },
-    authorizeRetry: (retryMax, observedIn) => {
-      let hasFallback = false;
-      try { hasFallback = getChatFallbackChain().length > 0; } catch { /* unconfigured */ }
-      const inTok = hasFallback
-        ? Math.max(args.estimatedInputTokens, observedIn ?? 0)
-        : (observedIn !== undefined && observedIn > 0 ? observedIn : args.estimatedInputTokens);
-      const est = buildConservativeBudgetEstimate({
-        modelId: args.modelId,
-        inputTokens: inTok,
-        maxOutputTokens: retryMax,
-        label: `propose_takes:${args.slug}:retry`,
-        estimateCostUsd: args.estimateCostUsd,
-        extraModels: servedBaseModel ? [servedBaseModel] : undefined,
-      });
-      const retryCheck = args.checkBudget(est);
-      if (retryCheck.allowed) {
-        retryReservation = retryCheck;
-        retryAttemptCount = est.attemptCount;
-        retryInputTokens = inTok;
-        retryMaxTokens = retryMax;
-        return 'allow';
-      }
-      args.onBudgetExhausted();
-      return baseCostUsd + retryCheck.estimatedCostUsd > retryCheck.budgetUsd ? 'exceeds_cap' : 'deferred';
-    },
-  };
-}
-
 /** Prompt flags read once per phase run: #5425 attribution rules and extraction.date_grounding. */
 async function takesPromptFlags(engine: BrainEngine): Promise<{ attributionRules: boolean; dateGrounding: boolean }> {
   const attributionRules = String(await Promise.resolve(engine.getConfig?.('dream.propose_takes.attribution_rules')).catch(() => null) ?? '').trim() === 'true';
@@ -718,7 +529,14 @@ async function takesPromptFlags(engine: BrainEngine): Promise<{ attributionRules
 export async function defaultExtractor(
   input: Parameters<ProposeTakesExtractor>[0],
 ): Promise<ProposedTake[]> {
-  const prompt = buildProposeTakesPrompt(input);
+  const prompt = (input.attributionRules
+    ? EXTRACT_TAKES_PROMPT.replace('For each gradeable claim,', `${EXTRACT_TAKES_ATTRIBUTION_RULES}For each gradeable claim,`)
+    : EXTRACT_TAKES_PROMPT)
+    .replace('{EXISTING_TAKES_JSON}', JSON.stringify(input.existingTakes, null, 2))
+    .replace('PAGE PROSE:\n', input.dateGrounding
+      ? `${observationDateRule()}\n${observationDateLine(input.observationDate ?? resolveObservationDate({ slug: input.pagePath }))}\n\nPAGE PROSE:\n`
+      : 'PAGE PROSE:\n')
+    .replace('{PAGE_BODY}', input.pageBody);
 
   // #4494: per-run configurable caps (dream.propose_takes.max_tokens /
   // .retry_max_tokens), threaded by the phase; the #3763 constants stay as
@@ -737,34 +555,7 @@ export async function defaultExtractor(
   // gets time to generate what it allows. An operator bound (callBoundMs)
   // takes its place for every call: claude-cli never reports a truncation,
   // so on that route the retry and its longer scaled bound never happen.
-  const emitAttemptUsage = (
-    rec: ChatFallbackAttemptRecord,
-    isRetry: boolean,
-    isExtraAttempt: boolean,
-  ): number | undefined => {
-    const served = typeof rec.model === 'string' && rec.model.trim() !== '' ? rec.model.trim() : undefined;
-    const usage = rec.usage;
-    const validIn = typeof usage?.input_tokens === 'number' && Number.isFinite(usage.input_tokens) && usage.input_tokens >= 0
-      ? usage.input_tokens : undefined;
-    const validOut = typeof usage?.output_tokens === 'number' && Number.isFinite(usage.output_tokens) && usage.output_tokens >= 0
-      ? usage.output_tokens : undefined;
-    const hasReplyText = rec.hasReplyText === true;
-    const unknownAll = !usage || usage.unknown_usage === true;
-    const unknownInput = unknownAll || validIn === undefined || (validIn === 0 && prompt.length > 0);
-    const unknownOutput = unknownAll || validOut === undefined || (validOut === 0 && (hasReplyText || rec.stopReason === 'length'));
-    input.onUsage?.({
-      modelId: served,
-      inputTokens: validIn ?? 0,
-      outputTokens: validOut ?? 0,
-      ...(unknownInput && unknownOutput ? { unknownUsage: true } : {}),
-      ...(unknownInput ? { unknownInput: true } : {}),
-      ...(unknownOutput ? { unknownOutput: true } : {}),
-      isRetry,
-      ...(isExtraAttempt ? { isExtraAttempt: true } : {}),
-    });
-    return validIn !== undefined && validIn > 0 ? validIn : undefined;
-  };
-  const call = (maxTokens: number, isRetry: boolean) => {
+  const call = (maxTokens: number) => {
     const boundMs = input.callBoundMs ?? extractorCallTimeoutMs(maxTokens);
     const ownBound = AbortSignal.timeout(boundMs);
     return gatewayChat({
@@ -772,7 +563,6 @@ export async function defaultExtractor(
       ...(input.modelHint ? { model: input.modelHint } : {}),
       maxTokens,
       abortSignal: ownBound,
-      onFallbackAttempt: (attempt) => { emitAttemptUsage(attempt, isRetry, true); },
     }).catch((err: unknown) => {
       // Reword only what our own bound stopped; any other failure, including
       // the gateway's shorter chat timeout, keeps its error untouched. The
@@ -788,51 +578,21 @@ export async function defaultExtractor(
       );
     });
   };
-  const reportUsage = (res: Awaited<ReturnType<typeof gatewayChat>>, isRetry: boolean): number | undefined => {
-    for (const prior of res.priorAttempts ?? []) {
-      emitAttemptUsage(prior, isRetry, true);
-    }
-    const hasReplyText = (res.text?.length ?? 0) > 0 ||
-      (res.blocks?.some((b) => (b.type === 'text' || b.type === 'reasoning') && b.text.length > 0) ?? false);
-    return emitAttemptUsage(
-      { model: res.model, usage: res.usage, stopReason: res.stopReason, hasReplyText },
-      isRetry,
-      false,
-    );
-  };
+  let result = await call(baseMaxTokens);
 
-  let result = await call(baseMaxTokens, false);
-  const observedInputTokens = reportUsage(result, false);
-
-  // #3763 / #13157: a truncated reply (stopReason 'length') retries at most
-  // once at retryMaxTokens, metered against cycle.propose_takes.budget_usd.
-  // If base + retry can never fit the cap or the retry also truncates, throw
-  // ExtractorTruncatedError (content-class) so A-25 holds the page after 3
-  // counted runs instead of re-billing every cycle forever. If only remaining
-  // mid-run budget blocks the retry, throw a transient error so the page waits
-  // for the next run without counting toward a hold.
+  // #3763: a truncated response (stopReason 'length' — e.g. reasoning tokens
+  // eating the cap, or a dense page extracting many claims) produced
+  // unparseable JSON that the ambiguity guard below rethrew as a GENERIC
+  // 'transient — retry', so the page was re-billed at the same too-small cap
+  // every cycle forever. Retry ONCE at the escalated cap (#2113 parity);
+  // still-truncated throws a message that NAMES the truncation so the phase
+  // warning tells the operator what actually happened.
   if (result.stopReason === 'length') {
-    const retryDecision = input.authorizeRetry?.(retryMaxTokens, observedInputTokens) ?? 'allow';
-    if (retryDecision === 'exceeds_cap') {
-      throw new ExtractorTruncatedError(
-        `propose_takes extractor: output truncated at maxTokens=${baseMaxTokens} on ${input.pagePath}, ` +
-        `and retry at maxTokens=${retryMaxTokens} exceeds cycle.propose_takes.budget_usd even in an empty run — ` +
-        `raise cycle.propose_takes.budget_usd or dream.propose_takes.max_tokens; ${FAILURE_HOLD_GUIDANCE}`,
-      );
-    }
-    if (retryDecision === 'deferred') {
-      throw new ExtractorRetryBudgetDeferredError(
-        `propose_takes extractor: output truncated at maxTokens=${baseMaxTokens} on ${input.pagePath}, ` +
-        `and retry at maxTokens=${retryMaxTokens} does not fit the remaining cycle.propose_takes.budget_usd this run; ` +
-        `page retries next cycle`,
-      );
-    }
     process.stderr.write(
       `[propose_takes] WARN: extractor output truncated at maxTokens=${baseMaxTokens} ` +
       `(${input.pagePath}); retrying once at ${retryMaxTokens}\n`,
     );
-    result = await call(retryMaxTokens, true);
-    reportUsage(result, true);
+    result = await call(retryMaxTokens);
     if (result.stopReason === 'length') {
       throw new ExtractorTruncatedError(
         `propose_takes extractor: output truncated (stopReason=length) even at ` +
@@ -1102,13 +862,24 @@ class ProposeTakesPhase extends BaseCyclePhase {
 
     const modelId = opts.model ?? getChatModel();
 
+    // #4494: configurable extractor output caps (dream.triage.max_tokens
+    // precedent — floor 256, retry clamped >= base, fail-open to the #3763
+    // defaults on any config-plane error). Thinking models spend reasoning
+    // tokens inside maxTokens, so the hardcoded 2048/4096 pair put dense
+    // pages into a permanent truncate → retry → truncate → re-bill loop.
     let extractorMaxTokens = PROPOSE_TAKES_MAX_TOKENS;
     let extractorRetryMaxTokens = PROPOSE_TAKES_RETRY_MAX_TOKENS;
     try {
-      const baseCap = parseCapNumber(await engine.getConfig?.('dream.propose_takes.max_tokens'));
-      if (baseCap != null) extractorMaxTokens = Math.max(256, baseCap);
-      const retryCap = parseCapNumber(await engine.getConfig?.('dream.propose_takes.retry_max_tokens'));
-      if (retryCap != null) extractorRetryMaxTokens = retryCap;
+      const readCap = async (key: string): Promise<number | null> => {
+        const raw = await engine.getConfig?.(key);
+        if (raw == null || String(raw).trim() === '') return null;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : null;
+      };
+      const baseCap = await readCap('dream.propose_takes.max_tokens');
+      if (baseCap != null) extractorMaxTokens = Math.max(256, Math.floor(baseCap));
+      const retryCap = await readCap('dream.propose_takes.retry_max_tokens');
+      if (retryCap != null) extractorRetryMaxTokens = Math.floor(retryCap);
     } catch { /* keep defaults */ }
     extractorRetryMaxTokens = Math.max(extractorMaxTokens, extractorRetryMaxTokens);
     const callTimeout = await readPhaseConfigNumber(engine, PROPOSE_TAKES_CALL_TIMEOUT_KEY); // #5874
@@ -1216,7 +987,6 @@ class ProposeTakesPhase extends BaseCyclePhase {
     // rate_limit streak halts after RATE_LIMIT_HALT_STREAK consecutive
     // failures. A successful call resets the streak.
     const llmHalt = createGlobalLlmHaltTracker();
-    const overCapSlugs: string[] = [];
 
     for (const page of pages) {
       // Phase deadline check. Break (not throw) so the phase returns a
@@ -1259,42 +1029,48 @@ class ProposeTakesPhase extends BaseCyclePhase {
       }
       result.cache_misses += 1;
 
-      const prose = publicBody(body);
-      const estimatedInputTokens = conservativePromptTokens(buildProposeTakesPrompt({ pagePath: page.slug, pageBody: prose, existingTakes, attributionRules, dateGrounding }));
-      const estimateCostUsd = (est: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number }) => (typeof this.meter?.estimateCostUsd === 'function' ? this.meter.estimateCostUsd(est) : 0);
-      const baseEstimate = buildConservativeBudgetEstimate({ modelId, inputTokens: estimatedInputTokens, maxOutputTokens: extractorMaxTokens, label: `propose_takes:${page.slug}`, estimateCostUsd });
-      const budget = this.checkBudget(baseEstimate);
+      // Budget pre-check before the LLM call. Estimate: ~1500 input tokens + 500 output.
+      const budget = this.checkBudget({
+        modelId,
+        estimatedInputTokens: 1500,
+        maxOutputTokens: 500,
+      });
       if (!budget.allowed) {
         result.budget_exhausted = true;
-        if (budget.budgetUsd > 0 && budget.estimatedCostUsd > budget.budgetUsd) { overCapSlugs.push(page.slug); continue; }
-        result.warnings.push(`budget exhausted at page ${result.pages_scanned}/${pages.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`);
+        result.warnings.push(
+          `budget exhausted at page ${result.pages_scanned}/${pages.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`,
+        );
         break;
       }
-      const budgetHooks = makePageBudgetHooks({
-        slug: page.slug, modelId, estimatedInputTokens, baseMaxTokens: extractorMaxTokens, baseBudget: budget, baseAttemptCount: baseEstimate.attemptCount,
-        checkBudget: (est) => this.checkBudget(est), reconcileActual: (res, actual) => this.reconcileBudgetActual(res, actual),
-        settleActual: (res, actual) => this.settleBudgetActual(res, actual), recordExtraSpend: (actual, minCostUsd) => this.recordBudgetExtraSpend(actual, minCostUsd),
-        estimateCostUsd, onBudgetExhausted: () => { result.budget_exhausted = true; },
-      });
+
+      // Call the extractor. Per-page errors log a warning and continue —
+      // UNLESS they classify as a whole-run condition (#3044): auth/billing
+      // halts on the first hit (a revoked key or exhausted spend limit fails
+      // identically on every remaining page); a bare rate_limit halts only
+      // after RATE_LIMIT_HALT_STREAK consecutive hits (a burst 429 can clear
+      // between pages).
       let proposals: ProposedTake[];
       try {
         proposals = await extractor({
-          pagePath: page.slug, pageBody: prose, existingTakes, modelHint: opts.model,
-          maxTokens: extractorMaxTokens, retryMaxTokens: extractorRetryMaxTokens,
-          ...budgetHooks,
+          pagePath: page.slug,
+          pageBody: publicBody(body),
+          existingTakes,
+          modelHint: opts.model,
+          // #4494: configurable output caps (see resolution above).
+          maxTokens: extractorMaxTokens,
+          retryMaxTokens: extractorRetryMaxTokens,
           ...phaseBoundedCallTimeout(callTimeout.value, deadlineMs - (nowMs() - phaseStartMs)),
           attributionRules, dateGrounding,
         });
       } catch (err) {
-        if (err instanceof ExtractorRetryBudgetDeferredError) {
-          result.budget_exhausted = true; result.warnings.push(err.message); break;
-        }
+        // GBRA-130: a run-scoped error (abort, lost connection, failed
+        // transaction) stops the phase and records nothing. Every failure feeds
+        // the breaker except a recorded page repeating its content-class code.
         failures.fail(sourceId, page.slug, ch, err);
         result.llm_calls_failed += 1;
         const msg = err instanceof Error ? err.message : String(err);
         const detail = `extractor failed on ${page.slug}: ${msg}`;
-        const postResponse = err instanceof ExtractorTruncatedError || err instanceof ExtractorUnparseableError;
-        const decision = postResponse ? 'continue' : llmHalt.observe(err);
+        const decision = err instanceof ExtractorTruncatedError || err instanceof ExtractorUnparseableError ? 'continue' : llmHalt.observe(err);
         if (decision !== 'continue') {
           result.aborted_global_error = haltedClassOf(decision)!;
           result.warnings.push(
@@ -1412,11 +1188,6 @@ class ProposeTakesPhase extends BaseCyclePhase {
     }
 
     if (opts.reporter) opts.reporter.finish();
-    if (overCapSlugs.length > 0) {
-      const preview = overCapSlugs.slice(0, 5).join(', ');
-      const suffix = overCapSlugs.length > 5 ? `, +${overCapSlugs.length - 5} more` : '';
-      result.warnings.push(`skipped ${overCapSlugs.length} page(s) whose estimated cost alone exceeds cycle.propose_takes.budget_usd: ${preview}${suffix}`);
-    }
 
     // GBRA-130 A-25: fold this run into the failure ledgers. A page failing the
     // same content-class way in PROPOSE_TAKES_HOLD_RUNS counted runs gets a
