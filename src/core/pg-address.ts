@@ -35,9 +35,9 @@ export function __forgetLateVariablesForTests(): void {
   placeRead = false;
 }
 
-/** Where the driver goes with `env` and the variables the `.env` file added late. */
+/** Where the driver goes with `env` and the variables the `.env` file added late. The driver prefers PGUSERNAME to PGUSER, so either one in `env` settles the user. */
 function placeWithLate(now: () => Pool, env: Env): Place {
-  const added = [...late].filter(([key]) => !(key in env));
+  const added = [...late].filter(([key]) => !(key in env) && !(key.startsWith('PGUSER') && ('PGUSER' in env || 'PGUSERNAME' in env)));
   Object.assign(env, Object.fromEntries(added));
   try { return addressOf(now()); } finally { for (const [key] of added) delete env[key]; }
 }

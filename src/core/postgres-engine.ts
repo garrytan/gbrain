@@ -514,7 +514,7 @@ export class PostgresEngine implements BrainEngine {
         'Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.',
       );
     }
-    this.home.assertNotFailed(); return assertSameAddress(this._savedConfig, db.getConnection());
+    this.home.assertReached(); return assertSameAddress(this._savedConfig, db.getConnection());
   }
   /**
    * Engine-sql executor over the CURRENT connection (EO1): a fresh adapter on
@@ -763,7 +763,7 @@ export class PostgresEngine implements BrainEngine {
     const { database_url: url, poolSize, pool_max, parentConnectionManager, workerOf } = given; // one value per setting, also an inherited one
     const config = { ...given, database_url: url, poolSize, pool_max, parentConnectionManager, workerOf }; const parent = (workerOf as PostgresEngine | undefined)?._savedConfig;
     const at = { ...rememberedAddress(poolSize && parent?.database_url === url ? parent : config), ...(url && poolSize && isEmbeddedEngine(this) ? settingsConnectionOptions(url) : {}) };
-    return this.home.connect(url ? routeFor(config, at) : db.singletonRoute(), () => this.open(config, at));
+    return this.home.connect(() => url ? routeFor(config, at) : db.singletonRoute(), () => this.open(config, at));
   }
   private async open(config: Parameters<PostgresEngine['connect']>[0], at: Record<string, unknown>): Promise<void> {
     this.vectorIterativeScan = undefined; this.keywordStatementTimeout = undefined; invalidateVectorBoundedFallback(this); const url = config.database_url;

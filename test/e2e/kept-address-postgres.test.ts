@@ -411,6 +411,28 @@ describeDb('the first connection to an address decides where it leads', () => {
     await main.disconnect();
   }, 60_000);
 
+  test('an engine whose address was refused, or that is still closing after a failed connect, never uses the main connection instead', async () => {
+    const main = new PostgresEngine();
+    await main.connect({ database_url: named(a) });
+    const url = address();
+    await (await openAt(url, b, 1)).disconnect();
+    for (const poolSize of [1, undefined]) {
+      const engine = new PostgresEngine();
+      await expect(inDatabase(a, () => engine.connect({ database_url: url, poolSize }))).rejects.toMatchObject(changed);
+      await expect(engine.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
+    }
+    const engine = new PostgresEngine();
+    let settled = false;
+    const connecting = engine.connect({ database_url: named(`${b}_gone`), poolSize: 1 }).then(() => {}, () => {}).finally(() => { settled = true; });
+    while (!settled) {
+      const read = await engine.executeRaw<{ name: string }>('SELECT current_database() AS name').catch(() => null);
+      expect(read).toBeNull();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    await connecting;
+    await main.disconnect();
+  }, 60_000);
+
   test('an engine that joined a main connection that failed never uses the next one', async () => {
     const [owner, joiner, next] = [new PostgresEngine(), new PostgresEngine(), new PostgresEngine()];
     const gone = named(`${b}_gone`);

@@ -178,6 +178,20 @@ describe('keepAddress', () => {
       expect(() => leadsTo(url)).toThrow(refused);
     }));
 
+    test("does not override the user a program picks under the variable's other name", async () => {
+      for (const [late, own] of [['PGUSERNAME', 'PGUSER'], ['PGUSER', 'PGUSERNAME']] as const) await envFile([`${late}=file-user`], load => {
+        const [url, other] = ['a', 'b'].map(name => `postgresql:///?application_name=alias-${late}-${name}`) as [string, string];
+        leadsTo(`${url}-first`);
+        load();
+        expect(leadsTo(url)).toEqual(['file-user', 'file-user']);
+        keepAddress(url, postgres(url, withPgTls(url, {}) as never));
+        process.env[own] = 'own-user';
+        expect(leadsTo(other)).toEqual(['own-user', 'own-user']);
+        expect(() => leadsTo(url)).toThrow(refused);
+        delete process.env[own];
+      });
+    });
+
     test('may name the user before the first connection and the database after it', () => {
       const url = 'postgresql:///?application_name=two-steps';
       return envFile(['PGUSER=file-user'], load => {

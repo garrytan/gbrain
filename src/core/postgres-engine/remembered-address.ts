@@ -42,30 +42,33 @@ export function routeFor(config: { database_url?: string } | null, opts: Record<
 export class EngineHome {
   private route: string | null = null;
   private connecting = 0;
-  private bound = false;
-  private failed = false;
+  private given = false;
+  private reached = false;
+  private closed = false;
 
-  async connect(route: string | null, open: () => Promise<void>): Promise<void> {
+  async connect(leadsTo: () => string | null, open: () => Promise<void>): Promise<void> {
+    const before = this.given;
+    this.given = true;
+    const route = leadsTo();
+    this.given = before || route !== null;
     this.assertLeadsHere(route);
     this.route ??= route;
     this.connecting++;
     try {
       await open();
-      this.bound = true;
-      this.failed = false;
+      this.reached = true;
     } catch (error) {
-      if (!this.bound && route) this.failed = true;
-      if ((error as { code?: unknown } | null)?.code === 'CONNECTION_ENDED') this.bound = true;
+      if ((error as { code?: unknown } | null)?.code === 'CONNECTION_ENDED') this.closed = true;
       throw error;
     } finally {
-      if (--this.connecting === 0 && !this.bound) this.route = null;
+      if (--this.connecting === 0 && !this.reached && !this.closed) this.route = null;
     }
   }
 
-  /** An engine that never reached the address it was given has no database, so it doesn't use the main connection either. */
-  assertNotFailed(): void {
-    if (!this.failed) return;
-    throw new GBrainError('No database connection', 'this engine could not connect to the address it was given', 'Fix the error that connect() reported, then connect again');
+  /** An engine that was given an address and never reached it has no database, so it doesn't use the main connection either. */
+  assertReached(): void {
+    if (this.reached || !this.given) return;
+    throw new GBrainError('No database connection', 'this engine has not connected to the address it was given', 'Fix the error that connect() reported, then connect again');
   }
 
   assertLeadsHere(route: string | null): void {
