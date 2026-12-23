@@ -17,7 +17,7 @@ import type { Page } from '../types.ts';
 import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } from '../deep-research-id.ts';
 import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
+import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, sourceDeletedClosed, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -634,6 +634,7 @@ const list_pages: Operation = {
       limit: limit + 1,
       offset,
       includeDeleted: (p.include_deleted as boolean) === true,
+      ...(p.include_deleted === true && sourceDeletedClosed(ctx.remote) ? { excludeSourceDeleted: true } : {}),
       updated_after: updatedAfterKeyset ? undefined : updatedAfter,
       updatedAfterKeyset,
       sort,

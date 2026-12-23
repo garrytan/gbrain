@@ -17,12 +17,14 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { countKeptPages, listKeptPages, SOURCE_DELETE_TOMBSTONE_OP } from '../src/core/persistence/source-delete-hold.ts';
 import { contact, createConnectorFixture, githubConfig, githubFetch, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 
 const { home, engines, env, source, setup, teardown } = createConnectorFixture();
@@ -127,6 +129,45 @@ describe('a GitHub item deleted at the source', () => {
       expect((await engine.listAllPageRefs()).some(ref => ref.source_id === f.id && ref.slug === slug)).toBe(false);
     }
     expect(await stored(engine, f.id)).toEqual(KEPT);
+  }), 240_000);
+
+  test('include_deleted, history, restore and writes tell a connected agent nothing about it, and show it to the owner', () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await addTake(engine, f.id); await addEntry(engine, f.id);
+    await op(engine, f.id, 'put_page', { slug: 'notes/own-delete', content: '---\ntitle: Own\n---\nowner deleted this\n' });
+    await op(engine, f.id, 'delete_page', { slug: 'notes/own-delete', expected_revision: await revision(engine, f.id, 'notes/own-delete') });
+    await registerLocalWriter(engine, 'stdio');
+    expect((await op(engine, f.id, 'put_page', { slug: 'notes/agent-page', content: '---\ntitle: Agent\n---\nagent text\n' }, true)).slug).toBe('notes/agent-page');
+    await f.deleteItem();
+    const answers = async (caller: { remote: boolean; owner?: boolean }, page: string) => {
+      const run = (name: string, params: Record<string, unknown>) => {
+        const call = () => op(engine, f.id, name, params, caller.remote).then(value => JSON.stringify(value), error => `${error.code}: ${error.message}`);
+        return caller.owner ? withCallerAccess({ owner: true }, call) : call();
+      };
+      return { get: await run('get_page', { slug: page, include_deleted: true }), plain: await run('get_page', { slug: page }), list: await run('list_pages', { include_deleted: true, limit: 100 }),
+        versions: await run('get_versions', { slug: page }), known: await run('get_page', { slug: page, include_deleted: true, known_as_of: new Date().toISOString() }) };
+    };
+    for (const step of ['at once', 'after the purge']) {
+      if (step !== 'at once') { await age(engine, f.id, isManaged); await purgeDeletedPagesForCycle(engine, 72); }
+      const agent = await answers({ remote: true }, slug);
+      const missing = await answers({ remote: true }, 'gh/acme-example/app/2');
+      expect({ ...agent, list: '' }).toEqual(JSON.parse(JSON.stringify({ ...missing, list: '' }).replaceAll('app/2', 'app/1')));
+      expect(agent.list).not.toContain(slug);
+      expect(agent.list).toContain('notes/own-delete');
+      for (const caller of [{ remote: false }, { remote: true, owner: true }]) {
+        const seen = await answers(caller, slug);
+        expect(seen.get).toContain('useful synthetic issue');
+        expect(seen.list).toContain(slug);
+      }
+      const before = await stored(engine, f.id);
+      const current = await revision(engine, f.id);
+      for (const [name, params] of [['restore_page', { expected_revision: current }], ['restore_page', { detach: true, expected_revision: current }],
+        ['put_page', { content: '---\ntitle: Taken over\n---\nagent text\n', expected_revision: current }], ['delete_page', { expected_revision: current }]] as const) {
+        const refused = await op(engine, f.id, name, { slug, ...params }, true).then(() => 'accepted', error => String(error.code));
+        expect({ step, name, refused }).toEqual({ step, name, refused: 'page_not_found' });
+      }
+      expect(await stored(engine, f.id)).toEqual(before);
+    }
   }), 240_000);
 
   test('is erased after 72 hours when the owner added nothing', () => each(async (engine, isManaged) => {

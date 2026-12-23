@@ -38,7 +38,7 @@ import { compileRowNormalizer } from './normalize.ts';
 import { stagingNeedsTextSql } from '../page-body/schema.ts';
 import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
-import { sourceDeletePurgeHold } from '../persistence/source-delete-hold.ts';
+import { sourceDeletedSql, sourceDeletePurgeHold } from '../persistence/source-delete-hold.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { frontmatterWhereFragment } from '../search/frontmatter-where.ts';
@@ -564,7 +564,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
         : sqlFragment``;
     // v0.26.5: hide soft-deleted by default; opt in via filters.includeDeleted.
     const deletedCondition = filters?.includeDeleted === true
-      ? sqlFragment``
+      ? filters.excludeSourceDeleted ? sqlFragment`AND NOT ${trustedSql(sourceDeletedSql('p'))}` : sqlFragment``
       : sqlFragment`AND p.deleted_at IS NULL`;
     // #4352: untrusted-caller private-page filter (see PageFilters.excludePrivate).
     const privateCondition = filters?.excludePrivate === true

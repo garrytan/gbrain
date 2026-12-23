@@ -11,6 +11,9 @@
  * deleted never has one. Google and Apple Contacts pages are named after a person, so a later contact of the same name
  * could take a kept page over (#13087): they record nothing yet and keep the plain retention window.
  *
+ * A kept page can outlive the 72 hours, so `include_deleted` shows a source-deleted page only to the local CLI and the owner
+ * (sourceDeletedClosed in ops/get-page-projection.ts); every other caller reads, restores and writes it as a missing page.
+ *
  * What is counted as the owner's is everything not known to come from the source or from an extractor reading the page:
  * a take, entry or fact whose writer is unknown counts. The writers are in
  * source-delete-tombstones.ts; this file imports no writer, so `engine-sql/pages.ts` stays light enough for the OpenClaw plugin.
@@ -34,6 +37,9 @@ const recordSql = (alias: string) => `sdt.op = '${SOURCE_DELETE_TOMBSTONE_OP}' A
       AND ${alias}.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz`;
 const receiptSql = (alias: string) => `sdr.source_id = ${alias}.source_id AND sdr.slug = ${alias}.slug AND sdr.page_id = ${alias}.id AND sdr.intent IS NOT NULL AND NOT sdr.compacted
       AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'connector_v2_delete' AND sdr.intent->>'connector' NOT IN (${list(UNRECORDED_KINDS)}) AND sdr.completed_at >= ${alias}.deleted_at`;
+/** SQL: `alias` (a `pages` row) is hidden because its item is gone at the source: an open record or receipt names this soft delete. */
+export const sourceDeletedSql = (alias: string): string => `(${alias}.deleted_at IS NOT NULL AND (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE ${recordSql(alias)})
+    OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE ${receiptSql(alias)})))`;
 /** The page's text was the owner's when its source deleted it; only a record says so. */
 const RECORDED_TEXT_SQL = (alias: string) => `EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE ${recordSql(alias)} AND sdt.completed_keys->0->>'owner_text' = 'true')`;
 const TAKES_SQL = (alias: string) => `FROM takes sdk WHERE sdk.page_id = ${alias}.id AND ${channel('sdk')} NOT LIKE 'connector:%'`;
@@ -59,7 +65,7 @@ const ADDED_KINDS = Object.keys(ADDED_SQL) as AddedKind[];
  */
 export function sourceDeletePurgeHold(alias: string): string {
   const added = [RECORDED_TEXT_SQL(alias), ...ADDED_KINDS.map(kind => `EXISTS (SELECT 1 ${ADDED_SQL[kind](alias)})`)].join(' OR ');
-  return `NOT ((EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE ${recordSql(alias)}) OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE ${receiptSql(alias)}))
+  return `NOT (${sourceDeletedSql(alias)}
     AND (${added}) AND NOT EXISTS (SELECT 1 FROM op_checkpoints sdo WHERE sdo.op = '${OWED_PURGE_OP}' AND sdo.fingerprint = ${alias}.id::text))`;
 }
 

@@ -18,6 +18,7 @@ import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { sourceDeletedSql } from './source-delete-hold.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
 
 /** An engine that also reads a stored writer's slug fence (storedOwnerSpeaksForItself and the checks that call it). */
@@ -74,6 +75,9 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   if ((probe?.owner_only_source ?? await sourceIsOwnerOnly(engine, authority.sourceId)) && !await storedOwnerSpeaksForItself(engine, authority)) {
     throw pageNotVisibleError();
   }
+  // #13632: a page hidden because its item is gone at the source reads as missing to everyone but the owner (sourceDeletedClosed), and so does a write to it.
+  const sourceDeleted = (await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND ${sourceDeletedSql('p')} LIMIT 1`, [authority.sourceId, slug])).length > 0;
+  if (sourceDeleted && !await storedOwnerSpeaksForItself(engine, authority)) throw pageNotVisibleError();
   const ownerOnlyPresent = probe?.owner_only_any;
   const anyLabelled = excludePrivate ? probe?.any_labelled ?? true : await anyLabelledOnlyMember(engine);
   const labelled = anyLabelled && await writerLabelledOnly(engine, authority, await writerIdentities(engine, authority));

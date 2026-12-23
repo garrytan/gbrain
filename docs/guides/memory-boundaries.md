@@ -666,7 +666,9 @@ GBrain can't tell who wrote a take, an entry or a fact, it counts as yours.
 
 - **See them:** `gbrain pages purge-deleted --dry-run` lists each kept page with
   its source, when it was deleted and how many things you added. `gbrain doctor`
-  shows the count. Connected agents can't run the list.
+  shows the count. Connected agents can't run the list, and `include_deleted`
+  doesn't show them these pages: only the local CLI and a connection bound to the
+  brain's owner can read or restore one.
 - **Erase one for good:** run the `gbrain delete <slug> --purge` command the list
   prints for it.
 - **Bring one back:** run the `gbrain restore <slug>` command the list prints for

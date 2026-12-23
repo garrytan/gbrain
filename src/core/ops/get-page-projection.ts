@@ -1,7 +1,7 @@
 import type { Page } from '../types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isQuarantined, pageQuarantinedNotice, QUARANTINE_KEY } from '../quarantine.ts';
-import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner } from '../search/private-visibility.ts';
 import { hasScope } from '../scope.ts';
 import type { OperationContext } from './contract.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -11,6 +11,7 @@ import { loadPageTrust } from '../eligibility/stamp.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { sourceDeletedSql } from '../persistence/source-delete-hold.ts';
 import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
@@ -230,20 +231,23 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
  * #5575 (A6, CEO-18, ENG-14): get_page and fetch read one page's trust once.
  * Returns its label fields and the read eligibility (for the page's timeline
  * rows), or null when the page sits below the effective read floor or a purge
- * hid it for re-derivation (even with include_deleted), which the caller
- * answers exactly like a missing page (no existence oracle).
+ * hid it for re-derivation (even with include_deleted), or its item is gone at
+ * the source and the caller is not the owner (#13632), which the caller answers exactly like a missing page (no existence oracle).
  */
-export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'>, page: Pick<Page, 'id'>, minTrust: unknown):
+export async function pageTrustForRead(ctx: Pick<OperationContext, 'engine' | 'auth'> & Partial<Pick<OperationContext, 'remote'>>, page: Pick<Page, 'id'>, minTrust: unknown):
   Promise<{ trust: TrustFields; eligibility: ReadEligibility } | null> {
   const eligibility = await resolveReadEligibility(ctx, { minTrust });
   const trust = (await loadPageTrust(ctx.engine, [{ page_id: page.id, slug: '' }]).catch(() => null))?.byId.get(page.id)
     ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
   if (eligibility.floor && !admitsTrust(trust.trust_tier, eligibility.floor)) return null;
   const [hidden] = await ctx.engine.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND NOT ${rederiveHiddenSql('pages', 'p')}`, [page.id]);
+    `SELECT count(*)::int AS n FROM pages p WHERE p.id = $1 AND (NOT ${rederiveHiddenSql('pages', 'p')}${sourceDeletedClosed(ctx.remote) ? ` OR ${sourceDeletedSql('p')}` : ''})`, [page.id]);
   if (Number(hidden?.n) > 0) return null;
   return { trust, eligibility };
 }
+
+/** #13632: whether a page hidden because its item is gone at the source reads as missing to this caller, also with `include_deleted`. */
+export const sourceDeletedClosed = (remote: boolean | undefined): boolean => appliesRemoteReadPolicy(remote) && !callerIsOwner();
 
 /**
  * fetch's `text`: get_page's round-trip `content`, so withheld for an unauthorized untrusted reader, enveloped for an authorized one (#6259, ENG-15),
