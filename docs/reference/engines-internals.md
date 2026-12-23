@@ -971,6 +971,10 @@ registry (#6543):
   unauthenticated.
 - `deep_health_probe_failed` with `reason` `pending`, `timeout` or `error`: the
   pooled `SELECT 1` did not answer. Retry; if it persists, `gbrain doctor --json`.
+- `direct_database_mismatch`: `GBRAIN_DIRECT_DATABASE_URL` reaches a different
+  Postgres database than `database_url` (#13130). The body names no host or
+  database. Update or remove the variable and restart serve
+  ([moving between Postgres servers](../guides/move-to-postgres.md#moving-between-postgres-servers)).
 
 Both 200 and 503 bodies carry `transport`, read once at startup through the
 read pool and logged as a `[gbrain serve] transport` line:

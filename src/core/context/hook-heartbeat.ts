@@ -17,6 +17,7 @@ import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
+import { withheldText } from '../libraries/session-mark.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
 import { assertValidGbrainHomeForWrite } from '../gbrain-home-guard.ts';
 import { seatReasonHint } from './seat.ts';
@@ -873,7 +874,9 @@ export async function redactedToolCallsJson(calls: ToolCallRecord[], turnIndexes
     }
     return v;
   };
-  return scan.redactFindings(JSON.stringify(redactLeaves(span)), { highEntropy: true }).text;
+  const echoValues = new Map<string, string>();
+  for (const text of span.flatMap(withheldText)) scan.planRedaction(text, { highEntropy: true, echoValues });
+  return scan.redactFindings(JSON.stringify(redactLeaves(span)), { highEntropy: true, echoValues }).text;
 }
 
 export interface RelayReceiptResult {
