@@ -12,6 +12,7 @@ import { load } from 'js-yaml';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { shellWords } from '../src/core/setup/hook-launcher.ts';
+import { hermesTurnHookCommand } from '../src/core/setup/hermes-turn-hook.ts';
 import { inspectTurnHook, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 
 setDefaultTimeout(120_000);
@@ -206,21 +207,31 @@ describe('gbrain doctor runs the Hermes hook before it calls it wired (#13160)',
     for (const [at, name] of [[beta, 'beta'], [b, 'alpha']] as const) expect((await doctor(at)).fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', name]);
   });
 
-  posix('a hook in a Hermes home this brain has no record of is listed, and an earlier one is named with its own server', async () => {
+  posix.each([[[], {}], [['--surface', 'verbs'], { surface: 'verbs' }], [['--surface', 'full'], { surface: 'full' }]])('a hook in a Hermes home this brain has no record of is listed, and the repair keeps its server and %p', async (flags, access) => {
     const b = box();
     const elsewhere = { ...b, env: { ...b.env, GBRAIN_HOME: join(b.root, 'another-brain') } };
     expect((await doctor(elsewhere)).details.turn_hooks).toBeUndefined();
-    await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'team', '--json'], { cwd: b.root, env: b.env });
+    await runCli(['setup', 'hermes', '--instructions-only', '--gbrain-bin', b.bin, '--name', 'team', ...flags, '--json'], { cwd: b.root, env: b.env });
+    const now = command(b);
     const wired = await doctor(elsewhere);
     expect(wired.details.turn_hooks).toEqual([expect.objectContaining({ harness: 'hermes', state: 'wired' })]);
     expect(wired.details.code).toBeUndefined();
     installEnvBunHook(b);
     const broken = await doctor(elsewhere);
     expect(broken).toMatchObject({ status: 'warn', details: { code: 'turn_hook_not_loaded', turn_hook_reason: 'hook_failed' } });
-    expect(broken.fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', 'team']);
+    expect(broken.fix.argv).toEqual(['gbrain', 'setup', 'hermes', '--instructions-only', '--name', 'team', ...flags]);
     const { argv } = broken.fix as { argv: string[] };
     await runCli([...argv.slice(1), '--gbrain-bin', b.bin, '--json'], { cwd: b.root, env: elsewhere.env });
-    for (const at of [b, elsewhere]) expect((await doctor(at)).details.turn_hooks).toEqual([expect.objectContaining({ state: 'wired', server: 'team' })]);
+    for (const at of [b, elsewhere]) expect((await doctor(at)).details.turn_hooks).toEqual([expect.objectContaining({ state: 'wired', access: { kind: 'mcp', server: 'team', ...access } })]);
+    expect(command(b)).toBe(now);
+  });
+
+  posix('the access read back from a hook includes a brain that serves several people', async () => {
+    const b = box();
+    await setup(b);
+    const access = { kind: 'mcp', server: 'team', surface: 'verbs', serves: 'several' } as const;
+    replaceHook(b, hermesTurnHookCommand(access));
+    await withEnv(b.env, async () => { expect(inspectTurnHook('hermes')).toMatchObject({ state: 'wired', access }); });
   });
 
   posix('an earlier hook pasted by hand under the user\'s own hooks: is named for replacement, and seen beside the new one', async () => {

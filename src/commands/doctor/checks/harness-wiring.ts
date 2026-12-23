@@ -596,9 +596,9 @@ export function withTurnHooks(check: Check, views: InstructionBlockView[], hooks
   const message = `${check.message} Per-turn hook: ${bad.detail}, so ${bad.state === 'outdated' ? 'it needs one more setup run' : 'the brain-first rule does not reach each turn'} (check: ${bad.state === 'hook_failed' || bad.state === 'outdated' ? 'gbrain doctor --only harness_wiring' : bad.native_inspect}).`;
   if (check.status !== 'ok') return { ...check, message, details };
   const view = views.find(beside(bad));
-  // A Hermes hook with no record beside it: its own rule names the server setup has to keep.
-  const rerun = bad.harness === 'hermes' && !view?.access ? ['gbrain', 'setup', 'hermes', '--instructions-only', ...(bad.server && bad.server !== 'gbrain' ? ['--name', bad.server] : [])]
-    : view ? repairArgv(view).argv : undefined;
+  // A Hermes hook with no record beside it: its own rule names the access setup has to keep.
+  const unrecorded: InstructionBlockView | undefined = bad.harness === 'hermes' && !view?.access ? { harness: 'hermes', path: bad.source!, state: 'missing', from: 'default_path', access: bad.access } : undefined;
+  const rerun = unrecorded ?? view ? repairArgv((unrecorded ?? view)!).argv : undefined;
   const fix: Action = rerun ? turnHookFix(bad.harness, rerun)
     : { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME), why: turnHookFix(bad.harness, []).why,
       user_message: `The gbrain per-turn hook for ${bad.harness} is not active: ${bad.detail}. From that project directory, run: gbrain setup ${bad.harness} --instructions-only` };

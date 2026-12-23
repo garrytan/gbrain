@@ -25,7 +25,7 @@ import { CLAUDE_SETTINGS_FILE_RELPATH, GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARK
 import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
-import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger, sameLedgerPath } from './brain-first.ts';
+import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger, sameLedgerPath, SERVES_SEVERAL_LINE, type BrainFirstAccess } from './brain-first.ts';
 import { checkHermesTurnHook, inspectHermesTurnHook, type HermesStart } from './hermes-turn-hook.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-plugin.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
@@ -49,8 +49,8 @@ export interface TurnHookState {
   command?: string;
   /** The file the command came from; for Hermes, the config.yaml that was read. */
   source?: string;
-  /** Hermes: the MCP server the hook's rule names. */
-  server?: string;
+  /** Hermes: the access the hook's rule names, so a repair of a hook with no record keeps it. */
+  access?: BrainFirstAccess;
   native_inspect?: string;
 }
 
@@ -68,6 +68,13 @@ function claudeEntries(path: string): Array<Record<string, unknown>> {
 
 const isGbrainPromptEntry = (e: Record<string, unknown>) =>
   !isSkillResolverEntry(e) && (isTurnRuleEntry(e) || typeof e[GBRAIN_HOOK_MARKER_KEY] === 'string' || !!classifyHarnessHook(e, 'UserPromptSubmit', 'any'));
+
+/** The MCP access a per-turn rule was rendered for, read back from its text (renderBrainFirstTurnRule); undefined when it names no server. */
+function accessInRule(text: string): BrainFirstAccess | undefined {
+  const server = /on the `([^`]+)` MCP server/.exec(text)?.[1];
+  const surface = text.includes('(`recall` or `entity` on the') ? 'verbs' as const : text.includes('__get_page`') ? 'full' as const : undefined;
+  return server ? { kind: 'mcp', server, ...(surface ? { surface } : {}), ...(text.includes(SERVES_SEVERAL_LINE) ? { serves: 'several' as const } : {}) } : undefined;
+}
 
 /** Files only, except that an approved Hermes command is run once (checkHermesTurnHook). `projectDir`: a project-scope Claude Code install's directory; `managedDir`: Claude Code's managed-settings directory (default: the system one). `hermesHome`: the Hermes home to read (default: the current one). */
 export function inspectTurnHook(harness: string, opts: { projectDir?: string; managedDir?: string; hermesHome?: string } = {}): TurnHookState {
@@ -118,8 +125,8 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
     const records = readBrainFirstLedger().filter((e) => e.harness === harness && e.status === 'installed');
     const recorded = records.find((e) => dirname(e.path) === home) ?? records.find((e) => sameLedgerPath(dirname(e.path), home));
     const h = inspectHermesTurnHook(home, recorded?.access);
-    const server = /on the `([^`]+)` MCP server/.exec(h.command ?? '')?.[1];
-    const at = { harness, source: h.path, ...(server ? { server } : {}), native_inspect };
+    const access = accessInRule(h.command ?? '');
+    const at = { harness, source: h.path, ...(access ? { access } : {}), native_inspect };
     if (h.state === 'absent') return { ...at, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}` };
     if (h.state === 'unapproved') return { ...at, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it` };
     const problem = checkHermesTurnHook(h.command!, hermesServiceStart);
