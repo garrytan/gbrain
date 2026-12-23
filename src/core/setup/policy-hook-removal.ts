@@ -52,14 +52,19 @@ function whyCode(home: string, marks: Array<string | null>): string | null {
   if (marks.includes('enforced')) return 'the hook says your agent policy is enforced';
   if (marks.includes(null)) return 'the hook is from an older gbrain and does not say whether your agent policy is enforced';
   // Whether this folder's copy of the policy exists has to be known: a folder nobody may look into is not one without a policy.
+  const unknown = (file: string) => `gbrain cannot tell whether your agent policy is enforced (${file} cannot be read)`;
+  let snapshot = false;
   for (const file of [servedPath(home), prefilterPath(home)]) {
-    try {
-      if (lstatSync(file) && file === prefilterPath(home) && readFileSync(file, 'utf8').startsWith(PREFILTER_ENFORCED_FOR)) return 'your agent policy is enforced';
-    } catch (e) {
-      if (!['ENOENT', 'ENOTDIR'].includes(String((e as NodeJS.ErrnoException).code))) return `gbrain cannot tell whether your agent policy is enforced (${file} cannot be read)`;
+    try { lstatSync(file); }
+    catch (e) {
+      if (['ENOENT', 'ENOTDIR'].includes(String((e as NodeJS.ErrnoException).code))) continue;
+      return unknown(file);
     }
+    if (file === servedPath(home)) { snapshot = true; continue; }
+    try { if (readFileSync(file, 'utf8').startsWith(PREFILTER_ENFORCED_FOR)) return 'your agent policy is enforced'; } catch { return unknown(file); }
   }
   const served = readServedFile(home);
+  if (served.state === 'missing' && snapshot) return unknown(servedPath(home));
   if (served.state === 'malformed') return `gbrain cannot tell whether your agent policy is enforced (${served.detail})`;
   return 'snapshot' in served && served.snapshot.enforcement.mode === 'enforced' ? 'your agent policy is enforced' : null;
 }

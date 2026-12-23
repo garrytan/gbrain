@@ -9,7 +9,7 @@
  *    a process with no terminal; runBootstrap with a real receipt.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
@@ -111,6 +111,12 @@ for (const harness of HARNESSES) describe(`${harness}: whose word it takes`, () 
     }
     for (const i of [old, gone]) await expect(remove(i, harness, agent)).rejects.toMatchObject({ code: 'policy_confirm_required' });
     for (const i of [shut, old, gone]) expect(inspectPolicyHook(harness, i.paths).state).toBe('active');
+    for (const file of ['served.json', 'prefilter.tsv']) {
+      const linked = at(root());
+      install(linked, harness, false);
+      symlinkSync(join(linked.home, 'not-there', file), join(linked.paths.policyDir, file));
+      await expect(remove(linked, harness, agent)).rejects.toMatchObject({ code: 'policy_confirm_required' });
+    }
     const deleted = at(root());
     install(deleted, harness, false);
     rmSync(deleted.home, { recursive: true });
