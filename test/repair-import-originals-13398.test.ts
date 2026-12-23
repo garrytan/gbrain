@@ -227,6 +227,9 @@ test('the command takes a source and never --apply', () => {
   expect(parseRepairArgs(['import-originals', '--source', S, '--out', '/tmp/new'])).toMatchObject({ kind: 'import-originals', source: S, out: '/tmp/new' });
   expect(() => parseRepairArgs(['import-originals'])).toThrow('--source');
   expect(() => parseRepairArgs(['import-originals', '--source', S, '--apply'])).toThrow('--apply');
-  for (const flag of ['--apply', '--yes']) expect(isCliReadOnlyConnect('repair', ['import-originals', '--source', S, flag])).toBe(true);
-  expect(isCliReadOnlyConnect('repair', ['file-drift', '--source', 'import-originals', '--apply'])).toBe(false);
+  for (const flag of ['--apply', '--yes']) for (const args of [['import-originals', '--source', S, flag], [flag, 'import-originals', '--source', S], ['--json', 'import-originals', '--source', S, flag], [`--source=${S}`, 'import-originals', flag], ['--source', S, 'import-originals', flag]]) {
+    expect(() => parseRepairArgs(args)).toThrow(`${flag} does not apply to gbrain repair import-originals`);
+    expect({ args, readOnly: isCliReadOnlyConnect('repair', args) }).toEqual({ args, readOnly: true });
+  }
+  for (const flag of ['--source', '--slug', '--only']) expect(isCliReadOnlyConnect('repair', ['file-drift', flag, 'import-originals', '--apply'])).toBe(false);
 });
