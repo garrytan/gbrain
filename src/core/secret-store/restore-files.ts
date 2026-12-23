@@ -15,10 +15,10 @@ import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { withPageLock } from '../page-lock.ts';
 import { LEDGER_DIR, ledgerLocation } from '../git/commit-ledger.ts';
-import { isSymlinkLeaf, isWriteTargetContained } from '../path-confine.ts';
+import { isHostAbsolutePath, isSymlinkLeaf, isWriteTargetContained, msysToNativePath } from '../path-confine.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
-import { scannerSlugRootMode } from '../write-through.ts';
-import { storeIdOf } from './spool.ts';
+import { fallbackSourceRoot, resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
+import { storedIdOf } from './spool.ts';
 import { entryRow, markerOf, openEntry, STORE_MARKER } from './store.ts';
 
 /** A page file that holds the marker. `keep`: why it stays as it is (null: the restore writes it). */
@@ -59,9 +59,10 @@ export async function pageFileRoot(engine: BrainEngine, sourceId: string, manage
     const binding = await (await import('../persistence/ownership.ts')).getWorktreeBinding(engine, sourceId);
     if (binding) return binding.local_path ? here(join(binding.local_path, binding.relative_path)) : null;
   }
-  const source = await engine.readSourceRow(sourceId);
-  if (!source?.local_path) return undefined;
-  return here(source.local_path);
+  const own = (await engine.readSourceRow(sourceId))?.local_path;
+  if (own) return isHostAbsolutePath(msysToNativePath(own)) ? here(msysToNativePath(own)) : null;
+  const root = managed ? undefined : await fallbackSourceRoot(engine, sourceId);
+  return root ? here(root) : root;
 }
 const here = (root: string) => existsSync(root) ? realpathSync(root) : null;
 
@@ -75,7 +76,7 @@ async function asPageMarks(engine: BrainEngine, sourceId: string, text: string, 
   for (const [marker, , id] of text.matchAll(STORE_MARKER)) {
     if (shown.has(marker) || stored.includes(marker)) continue;
     try {
-      const row = await entryRow(engine, storeIdOf(id!));
+      const row = await entryRow(engine, await storedIdOf(engine, id!));
       const own = markerOf(row.rule, row.id);
       if (row.source_id === sourceId) shown.set(marker, !stored.includes(own) && row.status === 'allowed' ? openEntry(row) : own);
     } catch { /* silent-read-ok: a marker the store cannot open stays as it is, so the file is listed as different */ }
@@ -93,19 +94,22 @@ export async function markedFiles(engine: BrainEngine, sourceId: string, slugs: 
   const { materializedSnapshot } = await import('../persistence/segmented-apply.ts');
   const { recordedReconcilePath } = await import('../persistence/file-claims.ts');
   const mode = await scannerSlugRootMode(engine, sourceId, root);
+  const fallback = !managed && !(await engine.readSourceRow(sourceId))?.local_path;
   const files: MarkedFile[] = [];
   for (const slug of slugs) {
     const snapshot = await materializedSnapshot(engine, await engine.readPageSnapshot(slug, { sourceId }));
     if (!snapshot || snapshot.page.deleted_at) continue;
-    const path = recordedReconcilePath(root, snapshot.page, mode) ?? slugPathFile(root, slug, mode);
+    const target = fallback ? await resolvePageWriteTarget(engine, slug, sourceId) : null;
+    if (target?.ok === false) continue;
+    const path = target?.filePath ?? recordedReconcilePath(root, snapshot.page, mode) ?? slugPathFile(root, slug, mode);
     if (!isWriteTargetContained(path, root) || !existsSync(path)) continue;
     const data = readFileSync(path);
     if (!data.toString('latin1').match(marker)) continue;
     const text = exactText(data);
-    const says = async (shown: string) => fileMatchesSnapshot(engine, slug, await asPageMarks(engine, sourceId, text!.replace(marker, () => shown), snapshot.page), snapshot, snapshot.page.source_path ?? `${slug}.md`);
+    const says = async (shown: string | null) => fileMatchesSnapshot(engine, slug, await asPageMarks(engine, sourceId, shown === null ? text! : text!.replace(marker, () => shown), snapshot.page), snapshot, snapshot.page.source_path ?? `${slug}.md`);
     const keep = isSymlinkLeaf(path) ? 'it is a symbolic link'
       : text === null ? 'it is not UTF-8 text'
-      : await says(value) || await says(pageMarker) ? null
+      : await says(value) || await says(pageMarker) || await says(null) ? null
       : 'it differs from the page in more than the marker';
     files.push({ slug, path, sha256: sha256(data), keep });
   }

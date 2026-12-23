@@ -27,8 +27,8 @@ import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { restoreFiles } from '../src/core/secret-store/restore-files.ts';
 import { applyRestore, previewRestore } from '../src/core/secret-store/restore.ts';
-import { refreshAllowedCache, spoolOnce } from '../src/core/secret-store/spool.ts';
-import { seal } from '../src/core/secret-store/store.ts';
+import { readSpool, refreshAllowedCache, spoolDir, spoolOnce } from '../src/core/secret-store/spool.ts';
+import { reveal, seal } from '../src/core/secret-store/store.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -401,6 +401,61 @@ for (const backend of testBackends()) {
 
       const out = await restore(engine, held.id);
       expect(out.files).toMatchObject({ restored: [{ slug: SLUG }], left: [] });
+      expect(text(root)).toBe(PAGE);
+      expect(await body(engine)).toContain(SAMPLE);
+    }), 240_000);
+
+    test('a brain whose files are in sync.repo_path: page and file get it back, and the next push carries it', () => plain(async ({ engine, root }) => {
+      await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+      await engine.setConfig('sync.repo_path', root);
+      const { id, remote } = await publishRedacted(engine, root);
+      expect((await restore(engine, id)).files).toMatchObject({ checkout: 'here', restored: [{ slug: SLUG }], left: [] });
+      expect(text(root)).toBe(PAGE);
+      expect(await body(engine)).toContain(SAMPLE);
+      commitAll(root, 'restore the id');
+      expect(publish(root)).toBe('pushed');
+      expect(git(remote, 'show', `main:${FILE}`)).toContain(SAMPLE);
+    }), 240_000);
+
+    test("a sync.repo_path that is another source's tree, or not on this machine, gives no file to write", () => plain(async ({ engine, root }) => {
+      const { id } = await publishRedacted(engine, root);
+      const redacted = text(root);
+      await engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+      await engine.setConfig('sync.repo_path', `${root}-away`);
+      expect((await previewRestore(engine, id)).files).toMatchObject({ checkout: 'elsewhere', files: [] });
+      await engine.setConfig('sync.repo_path', root);
+      await engine.executeRaw("INSERT INTO sources (id,name,local_path) VALUES ('team-example','team-example',$1)", [join(root, 'notes')]);
+      expect((await previewRestore(engine, id)).files).toMatchObject({ checkout: 'here', files: [] });
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='team-example'", [root]);
+      expect((await restore(engine, id)).files).toMatchObject({ checkout: 'none', restored: [], left: [] });
+      expect(text(root)).toBe(redacted);
+    }), 240_000);
+
+    test('another host of the brain finishes the file by either id, also for a value redacted before the upgrade', () => plain(async ({ engine, root }) => {
+      const held = await seal(engine, { sourceId: 'default', rule: 'earlier_rule', value: SAMPLE });
+      commitAll(root, 'add a note');
+      addRemote(root);
+      expect(publish(root)).toBe('pushed');
+      await settlePublishRedactions(engine, root);
+      const inFile = MARKER.exec(text(root))![2]!, redacted = text(root);
+      const [entry] = readSpool();
+      expect(entry).toMatchObject({ id: inFile, duplicate_of: held.id, alias_stored: true });
+      // What an older version left: the duplicate is known only to this host's spool, until maintenance runs here.
+      await engine.executeRaw("DELETE FROM secret_store_occurrence WHERE created_by <> '' AND slug IS NULL");
+      writeFileSync(join(spoolDir(), `${inFile}.json`), JSON.stringify({ ...entry, alias_stored: undefined }));
+      for (let pass = 0; pass < 2; pass++) await secretPublishMaintenance(engine);
+      expect(await engine.executeRaw("SELECT entry_id FROM secret_store_occurrence WHERE slug IS NULL")).toEqual([{ entry_id: held.id }]);
+
+      rmSync(spoolDir(), { recursive: true });
+      expect((await reveal(engine, inFile, 'test')).value).toBe(SAMPLE);
+      expect((await previewRestore(engine, held.id)).files.files).toMatchObject([{ slug: SLUG, keep: null }]);
+      // A sync on that host takes the file's marker into the page.
+      expect((await importFromFile(engine, join(root, FILE), FILE, { noEmbed: true })).status).toBe('imported');
+      expect(await body(engine)).toContain(inFile);
+      expect(text(root)).toBe(redacted);
+      const { id, files } = await restore(engine, inFile);
+      expect(id).toBe(held.id);
+      expect(files).toMatchObject({ restored: [{ slug: SLUG }], left: [] });
       expect(text(root)).toBe(PAGE);
       expect(await body(engine)).toContain(SAMPLE);
     }), 240_000);

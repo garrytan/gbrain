@@ -153,8 +153,14 @@ export async function reveal(engine: BrainEngine, id: string, actor: string): Pr
   let row: EntryRow;
   try { row = await entryRow(engine, id); } catch (error) {
     // An original a publish spooled (no store at hand) reads from this host's spool until maintenance moves it in.
-    const spooled = (error as { code?: string }).code === 'not_found' ? (await import('./spool.ts')).openSpooled(id) : null;
-    if (!spooled) throw error;
+    if ((error as { code?: string }).code !== 'not_found') throw error;
+    const { openSpooled, storedIdOf } = await import('./spool.ts');
+    const spooled = openSpooled(id);
+    if (!spooled) {
+      const stored = await storedIdOf(engine, id);
+      if (stored === id) throw error;
+      return reveal(engine, stored, actor);
+    }
     const { entry, value } = spooled;
     secretsAudit.log({ ts: new Date().toISOString(), event: 'reveal', id, source_id: entry.source_id, rule: entry.rule, actor, spooled: true, slugs: [] });
     return { id, source_id: entry.source_id ?? '', rule: entry.rule, status: 'active', value, occurrences: entry.occurrences.map(o => ({ page_id: null, source_id: entry.source_id ?? '',

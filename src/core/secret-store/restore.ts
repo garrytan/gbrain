@@ -16,7 +16,7 @@ import { readManagedMode } from '../persistence/managed-mode.ts';
 import { resealAfterRestore, restoreMarkersOnPage } from '../repair/secret-spans.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { markedFiles, restoreFiles, type FileSet, type FilesResult } from './restore-files.ts';
-import { readSpool, storeIdOf } from './spool.ts';
+import { idsOf, storedIdOf } from './spool.ts';
 import { entryRow, markerOf, occurrencesOf, openEntry, secretsAudit } from './store.ts';
 
 export interface RestorePreview {
@@ -33,8 +33,8 @@ const previewCommand = (id: string) => `gbrain secrets restore ${id}`;
  * The entry's markers. A publish writes the id its spool gave the value, which stays in the spool as a duplicate when
  * the store already held the value, and before #13299 it could name another rule than the entry's.
  */
-function markersOf(id: string): RegExp {
-  const ids = [id, ...readSpool().flatMap(entry => entry.duplicate_of === id ? [entry.id] : [])];
+async function markersOf(engine: BrainEngine, id: string): Promise<RegExp> {
+  const ids = await idsOf(engine, id);
   // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the ids are store and spool ids (ss_ and 12 hex digits) that were just read back, in a pattern without nested repeats
   return new RegExp(`<REDACTED:[a-z0-9_]{1,64}:(${ids.join('|')})>`, 'g');
 }
@@ -42,10 +42,10 @@ function markersOf(id: string): RegExp {
 /** The pages and files a restore would change: recorded occurrences whose live page, or its file, still holds the marker. */
 export async function previewRestore(engine: BrainEngine, given: string): Promise<RestorePreview> {
   requireLegacyPart5Sql(engine, 'readRestorePageHit');
-  const id = storeIdOf(given);
+  const id = await storedIdOf(engine, given);
   const row = await entryRow(engine, id);
   const value = openEntry(row);
-  const marker = markersOf(id);
+  const marker = await markersOf(engine, id);
   const occurrences = await occurrencesOf(engine, id);
   const slugs = [...new Set(occurrences.filter(o => o.slug && o.source_id === row.source_id).map(o => o.slug!))].sort();
   const pages: RestorePreview['pages'] = [];
@@ -69,7 +69,7 @@ export async function applyRestore(engine: BrainEngine, given: string, expect: s
   const preview = await previewRestore(engine, given), id = preview.id;
   if (preview.hash !== expect) throw previewChangedError(expect, preview.command);
   const row = await entryRow(engine, id);
-  const marker = markersOf(id), value = openEntry(row);
+  const marker = await markersOf(engine, id), value = openEntry(row);
   const restored: RestoreResult['restored'] = [];
   const skipped: RestoreResult['skipped'] = [];
   for (const page of preview.pages) {

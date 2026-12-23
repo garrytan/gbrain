@@ -6,7 +6,8 @@
  * from and every place its marker went. The push then goes. drainSpool moves entries into the store under the same id
  * (maintenance and a publish that has the database both run it); an entry stays until the store holds it. A value the
  * store already holds under another id (a redaction elsewhere sealed it first) cannot take a second row, so its file
- * stays and gbrain secrets reveal reads it from here.
+ * stays and gbrain secrets reveal reads it from here. The store then records that id with the value's places, so another
+ * host of the same brain knows what a marker that carries it stands for.
  *
  * A publish seals here first, always: it runs without the database (a child process, or a PGLite brain the owner
  * holds), and the owner drains the spool right after the push. Values the owner restored (store status `allowed`) are
@@ -31,6 +32,8 @@ export interface SpoolOccurrence { commit: string | null; path: string | null; l
 export interface SpoolEntry {
   v: 1; id: string; root: string; source_id: string | null; rule: string; key_id: string; nonce: string; tag: string; ciphertext: string;
   value_mac: string; occurrences: SpoolOccurrence[]; created_at: string; duplicate_of?: string;
+  /** The store names this id as another one of `duplicate_of` (absent: an older version found the duplicate). */
+  alias_stored?: true;
 }
 
 const aad = (id: string, root: string, rule: string) => Buffer.from(`gbrain-secret-spool-v1\0${id}\0${root}\0${rule}`);
@@ -47,7 +50,20 @@ export function readSpool(): SpoolEntry[] {
 }
 
 /** The store's id for an id a marker names: a publish's marker carries its spool id, also when the store held the value under another. */
-export const storeIdOf = (id: string): string => readSpool().find(entry => entry.id === id)?.duplicate_of ?? id;
+export async function storedIdOf(engine: BrainEngine, id: string): Promise<string> {
+  const here = readSpool().find(entry => entry.id === id)?.duplicate_of;
+  if (here) return here;
+  const [row] = await engine.executeRaw<{ entry_id: string }>('SELECT entry_id FROM secret_store_occurrence WHERE created_by=$1 LIMIT 1', [aliasNote(id)]);
+  return row?.entry_id ?? id;
+}
+const SPOOLED = 'publish redact (spooled)', aliasNote = (id: string) => `${SPOOLED} as ${id}`;
+
+/** Every id a marker of the stored entry can carry. */
+export async function idsOf(engine: BrainEngine, id: string): Promise<string[]> {
+  const rows = await engine.executeRaw<{ created_by: string }>('SELECT DISTINCT created_by FROM secret_store_occurrence WHERE entry_id=$1', [id]);
+  const stored = rows.flatMap(row => /^publish redact \(spooled\) as (ss_[0-9a-f]{12})$/.exec(row.created_by)?.[1] ?? []);
+  return [...new Set([id, ...stored, ...readSpool().flatMap(entry => entry.duplicate_of === id ? [entry.id] : [])])];
+}
 
 function writeEntry(entry: SpoolEntry): void {
   mkdirSync(spoolDir(), { recursive: true, mode: 0o700 });
@@ -168,6 +184,19 @@ export function openSpooled(id: string): { entry: SpoolEntry; value: string } | 
   }
 }
 
+/** Tells the store about duplicates it was not told of when they were found. One it no longer holds stays as it is. */
+async function storeAliases(engine: BrainEngine): Promise<void> {
+  const { recordOccurrence } = await import('./store.ts');
+  for (const entry of readSpool()) {
+    const [o] = entry.occurrences;
+    if (!entry.duplicate_of || entry.alias_stored || !o) continue;
+    const [held] = await engine.executeRaw<{ source_id: string }>('SELECT source_id FROM secret_store WHERE id=$1', [entry.duplicate_of]);
+    if (!held) continue;
+    await recordOccurrence(engine, { entryId: entry.duplicate_of, sourceId: held.source_id, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: aliasNote(entry.id) });
+    writeEntry({ ...entry, alias_stored: true });
+  }
+}
+
 /**
  * Moves every spooled entry whose checkout a source of this brain uses into the store under its own id, with its
  * occurrences, and deletes the file. Returns how many moved and how many stay (a key this host lacks, a checkout no
@@ -175,6 +204,7 @@ export function openSpooled(id: string): { entry: SpoolEntry; value: string } | 
  */
 export async function drainSpool(engine: BrainEngine): Promise<{ moved: number; remaining: number }> {
   const entries = readSpool().filter(entry => !entry.duplicate_of);
+  await storeAliases(engine).catch(() => undefined);
   if (!entries.length) return { moved: 0, remaining: 0 };
   await refreshAllowedCache(engine).catch(() => undefined);
   const { sealWithId, recordOccurrence, entryRow, openEntry } = await import('./store.ts');
@@ -189,14 +219,14 @@ export async function drainSpool(engine: BrainEngine): Promise<{ moved: number; 
     const outcome = await sealWithId(engine, { id: entry.id, sourceId, rule: entry.rule, value: opened.value });
     if (outcome.kind === 'duplicate') {
       for (const o of entry.occurrences) {
-        await recordOccurrence(engine, { entryId: outcome.existing, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: 'publish redact (spooled)' });
+        await recordOccurrence(engine, { entryId: outcome.existing, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: aliasNote(entry.id) });
       }
-      writeEntry({ ...entry, duplicate_of: outcome.existing });
+      writeEntry({ ...entry, duplicate_of: outcome.existing, ...(entry.occurrences.length ? { alias_stored: true as const } : {}) });
       continue;
     }
     if (outcome.kind === 'inserted') {
       for (const o of entry.occurrences) {
-        await recordOccurrence(engine, { entryId: entry.id, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: 'publish redact (spooled)' });
+        await recordOccurrence(engine, { entryId: entry.id, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: SPOOLED });
       }
     }
     // The file goes only once the store row reads back and opens to the same original.

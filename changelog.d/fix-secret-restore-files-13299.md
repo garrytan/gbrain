@@ -2,7 +2,7 @@
 
 ### Fixed
 
-- After a push hid a value that wasn't a secret, `gbrain secrets restore` changed only the database. The file kept its marker, a managed brain then refused every change to that page, and a sync could bring the marker back. The restore now finishes the file, and the next push can carry that value. (#13299)
+- After a push hid a value that wasn't a secret, `gbrain secrets restore` changed only the database. The file kept its marker, a managed brain then refused every change to that page, and a sync could bring the marker back. The restore now finishes the file, and the next push can carry that value. This also works when the files are in `sync.repo_path`, and on another machine that shares the brain. (#13299)
 - A file with other edits in it is left exactly as it is, and the restore says which step finishes it. Any other secret in the same push is still hidden. (#13299)
 - A page that was already stuck is fixed by running `gbrain secrets restore <id>` again. (#13299)
 - Running `gbrain repair secret-spans` a second time with more rules could write a new marker into an old one, and `gbrain secrets restore` then no longer found the old one. A marker is now never changed.

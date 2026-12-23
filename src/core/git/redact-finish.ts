@@ -22,12 +22,13 @@ import { resolveSlugForPath } from '../sync.ts';
 import { drainSpool, refreshAllowedCache, undrainedCount } from '../secret-store/spool.ts';
 import { ledgerLocation } from './commit-ledger.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { fallbackSourceRoot } from '../write-through.ts';
 import { BACKUP_KEEP_DAYS, BACKUP_REF_PREFIX, onPushMode, REDACTIONS_FILE } from './redact-unpushed.ts';
 
 const canonical = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 const inside = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
-/** Sources whose checkout is `root`, inside it, or holds it (the sources table and this host's worktree bindings), nearest first. */
+/** Sources whose checkout is `root`, inside it, or holds it (the sources table, `sync.repo_path` and this host's worktree bindings), nearest first. */
 async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ id: string; path: string }>> {
   const target = canonical(root);
   const rows = await engine.executeRaw<{ id: string; local_path: string }>('SELECT id, local_path FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id');
@@ -35,6 +36,12 @@ async function sourceRoots(engine: BrainEngine, root: string): Promise<Array<{ i
     rows.push(...await engine.executeRaw<{ id: string; local_path: string }>(`SELECT s.source_id AS id, h.local_path FROM persistence_host_bindings h
       JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id WHERE h.local_path IS NOT NULL ORDER BY s.source_id`));
   } catch { /* a brain without persistence bindings */ }
+  if (await engine.getConfig('sync.repo_path')) {
+    for (const { id } of await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE coalesce(local_path,'')='' AND archived IS NOT TRUE ORDER BY id")) {
+      const path = await fallbackSourceRoot(engine, id);
+      if (path) rows.push({ id, local_path: path });
+    }
+  }
   const out = new Map<string, string>();
   for (const row of rows) {
     const path = canonical(row.local_path);
