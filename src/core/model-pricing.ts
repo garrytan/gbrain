@@ -84,8 +84,8 @@ export interface LongPromptTier {
  */
 export const ANTHROPIC_LONG_PROMPT_THRESHOLD_TOKENS = 100_000;
 
-/** OpenAI GPT-6.3 Astra long-context boundary: prompts > 272,000 input tokens bill the whole request at long-context rates (developers.openai.com/api/docs/models/gpt-6.3-astra, verified 2026-12-11). */
-const OPENAI_GPT63_LONG_PROMPT_THRESHOLD_TOKENS = 272_000;
+/** OpenAI's long-context boundary: prompts > 272,000 input tokens bill the whole request at long-context rates (developers.openai.com/api/docs/pricing, verified 2026-12-23). */
+const OPENAI_LONG_PROMPT_THRESHOLD_TOKENS = 272_000;
 
 /**
  * The flat rates a request of `inputTokens` prompt tokens pays: the
@@ -173,7 +173,7 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
  * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
  * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
  */
-export const CANONICAL_PRICING_VERSION = '2026-12-11.v1' as const;
+export const CANONICAL_PRICING_VERSION = '2026-12-23.v1' as const;
 
 /**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
@@ -238,7 +238,13 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // without a canonical entry estimateCost silently drops slot A from the
   // --max-usd pre-flight and est_cost_usd audit rows.
   'openai:gpt-5.2':                       { input:  1.75, output: 14.00, cache_read: 0.175 },
-  'openai:gpt-5.5':                       { input:  4.00, output: 16.00 },
+  // gpt-5.5: Standard table rates (developers.openai.com/api/docs/pricing, checked 2026-12-23).
+  'openai:gpt-5.5':                       {
+    input: 5.00,
+    output: 30.00,
+    cache_read: 0.50,
+    long_prompt: { threshold_tokens: OPENAI_LONG_PROMPT_THRESHOLD_TOKENS, input: 10.00, output: 45.00, cache_read: 1.00 },
+  },
   // gpt-5.6 family (GA 2026-07-09; rates cross-checked 2026-08-17 across
   // aggregator trackers — re-verify against platform.openai.com/pricing at
   // next release). The bare `gpt-5.6` id is OpenAI's rolling alias for the
@@ -270,7 +276,7 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
     output: 40.00,
     cache_read: 0.40,
     long_prompt: {
-      threshold_tokens: OPENAI_GPT63_LONG_PROMPT_THRESHOLD_TOKENS,
+      threshold_tokens: OPENAI_LONG_PROMPT_THRESHOLD_TOKENS,
       input: 16.00,
       output: 60.00,
       cache_read: 0.80,
@@ -305,9 +311,10 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // https://ai.google.dev/gemini-api/docs/pricing.
   'google:gemini-3.5-flash-lite':         { input:  0.30, output:  2.50 },
   // Gemini 3.8 Flash + Gemini 4 family: Paid Tier + implicit context-caching
-  // rates verified 2026-12-01 at https://ai.google.dev/gemini-api/docs/pricing
-  // (gemini-3.8-flash promo rates through 2026-12-31; $1.50/$7.50/$0.15 from 2027-01-01).
-  'google:gemini-3.8-flash':              { input:  0.75, output:  3.75, cache_read: 0.075 },
+  // rates verified 2026-12-01 at https://ai.google.dev/gemini-api/docs/pricing.
+  // gemini-3.8-flash holds the rate billed from 2027-01-01 (re-checked
+  // 2026-12-23); through 2026-12-31 Google bills half of it.
+  'google:gemini-3.8-flash':              { input:  1.50, output:  7.50, cache_read: 0.15 },
   'google:gemini-4-hydrogen':             { input:  1.50, output:  7.50, cache_read: 0.075 },
   'google:gemini-4-carbon':               { input:  4.00, output: 20.00, cache_read: 0.20 },
   'google:gemini-4-argon':                { input:  4.00, output: 20.00, cache_read: 0.20 },

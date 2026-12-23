@@ -52,7 +52,7 @@ const DEC_1_FRONTIER_MODELS: readonly ExpectedFrontierRow[] = [
   { provider: 'google', model: 'gemini-4-carbon', input: 4.00, output: 20.00, cache_read: 0.20 },
   { provider: 'google', model: 'gemini-4-argon', input: 4.00, output: 20.00, cache_read: 0.20 },
   { provider: 'google', model: 'gemini-4-hydrogen', input: 1.50, output: 7.50, cache_read: 0.075 },
-  { provider: 'google', model: 'gemini-3.8-flash', input: 0.75, output: 3.75, cache_read: 0.075 },
+  { provider: 'google', model: 'gemini-3.8-flash', input: 1.5, output: 7.5, cache_read: 0.15 },
   // Anthropic
   { provider: 'anthropic', model: 'claude-fable-5-2', input: 8.00, output: 40.00, cache_read: 0.20 },
   { provider: 'anthropic', model: 'claude-opus-5-6', input: 4.00, output: 20.00, cache_read: 0.20 },
