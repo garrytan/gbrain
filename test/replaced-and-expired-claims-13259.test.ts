@@ -543,9 +543,9 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     await b.tombstone(OLD, null, 'retention purge');
     await refusedOnce(b, 'page_identity_changed');
     // Whether this read found everything the first one did cannot be shown, so the part stays unfinished.
-    for (let i = 0; i < 2; i++) await expect(sweep(b)).rejects.toMatchObject({ code: 'purged_content' });
+    for (let i = 0; i < 2; i++) await expect(sweep(b)).rejects.toMatchObject({ message: 'Some extracted facts have not committed.' });
     expect(await b.recalled()).toEqual([TRIP]);
-    expect(await b.engine.executeRaw("SELECT intent->'left_out' AS out FROM persistence_requests WHERE slug='__managed_facts_complete__' AND state='committed'")).toEqual([{ out: [{ entity_slug: ALICE, reason: 'purged_content' }] }]);
+    expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE slug='__managed_facts_complete__' AND state='committed'")).toEqual([]);
   });
 
   const WAYS = { 'an unknown claim, purged while saving': 'stop', 'a forgotten claim, purged while saving': 'stop',
@@ -626,13 +626,27 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
         expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
         return;
       }
-      for (let i = 0; i < 4; i++) {
-        if (i === 2) await expire();
+      const unfinished = async () => {
         expect(await run()).toBe(0);
         expect(existsSync(file)).toBe(true);
-      }
-      // Read once more, not on every run, and never as finished.
+        // No version of gbrain can take such a read for a finished one.
+        expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE slug='__managed_facts_complete__' AND state='committed'")).toEqual([]);
+      };
+      // Read once more, not on every run. A session that goes on is a new text, but still the same unfinished part.
+      for (let i = 0; i < 2; i++) await unfinished();
       expect(calls).toBe(2);
+      appendFileSync(file, '\n[user]\nPlease update the project schedule next week.\n');
+      for (let i = 0; i < 2; i++) await unfinished();
+      expect(calls).toBe(3);
+      await expire();
+      await unfinished();
+      expect(calls).toBe(4);
+      // A read that meets no purged claim finishes it.
+      await expire();
+      found = [TRIP];
+      expect(await run()).toBe(1);
+      expect(await b.recalled()).toEqual([TRIP]);
+      expect(calls).toBe(5);
     } finally { b.engine.readPageSnapshot = readPageSnapshot; rmSync(dir, { recursive: true, force: true }); }
   });
 });

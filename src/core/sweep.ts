@@ -952,7 +952,7 @@ async function runCorpusIngestPass(
         if (!wbText.trim()) { await writeCorpusSkipSidecar(full, 'agent_envelope_only'); skip('agent_envelope_only'); continue; }
         const turn = await windows.runCorpusTurn({
           full, signal, incarnation: fileSource.incarnation, failures, attempted,
-          extract: () => runFactsPipeline(wbText, pipelineCtx),
+          extract: reread => runFactsPipeline(wbText, { ...pipelineCtx, reAdmitFileRefusals: reread ? 'reread' : true }),
         });
         if (turn.status !== 'complete') {
           abortLoop = turn.status === 'unavailable';
@@ -966,7 +966,7 @@ async function runCorpusIngestPass(
           full, raw, fileStat, overBudget, signal, scrubberMode,
           source: { id: fileSource.sourceId, incarnation: fileSource.incarnation },
           maxWindows: Math.min(windows.CORPUS_WINDOWS_PER_SWEEP, windowsLeft),
-          extract: text => runFactsPipeline(text, pipelineCtx),
+          extract: (text, reread) => runFactsPipeline(text, { ...pipelineCtx, reAdmitFileRefusals: reread ? 'reread' : true }),
           failures, attempted,
         });
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });

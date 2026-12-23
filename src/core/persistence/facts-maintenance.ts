@@ -128,6 +128,8 @@ export interface ManagedFactIntent extends Record<string, unknown> {
   replaced?: 'skip';
   /** #13259: on the completion, the claims `leaveOutPurged` kept out of the batch, without their text. */
   left_out?: SkippedClaim[];
+  /** #13259: on the completion, session.reread. */
+  reread?: true;
   /**
    * writeSingleFact only: a `memory/unattributed` row keeps the resolver's
    * fallback slug as its entity (no row number), so dedup stays per entity.
@@ -172,8 +174,10 @@ export interface ManagedFactsSession {
   reportRefusals?: boolean;
   /** #13259: the claims the retention purge took, left out of this batch and its follow-ups by name; one list for the whole run. */
   leftOut?: SkippedClaim[];
-  /** #13259: a sweep's part whose earlier read found facts that were never saved (resumeSweepPart). */
+  /** #13259: this batch, or the one it follows, is a later read of a text whose earlier facts may never have been saved (admitManagedFactsBatch). */
   reread?: boolean;
+  /** #13259: the caller knows an earlier read failed, also when the text has grown since. */
+  failedBefore?: boolean;
   derivation?: DerivationDeclaration;
   /**
    * #6778: the publish wait, one budget per session: 30 s bounded by the job's deadline
@@ -402,7 +406,8 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
     // #7439: a page-triggered job keeps its write's batch identity on retry, so its retained file refusal is
     // rechecked once the hold clears instead of replayed forever. #7402: a caller's explicit request_id keeps
     // returning its own recorded outcome, so it never rechecks.
-    fileRefusalRetry: !ctx.requestId && (!!ctx.persistenceRequestId || ctx.reAdmitFileRefusals === true && seed === inputDigest),
+    fileRefusalRetry: !ctx.requestId && (!!ctx.persistenceRequestId || !!ctx.reAdmitFileRefusals && seed === inputDigest),
+    ...(ctx.reAdmitFileRefusals === 'reread' ? { failedBefore: true } : {}),
     inputKeyed: seed === inputDigest,
     wait: new MaintenanceWriteWait(ctx.deadlineAtMs ?? null), ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
     ...(captureGateLaneForSource(ctx.source) ? { captureSource: ctx.source } : {}),
@@ -545,7 +550,7 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
       else if (ownPageRefusal(finished)) refused.push(finished);
       else {
         if (isEntityRequest(finished)) failedEntities.push(finished);
-        if (isEntityRequest(finished) || !refused.length || finished.error_message !== FACTS_BATCH_INCOMPLETE_MESSAGE) failed ??= finished;
+        if (isEntityRequest(finished) || !refused.length || session.reread && session.leftOut?.length || finished.error_message !== FACTS_BATCH_INCOMPLETE_MESSAGE) failed ??= finished;
       }
       continue;
     }
@@ -572,10 +577,6 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
   }
   const uncommittedEntities = [...failedEntities, ...refused];
   for (const row of [failed, pending]) if (row) throwAttributedWriteResponse(row, session, uncommittedEntities);
-  // #13259: the earlier read's facts are gone, so nothing shows that this one found them all. The purge kept such a text before, too.
-  if (session.reread && session.leftOut?.length) throw opError('purged_content', 'A text whose earlier facts were never saved was read again, and a claim in it was purged.',
-    `What this read found is saved, except the purged claim. An earlier read of the same text in source ${session.authority.sourceId} found facts that were not saved and are no longer kept, so the text stays unfinished and is not deleted.`,
-    { fix: receiptFix(session.completionRequestId) });
   // #7602: the refusal stands after every follow-up walk, so a retry replays the same stored receipt.
   if (refused.length) {
     const refusals = await describeRefusals(engine, refused);
@@ -603,6 +604,7 @@ async function followedBatch(engine: BrainEngine, session: ManagedFactsSession):
   const stored = await storedBatch(engine, session);
   if (!stored) return null;
   session.leftOut = storedLeftOut(stored);
+  if (stored.some(row => (row.intent as ManagedFactIntent | null)?.reread)) session.reread = true;
   const files = session.fileRefusalRetry ? await followFileRefusals(engine, session, stored) : stored;
   const embedded = session.fileRefusalRetry || session.inputKeyed ? await followEmbeddingRefusals(engine, session, files) : files;
   const rows = session.inputKeyed ? await followWithdrawalRefusals(engine, session, embedded) : embedded;
@@ -614,7 +616,7 @@ async function followedBatch(engine: BrainEngine, session: ManagedFactsSession):
  * are (persistence.receipt_retention_days). Once they expired, or no follow-up can re-admit them, the part is read again
  * (null: the caller pays for one extraction) under the next read's own batch key, moved onto `session`. Never while a
  * refused page's table still cannot be read, or in a run that just re-admitted them. #13259: a later read that meets a
- * purged claim saves the rest and leaves the part unfinished (`reread`, collectManagedFacts).
+ * purged claim saves the rest and leaves the part unfinished (admitManagedFactsBatch).
  */
 async function resumeSweepPart(engine: BrainEngine, session: ManagedFactsSession): Promise<ManagedFactsResult | null> {
   const root = session.batchKey;
@@ -1181,6 +1183,7 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
   options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; replaced?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
+  if (session.failedBefore) session.reread = true;
   const sourceId = session.authority.sourceId;
   const groups = new Map<string, FrozenExtractedFact[]>();
   const { holdingHome, refuseUnheldFact } = await import('../facts/held-fact-move.ts');
@@ -1256,18 +1259,25 @@ function entityParts(batchKey: string, input: ManagedFactsEntityInput): ManagedF
     part: { index: i + 1, of, deferred_facts: Math.max(0, facts.length - (i + 1) * MANAGED_FACTS_PUBLICATION_MAX), follow_up: ids.slice(i + 1) } } }));
 }
 
-/** One transaction: the session's per-entity fact requests, then the completion request that names them. */
+/**
+ * One transaction: the session's per-entity fact requests, then the completion request that names them.
+ *
+ * #13259: when a text whose earlier facts may never have been saved is read again and a purged claim is left out, nothing
+ * shows that this read found what the earlier one did. Its completion then also names a request that doesn't exist, so
+ * every version refuses it: what was found is saved, and the text stays unfinished and is kept, as when the claim itself
+ * refused the batch. It is read again once the receipts expire.
+ */
 async function admitManagedFactsBatch(engine: BrainEngine, session: ManagedFactsSession, inputs: ManagedFactsEntityInput[],
   embedded: boolean, signal?: AbortSignal): Promise<WriteRequest[]> {
   const sourceId = session.authority.sourceId;
   return engine.transaction(async tx => {
     await assertAmbientCaptureAdmissible(tx, session.captureSource);
     if (embedded) await assertManagedFactsEmbedding(tx, session.config, session.embedding, true);
-    const children: string[] = [];
+    const children: string[] = session.reread && session.leftOut?.length ? [session.completionRequestId] : [];
     const accepted: WriteRequest[] = [];
     for (const input of [...inputs, { slug: '__managed_facts_complete__', pageId: null, intent: {
       kind: 'managed_facts_complete', batchKey: session.batchKey, inputDigest: session.inputDigest,
-      origin: session.origin, originalRequestId: session.originalRequestId, children,
+      origin: session.origin, originalRequestId: session.originalRequestId, children, ...(session.reread ? { reread: true as const } : {}),
       ...(session.leftOut?.length ? { left_out: session.leftOut.map(({ entity_slug, reason }) => ({ entity_slug, reason })) } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}) } as ManagedFactIntent }]) {
       if (signal?.aborted) throw new DOMException('Fact extraction was aborted before admission.', 'AbortError');

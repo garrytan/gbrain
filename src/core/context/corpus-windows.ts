@@ -551,11 +551,12 @@ export async function corpusFrontierKey(full: string, name: string): Promise<str
  * (#13438). An unreadable facts table stops it at once (`pages`), until the
  * table can be read. On a managed brain a refusal is stored with its facts and
  * replayed unpaid, thrown when no page of the batch took them; the facts of a
- * page deleted since have nowhere to go, so they hold nothing.
+ * page deleted since have nowhere to go, so they hold nothing. #13259: `extract` is told when an earlier attempt at this
+ * window failed, also when the session has grown since.
  */
 export async function extractUnderFailureCount<T>(
   failure: { full: string; record: CorpusFailureRecord | null; key: string; incarnation: string | null; fingerprint: string | null; nowMs: () => number; signal?: AbortSignal },
-  extract: () => Promise<T>,
+  extract: (reread: boolean) => Promise<T>,
 ): Promise<{ value: T; paid: boolean; refused?: CorpusFailureRecord }> {
   let paid = false;
   const record = (error: unknown, pages?: CorpusFailureRecord['pages']) =>
@@ -569,7 +570,7 @@ export async function extractUnderFailureCount<T>(
     const value = await withAIInvocationGuard(async (call) => {
       if (call.kind === 'chat') paid = true;
       return { settle: async () => {} };
-    }, extract, { inherit: true });
+    }, () => extract(failure.record?.key === failure.key && failure.record.source_incarnation === failure.incarnation), { inherit: true });
     const refused = await refusal((value ?? {}) as Partial<PipelineResult>);
     return { value, paid, ...(refused ? { refused } : {}) };
   } catch (e) {
@@ -684,7 +685,7 @@ export async function runCorpusTurn(opts: {
   failures?: CorpusFailureOptions;
   /** Incremented before each attempted extraction, thrown or not: the caller's window budget. */
   attempted?: { count: number };
-  extract: () => Promise<PipelineResult>;
+  extract: (reread: boolean) => Promise<PipelineResult>;
 }): Promise<{ status: 'complete'; result: PipelineResult } | { status: 'unavailable' | 'backoff' | 'dead_lettered' }> {
   const fingerprint = opts.failures?.fingerprint ?? null;
   const clock = opts.failures?.now ?? Date.now;
@@ -733,7 +734,7 @@ export async function runCorpusWindows(opts: {
   raw: string;
   fileStat: CorpusFileStat;
   maxWindows: number;
-  extract: (text: string) => Promise<PipelineResult>;
+  extract: (text: string, reread: boolean) => Promise<PipelineResult>;
   overBudget: () => boolean;
   signal: AbortSignal;
   /** #6268: the file's resolved source; binds on the first run, refuses a resume under another. */
@@ -790,7 +791,7 @@ export async function runCorpusWindows(opts: {
         if (gate !== 'run') { status = gate; break; }
         const text = win.text;
         if (opts.attempted) opts.attempted.count++;
-        const attempt = await extractUnderFailureCount({ full, record: failure, key, incarnation, fingerprint, nowMs: clock, signal }, () => opts.extract(text));
+        const attempt = await extractUnderFailureCount({ full, record: failure, key, incarnation, fingerprint, nowMs: clock, signal }, reread => opts.extract(text, reread));
         r = attempt.value;
         paid = attempt.paid;
         if (r.skipped_reason && CORPUS_NON_TERMINAL_SKIPS.includes(r.skipped_reason)) { status = 'unavailable'; break; }
