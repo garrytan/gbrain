@@ -657,6 +657,12 @@ export interface SubagentHandlerData {
    */
   dream_output?: DreamOutputSpec;
   /**
+   * The job writes from a page marked private, so every page it writes carries `visibility: private` from its first
+   * write (cycle/dream-visibility.ts), and it appends no timeline entry to another page. Trusted field
+   * (PROTECTED_JOB_NAMES). Absent on jobs queued by older builds, whose outputs the submitting phase marks.
+   */
+  private_output?: boolean;
+  /**
    * #7850: the session-corpus file a dream synthesis child writes for, the corpus dir and the source incarnation discovery
    * resolved it to. The child resolves the file again (read-only) before any model call and refuses
    * (`session_source_changed: <reason>`) when the session no longer resolves to `source_id` or the incarnation changed; a

@@ -191,6 +191,8 @@ export interface BuildBrainToolsOpts {
   readBudgetBytes?: number;
   /** GBRA-60: put_page stages its page in the tool-execution ledger instead of writing it (SubagentHandlerData.stage_writes). */
   stageWrites?: boolean;
+  /** Every page this job writes carries the private mark (SubagentHandlerData.private_output). */
+  privateOutput?: boolean;
 }
 
 interface OpContextDeps {
@@ -248,7 +250,8 @@ function buildOpContext(deps: OpContextDeps): OperationContext {
 export function buildBrainTools(opts: BuildBrainToolsOpts): ToolDef[] {
   const filter = opts.allowedNames ?? BRAIN_TOOL_ALLOWLIST;
   const picked: Operation[] = operations.filter(
-    op => !op.localOnly && BRAIN_TOOL_ALLOWLIST.has(op.name) && filter.has(op.name),
+    op => !op.localOnly && BRAIN_TOOL_ALLOWLIST.has(op.name) && filter.has(op.name)
+      && !(opts.privateOutput && op.name === 'add_timeline_entry'),
   );
 
   // #1586: fail fast on a malformed source id before any tool executes
@@ -267,6 +270,14 @@ export function buildBrainTools(opts: BuildBrainToolsOpts): ToolDef[] {
 export function buildBrainPutPagesTool(opts: BuildBrainToolsOpts): ToolDef {
   if (opts.sourceId !== undefined) validateSourceId(opts.sourceId);
   return brainTool(operations.find(op => op.name === 'put_pages')!, opts);
+}
+
+/** Puts the private mark on every page a put_page or put_pages call writes. */
+async function markPrivate(opName: string, params: Record<string, unknown>): Promise<void> {
+  if (opName !== 'put_page' && opName !== 'put_pages') return;
+  const { withPrivateMark } = await import('../../cycle/dream-visibility.ts');
+  if (opName === 'put_page') params.content = withPrivateMark(String(params.content));
+  else params.pages = (params.pages as Array<Record<string, unknown>>).map(page => ({ ...page, content: withPrivateMark(String(page.content)) }));
 }
 
 /** One subagent tool: `op` under a subagent-tagged OperationContext, with a namespace-wrapped schema for put_page. */
@@ -327,6 +338,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
       if (op.name === 'get_page' && params.include_content === true) params.content_only = true;
       const validationError = validateParams(op, params);
       if (validationError) throw new Error(`${toolName}: ${validationError}`);
+      if (opts.privateOutput) await markPrivate(op.name, params);
       const write = op.name === 'put_page' && opts.stageWrites ? stagePutPage : op.handler;
       const run = (c: typeof opCtx = opCtx) => op.name === 'put_page'
         ? write(c, params).catch(e => rethrowWithCurrentRevision(ctx.engine, c.sourceId ?? 'default', params.slug, e))
