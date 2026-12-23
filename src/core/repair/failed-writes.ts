@@ -515,7 +515,9 @@ export const failedWritesRepair: RepairHandler = {
         const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
           'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
         const incarnations = new Map(sources.map(row => [row.id, row.incarnation]));
-        for (const write of rows) {
+        const hidden = full ? 0 : rows.filter(write => write.retired).length;
+        if (hidden) residuals.withheld = hidden;
+        for (const write of full ? rows : rows.filter(write => !write.retired)) {
           const label = `${write.source_id}:${write.slug} ${write.operation} (${write.state} ${write.created_at}, request ${write.id})`;
           if (write.producer) {
             residuals[`producer_owned:${write.producer}`] = (residuals[`producer_owned:${write.producer}`] ?? 0) + 1;
@@ -538,14 +540,13 @@ export const failedWritesRepair: RepairHandler = {
           if (verdict.class === 'replay') replay.push({ ...write, revision: await pageRevision(engine, write.source_id, write.slug), selection: scope.source_ids });
           else residuals[verdict.class] = (residuals[verdict.class] ?? 0) + 1;
           listing.push({ item: label, class: verdict.class, ...(verdict.detail ? { detail: verdict.detail } : {}),
-            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : full ? { content: write.intent, ...(write.files ? { files: write.files } : {}), ...(write.outcome?.persistence ? { git: write.outcome.persistence } : {}) }
-              : { withheld: "this installation's CLI writer is limited to some sources, operations or pages; list it from one with the full grant" }) } } : {}) });
+            ...(write.retired && verdict.class !== 'replay' && verdict.class !== 'already_written' ? { write: { principal: write.authority.principal, ...(verdict.class === 'no_access' ? {} : { content: write.intent, ...(write.files ? { files: write.files } : {}), ...(write.outcome?.persistence ? { git: write.outcome.persistence } : {}) }) } } : {}) });
         }
         const hash = previewHash({ kind: 'failed-writes-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids },
           replay: replay.map(write => ({ id: write.id, digest: write.digest, revision: write.revision })) });
-        if (replay.length) await saveApprovedSet<ApprovedWrite>(engine, { command: 'failed-writes', hash }, replay);
+        if (replay.length) await saveApprovedSet<ApprovedWrite>(engine, { command: 'failed-writes', hash }, replay.map(write => ({ ...write, intent: {} }))); // the text stays in the request alone, where a purge finds it
         return { items: replay.map((write, index) => item(write, hash, index === replay.length - 1)), preview_hash: hash, residuals, listing,
-          warnings: [...[...producers].map(([what, note]) => `${what}: ${note}`),
+          warnings: [...(hidden ? [`${hidden} write(s) a retired machine left are not shown or resubmitted: this installation's CLI writer is limited to some sources, operations or pages. Run this from one with the full grant.`] : []), ...[...producers].map(([what, note]) => `${what}: ${note}`),
             ...(replay.length ? [`This preview recorded an approval checkpoint for its replay set (preview ${hash.slice(0, 12)}), which --apply --expect reads; no page content changed.`] : [])] };
       } catch (error) {
         throw await previewTimeoutRefusal(engine, error, scope);
@@ -630,6 +631,7 @@ async function authorHasAccess(engine: BrainEngine, write: FailedWrite): Promise
 async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<RepairItemOutcome> {
   const [live] = await failedWrites(ctx.engine, [failed.source_id], { id: failed.id });
   if (!live || live.digest !== failed.digest) return { applied: false, outcome: 'changed_since_preview', reason: 'the failed request was compacted or changed' };
+  if (live.retired && !await localCliUnrestricted(ctx.engine)) return { applied: false, outcome: 'refused', reason: "permission_denied: this installation's CLI writer is limited to some sources, operations or pages" };
   const lane = laneContext(ctx, live.authority);
   await initializeLocalPersistence(lane);
   const attempt = await replayAttempt(ctx.engine, failed.id);
@@ -650,7 +652,7 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
     throw error;
   }
   if (await credentialMemberOff(ctx.engine, stored.principal_id)) return { applied: false, outcome: 'authority_revoked', reason: 'permission_denied: its author is no longer an enabled member of this brain' };
-  const prepared = await replayParams(lane, failed, attempt.id);
+  const prepared = await replayParams(lane, { ...failed, intent: live.intent }, attempt.id);
   if ('refused' in prepared) return prepared.refused;
   const { params } = prepared;
   try {

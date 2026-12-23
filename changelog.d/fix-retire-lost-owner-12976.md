@@ -12,6 +12,7 @@ Shared Postgres brains aren't covered yet: there the command refuses and changes
 - `gbrain doctor` names the old machine and the takeover before a move, the writes left to resubmit or review after it, and tells a retired machine that it is retired.
 
 ### Fixed
+- A preview of `gbrain repair failed-writes` no longer keeps its own copy of the writes' text; the text stays in the request alone, where a purge removes it.
 - `gbrain repair failed-writes` no longer resubmits a failed write whose token is bound to a disabled or removed member.
 - `gbrain sources set-path` on a classic brain moves the fallback folder (`sync.repo_path`) along with the source it pointed at, and clears a retired owner's markers from the new folder.
 - Registering a source path now sees an overlap with another source whose folder is absent below a symlinked parent, and compares Windows paths with their own separator and without regard to case.

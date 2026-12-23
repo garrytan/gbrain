@@ -46,10 +46,9 @@ const FENCE = `
       EXECUTE FUNCTION gbrain_guard_retired_owner();
 `;
 
-/** What an older gbrain still writes while it only reads: usage counts, caches, locks and progress. Every other table is closed to it. */
+/** What an older gbrain still writes while it only reads: usage counts, caches and read logs. Every other table is closed to it. */
 const BOOKKEEPING = ['page_retrievals','search_telemetry','query_cache','retrieval_events','retrieval_event_links','retrieval_event_pages','context_volunteer_events','session_context_state','access_read_log',
-  'mcp_request_log','mcp_request_log_rollup','mcp_spend_log','mcp_spend_reservations','chat_usage_log','budget_ledger','budget_reservations','eval_candidates','eval_capture_failures','code_traversal_cache',
-  'gbrain_cycle_locks','op_checkpoints','op_checkpoint_paths','extract_rollup_7d','page_facts_reconcile','ingest_log','planner_stats_deltas','planner_stats_state','persistence_consumers','persistence_local_writers'].map(name => `'${name}'`).join(',');
+  'mcp_request_log','mcp_request_log_rollup','mcp_spend_log','mcp_spend_reservations','chat_usage_log','budget_ledger','budget_reservations','eval_candidates','eval_capture_failures','code_traversal_cache','planner_stats_deltas','planner_stats_state'].map(name => `'${name}'`).join(',');
 
 /** Only PGLite brains retire owners, so a shared Postgres brain pays nothing for this. */
 const OLDER_WRITER = `

@@ -149,8 +149,8 @@ for (const backend of testBackends()) describe(`#12976 other people's waiting wr
     expect(JSON.stringify(owner.listing)).toContain('canaryedit');
     await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','["team/"]') WHERE id=$1::uuid`, [own]);
     const limited = await repair();
-    expect(JSON.stringify(limited)).not.toContain('canaryedit');
-    expect(limited.listing).toMatchObject([{ class: 'review', write: { withheld: expect.any(String) } }]);
+    for (const hidden of ['canaryedit', 'notes/plan']) expect(JSON.stringify(limited)).not.toContain(hidden);
+    expect(limited).toMatchObject({ listing: [], residuals: { withheld: 1 } });
     await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null') WHERE id=$1::uuid`, [own]);
     // Once the page is no longer the writer's to read, its text is hidden from every list.
     await ok(null, 'put_page', { slug: 'notes/plan', content: page('Plan', 'Owner plan.', 'readable_by: [bob-example]\n'), expected_revision: await revision('notes/plan') });

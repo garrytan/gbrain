@@ -7767,6 +7767,8 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.e
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.extract_atoms_transcript_state FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.extract_rollup_7d FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.fact_purges FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.fact_purges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (true) EXECUTE FUNCTION gbrain_bump_trust_generation();
@@ -7804,6 +7806,8 @@ CREATE TRIGGER trust_tier_stamp BEFORE INSERT OR UPDATE ON public.facts FOR EACH
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.files FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.gbrain_cycle_locks FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.git_canonical_brain FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.guest_marks FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
@@ -7817,6 +7821,8 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.g
 CREATE TRIGGER guest_source_database_only BEFORE INSERT OR UPDATE OF source_id ON public.guest_sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.ingest_applied_captures FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.ingest_log FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.learning_items FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
@@ -7883,6 +7889,10 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.o
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.oauth_tokens FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.op_checkpoint_paths FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.op_checkpoints FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.open_loops FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.owner_only_marks FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
@@ -7910,6 +7920,8 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.p
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_embedding_budget FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_extraction_state FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_facts_reconcile FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.page_generation_clock FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
@@ -8003,6 +8015,8 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.p
 
 CREATE TRIGGER gbrain_protocol_activation BEFORE UPDATE ON public.persistence_brain FOR EACH ROW EXECUTE FUNCTION gbrain_guard_protocol_activation();
 
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_consumers FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_counters FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_effect_protocol BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_effects FOR EACH ROW EXECUTE FUNCTION gbrain_guard_effect_protocol();
@@ -8012,6 +8026,8 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.p
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_graduation FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_host_bindings FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_local_writers FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.persistence_requests FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 

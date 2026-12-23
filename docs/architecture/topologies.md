@@ -914,7 +914,8 @@ tries to change something is refused, and nothing changes:
 owner_retired: this brain moved to another machine, and this gbrain is too old to write to it. Update gbrain on this computer; until then it can only read
 ```
 
-The older gbrain may add its own suggestion to run `gbrain db-repair`. That does
+An older `gbrain serve` that never opened this brain before is refused even for
+reads, because it would first have to register itself. The older gbrain may add its own suggestion to run `gbrain db-repair`. That does
 not help; update gbrain instead.
 
 **This doesn't cover a shared Postgres brain.** There the command refuses and

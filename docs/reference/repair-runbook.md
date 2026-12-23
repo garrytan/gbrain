@@ -3440,6 +3440,10 @@ shared skill's files are base64):
   read). The text stays stored but is not shown; restore the access and preview
   again.
 
+An installation whose CLI writer is limited to some sources, operations or pages
+sees only how many there are (`withheld`) and can't resubmit any. Run the command
+from one with the full grant.
+
 These receipts keep their content until the same write commits later, however
 old they are.
 

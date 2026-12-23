@@ -166,6 +166,12 @@ describe('#12976 the work a lost owner left', () => {
     });
     await on(newHome, async () => {
       await registerLocalWriter(engine, 'cli');
+      const setCopy = (sql: string) => engine.transaction(async tx => { await declarePersistenceProtocol(tx); await tx.executeRaw(`UPDATE persistence_requests SET recovery=${sql} WHERE slug='committed'`); });
+      // A very large page's earlier version waits in a file beside it, which only the old machine's cleanup removes.
+      await setCopy(`recovery||'{"staging":{"before":{"path":"/old/brain/.committed.before"}}}'`);
+      await expect(retire()).rejects.toThrow('1 item(s) block it');
+      expect((await retire({ dryRun: true })).blockers).toMatchObject([{ detail: expect.stringContaining('had not finished removing private text from its files (large-file cleanup effect committed): committed') }]);
+      await setCopy("recovery-'staging'");
       expect((await retire()).retirement).toMatchObject({ writes: { waiting: 0 }, check_files: [`${done.sourceId}:committed`] });
       expect(await count("persistence_requests WHERE slug='committed' AND state='committed' AND recovery IS NULL")).toBe(1);
       expect(await count('persistence_counters WHERE recovery_bytes<>0')).toBe(0);
@@ -527,6 +533,15 @@ describe('#12976 the fence', () => {
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{scopes}','["read","write"]') WHERE id=$1::uuid`, [own]);
       await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}','null') WHERE id=$1::uuid`, [own]);
       await retire();
+      const approved = await repair('default');
+      expect(approved.affected).toBe(1);
+      expect(JSON.stringify(await engine.executeRaw('SELECT completed_keys FROM op_checkpoints'))).not.toContain('ecret'); // a purge would miss a copy here
+      const limit = (prefixes: string) => engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}',$2::text::jsonb) WHERE id=$1::uuid`, [own, prefixes]);
+      await limit('["notes/"]');
+      expect(await repair('default')).toMatchObject({ affected: 0, listing: [], residuals: { withheld: 2 } });
+      expect((await repair('default', approved)).outcomes).toEqual({ refused: 1 });
+      expect(await count("pages WHERE slug='private/plan'")).toBe(0);
+      await limit('null');
       await engine.transaction(async tx => {
         await declarePersistenceProtocol(tx);
         await tx.executeRaw(`UPDATE persistence_requests SET error_detail=error_detail||'{"half_finished":true}' WHERE error_code='owner_retired'`);
@@ -536,9 +551,9 @@ describe('#12976 the fence', () => {
       // Also with the prefix the waiting fact itself is stored under.
       for (const prefix of ['notes/', 'memory/', 'people/']) {
         await engine.executeRaw(`UPDATE persistence_local_writers SET grant_ceiling=jsonb_set(grant_ceiling,'{slugPrefixes}',jsonb_build_array($2::text)) WHERE id=$1::uuid`, [own, prefix]);
-        const limited = JSON.stringify((await repair('default')).listing);
+        const limited = JSON.stringify(await repair('default'));
         expect(limited).toContain('withheld');
-        for (const text of ['Secret plan.', 'example fact is secret']) expect(limited).not.toContain(text);
+        for (const text of ['Secret plan.', 'example fact is secret', 'private/plan']) expect(limited).not.toContain(text);
       }
     });
   }, 120_000);
@@ -569,7 +584,7 @@ describe('#12976 the fence', () => {
     await on(newHome, async () => { await registerLocalWriter(engine, 'cli'); await retire(); });
     const changes = [overwrite, () => engine.executeRaw("DELETE FROM pages WHERE slug='notes/kept'"), () => engine.executeRaw("UPDATE sources SET archived=true WHERE id='extra'"),
       () => engine.executeRaw("DELETE FROM sources WHERE id='extra'"), () => engine.executeRaw('DELETE FROM facts'),
-      () => engine.executeRaw("INSERT INTO access_tokens(name,token_hash) VALUES('late','x')"), () => engine.executeRaw("INSERT INTO oauth_clients(client_id,client_name) VALUES('late','late')"), () => engine.executeRaw("INSERT INTO sources(id,name) VALUES('new','new')")];
+      () => engine.executeRaw("INSERT INTO access_tokens(name,token_hash) VALUES('late','x')"), () => engine.executeRaw('UPDATE persistence_local_writers SET revoked_at=now()'), () => engine.executeRaw("INSERT INTO oauth_clients(client_id,client_name) VALUES('late','late')"), () => engine.executeRaw("INSERT INTO sources(id,name) VALUES('new','new')")];
     const refused = async () => { await asOlder(''); try { for (const change of changes) await expect(change()).rejects.toThrow('owner_retired: this brain moved to another machine'); } finally { await asOlder('1'); } };
     await refused(); // before this machine's first save
     await on(oldHome, () => retire()); // moved back at once, so no machine is retired any more

@@ -41,11 +41,13 @@ export async function readOpenEffects(engine: RawSql, worktrees: string[]): Prom
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE ${OPEN_EFFECTS} GROUP BY e.kind, r.source_id ORDER BY r.source_id, e.kind`, [worktrees]);
 }
 
-/** A lost owner's removals of private text that did not reach every file or its Git commit, and any other follow-up work stopped inside a file. */
+/** A lost owner's removals of private text that did not reach every file or its Git commit, any other follow-up work stopped inside a file, and the full copy a finished write to a very large page left beside it. */
 export async function readUnfinishedRemovals(engine: RawSql, worktrees: string[]): Promise<Array<{ id: string; kind: string; state: string; source_id: string; request_id: string; pages: string }>> {
   return engine.executeRaw(`SELECT e.id::text AS id, e.kind, e.state, r.source_id, r.request_id::text AS request_id, COALESCE((SELECT string_agg(s#>>'{}',', ') FROM jsonb_path_query(e.data,'$.targets[*].slug') s),r.slug) AS pages
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.worktree_id=ANY($1::uuid[]) AND (e.recovery IS NOT NULL OR e.kind IN ('withdrawal-mirror','git')
-      AND e.state<>'committed' AND NOT e.data ? 'settled' AND EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror')) ORDER BY e.id LIMIT 50`, [worktrees]);
+      AND e.state<>'committed' AND NOT e.data ? 'settled' AND EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror'))
+    UNION ALL SELECT id::text, 'large-file cleanup', state, source_id, request_id::text, slug FROM persistence_requests
+      WHERE worktree_id=ANY($1::uuid[]) AND state='committed' AND jsonb_path_exists(recovery,'$.**.staging.before.path') ORDER BY 1 LIMIT 50`, [worktrees]);
 }
 
 export async function lockOpenWrites(tx: RawSql, worktrees: string[]): Promise<Array<WriteRequest & { half: boolean }>> {
@@ -93,7 +95,7 @@ export async function retireOwners(tx: RawSql, worktrees: string[], owners: stri
   await tx.executeRaw(`UPDATE persistence_worktree_refreshes SET state='aborted',completed_at=now(),updated_at=now(),outcome=outcome||'{"refusal":{"code":"owner_retired"}}'
     WHERE worktree_id=ANY($1::uuid[]) AND state IN ('draining','fenced','merged','syncing','recovery_required')`, [worktrees]);
   await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[])", [worktrees]);
-  await tx.executeRaw("UPDATE persistence_brain SET retired_hosts=ARRAY(SELECT DISTINCT h FROM unnest(retired_hosts||$1::uuid[]||'00000000-0000-0000-0000-000000000000'::uuid) h WHERE h IS DISTINCT FROM $2::uuid) WHERE singleton=1",
+  await tx.executeRaw("UPDATE persistence_brain SET retired_hosts=ARRAY(SELECT DISTINCT h FROM unnest(retired_hosts||$1::uuid[]||'00000000-0000-0000-0000-000000000000'::uuid) h WHERE h IS DISTINCT FROM $2::uuid ORDER BY h) WHERE singleton=1",
     [owners, self]);
 }
 
