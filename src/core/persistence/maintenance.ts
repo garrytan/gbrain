@@ -9,6 +9,7 @@ import type { SqlEngine } from './model.ts';
 import { managedModeFromRows } from './ownership.ts';
 import type { BrainEngine } from '../engine.ts';
 import { DEFAULT_TARGET_URL_ENV, planArgv } from './graduation-errors.ts';
+import { rowSecurityBrainTables } from '../repair/slug-spelling-guards.ts';
 
 // Every facts-family bulk writer now publishes through the coordinator on a
 // managed brain (#5280); status and activation keep reporting the (empty) list.
@@ -86,6 +87,29 @@ async function assertNotStrictSource(engine: Pick<BrainEngine, 'getSourceStrictn
     `Nothing was written. Ask the user whether to turn on managed persistence for this brain (the supported way to make a source git-canonical), or to remove canonical: git from source ${sourceId}.`,
     { why, docs: 'docs/designs/GIT_CANONICAL_MEMORY.md', fix: { consent: [], actor: 'user', requires_exclusive: false, verify: DOCTOR_VERIFY, why,
       user_message: `Source ${sourceId} is set to git-canonical, which only a managed brain can serve, so gbrain wrote nothing. Should this brain move to managed writes, or should ${sourceId} stop being git-canonical?` } });
+}
+
+/** The tables whose hidden rows would change what the engine copier copies or protects; a refusal names these first. */
+const MIGRATION_READ_TABLES = ['pages', 'files', 'sources', 'config', 'access_members', 'access_rules'];
+
+/**
+ * The legacy engine copier decides what to copy, and what stays private, from the rows it can read. Row-level security
+ * can hide rows from the running role without an error, so this refuses when it applies to any brain table on either side.
+ */
+export async function assertMigrationSeesEveryRow(engine: Pick<BrainEngine, 'executeRaw'>, migration: EngineMigrationSide): Promise<void> {
+  const all = await rowSecurityBrainTables(engine);
+  if (!all.length) return;
+  const ordered = [...MIGRATION_READ_TABLES.filter(t => all.includes(t)), ...all.filter(t => !MIGRATION_READ_TABLES.includes(t))];
+  const rest = ordered.length - 6;
+  const tables = rest > 0 ? `${ordered.slice(0, 6).join(', ')} and ${rest} other table${rest === 1 ? '' : 's'}` : ordered.join(', ');
+  const [side, setting] = migration.side === 'source'
+    ? ['source brain', "this brain's configured database_url"] : ['target database', 'the --url connection string'];
+  const why = `Row-level security applies to ${tables} in the ${side} for this database role, so rows can be hidden from it and the copy could miss pages, attachments or the settings that keep them private.`;
+  throw opError('writer_coordinator_required',
+    `Engine migration needs a database role that sees every row: row-level security applies to ${tables} in the ${side}. Nothing was copied.`,
+    `Connect as the role that owns every table (with FORCE ROW LEVEL SECURITY off) or a role with BYPASSRLS, by changing ${setting}, then run the same migrate command again.`,
+    { why, reason: 'row_security', docs: ENGINE_MIGRATION_DOCS, fix: { consent: [], actor: 'user', requires_exclusive: false, docs: ENGINE_MIGRATION_DOCS, verify: DOCTOR_VERIFY, why,
+      user_message: `The database login used for the ${side} may not see every row, so gbrain copied nothing. Change ${setting} to use the role that owns the tables or one with BYPASSRLS, then run the migration again.` } });
 }
 
 /** The legacy engine copier cannot transfer permanent IDs, withdrawals, ownership or the belief ledger. */
