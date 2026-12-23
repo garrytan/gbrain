@@ -87,7 +87,7 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     for (let length = 2_580; length < 2_612; length++) await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2))`, [subject(length), NEGATIVE]);
     await engine.initSchema();
     expect(await ledger('fact_withdrawals')).toEqual(Array(32).fill('*'));
-    const long = Array.from({ length: 600 }, (_, i) => `-${i}%`).join(' ');
+    const long = Array.from({ length: 500 }, (_, i) => `-${i}% x`).join(' ');
     expect(ledgerMarks(long).length).toBeGreaterThan(4_000);
     await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, marks) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gbrain_fact_marks($1))`, [long]);
     expect((await insertFact(long))[0]!.expired).toBe(true);
@@ -121,9 +121,27 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
     expect(rows.filter(r => r.marks !== '').length).toBeGreaterThan(1_000);
     expect(rows.filter(r => r.marks === '*')).toHaveLength(2);
     const marks = [...new Set(rows.map(r => r.marks))];
-    const pairs = marks.flatMap((a, i) => [a, marks[(i * 7 + 1) % marks.length]!, a.replaceAll('-', '?'), a.replace(/\d+([$%])/g, '0$1'), a.split(' ').slice(1).join(' ')].map(b => ({ a, b })));
+    const pairs = marks.flatMap((a, i) => [a, marks[(i * 7 + 1) % marks.length]!, a.replaceAll('-', '?'), a.replace(/[<>!]/g, ':'), a.replace(/\d+([$%])/g, '0$1'), a.split(' ').slice(1).join(' ')].map(b => ({ a, b })));
     const covers = await engine.executeRaw<{ a: string; b: string; cover: boolean; back: boolean }>(`SELECT p.a, p.b, gbrain_fact_marks_cover(p.a, p.b) AS cover, gbrain_fact_marks_cover(p.b, p.a) AS back FROM jsonb_to_recordset($1::text::jsonb) p(a text, b text)`, [JSON.stringify(pairs)]);
     expect(covers.filter(p => p.cover !== marksCover(p.a, p.b) || p.back !== p.cover).slice(0, 5)).toEqual([]);
     expect(covers.filter(p => !p.cover).length).toBeGreaterThan(50);
+  }, 60_000);
+
+  test('a claim written another way has marks that cover it, and one with another sign or unit has not', async () => {
+    const amounts = ['-12%', '<18', '> 18', '-$5', '$20', '20%', '-\u09f3500', '-USD 12', '< -12%', '-.5', '5 to 10%', '!= 7', '-US$5', '(-3%)', '2010-2014'];
+    const layouts: Array<(text: string) => string> = [
+      text => text.replace(/([-<>=])(?=\S)/g, '$1 '), text => text.replace(/([\d.]+)/g, '($1)'), text => text.replace(/([\d.]+)/g, '"$1"'), text => text.replace(/-(USD |US\$|\$)/g, '$1-'),
+      text => text.replace(/\$([\d.]+)/g, '$1$'), text => text.replace(/-/g, '\u2013'), text => text.toLowerCase(), text => text.toUpperCase(), text => text.replace(/ /g, '  '), text => `"${text}"`, text => `${text}.`,
+    ];
+    const claims = amounts.flatMap(one => amounts.map(two => `Margin was ${one}, then ${two} in 2026`));
+    const pairs = claims.flatMap(a => layouts.map(layout => ({ a, b: layout(a) })));
+    const read = await engine.executeRaw<{ a: string; b: string; same: boolean; cover: boolean }>(`SELECT p.a, p.b, gbrain_fact_fingerprint(p.a) = gbrain_fact_fingerprint(p.b) AS same,
+      gbrain_fact_marks_cover(gbrain_fact_marks(p.a), gbrain_fact_marks(p.b)) AS cover FROM jsonb_to_recordset($1::text::jsonb) p(a text, b text)`, [JSON.stringify(pairs)]);
+    expect(read.filter(p => p.same).length).toBeGreaterThan(2_000);
+    expect(read.filter(p => p.same && !p.cover).slice(0, 5)).toEqual([]);
+    expect(pairs.filter(p => !marksCover(ledgerMarks(p.a), ledgerMarks(p.b)) && read.some(r => r.a === p.a && r.b === p.b && r.same)).slice(0, 5)).toEqual([]);
+    const other = claims.flatMap(a => [a.replace('was -', 'was '), a.replace('was <', 'was >'), a.replace('was $20', 'was 20%'), a.replace('then -', 'then '), a.replace('then 20%', 'then $20')].filter(b => b !== a).map(b => ({ a, b })));
+    expect(other.length).toBeGreaterThan(200);
+    expect(other.filter(p => marksCover(ledgerMarks(p.a), ledgerMarks(p.b))).slice(0, 5)).toEqual([]);
   }, 60_000);
 });

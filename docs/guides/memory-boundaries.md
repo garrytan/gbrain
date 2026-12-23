@@ -536,8 +536,8 @@ too.
 
 A forget matches the claim without regard to capitals and most punctuation. A sign
 counts: a minus that touches the number after it, `<` or `>` before a number, `$`
-and `%`. A dash that may be a hyphen ("was-5", "Q3 - 5%") covers both. So forgetting "is -5 degrees" leaves "is 5 degrees" alone, and that can
-still be saved. A claim forgotten or purged before migration v361 stays forgotten
+and `%`. A dash that may be a hyphen ("was-5", "Q3 - 5%") covers both. So
+forgetting "is -5 degrees" leaves "is 5 degrees" alone, and that can still be saved. A claim forgotten or purged before migration v361 stays forgotten
 with either sign, because gbrain did not record then which one was meant.
 
 If another fact differs only in other punctuation, such as "said no, more tests are
