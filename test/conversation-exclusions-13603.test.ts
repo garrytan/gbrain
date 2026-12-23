@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
-import { __setChatTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY, exclusionRulesId, isExcludedConversation, loadConversationExclusions } from '../src/core/cycle/conversation-exclusions.ts';
 import { buildLinkManifest, buildManifestContext } from '../src/core/cycle/link-manifest.ts';
@@ -476,11 +476,13 @@ for (const backend of testBackends()) {
               if (change === 'unreadable') broken = failing(w.engine, EXCLUDE_PATTERNS_KEY);
               return true;
             };
-            __setChatTransportForTests(async () => {
-              if (!await afterFirst()) return reply('done');
-              if (route === 'oneshot') return reply('no usable answer');
-              return { ...reply(''), blocks: [{ type: 'tool-call', toolCallId: toolUse.id, toolName: toolUse.name, input: toolUse.input }], stopReason: 'tool_calls' } as ChatResult;
-            });
+            // The provider SDK is replaced, not the gateway's chat(): the check has to hold on the path a real call takes.
+            __setChatTransportForTests(null);
+            __setGenerateTextTransportForTests((async () => {
+              const first = await afterFirst();
+              const content = first && route === 'gateway' ? [{ type: 'tool-call', toolCallId: toolUse.id, toolName: toolUse.name, input: toolUse.input }] : [{ type: 'text', text: first ? 'no usable answer' : 'done' }];
+              return { content, finishReason: first && route === 'gateway' ? 'tool-calls' : 'stop', usage: { inputTokens: 10, outputTokens: 10 } };
+            }) as never);
             const client = { create: async () => {
               const first = await afterFirst();
               return { id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: first ? [toolUse] : [{ type: 'text', text: 'done' }],
@@ -494,6 +496,7 @@ for (const backend of testBackends()) {
               updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as unknown as MinionJobContext;
             const outcome = await makeSubagentHandler({ engine: w.engine, client: client as never, config: { engine: w.engine.kind } as never })(ctx).then(() => 'ran', (e: Error) => e.message);
             broken?.mockRestore();
+            __setGenerateTextTransportForTests(null);
             expect([route, change, change === 'none' ? calls > 1 : calls]).toEqual([route, change, change === 'none' ? true : 1]);
             if (change !== 'none') expect(outcome).toContain(change === 'added' ? 'conversation_exclusions_changed' : 'could not be read');
           }

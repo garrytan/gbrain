@@ -1,4 +1,4 @@
-import { invokeAI, sdkInvocationUsage, hasAIInvocationGuard, hasAIInvocationObservers, type AIInvocation } from './invocation-guard.ts';
+import { invokeAI, sdkInvocationUsage, hasAIInvocationGuard, hasAIInvocationObservers, hasAISendCheck, type AIInvocation } from './invocation-guard.ts';
 import { resolveChatContextTokens } from './model-resolver.ts';
 
 export function chatInvocation(operation: string, model: string, maxOutputTokens: number): AIInvocation {
@@ -11,8 +11,8 @@ export function chatInvocation(operation: string, model: string, maxOutputTokens
 export function createGuardedGeneration(defaultMaxOutputTokens: () => number, operation = 'gateway.generate') {
   return async function guardedGeneration<T>(model: string, transport: (opts: any) => Promise<T>, opts: any, ttl?: AIInvocation['cacheWriteTtl']): Promise<T> {
     if (!hasAIInvocationGuard()) {
-      if (!hasAIInvocationObservers()) return transport(opts);
-      // Observed but unguarded: the transport sees the caller's options unchanged (SDK retries, token defaults).
+      if (!hasAIInvocationObservers() && !hasAISendCheck()) return transport(opts);
+      // Observed or checked, but unguarded: the transport sees the caller's options unchanged (SDK retries, token defaults).
       return invokeAI({ ...chatInvocation(operation, model, opts.maxOutputTokens ?? defaultMaxOutputTokens()) },
         () => transport(opts), sdkInvocationUsage);
     }
