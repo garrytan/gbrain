@@ -41,7 +41,7 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { currentSpaceChunkPredicate, splitEmbeddingSignature, lockEmbeddingSources } from '../embedding-invalidation.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../embed-skip.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
-import { pageBudgetLimitedFilter } from '../page-size-policy.ts';
+import { embeddablePageFilter, pageBudgetLimitedFilter } from '../page-size-policy.ts';
 import { SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
 import { mapChunkWindowRows, type ChunkWindowOpts, type ChunkWindowPage, type ChunkWindowRequest } from '../search/chunk-windows.ts';
 import type { SqlExecutor } from './executor.ts';
@@ -512,7 +512,7 @@ export async function getChunkPage(
  * its two disjoint halves, an unembedded chunk or an embedded chunk of a page
  * whose signature drifted.
  */
-function staleChunkWhere(column: string, opts?: StaleChunkOpts, arm?: 'unembedded' | 'drifted'): SqlFragment {
+export function staleChunkWhere(column: string, opts?: StaleChunkOpts, arm?: 'unembedded' | 'drifted'): SqlFragment {
   const staleColRef = trustedSql(`cc.${quoteIdentifier(column)}`);
   const conds: SqlFragment[] = [sqlFragment`p.deleted_at IS NULL`, sqlFragment`${trustedSql(chunkGenerationFilter('p', 'cc'))}`];
   if (arm === 'unembedded') {
@@ -532,9 +532,8 @@ function staleChunkWhere(column: string, opts?: StaleChunkOpts, arm?: 'unembedde
   } else {
     conds.push(sqlFragment`${staleColRef} IS NULL`);
   }
-  conds.push(sqlFragment`NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`);
   // Large pages held for approval or at their spend cap (page-embedding-budget.ts) leave the queue until it changes or the page is no longer large.
-  conds.push(sqlFragment`NOT ${budgetLimited}`);
+  conds.push(sqlFragment`${trustedSql(embeddablePageFilter('p'))}`);
   if (opts?.sourceId !== undefined) conds.push(sqlFragment`p.source_id = ${opts.sourceId}`);
   return joinFragments(conds, ' AND ');
 }
@@ -829,7 +828,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
  * size skip, or a backfill rewrite that never landed) is drift the safety net
  * chunks; its chunks get no vectors (#7174).
  */
-function chunklessPagesWhere(opts?: { sourceId?: string }): SqlFragment {
+export function chunklessPagesWhere(opts?: { sourceId?: string }): SqlFragment {
   const conds: SqlFragment[] = [
     sqlFragment`p.deleted_at IS NULL`,
     // healChunklessPages chunks BOTH compiled_truth and timeline (mirrors
@@ -843,6 +842,26 @@ function chunklessPagesWhere(opts?: { sourceId?: string }): SqlFragment {
   ];
   if (opts?.sourceId) conds.push(sqlFragment`p.source_id = ${opts.sourceId}`);
   return joinFragments(conds, ' AND ');
+}
+
+/**
+ * The text an embed run would send, per page, for its price: the queue's own selection (`staleChunkWhere`), or with
+ * `all` every piece of the pages it may embed; and the text of pages it chunks first, which only a stale run does.
+ */
+export function embedTextWorkSql(column: string, scope: { sourceId?: string; all?: boolean }) {
+  const bySource = scope.sourceId ? { sourceId: scope.sourceId } : undefined;
+  const chunkWhere = scope.all
+    ? sqlFragment`p.deleted_at IS NULL AND ${trustedSql(chunkGenerationFilter('p', 'cc'))} AND ${trustedSql(embeddablePageFilter('p'))}${bySource ? sqlFragment` AND p.source_id = ${bySource.sourceId}` : sqlFragment``}`
+    : staleChunkWhere(column, bySource);
+  return {
+    chunks: renderFragment(sqlFragment`SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(cc.chunk_text)), 0)::bigint AS chars,
+        COALESCE(SUM(CASE WHEN cc.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE ${chunkWhere}
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode`),
+    chunkless: scope.all ? null : renderFragment(sqlFragment`SELECT COUNT(*) AS n, COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
+      WHERE ${chunklessPagesWhere(bySource)} AND ${trustedSql(embeddablePageFilter('p'))}`),
+  };
 }
 
 export async function countChunklessPagesWithContent(exec: ScopedRead, opts?: { sourceId?: string }): Promise<number> {

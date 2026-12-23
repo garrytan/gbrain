@@ -414,7 +414,6 @@ src/commands/mcp-expose.ts#runPublish	catch_empty	1
 src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	catch_empty	6
-src/commands/migrate-embeddings.ts#runMigrateEmbeddings	catch_empty	1
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	catch_empty	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	capability_refusal_swallowed	1

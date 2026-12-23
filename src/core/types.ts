@@ -1999,7 +1999,7 @@ export interface BrainHealth {
    * semantics after Bug 11 doc-drift fix.
    */
   orphan_pages: number;
-  missing_embeddings: number;
+  missing_embeddings: number; // of the pages an embed run may send (embeddablePageFilter), as embed_coverage
   /**
    * Composite quality score, 0-100. Weighted sum of five components: embed
    * coverage, link density, timeline coverage, orphan avoidance, dead-link
