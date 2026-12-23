@@ -16,10 +16,10 @@ export function mutationOutcomeUnknown(cause: unknown): boolean {
 // The HttpOnly cookie set by /admin/login is the only session credential.
 let beforeLogin: string | null = null;
 function goToLogin(): void {
-  if (window.location.hash.startsWith('#keys?')) beforeLogin = window.location.hash;
+  if (/^#(credentials|keys)\?/.test(window.location.hash)) beforeLogin = window.location.hash;
   window.location.hash = '#login';
 }
-/** The link to a key form that was opened while signed out, once. */
+/** The link to a form that was opened while signed out, once. */
 export function pageBeforeLogin(): string | null {
   const back = beforeLogin;
   beforeLogin = null;
@@ -56,14 +56,23 @@ async function apiFetchText(path: string) {
   return res.text();
 }
 
-const savedKeyPost = (id: string, action: 'secret' | 'use' | 'revoke' | 'show', body: Record<string, unknown>, csrf: string) =>
-  apiFetch(`/admin/api/v1/connections/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'X-GBrain-CSRF': csrf }, body: JSON.stringify(body) });
+const savedKeyPost = async (id: string, action: 'secret' | 'details' | 'use' | 'revoke' | 'show', body: Record<string, unknown>, csrf: string) => {
+  const post = (token: string) => apiFetch(`/admin/api/v1/connections/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'X-GBrain-CSRF': token }, body: JSON.stringify(body) });
+  try { return await post(csrf); } catch (cause) {
+    // The sign-in outlives a restart of the server and the page's token doesn't, so a page left open gets a new one here.
+    if (!(cause instanceof ApiError && cause.status === 403)) throw cause;
+    const { csrf_token: now } = await api.savedKeys() as { csrf_token: string };
+    if (now === csrf) throw cause;
+    return post(now);
+  }
+};
 
 export const api = {
   oauthRequest: (id: string) => apiFetch(`/admin/api/oauth-requests/${encodeURIComponent(id)}`),
   decideOAuthRequest: (id: string, decision: 'approve' | 'deny', csrf: string, sourceId?: string) =>
     apiFetch(`/admin/api/oauth-requests/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(sourceId === undefined ? { decision, csrf } : { decision, csrf, source_id: sourceId }) }),
   login: (token: string) => apiFetch('/admin/login', { method: 'POST', body: JSON.stringify({ token }) }),
+  signOut: () => apiFetch('/admin/api/sign-out', { method: 'POST' }),
   signOutEverywhere: () => apiFetch('/admin/api/sign-out-everywhere', { method: 'POST' }),
   stats: (options?: RequestInit) => apiFetch('/admin/api/stats', options),
   health: (options?: RequestInit) => apiFetch('/admin/api/health-indicators', options),
@@ -106,6 +115,7 @@ export const api = {
   jobsWatch: () => apiFetch('/admin/api/jobs/watch'),
   savedKeys: () => apiFetch('/admin/api/v1/connections?store=vault'),
   saveKey: (id: string, body: Record<string, unknown>, csrf: string) => savedKeyPost(id, 'secret', body, csrf),
+  editSavedKey: (id: string, body: Record<string, unknown>, csrf: string) => savedKeyPost(id, 'details', body, csrf),
   useSavedKey: (id: string, enabled: boolean, generation: number, csrf: string) => savedKeyPost(id, 'use', { enabled, expected_generation: generation }, csrf),
   removeSavedKey: (id: string, generation: number, csrf: string) => savedKeyPost(id, 'revoke', { expected_generation: generation }, csrf),
   showSavedKey: (id: string, csrf: string) => savedKeyPost(id, 'show', {}, csrf),

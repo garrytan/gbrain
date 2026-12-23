@@ -101,6 +101,7 @@ import {
   type ProviderRow,
   type SecretProbeOutcome,
 } from './serve-http-connections-model.ts';
+import { parseOwnerDetails } from './serve-http-owner-details.ts';
 
 export {
   CONNECTIONS_API_VERSION,
@@ -640,6 +641,7 @@ export class ConnectionsService {
         ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
+        ...parseOwnerDetails(body, correlationId),
         ...(typeof body.mutating === 'boolean' ? { mutating: body.mutating } : {}),
         ...(typeof body.offline_capable === 'boolean' ? { offline_capable: body.offline_capable } : {}),
         verification_status: verified ? 'verified' : 'unverified',

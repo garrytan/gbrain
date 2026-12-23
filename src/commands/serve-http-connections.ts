@@ -33,6 +33,7 @@ import {
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
 import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
+import { editOwnerDetails } from './serve-http-owner-details.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -136,6 +137,10 @@ const PROTOCOL_SAFE_KEYS = new Set([
   'last_used_at',
   'last_verified_at',
   'fingerprint_last4',
+  'url',
+  'username',
+  'title',
+  'saved_as',
 ]);
 
 function redactJsonValue(value: unknown, secrets: readonly string[]): unknown {
@@ -433,6 +438,7 @@ export function mountAdminConnections(
           oauth_completion_ticket: true,
           idempotency_key: true,
           show_saved_key: true,
+          edit_details: true,
           cas_expected_generation: true,
           rfc9457_errors: true,
         },
@@ -583,6 +589,10 @@ export function mountAdminConnections(
   app.post('/admin/api/v1/connections/:id/use', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'use', pathSuffix: 'use', allowEmpty: false, requireIdempotencyKey: false },
       ({ id, body, correlationId }) => logged(req, id, () => body.enabled ? 'switch_on' : 'switch_off', service.setKeyUse(id, body, correlationId))));
+
+  app.post('/admin/api/v1/connections/:id/details', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
+    runIdempotentMutation(req, res, { action: 'details', pathSuffix: 'details', allowEmpty: false, requireIdempotencyKey: false },
+      ({ id, body, correlationId }) => logged(req, id, () => 'edit', editOwnerDetails(service.vault, id, body, correlationId))));
 
   app.post('/admin/api/v1/connections/:id/oauth/start', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'oauth_start', pathSuffix: 'oauth/start', allowEmpty: true, requireIdempotencyKey: false },

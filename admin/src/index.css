@@ -53,6 +53,19 @@ body {
 
 .sidebar-nav { display: flex; flex-direction: column; gap: 2px; }
 
+.sidebar-foot { display: flex; flex-direction: column; gap: 8px; margin-top: auto; padding: 16px 12px; border-top: 1px solid var(--border); }
+.sidebar-button {
+  width: 100%;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sidebar-button:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+
 .nav-item {
   display: flex;
   align-items: center;
@@ -328,7 +341,7 @@ label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
   font-size: 13px;
   cursor: pointer;
 }
-.checkbox-label input[type="checkbox"] { width: auto; flex-shrink: 0; }
+.checkbox-label input:is([type="checkbox"], [type="radio"]) { width: auto; margin: 0; flex-shrink: 0; }
 
 /* Tabs */
 .tabs { display: flex; gap: 0; margin-bottom: 12px; }
@@ -359,7 +372,12 @@ label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
 
 /* Responsive */
 @media (max-width: 768px) {
-  .sidebar { display: none; }
+  .app { flex-direction: column; }
+  .sidebar { width: 100%; padding: 8px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .sidebar-logo { display: none; }
+  .sidebar-nav { flex-direction: row; flex-wrap: wrap; }
+  .nav-item { padding: 6px 10px; border-left: 0; border-radius: 6px; }
+  .sidebar-foot { flex-direction: row; margin-top: 8px; padding: 0; border-top: 0; }
   .main { padding: 16px; }
   .metrics { flex-wrap: wrap; }
   .drawer { width: 100%; }

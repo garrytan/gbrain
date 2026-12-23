@@ -662,7 +662,7 @@ function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
   try { return readUsedKeys(vaultPath); } catch { return null; } // silent-read-ok: savedKeyStatuses reports it as 'unreadable'
 }
 
-const OWNER_DETAILS = ['url', 'username', 'title', 'saved_as'] as const;
+export const OWNER_DETAILS = ['url', 'username', 'title', 'saved_as'] as const;
 
 /** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the details they saved with this one. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
@@ -971,7 +971,12 @@ export class FileVaultBackend implements GrantVault {
    * entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
    * yes that was given for a key replaced since.
    */
-  async setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
+  setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
+    return this.changeMeta(id, ({ use_allowed_at: _allowed, use_declined_at: _declined, ...meta }) => ({ ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString() }), expectedGeneration);
+  }
+
+  /** Changes what is saved about an entry and never its secret. Same generation rules as `setProviderKeyUse`; null when there is no such entry. */
+  async changeMeta(id: string, change: (meta: CredentialMetaFields) => CredentialMetaFields, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
     return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const current = shape.credentials[id];
@@ -981,8 +986,7 @@ export class FileVaultBackend implements GrantVault {
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
       }
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
-      const { use_allowed_at: _allowed, use_declined_at: _declined, ...meta } = current.meta;
-      const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), grant_generation: next } };
+      const entry: CredentialEntry = { ...current, meta: { ...change(current.meta), grant_generation: next } };
       setEntry(shape, id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       this.write(shape);

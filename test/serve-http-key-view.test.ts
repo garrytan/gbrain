@@ -91,6 +91,38 @@ describe('showing a saved key', () => {
     expect((await vault.get('voyage:default'))!.meta).toMatchObject(details);
   });
 
+  test('the details are saved, listed and changed without the key, and the key stays as it was', async () => {
+    const list = async () => ((await (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).json()) as { connections: Record<string, any>[] }).connections;
+    const details = { url: 'https://shop.example.com/login?token=abcdefghijklmnopqrstuvwxyz0123456789', username: 'alice+1@example.com', title: 'The shop', saved_as: 'login' };
+    expect((await post('login-shop:default/secret', { secret: KEY, save_mode: 'save_unverified', expected_generation: null, label: 'For orders', ...details })).body.connection).toMatchObject(details);
+    expect((await list())[0]).toMatchObject({ credential_id: 'login-shop:default', label: 'For orders', grant_generation: 1, ...details });
+
+    const edited = await post('login-shop:default/details', { expected_generation: 1, title: '  Shop  ', username: null, label: '' });
+    expect([edited.status, edited.body.connection.title, edited.body.connection.username, edited.body.connection.label, edited.body.connection.url, edited.body.connection.grant_generation]).toEqual([200, 'Shop', null, null, details.url, 2]);
+    expect(edited.text).not.toContain('fake shown key');
+    expect((await list())[0]).toMatchObject({ title: 'Shop', username: null, label: null, url: details.url, saved_as: 'login' });
+    expect((await post('login-shop:default/show')).body.secret).toBe(KEY);
+    expect((await rows()).map(row => row.params.action)).toEqual(['save', 'edit', 'show']);
+
+    expect((await post('login-shop:default/details', { expected_generation: 1, title: 'Too late' })).status).toBe(409);
+    for (const bad of [{ title: 'No generation' }, { expected_generation: null, title: 'x' }, { expected_generation: 2, title: 'two\nlines' }, { expected_generation: 2, url: 'x'.repeat(2049) }, { expected_generation: 2, username: 7 }, { expected_generation: 2, label: 'x'.repeat(129) }]) expect([bad, (await post('login-shop:default/details', bad)).status]).toEqual([bad, 400]);
+    expect((await post('nothing:default/details', { expected_generation: 1, title: 'x' })).status).toBe(404);
+    expect((await list())[0]!.title).toBe('Shop');
+    expect((await rows()).filter(row => row.params.action === 'edit')).toHaveLength(1);
+  });
+
+  test('changing the details of a provider key leaves its switch alone, and of a Google sign-in is refused', async () => {
+    const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
+    await save('voyage:default', KEY);
+    await post('voyage:default/use', { enabled: false, expected_generation: 1 });
+    expect((await post('voyage:default/details', { expected_generation: 2, title: 'Old account' })).status).toBe(200);
+    const kept = (await vault.get('voyage:default'))!;
+    expect([kept.meta.use_allowed_at, typeof kept.meta.use_declined_at, kept.secret.token, kept.meta.title]).toEqual([undefined, 'string', KEY, 'Old account']);
+    await vault.put({ id: 'google:default', provider: 'google', kind: 'oauth2', client_ref: 'byo', secret: { access_token: 'fake-google-access' }, meta: { connected_at: '2026-01-01T00:00:00.000Z', grant_generation: 1 } });
+    expect((await post('google:default/details', { expected_generation: 1, title: 'x' })).status).toBe(404);
+    expect((await vault.get('google:default'))!.meta.title).toBeUndefined();
+  });
+
   test('gives nothing without the web sign-in, also to an MCP login, and without the page token', async () => {
     await save('router:default', KEY);
     const token = await csrf();
