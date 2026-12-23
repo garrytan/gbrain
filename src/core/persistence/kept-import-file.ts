@@ -4,6 +4,7 @@ import { renderFactsTable } from '../facts-fence.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { parseRowCells } from '../fence-shared.ts';
+import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { comparableFrontmatter, parseMarkdown, resolveParsedSubtype, type ParseOpts } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { scanText } from '../secret-scan.ts';
@@ -11,7 +12,7 @@ import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END }
 import { alignWithStored } from './align-stored.ts';
 import { digest, sha256 } from './digest.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
-import { fileMatchesSnapshot, readCanonicalAsImported } from './page-prepare.ts';
+import { fileMatchesSnapshot } from './page-prepare.ts';
 import { isImportedFile } from './plain-directory-drift.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 
