@@ -187,5 +187,5 @@ Readiness values:
 ### `vault_lock_busy`
 
 - **Exit code:** `1`
-- **Meaning:** Another gbrain process held `~/.gbrain/credentials.json.lock` for the full wait window; gbrain never writes unlocked.
-- **Fix:** Retry after the other process finishes, or check for a stuck gbrain process.
+- **Meaning:** Another gbrain process held `~/.gbrain/credentials.json.lock` for the full wait window, or took it over while this save was paused for more than a minute, for example because the computer slept. gbrain never writes unlocked, so nothing was changed.
+- **Fix:** Run the command again after the other process finishes, or check for a stuck gbrain process.
