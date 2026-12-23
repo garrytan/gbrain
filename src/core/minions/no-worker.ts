@@ -46,7 +46,8 @@ export function runWaitingJobsFix(engineKind: string, queue: string): Action {
 /**
  * The queue whose waiting `name` jobs nothing is running: one has waited past GBRAIN_QUEUE_NO_WORKER_WARN_HOURS (default
  * 1, doctor queue_health's knob) since it last became waiting (updated_at, the TTL sweep's key, so a job re-queued just
- * now is not old), and no job on that queue holds a live lock or started within that time. Only claimable rows count
+ * now is not old; a delayed job counts from the end of its delay, since only a worker promotes it), and no job on that
+ * queue holds a live lock, started or was handed back by a worker (a deferral clears started_at) within that time. Only claimable rows count
  * (legacy rows without submission authority are doctor legacy_job_authority's). Read from the queue rather than the
  * worker registry, so a worker on another host counts; null when every such queue is served.
  */
@@ -54,15 +55,18 @@ export async function untakenWaitingJobs(engine: BrainEngine, name: string) {
   const threshold_hours = resolveEnvNumber('GBRAIN_QUEUE_NO_WORKER_WARN_HOURS', 1);
   const [row] = await engine.executeRaw<{ queue: string; waiting: number; oldest_age_seconds: number }>(
     `WITH stuck AS (
-       SELECT queue, count(*)::int AS waiting, EXTRACT(EPOCH FROM (now() - min(updated_at)))::int AS oldest_age_seconds
-         FROM minion_jobs
-        WHERE name = $1 AND status = 'waiting' AND submission_authority IS NOT NULL
+       SELECT queue, count(*)::int AS waiting, EXTRACT(EPOCH FROM (now() - min(since)))::int AS oldest_age_seconds
+         FROM (SELECT queue, CASE WHEN status = 'delayed' THEN delay_until ELSE updated_at END AS since
+                 FROM minion_jobs
+                WHERE name = $1 AND submission_authority IS NOT NULL
+                  AND (status = 'waiting' OR (status = 'delayed' AND delay_until <= now()))) q
         GROUP BY queue
-       HAVING min(updated_at) < now() - $2::text::interval
+       HAVING min(since) < now() - $2::text::interval
      )
      SELECT queue, waiting, oldest_age_seconds FROM stuck s
       WHERE NOT EXISTS (SELECT 1 FROM minion_jobs j WHERE j.queue = s.queue
-        AND ((j.status = 'active' AND j.lock_until > now()) OR j.started_at > now() - $2::text::interval))
+        AND ((j.status = 'active' AND j.lock_until > now()) OR j.started_at > now() - $2::text::interval
+          OR (j.status = 'delayed' AND j.attempts_started > 0 AND j.updated_at > now() - $2::text::interval)))
       ORDER BY oldest_age_seconds DESC
       LIMIT 1`,
     [name, `${threshold_hours} hours`],

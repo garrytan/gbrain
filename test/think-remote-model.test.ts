@@ -13,6 +13,10 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, __setGenerateTextTransportForTests } from '../src/core/ai/gateway.ts';
@@ -101,6 +105,23 @@ for (const kind of testBackends()) {
       expect(called).toEqual(['gpt-6.1-sol']);
       expect(r.body.synthesis_status).toBe('ok');
       expect(r.body.warnings).toContain('MODEL_OVERRIDE_IGNORED:unusable');
+    });
+
+    test('#13461: a listed model whose saved key the owner stopped is not answered by another provider', async () => {
+      const home = mkdtempSync(join(tmpdir(), 'think-stopped-key-'));
+      try {
+        await withEnv({ ...NO_KEYS, GBRAIN_HOME: home, GBRAIN_BRAIN_ID: undefined }, async () => {
+          const vault = new FileVaultBackend();
+          await vault.put({ id: 'anthropic:default', provider: 'anthropic', kind: 'api_key', client_ref: 'byo', secret: { token: 'fake-saved-anthropic-key' },
+            meta: { account: 'default', connected_at: '2026-12-22T00:00:00.000Z', use_allowed_at: '2026-12-22T00:00:00.000Z' } });
+          await vault.setProviderKeyUse('anthropic:default', false);
+          keyed();
+          await engine.setConfig('think.remote_models', 'anthropic:claude-opus-5-5');
+          const r = await remoteThink({ model: 'anthropic:claude-opus-5-5' });
+          expect(called).toEqual([]);
+          expect(r.body.synthesis_status).not.toBe('ok');
+        });
+      } finally { rmSync(home, { recursive: true, force: true }); }
     });
 
     test('a model param naming the host think model runs it with no notice', async () => {

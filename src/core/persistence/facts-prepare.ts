@@ -7,14 +7,12 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
-import { factsFenceEditor, factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
+import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
+import { factRowEditor, rowHoldsFact } from '../facts/fence-in-place.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { probeDerivedCoverageSchemaSql, readDerivedCoverageRowSql } from '../engine-sql/derived-coverage.ts';
-import { computeExtractableContentHash, computeFactsPolicyHash } from '../facts/durable-coverage.ts';
 import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
@@ -23,7 +21,7 @@ import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { authorizeWrite } from './authority.ts';
 import { authorizePageVisibility, storedOwnerSpeaksForItself } from './page-visibility.ts';
-import { findUnrestrictedOriginalDuplicate, originAccessRestricted, tightenToStoredPage } from '../facts/visibility.ts';
+import { findUnrestrictedOriginalDuplicate, originAccessRestricted } from '../facts/visibility.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { getWriteRequestById } from './journal.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -201,39 +199,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           AND (COALESCE(intent->>'batchKey',outcome->>'batch_key')=$5 OR COALESCE(intent->>'inputDigest',outcome->>'input_digest')=$8)
           AND slug=$6 AND state='committed' AND outcome->>'revision'=$7`,
         [row.source_id, row.source_incarnation, row.principal_kind, row.principal_id, p.batchKey, p.origin.slug, origin.revision, p.inputDigest ?? null]);
-        let carriedOrigin = false;
-        if (!own.length && p.originalRequestId && await probeDerivedCoverageSchemaSql(tx)) {
-          const cov = await readDerivedCoverageRowSql(tx, Number(origin.page.id), 'facts_backstop');
-          const wp = cov?.write_policy;
-          if (cov && cov.authority_request_id === p.originalRequestId && wp?.authority_revision === origin.revision) {
-            const livePolicyMatches = !cov.policy_hash || cov.policy_hash === computeFactsPolicyHash({
-              notabilityFilter: wp.notability_filter ?? 'all',
-              visibility: wp.visibility ?? 'private',
-              originKind: wp.origin_kind,
-              page: origin.page,
-            });
-            if (livePolicyMatches) {
-              carriedOrigin = isSegmentedPage(origin.page)
-                ? (wp.authority_body_generation != null && wp.authority_body_generation === origin.bodyGeneration)
-                : (wp.authority_extractable_hash != null
-                  && wp.authority_extractable_hash === computeExtractableContentHash(origin.page.compiled_truth));
-            }
-          }
-          if (carriedOrigin && p.kind === 'managed_facts_entity') {
-            const originRestricted = await originAccessRestricted(tx, row.source_id, origin.page.slug, origin.page.frontmatter);
-            if (originRestricted && row.slug !== origin.page.slug) {
-              carriedOrigin = false;
-            } else if ((p.facts ?? []).some(f => (f.visibility ?? 'private') === 'world')) {
-              const tightened = await tightenToStoredPage(tx, row.source_id, 'world', {
-                slug: origin.page.slug,
-                type: origin.page.type,
-                frontmatter: origin.page.frontmatter,
-              });
-              if (tightened !== 'world') carriedOrigin = false;
-            }
-          }
-        }
-        if (!own.length && !carriedOrigin) throw factsRefusal('revision_conflict', 'The source page changed during fact extraction.', row,
+        if (!own.length) throw factsRefusal('revision_conflict', 'The source page changed during fact extraction.', row,
           `Page ${p.origin.slug} changed after its facts were extracted, so facts from the older text were not published.`,
           `once it is final, run extract_facts again on the current text of ${p.origin.slug} with a new request_id.`);
       }
@@ -300,9 +266,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const fenced = await withHeldFactsFence(engine, row.source_id, row.slug, { compiled_truth: target?.page.compiled_truth ?? '', timeline: target?.page.timeline ?? '' });
   const section = factsFenceSection(fenced);
   // #6898 follow-up: the fence is parsed once and rendered once for the whole group, not once per fact.
-  const fence = factsFenceEditor({ ...fenced, slug: row.slug }, section);
+  const fence = factRowEditor({ ...fenced, slug: row.slug }, section);
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
-  let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
+  const rows = [fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts);
+  let nextRow = Math.max(maximum, ...rows.map(fact => fact.rowNum)) + 1;
   const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
@@ -354,14 +321,17 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       ...(fact.attributed_to ? { attributedTo: fact.attributed_to } : {}),
       ...(fact.entity_slug && fact.entity_slug !== row.slug ? { entity: fact.entity_slug } : {}) }));
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
-    if (supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null) {
-      const until = supersededValidUntil(supersedes, filed.valid_from ?? null);
+    // #13266: a row that says something else took the number since the fact was indexed, and is left alone.
+    const struck = supersedes && rowNum !== undefined && supersedes.source_markdown_slug === row.slug && supersedes.row_num != null
+      ? rows.find(held => held.rowNum === Number(supersedes.row_num)) : undefined;
+    if (struck && rowHoldsFact(struck, supersedes!, row.slug)) {
+      const until = supersededValidUntil(supersedes!, filed.valid_from ?? null);
       refuseUnparsedRewrite(fenced, row.slug, row.source_id, () =>
-        fence.strike(Number(supersedes.row_num), rowNum, until ? formatFenceDate(until) : undefined));
+        fence.strike(struck.rowNum, rowNum!, until ? formatFenceDate(until) : undefined));
     }
     entries.push({ fact: filed, originalSubject, duplicateId: null, rowNum, supersedes, gate });
   }
-  const next = fence.page();
+  const next = refuseUnparsedRewrite(fenced, row.slug, row.source_id, () => fence.page());
   const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
   for (const entry of entries) {

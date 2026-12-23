@@ -167,6 +167,11 @@ export interface ChatHistoryProvider {
     id: string,
     opts?: { signal?: AbortSignal; orgId?: string },
   ): Promise<Record<string, unknown>>;
+  /**
+   * Whether a fetched conversation leaves out what a gbrain read returned, so text from an attached library can't be
+   * looked for in it. On a brain with a library such a conversation is a failed fetch, not an import.
+   */
+  hidesToolResults?(conversation: Record<string, unknown>): boolean;
   /** Paste-in credential-capture instructions for the browser-session lane. */
   sessionInstructions(): string;
 }

@@ -10,10 +10,12 @@ import { JobDeferredError, JobRefusedError, UnrecoverableError } from '../errors
 import { attemptsStartedForJob } from '../job-context.ts';
 import { jobRefusal } from '../refusal.ts';
 import { ERROR_CATALOGUE } from '../../error-catalogue.ts';
+import { connectorFactsSession } from '../../facts/retire.ts';
 import { readManagedMode } from '../../persistence/managed-mode.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import type { MinionJobContext } from '../types.ts';
+import { OperationError } from '../../ops/contract.ts';
 import type { recordFactsCoverageOutcome } from '../../facts/durable-coverage.ts';
 
 /** Shared predicate: an inline result reporting execution-time unavailability. */
@@ -63,17 +65,13 @@ export function writerBusyDeferDelayMs(priorDeferrals: number, random: () => num
 /** The lead of a segmented page that the backstop's eligibility reads. */
 const FACTS_ABSORB_LEAD_CHARS = 8_000;
 
-function findMatchingErrorInChain(err: unknown, pred: (e: unknown) => boolean): unknown | null {
+function findErrorInChain(err: unknown, pred: (e: unknown) => boolean): boolean {
   let cur: unknown = err;
   for (let i = 0; i < 6 && cur; i++) {
-    if (pred(cur)) return cur;
+    if (pred(cur)) return true;
     cur = (cur as { cause?: unknown }).cause;
   }
-  return null;
-}
-
-function findErrorInChain(err: unknown, pred: (e: unknown) => boolean): boolean {
-  return findMatchingErrorInChain(err, pred) !== null;
+  return false;
 }
 
 function findDeferredError(err: unknown): JobDeferredError | null {
@@ -93,10 +91,28 @@ function isBenignDeferralError(err: unknown): boolean {
       e.name === 'BudgetExhausted'
       || e.name === 'RateLeaseUnavailableError'
       || e.name === 'SpendGroupPressureError'
-      || e.name === 'AbortError'
       || (e as { code?: unknown }).code === 'budget_exhausted'
     );
   });
+}
+
+/** Nothing was sent or admitted: the job waits without using an attempt. The log row thins out as the wait goes on. */
+async function deferBeforeExtraction(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string, err: OperationError): Promise<never> {
+  const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
+  const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
+  if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
+    const { writeFactsAbsorbFailure } = await import('../../facts/absorb-log.ts');
+    await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+  }
+  throw new JobDeferredError(err.code === 'refresh_recovery_required' ? 'worktree_refreshing' : err.code, err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
+}
+
+/** GST-6991: waits while a refresh holds the checkout; its answer would be refused at admission, after it was paid for. */
+async function deferWhileCheckoutRefreshes(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string): Promise<void> {
+  if (job.signal?.aborted) return;
+  const { factsWriteRefreshRefusal } = await import('../../persistence/facts-maintenance.ts');
+  const refusal = await factsWriteRefreshRefusal(engine, sourceId);
+  if (refusal) await deferBeforeExtraction(engine, job, slug, sourceId, refusal);
 }
 
 async function handleFactsAbsorbRefusal(
@@ -105,18 +121,15 @@ async function handleFactsAbsorbRefusal(
   slug: string,
   sourceId: string,
   err: unknown,
+  llmDispatched: boolean,
 ): Promise<never> {
   if (isBenignDeferralError(err) || job.signal?.aborted) throw err;
   const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
   const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
-  if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
-    const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
-    const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
-    if (priorDeferrals === 0 || (priorDeferrals & (priorDeferrals - 1)) === 0) {
-      await writeFactsAbsorbFailure(engine, slug, err, sourceId);
-    }
-    throw new JobDeferredError('writer_lock_unavailable', err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
-  }
+  // GST-6991: a run that only re-admits facts an earlier one paid for meets the refresh at admission, with no call to lose.
+  const refreshing = !llmDispatched && err instanceof OperationError && err.writeRequest === undefined
+    && (err.code === 'worktree_refreshing' || err.code === 'refresh_recovery_required');
+  if (refreshing || isPreExtractionWriterBusy(err)) return deferBeforeExtraction(engine, job, slug, sourceId, err);
   await writeFactsAbsorbFailure(engine, slug, err, sourceId);
   const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
     target_slug?: string;
@@ -156,14 +169,16 @@ async function recordFactsAbsorbCatchCoverage(
     attemptId: string | null;
     readRevision: string;
     policyHash: string;
-    segmented: boolean;
     llmDispatched: boolean;
     extractionCompleted: boolean;
     aborted: boolean;
+    postDispatchAbortCode: string;
     priorConsecutiveFailures: number;
   },
 ): Promise<void> {
-  const { err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted, aborted, priorConsecutiveFailures } = opts;
+  const { err, pageId, attemptId, readRevision, policyHash, llmDispatched, extractionCompleted, postDispatchAbortCode, priorConsecutiveFailures } = opts;
+  const { hasAbortErrorCause } = await import('../../facts/durable-coverage.ts');
+  const aborted = opts.aborted || hasAbortErrorCause(err);
   if (extractionCompleted && llmDispatched) {
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'uncertain_reconciling',
@@ -177,7 +192,7 @@ async function recordFactsAbsorbCatchCoverage(
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
-      preserveDispatchedAt: segmented ? false : llmDispatched,
+      ...(llmDispatched ? { preserveDispatchedAt: true } : {}),
     }).catch(() => undefined);
   } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
     const isWriteRefused = findErrorInChain(
@@ -189,53 +204,88 @@ async function recordFactsAbsorbCatchCoverage(
       errorCode: isWriteRefused ? 'write_refused' : 'unrecoverable',
       budgetDelta: 1,
     }).catch(() => undefined);
-  } else if (
-    !aborted
-    && !(err instanceof Error && err.name === 'AbortError')
-    && isBenignDeferralError(err)
-  ) {
+  } else if (!llmDispatched && (isBenignDeferralError(err) || aborted)) {
     const deferCode = findErrorInChain(err, e => e instanceof Error && (e.name === 'BudgetExhausted' || (e as { code?: unknown }).code === 'budget_exhausted'))
       ? 'budget_exhausted_defer'
-      : 'deferred';
+      : (aborted ? 'aborted' : 'deferred');
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferCode, retryDelayMs: 5_000,
-      preserveDispatchedAt: false,
-    }).catch(() => undefined);
-  } else if (!llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'))) {
-    await recordCoverageSafe({
-      pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
-      errorCode: 'aborted', retryDelayMs: 5_000,
-      preserveDispatchedAt: false,
     }).catch(() => undefined);
   } else {
-    const isPostDispatchAbort = llmDispatched && (aborted || (err instanceof Error && err.name === 'AbortError'));
-    const revConflictErr = !isPostDispatchAbort
-      ? findMatchingErrorInChain(err, e => (e as { code?: unknown } | null)?.code === 'revision_conflict')
-      : null;
-    const isUncommittedRevisionConflict = !segmented && revConflictErr !== null && (
-      !llmDispatched
-      || (
-        (revConflictErr as { writeRequest?: unknown }).writeRequest === undefined
-        && !(Symbol.for('gbrain.factsRefusalAttribution') in (revConflictErr as object))
-      )
-    );
+    const isPostDispatchAbort = llmDispatched && aborted;
     const errCode = (err as { code?: string; reason?: string } | null)?.code
       ?? (err as { reason?: string } | null)?.reason
       ?? (err instanceof Error ? err.name : 'facts_absorb_error');
-    const preserveDispatched = isPostDispatchAbort;
     const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
     await recordCoverageSafe({
       pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-      errorCode: isPostDispatchAbort ? 'aborted_post_dispatch' : String(errCode),
+      errorCode: isPostDispatchAbort ? postDispatchAbortCode : String(errCode),
       retryDelayMs, budgetDelta: 1,
-      preserveDispatchedAt: preserveDispatched,
-      ...(isUncommittedRevisionConflict || (segmented && revConflictErr !== null) ? { clearDispatchedOnRevisionConflict: true } : {}),
+      preserveDispatchedAt: isPostDispatchAbort,
     }).catch(() => undefined);
   }
 }
 
-export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
+async function assertLegacySourceWriter(engine: BrainEngine, sourceId: string, refuse: (err: unknown) => Promise<never>): Promise<void> {
+  if (await readManagedMode(engine)) return;
+  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
+  if (!source?.local_path) return;
+  const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
+  await assertLegacyFilesystemWriter(engine, source.local_path).catch(refuse);
+}
+
+/** How long a stopping worker lets a model call finish before it is cancelled; the worker itself waits 30 s, an isolated child 25 s. */
+export const FACTS_SHUTDOWN_GRACE_MS = 20_000;
+
+/** Whether this worker is stopping, as opposed to this one job being cancelled or having lost its lock. */
+function ownWorkerShutdown(job: MinionJobContext): boolean {
+  return job.shutdownSignal?.aborted === true && job.workerStopping?.() !== false;
+}
+
+/**
+ * #13122: a stopping worker aborts only `shutdownSignal`, so a longer call would still be running when the process exits and
+ * its page would be held as an unexplained drop. This cancels it in time to record why, and hands the job back unattempted.
+ */
+async function withShutdownGrace<T>(job: MinionJobContext, graceMs: number, run: (job: MinionJobContext) => Promise<T>): Promise<T> {
+  if (job.shutdownSignal?.aborted && !job.signal?.aborted) {
+    if (ownWorkerShutdown(job)) throw new JobDeferredError('shutdown', 'the worker stopped before the extraction started', 0);
+    throw new Error('the job was stopped before the extraction started');
+  }
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onShutdown = (): void => { timer = setTimeout(() => stop.abort(new Error('shutdown')), graceMs); };
+  job.shutdownSignal?.addEventListener('abort', onShutdown, { once: true });
+  try {
+    return await run(Object.create(job, { signal: { value: job.signal ? AbortSignal.any([job.signal, stop.signal]) : stop.signal, enumerable: true } }) as MinionJobContext);
+  } catch (err) {
+    if (stop.signal.aborted && !job.signal?.aborted && ownWorkerShutdown(job)) throw new JobDeferredError('shutdown', 'the worker stopped during the extraction', 0, { cause: err });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    job.shutdownSignal?.removeEventListener('abort', onShutdown);
+  }
+}
+
+/** The visibility a job without a revision may save the page's current text with; null when it was queued for another text. */
+async function currentTextVisibility(
+  engine: BrainEngine, queuedFor: unknown, visibility: 'world' | 'private', pageId: number,
+  body: { revision: string; extractableHash: string | null; bodyGeneration: number | null },
+): Promise<'world' | 'private' | null> {
+  const { offerCoversBody, offeredText, readDerivedCoverageRowSql } = await import('../../engine-sql/derived-coverage.ts');
+  if (typeof queuedFor === 'string' && queuedFor !== offeredText(body)) return null;
+  if (visibility === 'private') return visibility;
+  const { isMissingDerivedCoverageSchemaError } = await import('../../facts/durable-coverage.ts');
+  const { resolveDefaultVisibility } = await import('../../facts/visibility.ts');
+  const row = await readDerivedCoverageRowSql(engine, pageId, 'facts_backstop')
+    .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+  const policy = row?.write_policy ?? null;
+  // It stays world only if the page's last offer was, and for text nobody offered only while that is still the default.
+  const offered = policy !== null && offerCoversBody(policy, body);
+  return (row && policy?.visibility !== 'world') || (!offered && await resolveDefaultVisibility(engine) === 'private') ? 'private' : visibility;
+}
+
+export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGraceMs?: number } = {}): MinionHandler {
   const handle: MinionHandler = async (job) => {
     const slug = typeof job.data.slug === 'string' ? job.data.slug : '';
     if (!slug) throw new Error('facts-absorb job requires data.slug');
@@ -244,11 +294,11 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const input = await readFactsBackstopJobPage(engine, job.data);
     if ('skipped' in input) return { skipped: input.skipped, slug, sourceId };
     const page = input.page;
-    const refuse = (err: unknown): Promise<never> => handleFactsAbsorbRefusal(engine, job, slug, sourceId, err);
+    const refuse = (err: unknown): Promise<never> => handleFactsAbsorbRefusal(engine, job, slug, sourceId, err, llmDispatched);
 
     const { runFactsBackstop, coerceNotabilityFilter } = await import('../../facts/backstop.ts');
     const notabilityFilter = coerceNotabilityFilter(job.data.notabilityFilter);
-    const visibility = job.data.visibility === 'world' ? 'world' : 'private';
+    let visibility: 'world' | 'private' = job.data.visibility === 'world' ? 'world' : 'private';
     const { isSegmentedPage } = await import('../../page-body/page-shape.ts');
     const segmented = isSegmentedPage(page);
     const { truthLead } = await import('../../page-body/segment-blocks.ts');
@@ -264,6 +314,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       isMissingDerivedCoverageSchemaError,
       markFactsDispatched,
       normalizeFactsOriginKind,
+      postDispatchAbortCode,
       recordFactsCoverageOutcome,
       releaseFactsLease,
       renewFactsLease,
@@ -275,15 +326,24 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       ? String((page as { knowledge_revision?: unknown }).knowledge_revision)
       : (typeof job.data.revision === 'string' ? job.data.revision : '');
     const extractableHash = segmented ? null : computeExtractableContentHash(page.compiled_truth);
-    const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source, page });
+    const initialBodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
+    const managedJob = typeof job.data.persistence_request_id === 'string';
+    // #13122: a job without a revision (queued by hand, by an older gbrain, or while its page was deleted) asks for the page as it is now.
+    const currentText = !managedJob && typeof job.data.revision !== 'string';
+    if (currentText) {
+      const allowed = await currentTextVisibility(engine, job.data.offered_text, visibility, pageId, { revision: readRevision, extractableHash, bodyGeneration: initialBodyGeneration });
+      if (!allowed) return { skipped: 'superseded', slug, sourceId };
+      visibility = allowed;
+    }
+    const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
 
     let attemptId: string | null = null;
+    let claimedRow: Parameters<typeof postDispatchAbortCode>[0] = null;
     let priorConsecutiveFailures = 0;
     let llmDispatched = false;
     let extractionCompleted = false;
     let leaseTimer: ReturnType<typeof setInterval> | null = null;
 
-    const initialBodyGeneration = segmented ? (input.bodyGeneration ?? null) : null;
     if (readRevision) {
       const bodyGeneration = initialBodyGeneration;
       const claim = await claimAndReconcileFactsAttempt(engine, {
@@ -299,8 +359,10 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
-        allowSameOwnerTakeover: (attemptsStartedForJob(job) ?? (job.attempts_made + 1)) > 1 || job.attempts_made > 0,
-        authorityRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : null,
+        ...(managedJob ? {} : { offer: {
+          visibility, notabilityFilter, remoteWrite: job.data.remote_write === true, currentText, originKind: source,
+          ...(typeof job.data.sessionId === 'string' ? { sessionKey: job.data.sessionId } : {}),
+        } }),
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
         if (claim.action === 'skip_lease_active') {
@@ -316,8 +378,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           return { skipped: 'settled_from_receipt', matched: claim.matchedCount, slug, sourceId };
         }
         if (claim.action === 'wait_remote_batch') {
-          const delayMs = claim.retryDelayMs ?? 60_000;
-          throw new JobDeferredError('remote_batch_in_progress', `fact batch still finishing for ${slug}`, delayMs);
+          throw new JobDeferredError('remote_batch_in_progress', `remote batch still running for ${slug}`, 60_000);
         }
         if (claim.action === 'skip_already_covered') {
           return { skipped: 'already_covered', slug, sourceId };
@@ -327,6 +388,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           throw new UnrecoverableError(`${code}: durable facts coverage for ${slug} is held; inspect and run gbrain jobs retry ${job.id}`);
         }
         attemptId = claim.attemptId;
+        claimedRow = claim.row;
         priorConsecutiveFailures = claim.row.consecutive_failures;
         const leaseScope = { readRevision, policyHash };
         leaseTimer = setInterval(() => {
@@ -343,10 +405,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       if (!readRevision) return;
       coverageRecorded = true;
       const { selfFenced, ...outcomeParams } = params;
-      const selfFenceHash = outcomeParams.extractableHash ?? extractableHash;
       const canSelfFenceRetry =
-        (Boolean(selfFenceHash) || segmented)
-        && outcomeParams.outcome !== 'skipped_policy';
+        (Boolean(outcomeParams.extractableHash) || segmented)
+        && (outcomeParams.outcome === 'covered_populated' || outcomeParams.outcome === 'covered_empty' || outcomeParams.outcome === 'partial_truncated');
       const res = await recordFactsCoverageOutcome(engine, {
         ...outcomeParams,
         keepLeaseOnRevisionChange: canSelfFenceRetry,
@@ -368,7 +429,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         if (live && Number(live.page.id) === outcomeParams.pageId && live.revision !== outcomeParams.readRevision) {
           if (!segmented) {
             safeSelfFence = !isSegmentedPage(live.page)
-              && computeExtractableContentHash(live.page.compiled_truth) === selfFenceHash;
+              && computeExtractableContentHash(live.page.compiled_truth) === outcomeParams.extractableHash;
           } else if (isSegmentedPage(live.page)) {
             if (initialBodyGeneration !== null && live.bodyGeneration === initialBodyGeneration) {
               safeSelfFence = true;
@@ -395,15 +456,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           });
           return;
         }
-        if (outcomeParams.clearDispatchedOnRevisionConflict === true) {
-          await recordFactsCoverageOutcome(engine, {
-            ...outcomeParams,
-            keepLeaseOnRevisionChange: false,
-          }).catch(err => {
-            if (!isMissingDerivedCoverageSchemaError(err)) throw err;
-          });
-          return;
-        }
         if (outcomeParams.attemptId) {
           await releaseFactsLease(engine, outcomeParams.pageId, outcomeParams.attemptId).catch(err => {
             if (!isMissingDerivedCoverageSchemaError(err)) throw err;
@@ -413,13 +465,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     };
 
     try {
-      const legacyLocalPath = await readManagedMode(engine)
-        ? null
-        : (await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]))[0]?.local_path ?? null;
-      if (legacyLocalPath) {
-        const { assertLegacyFilesystemWriter } = await import('../../persistence/filesystem-guard.ts');
-        await assertLegacyFilesystemWriter(engine, legacyLocalPath).catch(refuse);
-      }
+      await assertLegacySourceWriter(engine, sourceId, refuse);
       const result = await runFactsBackstop(
         {
           slug: page.slug,
@@ -432,9 +478,11 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           engine, config: await loadConfigWithEngine(engine, loadConfig() ?? { engine: engine.kind }) ?? { engine: engine.kind },
           sourceId,
           sessionId: typeof job.data.sessionId === 'string' ? job.data.sessionId : null,
+          ...(job.data.sessionId === connectorFactsSession(sourceId, page.slug) && typeof job.data.persistence_request_id !== 'string' ? { sourceSlug: page.slug } : {}),
           persistenceRequestId: typeof job.data.persistence_request_id === 'string' ? job.data.persistence_request_id : undefined,
           source,
           mode: 'inline',
+          ...(job.data.remote_write === true ? { remote: true } : {}),
           notabilityFilter,
           visibility,
           ...(typeof job.data.model === 'string' && job.data.model ? { model: job.data.model } : {}),
@@ -444,7 +492,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           attemptId,
           policyHash,
           strictCoverage: attemptId !== null,
-          onBeforeLlmDispatch: async () => {
+          onBeforeLlmDispatch: async (managed) => {
+            if (managed) await deferWhileCheckoutRefreshes(engine, job, slug, sourceId);
             if (attemptId) {
               const ok = llmDispatched
                 ? await renewFactsLease(engine, pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS, { readRevision, policyHash })
@@ -464,7 +513,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           const retryDelayMs = Math.min(3_600_000, 60_000 * Math.pow(2, Math.min(priorConsecutiveFailures, 6)));
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash, outcome: 'failed',
-            errorCode: 'aborted_post_dispatch', retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
+            errorCode: postDispatchAbortCode(claimedRow, ownWorkerShutdown(job)), retryDelayMs, budgetDelta: 1, preserveDispatchedAt: true,
           });
         } else {
           await recordCoverageSafe({ pageId, attemptId, readRevision, policyHash, outcome: 'deferred', errorCode: 'aborted', retryDelayMs: 5_000 });
@@ -499,7 +548,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           await recordCoverageSafe({
             pageId, attemptId, readRevision, policyHash,
             outcome: 'deferred', errorCode: classified.errorCode, retryDelayMs: classified.retryDelayMs,
-            preserveDispatchedAt: false,
           });
           throw new JobDeferredError(classified.errorCode, `facts-absorb deferred (${classified.errorCode}) for ${slug}`, classified.retryDelayMs);
         } else {
@@ -518,8 +566,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
       rethrowCapabilityRefusal(err);
       if (!coverageRecorded) {
         await recordFactsAbsorbCatchCoverage(recordCoverageSafe, {
-          err, pageId, attemptId, readRevision, policyHash, segmented, llmDispatched, extractionCompleted,
-          aborted: job.signal?.aborted === true, priorConsecutiveFailures,
+          err, pageId, attemptId, readRevision, policyHash, llmDispatched, extractionCompleted,
+          aborted: job.signal?.aborted === true, postDispatchAbortCode: postDispatchAbortCode(claimedRow, job.signal?.aborted === true && ownWorkerShutdown(job)),
+          priorConsecutiveFailures,
         });
       }
       throw err;
@@ -531,5 +580,6 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     ...(typeof job.data.persistence_request_id === 'string' ? { request_id: job.data.persistence_request_id } : {}) },
     // A job a remote write queued (effect-facts.ts) runs as a remote caller, so a Rust engine client of another process
     // sends none of its writes to the owner. `remote_write` only ever narrows; a job without it runs as it always did.
-    () => job.data.remote_write === true ? withRemoteCaller(true, () => handle(job)) : handle(job));
+    () => withShutdownGrace(job, opts.shutdownGraceMs ?? FACTS_SHUTDOWN_GRACE_MS,
+      live => job.data.remote_write === true ? withRemoteCaller(true, () => handle(live)) : handle(live)));
 }
