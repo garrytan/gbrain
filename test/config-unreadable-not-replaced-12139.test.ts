@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { saveConfig, type GBrainConfig } from '../src/core/config.ts';
 import { inspectRemoteInitState } from '../src/core/agent-install/init-state.ts';
 import { setConsentPreapproval } from '../src/core/consent-preapproval.ts';
+import { syncSkillResolverSetup } from '../src/core/setup/skill-resolver-setup.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const homes: string[] = [];
@@ -108,6 +109,13 @@ describe('commands that merge into the saved config', () => {
       try { expect(() => inspectRemoteInitState(false, refuse)).toThrow('could not be read'); } finally { spy.mockRestore(); }
       expect(() => inspectRemoteInitState(false, refuse)).toThrow('thin_client_config_present');
     });
+  });
+
+  test('resolver setup indexes skills before it saves, so it stops at an empty config instead of saving over one written meanwhile', async () => {
+    const { dir, path } = home(p => writeFileSync(p, ''));
+    const run = await syncSkillResolverSetup({ harness: 'codex', gbrainBin: '/usr/local/bin/gbrain', home: join(dir, '.gbrain'), dryRun: false });
+    expect(run.error?.code).toBe('skill_resolver_config_unreadable');
+    expect(readFileSync(path, 'utf8')).toBe('');
   });
 
   test('a linked config is updated where it lives, and a failed write leaves no temporary file', async () => {
