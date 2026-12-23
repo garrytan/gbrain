@@ -186,6 +186,24 @@ describe('hybridSearch cross-modal routing (Phase 1 integration)', () => {
     });
   }
 
+  test("crossModal 'image' keeps the order of the picture vectors and never asks the text reranker", async () => {
+    configureBoth();
+    await seedImageChunk(engine);
+    await engine.putPage('media/lake', { type: 'note', title: 'Lake', compiled_truth: 'Lake.', timeline: '' });
+    const [lake] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'media/lake'");
+    const near = Array.from({ length: 1024 }, (_, i) => (i < 512 ? 0.5 : -0.4));
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality, embedding_image)
+      VALUES ($1, 1, 'lake', 'image_asset', 'image', $2::vector)`, [lake!.id, `[${near.join(',')}]`]);
+    fetchHandler = async () => new Response(JSON.stringify({ data: [{ embedding: near, index: 0 }], model: 'voyage-multimodal-3' }), { status: 200 });
+    let asked = 0;
+    const rows = await hybridSearch(engine, 'team at the lake', {
+      crossModal: 'image', limit: 5,
+      reranker: { enabled: true, topNIn: 10, topNOut: null, rerankerFn: async ({ documents }) => { asked++; return documents.map((d, index) => ({ index, relevanceScore: d.includes('hackathon') ? 0.9 : 0.1 })); } },
+    });
+    expect(rows.map(r => r.slug)).toEqual(['media/lake', 'media/hackathon-photo']);
+    expect(asked).toBe(0);
+  });
+
   test("'both' mode hits BOTH endpoints in parallel", async () => {
     configureBoth();
     let textCalled = 0;

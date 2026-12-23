@@ -887,7 +887,8 @@ export async function rerankAndPin(
   // from the resolved mode bundle (tokenmax → enabled, others → disabled).
   // The resolved mode's fields already participate in knobsHash, so cache
   // rows naturally segregate by reranker config.
-  const rerankerOpts = resolveEffectiveRerankerOpts(req);
+  // The reranker reads text; a picture's text is its file name, so it would scramble the order of an image search.
+  const rerankerOpts = { ...resolveEffectiveRerankerOpts(req), ...(effectiveModality === 'image' ? { enabled: false } : {}) };
   if (resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {
     deduped = ensureSubqueryCoveragePool(deduped, subqueryCandidates, rerankerOpts.enabled ? rerankerOpts.topNIn : req.limit);
   }
