@@ -8,15 +8,16 @@
  * The question is what landing would change on master, not what the last push changed: the head is merged into
  * master in memory and every path that differs from master must be a changelog.d fragment. Anything else, a
  * conflict or a git error means the full suites. The head's tree must equal the merged tree, so the checks on the
- * head read the exact code that lands.
+ * head read the exact code that lands. Last of all, that master must still be GitHub's, so a checkout that has not
+ * fetched lately approves nothing.
  *
  * It starts and skips no run, so no green result exists for tests that never ran, and scripts/ci-reuse.ts can
  * never take one as a full run. Instead it requires a real success, never a skip, from every check the master
  * ruleset names plus the pull request's own aggregate and census tests, which read the fragments. The push to
  * master then runs the full suites on the landed tree as usual.
  *
- * Exit: 0 land without the full suites, 3 run the full suites, 4 notes only but a check is missing, running or
- * not green (wait for it, fix it, or run the full suites), 2 usage.
+ * Exit: 0 land without the full suites, 3 run the full suites, 4 notes only but master moved, or a check is missing,
+ * running or not green (fetch, wait for it, fix it, or run the full suites), 2 usage.
  */
 import { spawnSync } from 'node:child_process';
 import { restClient } from './lib/gh-issue.ts';
@@ -115,6 +116,11 @@ if (import.meta.main) {
     const problems = unproven(required, runs);
     if (problems.length) {
       console.log(`NOTES_ONLY_NOT_READY ${proof}: ${problems.join('; ')}`);
+      process.exit(4);
+    }
+    const tip = ((await client.request('GET', 'repos/{repo}/git/ref/heads/master')) as { object?: { sha?: string } }).object?.sha;
+    if (tip !== master) {
+      console.log(`NOTES_ONLY_NOT_READY ${proof}: master on GitHub is ${tip ?? 'unreadable'}; fetch it and run this again`);
       process.exit(4);
     }
     console.log(`RELEASE_NOTES_ONLY ${proof} required=${required.length}: every check that reads these files passed on this commit; land it without the full suites`);

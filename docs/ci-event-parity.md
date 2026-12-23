@@ -293,6 +293,8 @@ landing time:
 - `behavior-changes.d/` is not a release note: its text is generated into
   `src/core/behavior-changes.generated.ts` and ships.
 - The head's tree must equal the merged tree, so its checks read what lands.
+- That master must still be master on GitHub, so a checkout that has not fetched
+  lately approves nothing (exit 4).
 - Every check the master ruleset names, `cheap-tier (full suite not run)` and
   every enumeration and census shard must have succeeded on the head. A
   skipped, running, failed or missing one prints `NOTES_ONLY_NOT_READY`

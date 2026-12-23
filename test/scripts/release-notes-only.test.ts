@@ -109,6 +109,34 @@ describe('what landing would change', () => {
   });
 });
 
+test('the CLI approves only against the master GitHub has now', () => {
+  const head = branch(() => write('changelog.d/tip.md', '**Tip.**\n'));
+  const tip = git('rev-parse', 'master');
+  const bin = mkdtempSync(join(home, 'bin-'));
+  const ok = (id: number, name: string) => ({ id, name, status: 'completed', conclusion: 'success', app: { id: 15368 } });
+  const checks = [ok(1, 'verify'), ok(2, 'cheap-tier (full suite not run)'), ok(3, 'enumeration and census tests (1/1)')];
+  const rules = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'verify', integration_id: 15368 }] } }];
+  const run = (now: string | null) => {
+    writeFileSync(join(bin, 'gh'), [
+      '#!/bin/sh',
+      'case "$*" in',
+      `*rules/branches/master*) echo '${JSON.stringify(rules)}' ;;`,
+      `*check-runs*) echo '${JSON.stringify({ total_count: checks.length, check_runs: checks })}' ;;`,
+      `*git/ref/heads/master*) echo '${JSON.stringify(now ? { object: { sha: now } } : {})}' ;;`,
+      '*) exit 1 ;;',
+      'esac',
+    ].join('\n'));
+    chmodSync(join(bin, 'gh'), 0o755);
+    const { GH_TOKEN: _gh, GITHUB_TOKEN: _github, ...env } = process.env;
+    return spawnSync(process.execPath, [join(import.meta.dir, '../../scripts/release-notes-only.ts'), '--head', head, '--master', 'master'], { cwd: repo, encoding: 'utf8', env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
+  };
+  const current = run(tip);
+  expect([current.status, current.stdout.startsWith('RELEASE_NOTES_ONLY ')]).toEqual([0, true]);
+  const stale = run('1'.repeat(40));
+  expect([stale.status, stale.stdout.includes('fetch it and run this again')]).toEqual([4, true]);
+  expect(run(null).status).toBe(4);
+});
+
 describe('the checks that must really have passed', () => {
   const required = [{ context: 'verify', integration_id: 15368 }, { context: 'typecheck', integration_id: 15368 }];
   let id = 0;
