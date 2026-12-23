@@ -195,9 +195,10 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['hash-object', new Set(['--no-filters', '--stdin-paths'])],
   ['check-attr', new Set(['-z', '--stdin'])],
   ['check-ignore', new Set(['-z', '--stdin'])],
-  ['diff-index', new Set(['--cached', '--quiet'])],
+  ['diff-index', new Set(['--cached', '--quiet', '-z'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
-  ['rev-list', new Set(['-1', '--stdin'])],
+  ['rev-list', new Set(['-1', '--stdin', '--not'])],
+  ['for-each-ref', new Set(['--format'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
@@ -231,11 +232,12 @@ export function assertHardenedGitArgs(args: readonly string[]): void {
 
 /**
  * Runs `git -C <root> <args>` synchronously under the hardening above, within `timeoutMs` and `maxBytes` of stdout. With
- * `stderr`, a nonzero exit carries Git's message, so a caller can tell one failure from another.
+ * `stderr`, a nonzero exit carries Git's message, so a caller can tell one failure from another. `matchCase` compares file
+ * names by case whatever the repository's `core.ignoreCase` says.
  */
-export function hardenedGitSync(root: string, args: string[], limits: { timeoutMs: number; maxBytes: number; stderr?: boolean }): HardenedGitResult {
+export function hardenedGitSync(root: string, args: string[], limits: { timeoutMs: number; maxBytes: number; stderr?: boolean; matchCase?: boolean }): HardenedGitResult {
   assertHardenedGitArgs(args);
-  const run = spawnSync('git', [...HARDENED_GIT_ARGS, '-C', root, ...args],
+  const run = spawnSync('git', [...HARDENED_GIT_ARGS, ...(limits.matchCase ? ['-c', 'core.ignoreCase=false'] : []), '-C', root, ...args],
     { env: hardenedGitEnvironment(), stdio: ['ignore', 'pipe', limits.stderr ? 'pipe' : 'ignore'], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: 'SIGKILL' });
   const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ETIMEDOUT') return { ok: false, reason: 'timeout' };
