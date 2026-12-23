@@ -10,19 +10,20 @@ export function archiveMessageId(m: { role: string; timestamp: string; text: str
   return createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 16);
 }
 
-/** Up to which line `m.text` is a message without a position that `ids` names, or 0. */
-export function namedLines(m: { role: string; timestamp: string; text: string }, ids: ReadonlySet<string>): number {
+/** The most lines of `m.text` that are a message without a position that `ids` names, and its name. */
+export function namedLines(m: { role: string; timestamp: string; text: string }, ids: ReadonlySet<string>): { lines: number; id: string } {
   const hash = createHash('sha256').update([m.role, m.timestamp, ''].join('\u0000'));
-  let [named, read] = [0, 0];
-  let start = 0;
-  for (const line of m.text.split('\n')) {
+  let named = { lines: 0, id: '' };
+  let [read, start] = [0, 0];
+  for (const [i, line] of m.text.split('\n').entries()) {
     const end = start + line.trimEnd().length;
-    const blank = end === start;
+    if (end > start) {
+      hash.update(m.text.slice(read, end));
+      read = end;
+      const id = hash.copy().digest('hex').slice(0, 16);
+      if (ids.has(id)) named = { lines: i + 1, id };
+    }
     start += line.length + 1;
-    if (blank) continue;
-    hash.update(m.text.slice(read, end));
-    read = end;
-    if (ids.has(hash.copy().digest('hex').slice(0, 16))) named = end;
   }
   return named;
 }

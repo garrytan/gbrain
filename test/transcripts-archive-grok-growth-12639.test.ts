@@ -225,12 +225,13 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await page('2026-11-12')).not.toContain('note');
   }, 120_000);
 
-  for (const activity of ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z']) test(`a note on a page an earlier release archived does not make a restarted chat look like it: last active ${activity}`, async () => {
-    writeFileSync(log, SYSTEM + user('Is it ready?') + assistant('Yes.\nDo not deploy until Friday.') + user('And the other one?') + assistant('Yes.'));
+  for (const activity of ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z']) for (const more of ['', ' Use Authorization: Bearer ' + 'abc123DEF456'.repeat(3), ' [Source: calendar]', '\r\n### Timeline']) test(`a note on a page an earlier release archived does not make a restarted chat look like it: last active ${activity}, ${JSON.stringify(more)}`, async () => {
+    const first = 'Yes.\nDo not deploy until Friday.' + more;
+    writeFileSync(log, SYSTEM + user('Is it ready?') + assistant(first) + user('And the other one?') + assistant('Yes.'));
     summary('2026-11-10T10:00:00.000Z', activity);
     await run('2026-11-10T12:00:00Z');
     const start = '2026-11-10T10:00:00.000Z';
-    await asEarlierRelease([['user', start, 'Is it ready?'], ['assistant', start, 'Yes.\nDo not deploy until Friday.'], ['user', start, 'And the other one?'], ['assistant', activity, 'Yes.']]);
+    await asEarlierRelease([['user', start, 'Is it ready?'], ['assistant', start, first], ['user', start, 'And the other one?'], ['assistant', activity, 'Yes.']]);
     await engine.executeRaw("UPDATE pages SET compiled_truth = compiled_truth || E'\\n\\nMy own note.', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
     const saved = await page('2026-11-10');
     writeFileSync(log, SYSTEM + user('Is it ready?') + assistant('Yes.') + user('And the other one?') + assistant('Yes.'));
@@ -240,12 +241,12 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).match(/^\*\*/gm)).toHaveLength(4);
   }, 120_000);
 
-  for (const [what, note] of [['a long note', 'My own note.' + '\\npoint'.repeat(300)], ['a note that quotes a redaction', 'My own note. <REDACTED:example>']] as const) test(`${what} on a page an earlier release archived leaves each turn on its day`, async () => {
-    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+  for (const last of ['second answer', 'Next week. [Source: calendar]', 'Two parts:\r\n\r\n## Timeline\r\n- 2026-11-09: soon']) for (const [what, note] of [['a long note', 'My own note.' + '\\npoint'.repeat(300)], ['a note that quotes a redaction', 'My own note. <REDACTED:example>']] as const) test(`${what} on a page an earlier release archived leaves each turn on its day: ${JSON.stringify(last)}`, async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant(last));
     const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];
     summary(start, end);
     await run('2026-11-10T12:00:00Z');
-    await asEarlierRelease([['user', start, 'first question'], ['assistant', start, 'first answer'], ['user', start, 'second question'], ['assistant', end, 'second answer']]);
+    await asEarlierRelease([['user', start, 'first question'], ['assistant', start, 'first answer'], ['user', start, 'second question'], ['assistant', end, last]]);
     await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || E'\\n\\n${note}', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'`);
     appendFileSync(log, user('later question') + assistant('later answer'));
     summary(start, '2026-11-12T13:00:00.000Z');

@@ -70,46 +70,61 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
   const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
+  const pages = parts.map(part => withoutAddedText(part, ids ? [] : [...now.map(m => turnOf(m, m.text)), ...leftOut], own));
   const cut = ids
-    ? namedEnd(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, parts.flatMap(part => part.turns))
-    : (turn: SavedTurn) => filledEnd(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text));
-  const pages = parts.map(part => {
-    const turns = withoutAddedText(part, ids ? [] : [...now.map(m => turnOf(m, m.text)), ...leftOut], own);
-    return part.edited ? turns.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })) : turns;
-  });
+    ? cutByLedger(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, pages.flat())
+    : (turn: SavedTurn) => endOf(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text)) || turn.text.length;
+  parts.forEach((part, i) => { if (part.edited) pages[i] = pages[i]!.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })); });
   return {
     turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
     ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),
   };
 }
 
-const MARK = '<REDACTED:';
 const lastLine = (text: string) => text.slice(text.lastIndexOf('\n') + 1);
 
-/** Where the turn's own words end when they are one of `texts` with its secrets redacted; what follows was added. The turn's length when none is. */
-function filledEnd(turn: SavedTurn, texts: readonly string[]): number {
-  const { text } = turn;
-  if (texts.length && text.includes(MARK)) for (let end = text.length; end > 0; end = text.lastIndexOf('\n', end - 1)) {
-    const own = text.slice(0, end).trimEnd();
-    if (!own.includes(MARK)) break;
-    const last = lastLine(own);
-    if (texts.some(one => (last.includes(MARK) || last === lastLine(one)) && shownUntil([{ ...turn, text: own }], 0, one))) return own.length;
-  }
-  return text.length;
+/** Whether `own`, the start of the turn, is the message `text`, its secrets redacted or not. */
+function isMessage(turn: SavedTurn, own: string, text: string): boolean {
+  if (own === text) return true;
+  const last = lastLine(own);
+  return (last.includes('<REDACTED:') || last === lastLine(text)) && own.includes('<REDACTED:') && shownUntil([{ ...turn, text: own }], 0, text) > 0;
 }
 
-/** The same by what `ids` (role, session time and exact words, hashed) names. The page shows a secret redacted, so there the file's message has to be the turn. */
-function namedEnd(ids: ReadonlySet<string>, times: readonly string[], raw: readonly TranscriptMessage[], page: readonly SavedTurn[]): (turn: SavedTurn) => number {
-  const secret = raw.flatMap(m => [m.text, ...leftOutWords(m)].filter(text => times.some(timestamp => ids.has(archiveMessageId({ role: m.role, timestamp, text })))).map(text => ({ label: speakerLabel(m), text: pageText(text) })));
-  return turn => {
-    const { text } = turn;
-    const filled = filledEnd(turn, secret.filter(one => one.label === turn.label).map(one => one.text));
-    if (filled < text.length) return filled;
-    const end = Math.max(0, ...['user', 'assistant'].flatMap(role => times.map(timestamp => namedLines({ role, timestamp, text }, ids))));
-    // A secret further down that no message explains can be the turn's too, unless nothing else on the page is what the ledger names.
-    const unsure = text.includes(MARK, end) && page.some(one => one !== turn && one.label === turn.label && one.text === text.slice(0, end));
-    return end && !unsure ? end : text.length;
-  };
+/** Where the turn's own words end when they are one of `texts`; what follows was added. 0 when they are none of them. */
+function endOf(turn: SavedTurn, texts: readonly string[]): number {
+  const { text } = turn;
+  const whole = Math.max(0, ...texts.filter(one => text.startsWith(one) && (text.length === one.length || text[one.length] === '\n')).map(one => one.length));
+  const mark = text.indexOf('<REDACTED:');
+  if (texts.length && mark >= 0) for (let end = text.length; end > Math.max(whole, mark); end = text.lastIndexOf('\n', end - 1)) {
+    const own = text.slice(0, end).trimEnd();
+    if (texts.some(one => isMessage(turn, own, one))) return own.length;
+  }
+  return whole;
+}
+
+/** The same by what `ids` (role, session time and exact words, hashed) names, for the turns of a day's pages. The turn's length when it names nothing. */
+function cutByLedger(ids: ReadonlySet<string>, times: readonly string[], raw: readonly TranscriptMessage[], page: readonly SavedTurn[]): (turn: SavedTurn) => number {
+  const inFile = raw.flatMap(m => [m.text, ...leftOutWords(m)].map(text => ({ label: speakerLabel(m), text: pageText(text), names: times.map(timestamp => archiveMessageId({ role: m.role, timestamp, text })).filter(id => ids.has(id)) }))).filter(one => one.names.length);
+  const found = new Set<string>();
+  const ends = new Map(page.map(turn => {
+    const { text, label } = turn;
+    // The page escapes what gbrain would read as its own, and ends every line the same way.
+    const said = text.replace(/\\:/g, ':').replace(/^\\/gm, '');
+    const matches = [text, said, said.replace(/\n/g, '\r\n')].flatMap(words => ['user', 'assistant'].flatMap(role => times.map(timestamp => namedLines({ role, timestamp, text: words }, ids))));
+    const most = Math.max(...matches.map(one => one.lines));
+    const named = text.split('\n').slice(0, most).join('\n').trimEnd().length;
+    const known = inFile.filter(one => one.label === label);
+    const end = Math.max(named, endOf(turn, known.map(one => one.text)));
+    if (end === named) for (const one of matches) if (one.lines === most) found.add(one.id);
+    for (const one of known) if (isMessage(turn, text.slice(0, end), one.text)) for (const id of one.names) found.add(id);
+    return [turn, end];
+  }));
+  // A turn whose words the page shows otherwise (redacted, say) can begin with the words of another one. So while a name is
+  // left that no turn answers to, one that repeats the words of another stays whole.
+  const all = [...ids].every(id => found.has(id));
+  const wordsOf = (turn: SavedTurn) => `${turn.label}\u0000${turn.text.slice(0, ends.get(turn))}`;
+  const alike = Map.groupBy(page, wordsOf);
+  return turn => (ends.get(turn) && (all || alike.get(wordsOf(turn))!.length === 1) ? ends.get(turn)! : turn.text.length);
 }
 
 // ── Lining up the saved turns with the file's ────────────────────────────────
