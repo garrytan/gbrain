@@ -309,7 +309,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain secrets` | — | Subcommands: list, reveal, restore, key — Originals that redaction replaced with markers (encrypted store) |
 | `gbrain self-upgrade` | — | Run `gbrain self-upgrade --help`. |
 | `gbrain serve` | `--access`, `--advertise`, `--bind`, `--cli-socket`, `--enable-dcr`, `--enable-dcr-insecure`, `--fail-fast`, `--http`, `--log-full-params`, `--port`, `--print-admin-token`, `--public-url`, `--source-guard`, `--stdio-idle-timeout`, `--stdio-member`, `--suppress-bootstrap-token`, `--surface`, `--token-ttl` | Run the MCP server: stdio by default, or OAuth 2.1 HTTP with --http. |
-| `gbrain services` | — | Subcommands: add, login, allow, list, serve — Connect a service once and choose which agents may read it (also deny\|logout\|remove\|tools) |
+| `gbrain services` | — | Subcommands: add, login, allow, list, serve — Connect a service once and choose which agents may read it (also deny\|logout\|remove\|tools\|allow-unencrypted) |
 | `gbrain set-skill-policy` | `--expected-policy-epoch`, `--policy`, `--source-id` | Explicitly approve a versioned shared-skill disclosure and follow policy. |
 | `gbrain setup` | `--skill-loading` | Subcommands: claude-code, codex, verify. |
 | `gbrain since` | `--date`, `--kind`, `--limit` | Life Chronicle: events + timeline entries on or after a date, optionally filtered by event kind. |

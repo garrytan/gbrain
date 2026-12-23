@@ -98,6 +98,81 @@ describe('service connect logins', () => {
     expect(service.requests).toEqual([]);
   });
 
+  describe('saving without encryption', () => {
+    const NO_AGENT = { CI: '', GBRAIN_TEST_SERVICE_LOGINS: '' };
+    const rulesFile = () => join(home, '.gbrain', 'services.json');
+    const allowed = () => JSON.parse(readFileSync(rulesFile(), 'utf8')).unencrypted_logins_allowed_at;
+    const saveKey = () => cli(['login', 'tracker', '--account', 'work', '--key-stdin', '--yes', '--json'], 'made-up-key').done();
+    async function atTerminal(answer: string, ...args: string[]) {
+      let screen = '';
+      let answered = false;
+      const child = Bun.spawn([process.execPath, CLI, 'services', 'allow-unencrypted', ...args], {
+        env: env(),
+        terminal: { cols: 250, rows: 40, data(terminal, chunk) {
+          screen += new TextDecoder().decode(chunk);
+          if (!answered && screen.includes('[y/N]')) { answered = true; terminal.write(`${answer}\n`); }
+        } },
+      });
+      return { code: await child.exited, screen, answered };
+    }
+    beforeEach(async () => {
+      extraEnv = NO_AGENT;
+      await must('add', 'tracker', '--url', service.url, '--yes');
+    });
+
+    test('the owner allows it at a terminal, and can take it back', async () => {
+      expect(JSON.parse((await saveKey()).out).code).toBe('service_login_not_enabled');
+
+      const no = await atTerminal('n');
+      expect(no).toMatchObject({ code: 0, answered: true });
+      expect(no.screen).toContain('without encryption');
+      expect(allowed()).toBeUndefined();
+      expect((await saveKey()).code).not.toBe(0);
+
+      expect(await atTerminal('y')).toMatchObject({ code: 0, answered: true });
+      expect(Date.parse(allowed())).toBeGreaterThan(Date.now() - 60_000);
+      expect((await must('list')).out).toContain('without encryption');
+      expect((await saveKey()).code).toBe(0);
+      expect((await logIn()).code).toBe(0);
+
+      const off = JSON.parse((await must('allow-unencrypted', '--off', '--json')).out);
+      expect(off).toMatchObject({ allowed: false, saved_logins: [LOGIN] });
+      expect(allowed()).toBeUndefined();
+      expect(JSON.parse((await saveKey()).out).code).toBe('service_login_not_enabled');
+      expect((await saved()).kind).toBe('oauth2');
+    });
+
+    test.each([
+      ['a pipe that says yes', {}, [], 'y\n', 'confirmation_required'],
+      ['--yes', {}, ['--yes'], undefined, 'invalid_params'],
+    ])('%s does not allow it', async (_what, more, args, input, code) => {
+      extraEnv = { ...NO_AGENT, ...more };
+      const r = await cli(['allow-unencrypted', ...args, '--json'], input).done();
+      expect(JSON.parse(r.out)).toMatchObject({ code });
+      expect(allowed()).toBeUndefined();
+      expect(JSON.parse((await saveKey()).out).code).toBe('service_login_not_enabled');
+    });
+
+    test('an agent with a terminal is not asked', async () => {
+      extraEnv = { ...NO_AGENT, CLAUDECODE: '1' };
+      const r = await atTerminal('y');
+      expect(r.answered).toBe(false);
+      expect(r.code).toBe(3);
+      expect(allowed()).toBeUndefined();
+    });
+
+    test('changing a rule keeps the answer, and a damaged one lets nothing through', async () => {
+      expect((await atTerminal('y')).code).toBe(0);
+      const at = allowed();
+      await must('allow', 'tracker', '--account', 'work', '--client', 'codex', '--tools', 'list_issues', '--yes');
+      expect(allowed()).toBe(at);
+      for (const wrong of [true, 'yes', '']) {
+        writeFileSync(rulesFile(), JSON.stringify({ ...JSON.parse(readFileSync(rulesFile(), 'utf8')), unencrypted_logins_allowed_at: wrong }), { mode: 0o600 });
+        expect(JSON.parse((await saveKey()).out).code).toBe('service_grants_invalid');
+      }
+    });
+  });
+
   test('each agent uses only the account its rule names', async () => {
     await connected();
     await vault().put({ id: 'tracker:personal', provider: 'tracker', kind: 'bearer', client_ref: 'byo', secret: { token: 'made-up-personal-key' }, meta: { account: 'personal', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: service.url } } });
