@@ -36,6 +36,8 @@ src/cli/page-render.ts	asOfExitCode	field	NONE	not the page body: tests whether 
 src/cli/page-render.ts	formatGetPage	call:serializeMarkdown	SEGW	
 src/cli/page-render.ts	formatGetPage	field	STREAM	
 src/commands/brainstorm.ts	runBrainstormCli	call:serializeMarkdown	SEGW	
+src/commands/brainstorm.ts	withLabels	call:serializeMarkdown	NONE	not a stored page body: the markdown of an idea page this save just composed
+src/commands/brainstorm.ts	withLabels	field	NONE	not a stored page body: the markdown of an idea page this save just composed
 src/commands/core.ts	runCore	field	INLINE	
 src/commands/core.ts	setMarking	call:serializePageToMarkdown	INLINE	
 src/commands/core.ts	suggestCandidates	field	INLINE	
