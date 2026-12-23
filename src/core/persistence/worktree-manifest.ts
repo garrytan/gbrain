@@ -30,7 +30,7 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { opError } from '../ops/contract.ts';
 import { createProgress, type ProgressOptions } from '../progress.ts';
-import { hardenedGitSync, operatorConfigCoreSymlinks } from '../hardened-git.ts';
+import { hardenedGitSync, operatorConfigCoreSymlinks, unbornHead } from '../hardened-git.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
 import { digest, sha256 } from './digest.ts';
 import { isPhysicalRootMetadata } from './root-metadata.ts';
@@ -147,10 +147,39 @@ function trackedPaths(canonical: string): { paths: string[]; untracked: number; 
       `${rel} in ${canonical} has ${kind ? 'an unresolved merge between a file and a symlink' : `Git mode ${mode}`}, so no manifest was recorded. Ask the user to resolve it to one regular file or one symlink and commit, then run the step again.`);
     kinds.set(rel, kind);
   }
-  const others = hardenedGitSync(canonical, ['ls-files', '-z', '--others', '--exclude-standard'], GIT_LIMITS);
-  const untracked = others.ok ? others.stdout.toString('utf8').split('\0').filter(rel => rel && !excluded(rel)).length : 0;
+  const untracked = untrackedPaths(canonical)?.length ?? 0;
   return { paths: [...kinds.keys()].sort(), untracked, symlinks: new Set([...kinds].filter(([, kind]) => kind === 'symlink').map(([rel]) => rel)) };
 }
+
+/** The untracked files Git does not ignore, or null when Git cannot list them. */
+function untrackedPaths(canonical: string): string[] | null {
+  const others = hardenedGitSync(canonical, ['ls-files', '-z', '--others', '--exclude-standard'], GIT_LIMITS);
+  return others.ok ? others.stdout.toString('utf8').split('\0').filter(rel => rel && !excluded(rel)) : null;
+}
+
+/**
+ * #13737: what a Git checkout holds that its manifest does not cover and a fresh clone would not have: files Git neither
+ * tracks nor ignores (a page gbrain wrote and did not commit is one), stashes, and refs whose commits are in neither HEAD
+ * nor a remote-tracking branch. A reclone deletes the old checkout, so it asks this first. Empty for a directory without
+ * Git, whose manifest covers every file.
+ */
+export function workOnlyInCheckout(root: string): string[] {
+  const canonical = realpathSync(root);
+  if (detectManifestScope(canonical) !== 'git') return [];
+  const files = untrackedPaths(canonical);
+  const refs = hardenedGitSync(canonical, ['for-each-ref', '--format', '%(refname)', ...(unbornHead(canonical) ? [] : ['--no-merged', 'HEAD'])], GIT_LIMITS);
+  if (!files || !refs.ok) throw unreadableLocalWork(canonical);
+  const only = refs.stdout.toString('utf8').split('\n').filter(ref => ref && !ref.startsWith('refs/remotes/') && !ref.startsWith(REDACT_BACKUP_REFS)).filter(ref => {
+    const unpushed = hardenedGitSync(canonical, ['rev-list', '-1', '--stdin', ref, '--not', '--remotes'], GIT_LIMITS);
+    if (!unpushed.ok) throw unreadableLocalWork(canonical);
+    return unpushed.stdout.toString('utf8').trim() !== '';
+  });
+  return [...files, ...only.map(ref => ref === 'refs/stash' ? 'a Git stash' : ref.startsWith('refs/heads/') ? `commits on branch ${ref.slice('refs/heads/'.length)}` : `commits under ${ref}`)];
+}
+/** The copies a redacting push keeps for 7 days (git/redact-unpushed.ts): the branch already holds the same commits without the secrets. */
+const REDACT_BACKUP_REFS = 'refs/gbrain/backup/redact-';
+const unreadableLocalWork = (canonical: string) => unsafe('Git could not list what only this checkout holds.',
+  `Git could not read the untracked files or the branches of ${canonical}, so it was not replaced. Run git -C ${canonical} status, repair what it reports, then run the step again.`);
 
 type TrackedKind = 'file' | 'symlink';
 

@@ -23,7 +23,7 @@ export const SOURCE_LIFECYCLE_HELP = `Managed source administration:
   gbrain sources purge <archived-id> --confirm-destructive
   gbrain sources set-path <id> <verified-directory>
   gbrain sources set-path <id> --clear   (connector sources, or any relative local_path: clear it)
-  gbrain sources reclone <id>
+  gbrain sources reclone <id>   (deletes the old checkout with files Git ignores, such as .env; refuses while other work exists only there)
 
 All commands accept --request-id <uuid>, --expected-incarnation <uuid>, --dry-run,
 --brain <id>, and --json. Retain the returned request ID across retries. Rebind

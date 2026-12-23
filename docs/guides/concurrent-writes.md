@@ -854,7 +854,12 @@ candidate checkout; exclude GBrain ownership metadata when copying a candidate.
 A managed reclone reserves the configured recovery capacity before cloning and
 checks the full staged manifest before replacing the directory. If the old
 checkout is missing, its last verified manifest must still match the logical
-source; a stale remote is never accepted as recovery. Incomplete directory
+source; a stale remote is never accepted as recovery. A reclone deletes the old
+checkout, so it refuses and names what only that checkout has: files that aren't
+in Git, stashes, and commits on another branch or tag that no remote has. It
+checks again right before the swap and before it deletes the old folder. Files
+Git ignores, such as `.env`, are deleted without a question; copy them first.
+Incomplete directory
 replacement blocks that root until its recorded recovery finishes. Neither
 recovery nor lifecycle administration reverses a committed fact withdrawal.
 

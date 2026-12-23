@@ -13,6 +13,7 @@ import { parseSourceConfig } from '../sources-load.ts';
 import type { SourceLifecycleInput } from './source-lifecycle.ts';
 import type { TopologyCloneRecovery } from './topology-clone-model.ts';
 import { compactStoredManifest, getWorktreeBinding, humanManifestProgress, storedManifestScope, worktreeManifest } from './ownership.ts';
+import { workOnlyInCheckout } from './worktree-manifest.ts';
 import { hostIdFor } from './identity.ts';
 import { resolveCoordinationLock } from './coordination-lock.ts';
 import { acquireNativeLock, type NativeLockHandle } from './native-lock.ts';
@@ -79,6 +80,13 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
     {fix:{argv:['gbrain','sources','add',input.sourceId,'--path',target,'--json'],consent:[],actor:'agent',requires_exclusive:false,
       why:`Registers the existing directory as source ${input.sourceId} without cloning or overwriting it.`,
       verify:{argv:['gbrain','sources','list','--json']}}});
+  const refuseLocalWork=():void=>{
+    const only=input.operation==='reclone'&&existsSync(target)?workOnlyInCheckout(target):[];
+    if(only.length)throw opError('writer_manifest_mismatch','The checkout holds work that a fresh clone would not have, so it was not replaced.',
+      `Nothing was recloned. Only ${target} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Ask the user: commit and push what should stay or move it elsewhere, remove the rest, then run gbrain sources reclone ${input.sourceId} again.`,
+      {fix:writerStatusFix(input.sourceId)});
+  };
+  if(input.dryRun)refuseLocalWork();
   if(input.dryRun)return {dry_run:true,operation:input.operation,source_id:input.sourceId,path:target,source_incarnation:source?.incarnation??null};
   return withTopologyLocks(engine,input.sourceId,async bindings=>{
     if(input.operation==='add'&&bindings.some(binding=>!binding.unbound||binding.local_path!==target))throw opError('overlapping_path','A new clone cannot replace or nest inside an existing canonical worktree.',
@@ -99,6 +107,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
     let lockedConfig:unknown=input.config;
     try{
       const before=existsSync(target)?worktreeManifest(target,{progress:humanManifestProgress()}):null;
+      refuseLocalWork();
       const limits=await readJournalLimits(engine);
       const reserved=Math.min(limits.worktreeRecoveryBytes,limits.brainRecoveryBytes);
       const oldBytes=existsSync(target)?await topologyDirectoryBytes(target,reserved):0;
@@ -203,9 +212,11 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
       if(!accepted)throw error;
       // A commit may have succeeded even when its acknowledgment was lost.
       // Read the durable record before considering cleanup or retry.
-      try{accepted=await finishTopologyClone(engine,accepted.id,{},error);}catch{/* recovery remains durable and blocks this root */}
+      let blocked:unknown;
+      try{accepted=await finishTopologyClone(engine,accepted.id,{},error);}catch(e){blocked=e;/* recovery remains durable and blocks this root */}
       if(accepted.state==='committed')return topologyReceipt(accepted);
       if(accepted.state==='failed')return topologyReceipt(accepted);
+      if(blocked instanceof OperationError&&blocked.code==='recovery_required')throw blocked;
       throw new OperationError('recovery_required','The clone requires recovery before this worktree can publish.',
         `Inspect writer status and repeat lifecycle request_id ${requestId}.`);
     }finally{await newLock?.release();}

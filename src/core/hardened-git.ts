@@ -197,7 +197,8 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['check-ignore', new Set(['-z', '--stdin'])],
   ['diff-index', new Set(['--cached', '--quiet'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
-  ['rev-list', new Set(['-1', '--stdin'])],
+  ['rev-list', new Set(['-1', '--stdin', '--not', '--remotes'])],
+  ['for-each-ref', new Set(['--format', '--no-merged'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
