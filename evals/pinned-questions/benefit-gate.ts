@@ -239,7 +239,7 @@ export function paidArms(answerModel: string, guard: SpendGuard): Pick<GateOpts,
     },
     reader: async (req) => {
       guard.before();
-      const r = await gatewayChat({ model: normalizeModelId(req.model), system: req.system, messages: [{ role: 'user', content: req.user }], maxTokens: req.maxTokens, allowFallback: false });
+      const r = await gatewayChat({ model: normalizeModelId(req.model), system: req.system, messages: [{ role: 'user', content: req.user }], maxTokens: req.maxTokens, thinking: 'off', allowFallback: false });
       guard.add(priced(r.model || req.model, r.usage.input_tokens, r.usage.output_tokens));
       return { text: r.text, input_tokens: r.usage.input_tokens, output_tokens: r.usage.output_tokens, model: r.model };
     },
@@ -268,9 +268,10 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const seed = Number(flag('--seed') ?? 42);
-  const { resolveModel, TIER_DEFAULTS } = await import('../../src/core/model-config.ts');
+  const { resolveModel } = await import('../../src/core/model-config.ts');
+  const { frontierModel } = await import('../../src/core/eval/frontier-models.ts');
   const answerModel = flag('--answer-model') ?? await resolveModel(null, { configKey: 'models.standing_questions', tier: 'deep', fallback: 'opus' });
-  const readerModel = flag('--reader-model') ?? TIER_DEFAULTS.reasoning;
+  const readerModel = flag('--reader-model') ?? frontierModel('anthropic/sonnet');
   const workload = generateWorkload(seed, Number(flag('--entities') ?? 4), Number(flag('--batches') ?? 3));
   const json = args.includes('--json');
   if (args.includes('--plan') || (!args.includes('--offline') && !args.includes('--run'))) {

@@ -16,6 +16,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runEvalLongMemEval } from '../src/commands/eval-longmemeval.ts';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
+import { READER_THINKING_MAX_TOKENS } from '../src/eval/longmemeval/reader.ts';
+import { judgeOutputCap } from '../src/eval/longmemeval/judge.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { enableDecideEvalOverride } from '../src/core/ai/decide/config.ts';
 import { countCJKAwareWords } from '../src/core/cjk.ts';
@@ -165,8 +168,8 @@ describe('eval longmemeval --call-plan', () => {
       expect(r.scope).toBe('full');
       expect(r.model).toMatch(/^[a-z-]+:/);
     }
-    expect(p.rows.reader).toMatchObject({ calls: String(QUESTIONS.length), max_out_tokens: '1024', model: 'anthropic:claude-sonnet-5-5' });
-    expect(p.rows.judge).toMatchObject({ calls: String(QUESTIONS.length), max_out_tokens: '16', model: 'openai:gpt-4o' });
+    expect(p.rows.reader).toMatchObject({ calls: String(QUESTIONS.length), max_out_tokens: String(READER_THINKING_MAX_TOKENS), model: frontierModel('anthropic/sonnet') });
+    expect(p.rows.judge).toMatchObject({ calls: String(QUESTIONS.length), max_out_tokens: String(judgeOutputCap(frontierModel('openai/frontier'))), model: frontierModel('openai/frontier') });
     expect(p.rows.expansion).toMatchObject({ model: 'anthropic:claude-haiku-4-5-20251001', max_out_tokens: '64000' });
     expect(p.rows.synopsis!.max_out_tokens).toBe('200');
     expect(p.rows.trajectory_extract!.max_out_tokens).toBe('2000');

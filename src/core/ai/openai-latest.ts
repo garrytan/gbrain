@@ -46,6 +46,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, statSync } from 'no
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { configDir } from '../config.ts';
+import { frontierModel } from '../eval/frontier-models.ts';
 import { canonicalLookup } from '../model-pricing.ts';
 import { providerDeclineRecord } from '../setup/local-receipts.ts';
 // Type-only import — erased at compile, so no runtime cycle with
@@ -251,10 +252,10 @@ export function latestOpenAITiers(tier?: ModelTier): OpenAITierPick | string | n
 }
 
 /**
- * Sync read of discovered OpenAI frontier Astra availability:
+ * Sync read of whether the account lists the eval list's OpenAI frontier model (Astra today):
  * - undefined when discovery has not recorded frontier_astra yet (fresh/offline/legacy cache)
- * - 'openai:gpt-6.3-astra' when discovery saw gpt-6.3-astra on the account and it is priced
- * - null when discovery succeeded on this account without listing gpt-6.3-astra
+ * - its `openai:` id when discovery saw it on the account and it is priced
+ * - null when discovery succeeded on this account without listing it
  */
 export function latestOpenAIFrontierAstra(): string | null | undefined {
   const openaiCache = readCacheFile()?.openai;
@@ -415,9 +416,8 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
           `staying on the newest PRICED family so budget caps keep working. Add the pricing row to adopt it.\n`,
         );
       }
-      const frontierAstra = ids.includes('gpt-6.3-astra') && canonicalLookup('openai:gpt-6.3-astra') !== undefined
-        ? 'openai:gpt-6.3-astra'
-        : null;
+      const frontier = frontierModel('openai/frontier');
+      const frontierAstra = ids.includes(frontier.slice('openai:'.length)) && canonicalLookup(frontier) !== undefined ? frontier : null;
       if (!tiers && frontierAstra === null) {
         // Non-empty model list with neither rankable priced chat tiers nor
         // frontier Astra: preserve same-account prior tiers and retry on the

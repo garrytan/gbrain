@@ -45,6 +45,7 @@ import { join } from 'path';
 import { execFileSync } from '../core/spawn.ts';
 import { type BenchmarkEngineKind, brainRecycler, createBenchmarkBrain, LME_BRAIN_RECYCLE_EVERY, openFirstBenchmarkBrain, parseBenchmarkEngineKind, resetTables } from '../eval/longmemeval/harness.ts';
 export { LME_BRAIN_RECYCLE_EVERY };
+import { frontierJudgeFor, frontierModel } from '../core/eval/frontier-models.ts';
 import { haystackToPages, normalizeSessions } from '../eval/longmemeval/adapter.ts';
 import {
   generateAnswer,
@@ -53,11 +54,11 @@ import {
   readerConfigHash,
   renderRetrievedAsHypothesis,
   resolveReaderConfig,
+  withThinkingRoom,
   type ReaderConfig,
 } from '../eval/longmemeval/reader.ts';
 import { recordPostSearchTelemetry } from '../eval/longmemeval/sanitize.ts';
 import {
-  DEFAULT_JUDGE_MODEL,
   JUDGE_MAX_TOKENS,
   JUDGE_METHODOLOGY_NOTE,
   JUDGE_PROMPT_VERSION,
@@ -205,6 +206,7 @@ interface ParsedArgs {
   record: boolean;
   /** `--judge`: LLM-judge each answer (implies --by-type: qa_accuracy lands on the summary line). */
   judge: boolean;
+  /** Empty until the reader model is known, then `frontierJudgeFor(reader)` unless `--judge-model` named one. */
   judgeModel: string;
   /** Judge spend cap in USD; null = `--max-usd off`. */
   maxUsd: number | null;
@@ -370,14 +372,14 @@ const LME_FLAGS: LmeFlag[] = [
     apply: (o) => { o.record = true; } },
   { name: '--judge', help: [
       'LLM-judge each answer against the gold with the official LongMemEval',
-      `evaluate_qa.py prompts (temperature 0, max_tokens ${JUDGE_MAX_TOKENS}). Implies --by-type:`,
+      `evaluate_qa.py prompts (thinking low, max_tokens ${JUDGE_MAX_TOKENS} or more). Implies --by-type:`,
       'the summary line gains a qa_accuracy block whose headline scores judge',
       'errors as incorrect. Incompatible with --retrieval-only. With',
       '--resume-from FILE: judge-only backfill of rows lacking a settled verdict',
       '(no reader call; rows with judge_error are re-judged), then qa_accuracy',
       'is rebuilt from ALL rows and FILE is rewritten with the judged rows.'],
     apply: (o) => { o.judge = true; o.byType = true; } },
-  { name: '--judge-model', arg: 'M', help: [`Judge model (default: ${DEFAULT_JUDGE_MODEL}, the official scorer's model).`],
+  { name: '--judge-model', arg: 'M', help: [`Judge model (default: ${frontierModel('openai/frontier')}, or ${frontierModel('anthropic/opus')} when the reader is an OpenAI model).`],
     apply: (o, v) => { o.judgeModel = normalizeModelId(v, 'openai'); } },
   { name: '--max-usd', arg: 'N|off', help: [
       'Cap on JUDGE spend only, in USD (default: 5) — the reader / extractor',
@@ -426,7 +428,7 @@ function parseArgs(args: string[]): ParsedArgs {
     capturePool: false,
     record: false,
     judge: false,
-    judgeModel: DEFAULT_JUDGE_MODEL,
+    judgeModel: '',
     maxUsd: 5,
     yes: false,
     judgeConcurrency: 1,
@@ -717,8 +719,10 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     cliFlag: opts.model,
     configKey: 'models.eval.longmemeval',
     envVar: 'GBRAIN_MODEL',
-    fallback: 'sonnet',
+    fallback: frontierModel('anthropic/sonnet'),
   });
+  opts.judgeModel ||= frontierJudgeFor(model);
+  if (opts.readerMaxTokens === undefined) readerConfig = withThinkingRoom(readerConfig, model);
   const extractorModel = trajectoryEnabled
     ? await resolveModel(null, {
         cliFlag: runOpts.extractorModel,

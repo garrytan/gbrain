@@ -28,15 +28,15 @@ import { chat, thinkingOffOutputCap } from '../../src/core/ai/gateway.ts';
 import { isNativeAnthropicAdaptiveOnly } from '../../src/core/ai/thinking-off.ts';
 import { configureEvalGateway } from '../../src/eval/shared/gateway-bootstrap.ts';
 import { canonicalLookup } from '../../src/core/model-pricing.ts';
-import { DEFAULT_ALIASES } from '../../src/core/model-config.ts';
+import { frontierModel } from '../../src/core/eval/frontier-models.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 
 export const MODEL_ALIASES: Record<string, string> = {
-  opus:   DEFAULT_ALIASES.opus!,
-  sonnet: DEFAULT_ALIASES.sonnet!,
-  haiku:  DEFAULT_ALIASES.haiku!,
+  opus:   frontierModel('anthropic/opus'),
+  sonnet: frontierModel('anthropic/sonnet'),
+  haiku:  frontierModel('anthropic/haiku'),
 };
 
 export const MODEL_ID = MODEL_ALIASES.opus!;

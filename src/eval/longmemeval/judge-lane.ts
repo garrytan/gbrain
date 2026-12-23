@@ -9,7 +9,7 @@
  * injected judge client and in-place row updates. No engine, no file I/O.
  *
  * INVARIANT (D33): a row's `judge_config_hash` covers the judge pins (model,
- * prompt version, max_tokens, temperature) AND the reader pins the row was
+ * prompt version, max_tokens, thinking) AND the reader pins the row was
  * produced under (reader model, reader prompt sha, k, reader max_tokens). A
  * backfill hashes each prior row from the row's OWN recorded reader pins when
  * present, so a file answered by another reader is never relabelled as this
@@ -17,16 +17,17 @@
  * `--allow-mixed-run-config`.
  */
 
+import { getRecipe } from '../../core/ai/recipes/index.ts';
+import { splitProviderModelId } from '../../core/model-id.ts';
 import { runWithLimit } from '../../core/worker-pool.ts';
 import { estimateTokens } from '../../core/search/token-budget.ts';
 import { BudgetLedger, isJudgeModelPriced } from '../shared/judge-runner.ts';
 import {
-  JUDGE_MAX_TOKENS,
   JUDGE_PROMPT_VERSION,
-  JUDGE_TEMPERATURE,
   errorJudgeFields,
   estimateJudgeRunUsd,
   judgeConfigHash,
+  judgeOutputCap,
   judgePromptKind,
   judgeRow,
   stripJudgeFields,
@@ -62,8 +63,8 @@ export function makeJudgeConfigHasher(judgeModel: string, run: ReaderPins): (row
   return (row) => judgeConfigHash({
     judge_model: judgeModel,
     prompt_version: JUDGE_PROMPT_VERSION,
-    max_tokens: JUDGE_MAX_TOKENS,
-    temperature: JUDGE_TEMPERATURE,
+    max_tokens: judgeOutputCap(judgeModel),
+    thinking: 'off',
     reader_model: typeof row.reader_model === 'string' ? row.reader_model : run.model,
     reader_prompt_sha: typeof row.reader_prompt_sha === 'string' ? row.reader_prompt_sha : run.prompt_sha,
     context: {
@@ -138,6 +139,11 @@ export type JudgePreflightResult =
   | { ok: true; estUsd: number | null; ledger: BudgetLedger; lines: string[] }
   | { ok: false; exitCode: 1 | 2; message: string };
 
+function judgeKeyNames(model: string): string {
+  const { provider } = splitProviderModelId(model);
+  return (provider ? getRecipe(provider)?.auth_env?.required : undefined)?.join(', ') || "that provider's API key";
+}
+
 /**
  * Availability → pricing → estimate → cap. Exit 1 when the judge model has
  * no usable provider; exit 2 when a budget is set against an unpriced model
@@ -147,7 +153,7 @@ export function judgePreflight(input: JudgePreflightInput): JudgePreflightResult
   if (!input.available) {
     return {
       ok: false, exitCode: 1,
-      message: `--judge: no usable chat provider for judge model ${input.judgeModel}. Set OPENAI_API_KEY (or pass --judge-model <provider:model> for a configured provider).`,
+      message: `--judge: no usable chat provider for judge model ${input.judgeModel}. Set ${judgeKeyNames(input.judgeModel)} (or pass --judge-model <provider:model> for a configured provider).`,
     };
   }
   const priced = isJudgeModelPriced(input.judgeModel, input.overrides);

@@ -30,7 +30,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { haystackToPages } from './adapter.ts';
 import { EXTRACTOR_MAX_TOKENS, EXTRACTOR_SYSTEM_PROMPT } from './extract.ts';
-import { buildJudgePrompt, JUDGE_MAX_TOKENS } from './judge.ts';
+import { buildJudgePrompt, judgeOutputCap } from './judge.ts';
 import { selectBackfillRows, type RowLike } from './judge-lane.ts';
 import { classifyIntent } from './intent.ts';
 import { sessionIdFromSlug } from './metrics.ts';
@@ -351,14 +351,14 @@ export async function buildLmeCallPlan(input: LmeCallPlanInput): Promise<CallPla
     }
     if (opts.judge) {
       const prompt = buildJudgePrompt({ question_id: q.question_id, question_type: q.question_type, question, answer: String(q.answer ?? ''), hypothesis: '' }).prompt;
-      add('judge', opts.judgeModel, 1, planTokens(prompt) + readerConfig.maxTokens, JUDGE_MAX_TOKENS);
+      add('judge', opts.judgeModel, 1, planTokens(prompt) + readerConfig.maxTokens, judgeOutputCap(opts.judgeModel));
     }
   }
   if (opts.judge && opts.resumeFromPath && existsSync(opts.resumeFromPath)) {
     const sel = selectBackfillRows(readJsonlRows(opts.resumeFromPath), { questionByQid: input.questionByQid, hashFor: input.judgeHashFor });
     for (const r of sel.candidates) {
       const q = input.questionByQid.get(String(r.question_id))!;
-      add('judge', opts.judgeModel, 1, planTokens(buildJudgePrompt({ question_id: q.question_id, question_type: q.question_type, question: q.question, answer: String(q.answer ?? ''), hypothesis: String(r.hypothesis ?? '') }).prompt), JUDGE_MAX_TOKENS);
+      add('judge', opts.judgeModel, 1, planTokens(buildJudgePrompt({ question_id: q.question_id, question_type: q.question_type, question: q.question, answer: String(q.answer ?? ''), hypothesis: String(r.hypothesis ?? '') }).prompt), judgeOutputCap(opts.judgeModel));
     }
     if (sel.candidates.length > 0) bindInput(root, opts.resumeFromPath, '--resume-from file (judge backfill rows)', plan);
   }
@@ -381,8 +381,8 @@ export async function buildLmeCallPlan(input: LmeCallPlanInput): Promise<CallPla
   if (has('trajectory_extract')) pre.push(`trajectory_extract model ${input.extractorModel} from env GBRAIN_MODEL, else the utility tier default keyed on provider keys (${envState(['GBRAIN_MODEL', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'])}; ~/.gbrain/config.json keys also count); one call per distinct session page`);
   if (has('synopsis')) pre.push(`synopsis model ${synopsis!.model} from env GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL, else the utility tier default (${envState(['GBRAIN_CONTEXTUAL_SYNOPSIS_MODEL', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'])}); the synopsis lane honours chat_fallback_chain, whose fallback models are not priced here; spend cap --synopsis-max-usd ${opts.synopsis.maxUsd} stops the run early`);
   if (has('fact_keys')) pre.push(`fact_keys model ${factArm!.arm.model} (${factArm!.arm.extractor} extractor) from --fact-keys-model, else ${factArm!.arm.extractor === 'paper' ? 'env GBRAIN_MODEL or the utility tier default' : 'the facts extraction model'} (${envState(['GBRAIN_MODEL'])}); spend cap --fact-keys-max-usd ${opts.arms.factKeysMaxUsd} errors later questions`);
-  if (has('reader')) pre.push(`reader model ${readerModel} from ${opts.model ? '--model' : `env GBRAIN_MODEL, else alias sonnet (${envState(['GBRAIN_MODEL'])})`}; reader in_tokens bound each question's ${opts.topK} largest rendered sessions${readerTrajectoryQuestions > 0 ? ` plus a full trajectory block (100 one-row groups, 500-character row text, 64-character entity/metric/unit/period) on ${readerTrajectoryQuestions} routed question(s)` : ''}`);
-  if (has('judge')) pre.push(`judge model ${opts.judgeModel} (--judge-model, default openai:gpt-4o); live hypotheses are bounded at the reader's ${readerConfig.maxTokens} max tokens; spend cap --max-usd ${opts.maxUsd === null ? 'off' : opts.maxUsd} soft-stops judging`);
+  if (has('reader')) pre.push(`reader model ${readerModel} from ${opts.model ? '--model' : `env GBRAIN_MODEL, else the newest Sonnet (${envState(['GBRAIN_MODEL'])})`}; reader in_tokens bound each question's ${opts.topK} largest rendered sessions${readerTrajectoryQuestions > 0 ? ` plus a full trajectory block (100 one-row groups, 500-character row text, 64-character entity/metric/unit/period) on ${readerTrajectoryQuestions} routed question(s)` : ''}`);
+  if (has('judge')) pre.push(`judge model ${opts.judgeModel} (--judge-model, default: the newest frontier model of a family other than the reader's); live hypotheses are bounded at the reader's ${readerConfig.maxTokens} max tokens; spend cap --max-usd ${opts.maxUsd === null ? 'off' : opts.maxUsd} soft-stops judging`);
   return plan;
 }
 

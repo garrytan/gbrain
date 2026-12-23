@@ -26,6 +26,7 @@ import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getCh
 import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
 import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
+import { frontierModel } from '../core/eval/frontier-models.ts';
 import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
@@ -343,6 +344,9 @@ export function substituteUnavailableDefaultSlots(
     const { provider, model } = splitProviderModelId(modelId);
     const resolvedModel = (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
     const fam = providerFamily(modelId);
+    // Opus 5.5 and Opus 5.6 are one judge: an install's older chat model never takes a second seat beside the panel's newer one.
+    const claude = fam === 'anthropic' ? /^claude-(opus|sonnet|haiku|fable)-/.exec(resolvedModel)?.[1] : undefined;
+    if (claude) return `anthropic:${claude}`;
     return fam ? `${fam}:${resolvedModel}` : resolvedModel;
   };
 
@@ -369,13 +373,13 @@ export function substituteUnavailableDefaultSlots(
   for (const entry of PROVIDER_TIER_DEFAULTS) {
     const deep = entry.provider === 'openai'
       ? (discoveredOpenAIFrontier === null ? entry.tiers('deep') : (discoveredOpenAIFrontier ?? CROSS_MODAL_OPENAI_FRONTIER_MODEL))
-      : entry.tiers('deep');
+      : entry.provider === 'anthropic' ? frontierModel('anthropic/opus') : entry.tiers('deep');
     if (isAvailable('chat', deep)) {
       providerDeepDefaults.push(deep);
       const fam = providerFamily(deep);
       if (fam) availableFamilies.add(fam);
     }
-    const reasoning = entry.tiers('reasoning');
+    const reasoning = entry.provider === 'anthropic' ? frontierModel('anthropic/sonnet') : entry.tiers('reasoning');
     if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
   }
   const hasMultiKeyedProviders = availableFamilies.size >= 2;

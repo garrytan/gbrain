@@ -79,7 +79,9 @@ export interface RunJudgeOpts {
   system?: string;
   maxTokens: number;
   maxRetries?: number;
-  temperature: number;
+  temperature?: number;
+  /** `'off'`: the lowest thinking setting the model accepts (`ChatOpts.thinking`). Pass a `maxTokens` that leaves room for it. */
+  thinking?: 'off';
   /**
    * Dataset-specific verdict rule over the trimmed, non-empty completion.
    * Return null when the text is neither a yes nor a no → `malformed`.
@@ -244,7 +246,8 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
         messages: [{ role: 'user', content: opts.prompt }],
         maxTokens: opts.maxTokens,
         ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
-        temperature: opts.temperature,
+        ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+        ...(opts.thinking ? { thinking: opts.thinking } : {}),
         ...(opts.signal ? { abortSignal: opts.signal } : {}),
         allowFallback: false,
       });

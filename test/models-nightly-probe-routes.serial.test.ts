@@ -12,6 +12,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { runModels } from '../src/commands/models.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
@@ -27,6 +28,8 @@ class StubConfigEngine {
     return { source_id: 'default' };
   }
 }
+
+const OPUS_SEAT = frontierModel('anthropic/opus');
 
 /** The reporter's DB plane: tiers on claude-cli, no per-task or default key. */
 const REPORTED_TIERS: Record<string, string> = {
@@ -96,7 +99,7 @@ describe('gbrain models — nightly quality probe routes', () => {
     }), ['--json']));
 
     expect(report.nightly_probe.reader).toEqual({ model: 'claude-cli:claude-fable-5', source: 'config: models.eval.longmemeval' });
-    expect(report.nightly_probe.slots[1]).toEqual({ id: 'B', model: 'anthropic:claude-opus-5-5', source: 'panel default' });
+    expect(report.nightly_probe.slots[1]).toEqual({ id: 'B', model: OPUS_SEAT, source: 'panel default' });
   });
 
   test('text: a nightly probe block after the per-task rows lists every route with its source', async () => {
@@ -108,7 +111,7 @@ describe('gbrain models — nightly quality probe routes', () => {
     expect(block).toMatch(/reader \(LongMemEval answers\)\s+→ claude-cli:claude-opus-5-5\s+\[config: models\.tier\.reasoning\]/);
     expect(block).toMatch(/extractor \(trajectory claims\)\s+→ claude-cli:claude-sonnet-5\s+\[config: models\.tier\.utility\]/);
     expect(block).toMatch(/judge slot A\s+→ claude-cli:claude-opus-5-5\s+\[substitute for google:gemini-4-neon \(no usable provider\)\]/);
-    expect(block).toMatch(/judge slot B\s+→ anthropic:claude-opus-5-5\s+\[panel default\]/);
+    expect(block).toMatch(new RegExp(`judge slot B\\s+→ ${OPUS_SEAT}\\s+\\[panel default\\]`));
     expect(block).toMatch(/judge slot C\s+→ claude-cli:claude-opus-5-5\s+\[substitute for deepseek:deepseek-v4-pro \(no usable provider\)\]/);
     expect(block).toContain(`\n  Note: ${environmentNote(home)}\n`);
   });

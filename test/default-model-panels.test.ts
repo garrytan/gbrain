@@ -14,6 +14,7 @@ import { describe, expect, test } from 'bun:test';
 import { DEFAULT_MODEL_PANEL } from '../src/core/takes-quality-eval/runner.ts';
 import { getPricing } from '../src/core/takes-quality-eval/pricing.ts';
 import { getRecipe } from '../src/core/ai/recipes/index.ts';
+import { frontierModel } from '../src/core/eval/frontier-models.ts';
 import { splitProviderModelId } from '../src/core/model-id.ts';
 import { canonicalLookup } from '../src/core/model-pricing.ts';
 
@@ -40,10 +41,10 @@ describe('takes-quality DEFAULT_MODEL_PANEL ↔ recipe consistency', () => {
     }
   });
 
-  test('panel pins the 3-provider frontier defaults (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+  test('panel pins the 3-provider frontier defaults (newest Gemini, newest Opus, DeepSeek V4 Pro)', () => {
     expect([...DEFAULT_MODEL_PANEL]).toEqual([
-      'google:gemini-4-neon',
-      'anthropic:claude-opus-5-5',
+      frontierModel('google/frontier'),
+      frontierModel('anthropic/opus'),
       'deepseek:deepseek-v4-pro',
     ]);
   });
