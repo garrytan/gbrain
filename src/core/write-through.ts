@@ -136,8 +136,8 @@ export interface WritePageThroughOpts {
   fileText?: string;
   /** Body-only mirror callers (e.g. post-purge derived-page scrub mirrors) pass the matched stored page so DB-only safety metadata is not treated as a frontmatter edit. */
   preserveBodyOnlyStored?: Pick<Page, 'type' | 'frontmatter'> | null;
-  /** Erasure mirrors must not let an unspliceable raw frontmatter block cancel removing purged text from disk: fall back to the canonical render with a warning rather than skipping. */
-  allowCanonicalFallbackOnUnspliceable?: boolean;
+  /** Erasure mirrors must not let an unspliceable frontmatter block or CRLF cap expansion cancel removing purged text from disk: fall back to a fitting canonical render with a warning rather than skipping. */
+  allowCanonicalFallbackForErasure?: boolean;
 }
 
 export function withNoRepoWriteThroughWarning<T extends { written: boolean; skipped?: string; warning?: string }>(result: T, sourceId: string, operation = 'put_page'): T {
@@ -569,7 +569,7 @@ export async function writePageThrough(
           : null
       : null;
     if (preservedRes?.kind === 'unspliceable') {
-      if (opts.allowCanonicalFallbackOnUnspliceable) {
+      if (opts.allowCanonicalFallbackForErasure) {
         opts.logger?.warn(`[write-through] ${slug}: cannot splice frontmatter without rewriting raw YAML syntax; falling back to canonical render for erasure mirror`);
       } else {
         opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
@@ -577,8 +577,12 @@ export async function writePageThrough(
       }
     }
     if (preservedRes?.kind === 'over_push_scan_cap') {
-      opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
-      return { written: false, skipped: 'over_push_scan_cap' };
+      if (opts.allowCanonicalFallbackForErasure && rendered !== null && Buffer.byteLength(rendered, 'utf-8') <= PUSH_SCAN_MAX_FILE_BYTES) {
+        opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap; falling back to canonical render for erasure mirror`);
+      } else {
+        opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+        return { written: false, skipped: 'over_push_scan_cap' };
+      }
     }
     const md = preservedRes?.kind === 'preserved' ? preservedRes.content : rendered;
 
@@ -595,7 +599,7 @@ export async function writePageThrough(
         ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug, undefined, opts.preserveBodyOnlyStored, PUSH_SCAN_MAX_FILE_BYTES)
         : null;
       if (streamedRes?.kind === 'unspliceable') {
-        if (opts.allowCanonicalFallbackOnUnspliceable) {
+        if (opts.allowCanonicalFallbackForErasure) {
           opts.logger?.warn(`[write-through] ${slug}: cannot splice segmented frontmatter without rewriting raw YAML syntax; falling back to canonical render for erasure mirror`);
         } else {
           opts.logger?.warn(`[write-through] ${slug}: cannot safely splice segmented frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
@@ -603,8 +607,12 @@ export async function writePageThrough(
         }
       }
       if (streamedRes?.kind === 'over_push_scan_cap') {
-        opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
-        return { written: false, skipped: 'over_push_scan_cap' };
+        if (opts.allowCanonicalFallbackForErasure && finalStreamed.bytes <= PUSH_SCAN_MAX_FILE_BYTES) {
+          opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap; falling back to canonical render for erasure mirror`);
+        } else {
+          opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+          return { written: false, skipped: 'over_push_scan_cap' };
+        }
       }
       if (streamedRes?.kind === 'preserved') finalStreamed = streamedRes.content;
     }

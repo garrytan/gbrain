@@ -458,6 +458,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     multiPageTargets?: boolean;
     /** Skip matched-file frontmatter re-splicing when the caller already verified exact pre-spliced file bytes (e.g. speaker backfill). */
     exactContent?: boolean;
+    /** Erasure mirrors fall back to canonical scrubbed bytes if raw frontmatter cannot be spliced or would cross the scan cap. */
+    allowCanonicalFallbackForErasure?: boolean;
     mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
@@ -666,7 +668,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       const edited = labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack);
       return { path, root, content: edited, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(edited !== content ? { unverifiedRawFrontmatter: true } : {}) };
     }
-    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, clock: options.clock });
+    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, allowCanonicalFallbackForErasure: options.allowCanonicalFallbackForErasure, clock: options.clock });
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);

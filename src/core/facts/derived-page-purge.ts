@@ -22,6 +22,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { resolvePageWriteTarget, writePageThrough } from '../write-through.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
@@ -1212,12 +1213,11 @@ export async function mirrorScrubbedDerivedPagesToDisk(
           sourceId,
           expectedFileHash: preHash,
           preserveBodyOnlyStored: snapshot.page,
-          allowCanonicalFallbackOnUnspliceable: true,
+          allowCanonicalFallbackForErasure: true,
         });
         continue;
       }
       let strippedDisk = false;
-      const scrubbedDisk: { text: string | null } = { text: null };
       const dropByNum = new Map<number, ScrubbedFactMarker[]>();
       const dropByClaim = new Set<string>();
       for (const marker of scrubbed) {
@@ -1237,19 +1237,20 @@ export async function mirrorScrubbedDerivedPagesToDisk(
         });
         if (next === fileBytes) return null;
         strippedDisk = true;
-        scrubbedDisk.text = next;
         return next;
       };
       const check = await replaceableFile(engine, sourceId, target.slug, resolved.filePath, alsoHeldAs);
-      if (!check.ok || check.expectedFileBytes === null || !strippedDisk || scrubbedDisk.text === null) continue;
-      const pureCrlf = /\r\n/.test(check.expectedFileBytes) && !/(?<!\r)\n/.test(check.expectedFileBytes);
-      const finalScrubbedText = pureCrlf ? scrubbedDisk.text.replace(/(?<!\r)\n/g, '\r\n') : scrubbedDisk.text;
+      if (!check.ok || check.expectedFileBytes === null || !strippedDisk) continue;
+      const parsedDisk = parseMarkdown(check.expectedFileBytes, `${target.slug}.md`);
+      const preserveBodyOnlyStored = parsedDisk.type === snapshot.page.type
+        || snapshot.page.frontmatter?.legacy_type === parsedDisk.type
+        ? snapshot.page
+        : undefined;
       await writePageThrough(engine, target.slug, {
         sourceId,
         expectedFileBytes: check.expectedFileBytes,
-        fileText: finalScrubbedText,
-        preserveBodyOnlyStored: snapshot.page,
-        allowCanonicalFallbackOnUnspliceable: true,
+        preserveBodyOnlyStored,
+        allowCanonicalFallbackForErasure: true,
       });
     } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB scrub intact
       rethrowCapabilityRefusal(err);

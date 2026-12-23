@@ -256,15 +256,21 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   let mirrorUnverified = false;
   const targetEntry = effect.data.targets?.find(t => t.slug === snapshot.page.slug);
   const mirrorStrippedRows = targetEntry?.revision === snapshot.revision ? effect.data.stripped_rows?.[snapshot.page.slug] : undefined;
+  const approved = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file : undefined;
   try {
     file = binding?.local_path ? await prepareFileTarget(engine, { ...effect, slug: snapshot.page.slug }, snapshot,
-      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, { allowMissing: true, between: keep, ...(mirrorStrippedRows?.length ? { mirrorStrippedRows } : {}) }) : undefined;
+      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, {
+        allowMissing: true,
+        between: keep,
+        exactContent: Boolean(approved),
+        allowCanonicalFallbackForErasure: !approved,
+        ...(mirrorStrippedRows?.length ? { mirrorStrippedRows } : {}),
+      }) : undefined;
     if (!file || snapshot.page.deleted_at || !existsSync(file.path)) {
       // A withdrawal cannot resurrect a deleted or missing physical page.
       await materializeAndAdvance(engine, effect, snapshot, opts.hostId);
       return;
     }
-    const approved = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file : undefined;
     if (approved && file.expectedBeforeHash !== approved.file_sha256) { await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'preview_changed'); return; }
     if (segmented) await assertSegmentedMirrorGate(engine, effect, snapshot.page.slug, opts.hostId);
     if (segmented) {
@@ -274,11 +280,7 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
         const preserved = headPrefix && !isCanonicalJsonbFileHead(headPrefix, snapshot.page.slug)
           ? await preserveStreamedFileFrontmatter(engine, headPrefix, rawStream, snapshot.page.slug, undefined, snapshot.page)
           : null;
-        if (preserved?.kind === 'unspliceable' || preserved?.kind === 'over_push_scan_cap') {
-          throw opError('source_changed', 'The withdrawal mirror cannot safely preserve raw frontmatter on this segmented file.',
-            'Resolve the file frontmatter or line endings directly so the withdrawal mirror can rewrite it without altering unrelated YAML.',
-            { detail: 'file_database_drift' });
-        }
+        // Erasure mirror: never treat unspliceable/over-cap raw frontmatter as drift and leave purged text on disk.
         content = preserved?.kind === 'preserved' ? preserved.content : rawStream;
         mirrorUnverified = preserved?.kind === 'preserved' && preserved.unverifiedRawFrontmatter
           && !await addsOnlyPageWrite(file.root, file.path, preserved.preservedHead, preserved.renderedHead, opts.signal);

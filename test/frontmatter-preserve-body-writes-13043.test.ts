@@ -2147,11 +2147,145 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       // ordinary write-through still fails closed (frontmatter_unspliceable), while erasure-mirror fallback writes cleanly.
       const ordinaryRes = await writePageThrough(engine, targetSegUnspliceable, { sourceId: 'default' });
       expect(ordinaryRes).toMatchObject({ written: false, skipped: 'frontmatter_unspliceable' });
-      const fallbackRes = await writePageThrough(engine, targetSegUnspliceable, { sourceId: 'default', allowCanonicalFallbackOnUnspliceable: true });
+      const fallbackRes = await writePageThrough(engine, targetSegUnspliceable, { sourceId: 'default', allowCanonicalFallbackForErasure: true });
       expect(fallbackRes.written).toBe(true);
       const segFallbackAfter = readFileSync(segFallbackFile, 'utf8');
       expect(segFallbackAfter).not.toContain(segClaim2);
       expect(segFallbackAfter).toContain(directClaim);
+    } finally {
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'").catch(() => undefined);
+      await env.close();
+      _resetWriteThroughCacheForTest();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  test('unmanaged inline retention purge catches up stale disk file matching older page_versions row without overwriting newer DB text', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-13043-purge-stale-'));
+    const env = backend === 'postgres' ? (await pgTemplate!.clone()) : { engine: classicPglite!, close: async () => {} };
+    const engine = env.engine;
+    const mkRow = (rowNum: number, claim: string, context: string): ParsedFact => ({
+      rowNum,
+      kind: 'fact',
+      claim,
+      active: true,
+      validFrom: '2026-12-22',
+      validUntil: undefined,
+      notability: 'high',
+      visibility: 'world',
+      context,
+      source: 'mcp:put_page',
+      confidence: 0.95,
+    });
+    const sourceA = 'meetings/q4-stale-src';
+    const targetB = 'companies/acme-stale-target';
+    const derivedClaim = 'Purge target derived claim stale test 9101';
+    const directClaim = 'Direct retained claim stale test 9102';
+    try {
+      _resetWriteThroughCacheForTest();
+      await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [tmp]);
+      mkdirSync(join(tmp, 'companies'), { recursive: true });
+      const fence = renderFactsTable([mkRow(1, derivedClaim, sourceA), mkRow(2, directClaim, 'owner note')]);
+      const v1Disk = '---\n# keep stale test comment\ntype: company\ntitle: Acme Stale Target\nzip: 02134\n---\n\n# Acme Stale Target\n\nOld v1 disk body.\n\n## Facts\n\n' + fence + '\n';
+      const v2Live = '---\ntype: company\ntitle: Acme Stale Target\nzip: 2134\n---\n\n# Acme Stale Target\n\nNewer v2 DB body written while disk stayed at v1.\n\n## Facts\n\n' + fence + '\n';
+      const fileB = join(tmp, targetB + '.md');
+      writeFileSync(fileB, v1Disk, 'utf8');
+      await engine.putPage(sourceA, { type: 'meeting', title: 'Q4 Stale Src', compiled_truth: '# Q4 Stale Src\n\nSource.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+      await importFromContent(engine, targetB, v1Disk, { noEmbed: true, sourceId: 'default', sourcePath: targetB + '.md' });
+      // Advance DB to v2 (creating a page_versions row for v1) WITHOUT rewriting fileB on disk.
+      await importFromContent(engine, targetB, v2Live, { noEmbed: true, sourceId: 'default', sourcePath: targetB + '.md' });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [targetB], deferEmbedding: true });
+      const [srcARow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = $1", [sourceA]);
+      const [fDerived] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id = 'default' AND fact = $1", [derivedClaim]);
+      await recordDerivationInputs(engine, { table: 'facts', id: Number(fDerived!.id), sourceId: 'default' }, [{ table: 'pages', id: Number(srcARow!.id) }]);
+
+      await engine.softDeletePage(sourceA, { sourceId: 'default' });
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.slugs).toContain(sourceA);
+
+      const diskAfter = readFileSync(fileB, 'utf8');
+      expect(diskAfter).not.toContain(derivedClaim);
+      expect(diskAfter).toContain(directClaim);
+      // Must carry the newer v2 DB text, NOT regress disk to stale v1 text, while still preserving raw YAML comments & zip!
+      expect(diskAfter).toContain('Newer v2 DB body written while disk stayed at v1.');
+      expect(diskAfter).not.toContain('Old v1 disk body.');
+      expect(diskAfter).toContain('# keep stale test comment\n');
+      expect(diskAfter).toContain('zip: 02134\n');
+    } finally {
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'").catch(() => undefined);
+      await env.close();
+      _resetWriteThroughCacheForTest();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  test('managed segmented purge_fact on ---json page with DB-only subtype preserves ---json and never skips erasure as drift', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const slug = 'companies/seg-json-subtype';
+    const filePath = join(root, slug + '.md');
+    expect((await engine.getPage(slug, { sourceId: 'default' }))?.body_storage).toBe('segmented');
+    // Simulate DB-only inferred schema-pack subtype absent from the ---json file.
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw(
+        `UPDATE pages SET frontmatter = frontmatter || '{"subtype":"client"}'::jsonb WHERE source_id = 'default' AND slug = $1`,
+        [slug],
+      );
+    }, { requestId: randomUUID(), principal: { kind: 'local_cli', id: 'test' } }));
+    expect(await call(ctx, 'remember', { entity: slug, fact: 'Purge subtype secret fact 7788', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    await settleManagedGitEffects(engine);
+    expect(readFileSync(filePath, 'utf8')).toContain('Purge subtype secret fact 7788');
+    expect(readFileSync(filePath, 'utf8').startsWith('---json\n{"owner":"alice","title":"Seg Json Subtype","type":"company"}\n---\n')).toBe(true);
+
+    const [factRow] = await engine.executeRaw<{ id: number }>(
+      "SELECT id FROM facts WHERE source_id = 'default' AND fact = 'Purge subtype secret fact 7788' AND expired_at IS NULL ORDER BY id LIMIT 1",
+    );
+    const dry = await call(ctx, 'purge_fact', { id: Number(factRow!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+    expect(await call(ctx, 'purge_fact', { id: Number(factRow!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() })).toMatchObject({ state: 'committed' });
+    await settleManagedGitEffects(engine);
+
+    const diskAfter = readFileSync(filePath, 'utf8');
+    expect(diskAfter).not.toContain('Purge subtype secret fact 7788');
+    expect(diskAfter.startsWith('---json\n{"owner":"alice","title":"Seg Json Subtype","type":"company"}\n---\n')).toBe(true);
+    expect(git(root, 'status', '--porcelain')).toBe('');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'companies'), { recursive: true });
+      const head = '---json\n{"owner":"alice","title":"Seg Json Subtype","type":"company"}\n---\n\n';
+      const body = 'Segmented company profile body line to exceed one megabyte cleanly.\n'.repeat(17_000);
+      writeFileSync(join(root, 'companies/seg-json-subtype.md'), head + body);
+      durableGitRepo(root, ['companies/seg-json-subtype.md']);
+    },
+  }), 180_000);
+
+  test('unmanaged writePageThrough erasure fallback writes fitting canonical stream when CRLF expansion crosses PUSH_SCAN_MAX_FILE_BYTES', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-13043-crlf-cap-'));
+    const env = backend === 'postgres' ? (await pgTemplate!.clone()) : { engine: classicPglite!, close: async () => {} };
+    const engine = env.engine;
+    try {
+      _resetWriteThroughCacheForTest();
+      await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [tmp]);
+      mkdirSync(join(tmp, 'notes'), { recursive: true });
+      const slug = 'notes/crlf-cap-erasure';
+      const filePath = join(tmp, slug + '.md');
+      // CRLF header + LF body of 3,000,000 short lines (~24,000,100 bytes LF -> ~27,000,100 bytes if CRLF-expanded > 26,214,400).
+      const head = '---\r\n# keep crlf cap comment\r\ntype: note\r\ntitle: CRLF Cap Erasure\r\n---\r\n\r\n';
+      const lfBody = '1234567\n'.repeat(3_000_000);
+      writeFileSync(filePath, head + lfBody, 'utf8');
+      await importFromContent(engine, slug, '---\ntype: note\ntitle: CRLF Cap Erasure\n---\n\n' + lfBody.slice(0, lfBody.length - 8) + 'SCRUBED\n', {
+        noEmbed: true,
+        sourceId: 'default',
+        sourcePath: slug + '.md',
+      });
+      // Ordinary write-through refuses CRLF cap expansion.
+      const ordinary = await writePageThrough(engine, slug, { sourceId: 'default' });
+      expect(ordinary).toMatchObject({ written: false, skipped: 'over_push_scan_cap' });
+      // Erasure mirror falls back to fitting canonical scrubbed stream instead of skipping erasure.
+      const erasure = await writePageThrough(engine, slug, { sourceId: 'default', allowCanonicalFallbackForErasure: true });
+      expect(erasure.written).toBe(true);
+      const afterBytes = readFileSync(filePath);
+      expect(afterBytes.length).toBeLessThanOrEqual(PUSH_SCAN_MAX_FILE_BYTES);
+      expect(afterBytes.subarray(afterBytes.length - 32).toString('utf8')).toContain('SCRUBED');
     } finally {
       await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'").catch(() => undefined);
       await env.close();

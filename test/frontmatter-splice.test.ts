@@ -385,7 +385,7 @@ describe('preserveMatchedFileFrontmatter', () => {
     expect(parseMarkdown(out!, 'people/alice-example').title).toBe('Dr. Alice Example III');
   });
 
-  test('ignores DB-only safety assessments while splicing explicit grandfather stamps without disturbing raw YAML', () => {
+  test('ignores DB-only safety assessments, inferred subtypes, and grandfather stamps without disturbing raw YAML or ---json', () => {
     const before = '---\n# keep comment\ntitle: Alice Example\nzip: 02134\n---\n\nOld body.\n';
     const parsed = parseMarkdown(before, 'people/alice-example');
     const storedSafetyOnly: Pick<Page, 'type' | 'frontmatter'> = {
@@ -414,6 +414,33 @@ describe('preserveMatchedFileFrontmatter', () => {
     });
     expect(preserveMatchedFileFrontmatter(before, targetGrandfather, 'people/alice-example', undefined, storedGrandfather))
       .toBe('---\n# keep comment\ntitle: Alice Example\nzip: 02134\nvalidate: false\n---\n\nNew body.\n');
+
+    // Schema-pack inferred DB-only subtype aligns via alignWithStored and preserves raw YAML and ---json verbatim (never unspliceable).
+    const jsonBefore = '---json\n{"title":"Acme Co","type":"company","zip":"02134"}\n---\n\nOld body.\n';
+    const jsonStored: Pick<Page, 'type' | 'frontmatter'> = {
+      type: 'company',
+      frontmatter: { zip: '02134', subtype: 'client' },
+    };
+    const jsonTarget = render('companies/acme-co', {
+      title: 'Acme Co',
+      type: 'company',
+      compiled_truth: 'Scrubbed body.',
+      frontmatter: jsonStored.frontmatter,
+    });
+    const jsonRes = preserveMatchedFileFrontmatterResult(jsonBefore, jsonTarget, 'companies/acme-co', undefined, jsonStored);
+    expect(jsonRes.kind).toBe('preserved');
+    if (jsonRes.kind === 'preserved') {
+      expect(jsonRes.content).toBe('---json\n{"title":"Acme Co","type":"company","zip":"02134"}\n---\n\nScrubbed body.\n');
+    }
+
+    // Changing subtype explicitly still refuses on ---json.
+    const changedSubtypeTarget = render('companies/acme-co', {
+      title: 'Acme Co',
+      type: 'company',
+      compiled_truth: 'Scrubbed body.',
+      frontmatter: { zip: '02134', subtype: 'vendor' },
+    });
+    expect(preserveMatchedFileFrontmatterResult(jsonBefore, changedSubtypeTarget, 'companies/acme-co', undefined, jsonStored).kind).toBe('unspliceable');
   });
 
   test('preserves ---json frontmatter on body-only writes and fails closed on frontmatter changes', () => {
@@ -1014,5 +1041,27 @@ describe('preserveMatchedFileFrontmatter', () => {
       expect(res.content).toContain('zip: 02134\n');
       expect(res.content).toContain('tagged');
     }
+  });
+
+  test('EOF closing fence without trailing newline counts the joined EOL against FRONTMATTER_HEAD_MAX_BYTES', async () => {
+    // 262,129-byte head ending in '---' at EOF (no trailing newline): adding tags: [beta] (+15 bytes) + joined '\n' (+1 byte) = 262,145 > 262,144.
+    const prefix = '---\ntype: note\ntitle: Boundary EOF\n';
+    const close = '---';
+    const fixed = prefix.length + close.length;
+    const padLen = FRONTMATTER_HEAD_MAX_BYTES - 15 - fixed; // 262,129 total head bytes
+    const linePrefix = 'pad: ';
+    const padLine = linePrefix + 'x'.repeat(padLen - linePrefix.length - 1) + '\n';
+    const before = prefix + padLine + close;
+    expect(Buffer.byteLength(before, 'utf8')).toBe(FRONTMATTER_HEAD_MAX_BYTES - 15);
+    expect(scanMarkdownString(before, 'notes/boundary-eof').kind).toBe('ok');
+
+    const target = render('notes/boundary-eof', {
+      type: 'note',
+      title: 'Boundary EOF',
+      compiled_truth: 'Line.\n'.repeat(10),
+      frontmatter: { pad: 'x'.repeat(padLen - linePrefix.length - 1) },
+    }, ['beta']);
+    const res = preserveMatchedFileFrontmatterResult(before, target, 'notes/boundary-eof');
+    expect(res.kind).toBe('unspliceable');
   });
 });
