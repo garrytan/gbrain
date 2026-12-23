@@ -433,6 +433,18 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
       expect({ op, params, remote: JSON.stringify(await call(remote, op, params)).includes(fact) }).toEqual({ op, params, remote: false });
     }
     expect(await recalls(ctx, 'D++', fact)).toBe(true);
+
+    const twins = 'Guide MD costs 888K.';
+    await remember(ctx, twins, 'Guide MD');
+    await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES ('default','r2','guide-md',ARRAY['member:alice-example'],1)`);
+    await put(ctx, 'projects/first-guide', 'Guide MD', 'project');
+    await put(ctx, 'projects/second-guide', 'Guide MD+', 'project');
+    expect(await moveRuledSharedHeld(engine, 'default')).toMatchObject({ moved: 0, unmovable: [{ reason: expect.stringContaining('projects/first-guide, projects/second-guide') }] });
+    await upkeep();
+    expect(await rows(engine, twins)).toEqual([{ entity_slug: 'guide-md', source_markdown_slug: 'memory/unattributed' }]);
+    for (const params of [{ limit: 100 }, { entity: 'Guide MD' }, { entity: 'projects/first-guide' }]) {
+      expect({ params, remote: JSON.stringify(await call(remote, 'recall', params)).includes(twins) }).toEqual({ params, remote: false });
+    }
   }), 300_000);
 
   test('a claim forgotten under an old key stays forgotten on a member\'s own page', () => brain(async ({ engine, ctx, remote }) => {

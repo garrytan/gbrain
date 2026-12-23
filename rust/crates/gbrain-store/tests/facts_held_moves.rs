@@ -217,6 +217,7 @@ fn a_rule_on_the_key_a_name_had_before_makes_its_move_due() {
         page(&b, HOLDING, json!({}));
         fact(&b, "held", Some(key), HOLDING, 1, json!({}));
         assert!(!b.held_move_due("default").unwrap());
+        b.put_access_policy_state("default").unwrap();
         b.put_access_rule(AccessRuleRecord {
             source_id: "default".into(),
             rule_id: "r1".into(),

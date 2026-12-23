@@ -90,15 +90,16 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
  * The page a held row keyed `key` moves to: the page at that slug, else, for a key with no folder (remember keys a new
  * name that way), the one page `remember` itself would resolve the name to. Two or more such pages: the row stays held and
  * the candidates are named. Null: no page yet, or a one-word file name (GST-7207: `claude.md` is what `CLAUDE.md` and
- * `claude.md` both save under, so its facts stay held and are read by the file name).
+ * `claude.md` both save under, so its facts stay held and are read by the file name). `forSave: false` matches the name
+ * without its signs, as before GST-7207.
  */
-export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string): Promise<{ slug: string } | { ambiguous: string[] } | null> {
+export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string, forSave = true): Promise<{ slug: string } | { ambiguous: string[] } | null> {
   if (await engine.heldTargetPageLive(sourceId, key)) return { slug: key };
   if (key.includes('/') || isOneWordFileKey(key)) return null;
   const { entityReferenceCandidates, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true, forSave: true });
+  const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true, forSave });
   if (strict.slug !== null) return { slug: strict.slug };
-  return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key, { forSave: true }) } : null;
+  return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key, { forSave }) } : null;
 }
 
 /**
@@ -163,7 +164,12 @@ export async function heldRowDestination(engine: BrainEngine, sourceId: string, 
   home: (key: string) => Promise<HoldingHome> = k => holdingHome(engine, sourceId, k)):
   Promise<{ slug: string; kind: 'page' | 'create' | 'rehome' } | { unmovable: string } | null> {
   if (isRuleSlug(key)) return null;
-  const target = await heldFactTarget(engine, sourceId, key);
+  let target = await heldFactTarget(engine, sourceId, key);
+  // GST-7207: a fact from before that a page rule on its key hides moves only where it would have moved before, so telling names apart by their signs never opens it.
+  if (target && 'slug' in target && target.slug !== key && oldKey(key) === null) {
+    const ruled = await home(key);
+    if (ruled && 'refused' in ruled && ruled.refused === 'page_rule') target = await heldFactTarget(engine, sourceId, key, false);
+  }
   if (target && 'ambiguous' in target) return { unmovable: ambiguousHeldReason(target.ambiguous) };
   if (target) return { slug: target.slug, kind: 'page' };
   const h = await home(key);
