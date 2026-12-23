@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
 import { loadGbrainEnvFile } from '../src/core/gbrain-env-file.ts';
-import { atKeptAddress, keepAddress } from '../src/core/pg-address.ts';
+import { __forgetLateVariablesForTests, atKeptAddress, keepAddress } from '../src/core/pg-address.ts';
 import { withPgTls } from '../src/core/pg-tls.ts';
 import { assertSameAddress, rememberAddress, rememberedAddress } from '../src/core/postgres-engine/remembered-address.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -136,28 +136,60 @@ describe('keepAddress', () => {
     }
   });
 
-  test("a variable that gbrain's .env file set later is no change, until a program changes it", async () => {
-    const url = 'postgresql://example@db.example.com/?application_name=env-file';
-    const dir = mkdtempSync(join(tmpdir(), 'gbrain-env-file-'));
-    writeFileSync(join(dir, '.env'), 'PGDATABASE=from-file\n');
-    const database = (address: string) => (postgres(address, withPgTls(address, {}) as never)).options.database;
-    try {
-      await withEnv({ ...first, PGDATABASE: undefined }, async () => {
+  describe("gbrain's .env file", () => {
+    const envFile = async (lines: string[], run: (load: () => void) => void) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-env-file-'));
+      writeFileSync(join(dir, '.env'), lines.join('\n'));
+      __forgetLateVariablesForTests();
+      try { await withEnv({ ...first, PGDATABASE: undefined, PGUSER: undefined }, async () => run(() => loadGbrainEnvFile(() => dir))); }
+      finally { __forgetLateVariablesForTests(); rmSync(dir, { recursive: true, force: true }); }
+    };
+    const leadsTo = (url: string) => { const { database, user } = postgres(url, withPgTls(url, {}) as never).options; return [database, user]; };
+    const refused = "the brain's address first connected to";
+
+    test('sets the variables as before until a connection reads them', () => envFile(['PGDATABASE=from-file'], load => {
+      load();
+      expect(process.env.PGDATABASE).toBe('from-file');
+    }));
+
+    test('moves no open brain when it adds a variable later, and still counts for a new one', () => envFile(['PGDATABASE=from-file'], load => {
+      const [url, other] = ['a', 'b'].map(name => `postgresql://example@db.example.com/?application_name=late-${name}`) as [string, string];
+      expect(leadsTo(url)).toEqual(['example', 'example']);
+      keepAddress(url, postgres(url));
+      load();
+      expect(process.env.PGDATABASE).toBeUndefined();
+      expect(leadsTo(url)).toEqual(['example', 'example']);
+      expect(leadsTo(other)).toEqual(['from-file', 'example']);
+      keepAddress(other, postgres(other, withPgTls(other, {}) as never));
+      expect(leadsTo(other)).toEqual(['from-file', 'example']);
+      expect(process.env.PGDATABASE).toBeUndefined();
+      process.env.PGDATABASE = 'later';
+      for (const address of [url, other]) expect(() => leadsTo(address)).toThrow(refused);
+    }));
+
+    test('hides no program that picks the same database as the file', () => envFile(['PGDATABASE=from-file'], load => {
+      const url = 'postgresql://example@db.example.com/?application_name=same-value';
+      leadsTo(url);
+      keepAddress(url, postgres(url));
+      load();
+      delete process.env.PGDATABASE;
+      load();
+      process.env.PGDATABASE = 'from-file';
+      expect(() => leadsTo(url)).toThrow(refused);
+    }));
+
+    test('may name the user before the first connection and the database after it', () => {
+      const url = 'postgresql:///?application_name=two-steps';
+      return envFile(['PGUSER=file-user'], load => {
+        load();
+        leadsTo(url);
         keepAddress(url, postgres(url));
-        loadGbrainEnvFile(() => dir);
-        expect(process.env.PGDATABASE).toBe('from-file');
-        expect(database(url)).toBe('example');
-        expect(process.env.PGDATABASE).toBe('from-file');
-        const other = `${url}-other`;
-        expect(database(other)).toBe('from-file');
-        keepAddress(other, postgres(other));
-        expect(database(other)).toBe('from-file');
-        process.env.PGDATABASE = 'later';
-        for (const address of [url, other]) expect(() => database(address)).toThrow("the brain's address first connected to");
+        const dir = mkdtempSync(join(tmpdir(), 'gbrain-env-file-'));
+        writeFileSync(join(dir, '.env'), 'PGUSER=file-user\nPGDATABASE=from-file\n');
+        try { loadGbrainEnvFile(() => dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+        expect(leadsTo(url)).toEqual(['file-user', 'file-user']);
       });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    });
   });
 
   test('refuses a second first connection that led elsewhere', async () => {

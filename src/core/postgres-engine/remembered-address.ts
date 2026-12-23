@@ -37,18 +37,35 @@ export function routeFor(config: { database_url?: string } | null, opts: Record<
 /**
  * The one place an engine belongs to: where it connected first, or is connecting now. A connect that leads somewhere else
  * is refused, because work still running on the engine, or a retry of it, would then reach the other database (#13736).
+ * A first connect that failed binds the engine to nothing, unless it was closed while connecting: that work can still run.
  */
 export class EngineHome {
   private route: string | null = null;
   private connecting = 0;
-  private reached = false;
+  private bound = false;
+  private failed = false;
 
   async connect(route: string | null, open: () => Promise<void>): Promise<void> {
     this.assertLeadsHere(route);
     this.route ??= route;
     this.connecting++;
-    try { await open(); this.reached = true; }
-    finally { if (--this.connecting === 0 && !this.reached) this.route = null; }
+    try {
+      await open();
+      this.bound = true;
+      this.failed = false;
+    } catch (error) {
+      if (!this.bound && route) this.failed = true;
+      if ((error as { code?: unknown } | null)?.code === 'CONNECTION_ENDED') this.bound = true;
+      throw error;
+    } finally {
+      if (--this.connecting === 0 && !this.bound) this.route = null;
+    }
+  }
+
+  /** An engine that never reached the address it was given has no database, so it doesn't use the main connection either. */
+  assertNotFailed(): void {
+    if (!this.failed) return;
+    throw new GBrainError('No database connection', 'this engine could not connect to the address it was given', 'Fix the error that connect() reported, then connect again');
   }
 
   assertLeadsHere(route: string | null): void {

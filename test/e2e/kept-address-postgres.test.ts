@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import postgres from '#postgres';
 import { loadConfig } from '../../src/core/config.ts';
 import * as db from '../../src/core/db.ts';
+import { loadGbrainEnvFile } from '../../src/core/gbrain-env-file.ts';
 import { probeTarget, resolveTargetRoutes } from '../../src/core/persistence/graduation-target.ts';
+import { __forgetLateVariablesForTests } from '../../src/core/pg-address.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -45,7 +47,7 @@ describeDb('the first connection to an address decides where it leads', () => {
     admin = postgres(DATABASE_URL!, { max: 1 });
     for (const name of [a, b]) await admin.unsafe(`CREATE DATABASE ${name}`);
   });
-  afterEach(async () => { await db.disconnect(); });
+  afterEach(async () => { __forgetLateVariablesForTests(); await db.disconnect(); });
   afterAll(async () => {
     for (const name of [a, b]) await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await admin.end();
@@ -79,6 +81,39 @@ describeDb('the first connection to an address decides where it leads', () => {
       await other.connect({ database_url: named(b), poolSize: 1 });
       expect([await databaseOf(own), await databaseOf(other)]).toEqual([a, b]);
       for (const engine of [own, other]) await engine.disconnect();
+    }, 60_000);
+  }
+
+  for (const [name, poolSize] of [['a named brain', 1], ['the main connection', undefined]] as const) {
+    test(`a program that picks the database gbrain's .env names is not mistaken for that file: ${name}`, async () => {
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-kept-'));
+      const role = a;
+      await admin.unsafe(`CREATE ROLE ${role} LOGIN SUPERUSER PASSWORD 'example'`);
+      const url = address({ user: role, password: 'example' });
+      const file = (text: string) => { writeFileSync(join(home, '.env'), text); loadGbrainEnvFile(() => home); };
+      const [first, second, own, fresh] = [0, 1, 2, 3].map(() => new PostgresEngine()) as [PostgresEngine, PostgresEngine, PostgresEngine, PostgresEngine];
+      try {
+        await inDatabase(undefined, async () => {
+          await first.connect({ database_url: url, poolSize });
+          expect(await databaseOf(first)).toBe(a);
+          await first.disconnect();
+          file(`PGDATABASE=${b}\n`);
+          await own.connect({ database_url: url, poolSize });
+          expect(await databaseOf(own)).toBe(a);
+          await own.disconnect();
+          delete process.env.PGDATABASE;
+          file('');
+          process.env.PGDATABASE = b;
+          await expect(second.connect({ database_url: url, poolSize })).rejects.toMatchObject(changed);
+          delete process.env.PGDATABASE;
+          await fresh.connect({ database_url: address({ user: role, password: 'example' }), poolSize });
+          expect(await databaseOf(fresh)).toBe(b);
+          await fresh.disconnect();
+        });
+      } finally {
+        await admin.unsafe(`DROP ROLE ${role}`);
+        rmSync(home, { recursive: true, force: true });
+      }
     }, 60_000);
   }
 
@@ -187,7 +222,7 @@ describeDb('the first connection to an address decides where it leads', () => {
         await inDatabase(undefined, async () => {
           const connecting = engine.connect({ database_url: url, poolSize });
           loadConfig();
-          expect(process.env.PGDATABASE).toBe(b);
+          expect(process.env.PGDATABASE).toBeUndefined();
           await connecting;
           expect(await databaseOf(engine)).toBe(a);
           const [row] = await (await engine.connectionManager!.ddl())`SELECT current_database() AS name`;
@@ -361,6 +396,44 @@ describeDb('the first connection to an address decides where it leads', () => {
       await engine.disconnect();
     }
   }, 60_000);
+
+  test('an engine whose first connect failed never uses the main connection instead', async () => {
+    const [main, engine] = [new PostgresEngine(), new PostgresEngine()];
+    const here = named(a);
+    await main.connect({ database_url: here });
+    await main.executeRaw('CREATE TABLE IF NOT EXISTS strays (slug text)');
+    for (const poolSize of [1, undefined]) {
+      await expect(engine.connect({ database_url: named(`${b}_gone`), poolSize })).rejects.toThrow();
+      await expect(engine.executeRaw("INSERT INTO strays VALUES ('stray')")).rejects.toThrow('No database connection');
+    }
+    await engine.connect({ database_url: here });
+    expect(await engine.executeRaw('SELECT slug FROM strays')).toEqual([]);
+    await main.disconnect();
+  }, 60_000);
+
+  test('an engine that joined a main connection that failed never uses the next one', async () => {
+    const [owner, joiner, next] = [new PostgresEngine(), new PostgresEngine(), new PostgresEngine()];
+    const gone = named(`${b}_gone`);
+    const failed = await Promise.all([owner, joiner].map(engine => engine.connect({ database_url: gone }).then(() => null, (error: unknown) => error)));
+    for (const error of failed) expect(error).toBeInstanceOf(Error);
+    await next.connect({ database_url: named(b) });
+    for (const engine of [owner, joiner]) await expect(engine.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
+    await next.disconnect();
+  }, 60_000);
+
+  for (const poolSize of [1, undefined]) {
+    test(`an engine closed while it connects takes no other database, because its work can still run: ${poolSize ? 'a named brain' : 'the main connection'}`, async () => {
+      const engine = new PostgresEngine();
+      const connecting = engine.connect({ database_url: named(a), poolSize }).then(() => null, (error: unknown) => error as { code?: string });
+      await engine.disconnect();
+      expect((await connecting)?.code).toBe('CONNECTION_ENDED');
+      await expect(engine.connect({ database_url: named(b), poolSize })).rejects.toMatchObject(refused);
+      await expect(engine.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
+      await engine.connect({ database_url: named(a), poolSize });
+      expect(await databaseOf(engine)).toBe(a);
+      await engine.disconnect();
+    }, 60_000);
+  }
 
   test('a direct address that never connected decides nothing for a brain at that address', async () => {
     const direct = address();

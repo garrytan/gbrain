@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { splitDotenvLines } from './env-trust.ts';
-import { setFromEnvFile } from './pg-address.ts';
+import { keepLateVariable } from './pg-address.ts';
 import { takeWakeshiftEnvKey } from './wakeshift-env-key.ts';
 
 // KEY=VALUE with a POSIX-shaped name. `export KEY=...` is deliberately not
@@ -76,10 +76,7 @@ export function loadGbrainEnvFile(resolveDir: () => string): void {
       // Shell-exported env always wins; empty values are skipped except
       // GBRAIN_TELEMETRY_URL="" which is the documented disable switch for the
       // live default telemetry endpoint.
-      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in process.env)) {
-        process.env[key] = value;
-        setFromEnvFile(key, value);
-      }
+      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in process.env) && !keepLateVariable(key, value)) process.env[key] = value;
     }
   } finally {
     takeWakeshiftEnvKey();
