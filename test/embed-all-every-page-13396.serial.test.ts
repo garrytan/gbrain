@@ -230,7 +230,7 @@ for (const kind of ['pglite', 'postgres']) {
       try { await embedCommand(capped(engine), ['--all', '--start-over', '--background', '--no-images', '--yes'], { SELECTED_CONFIG_BY_ENGINE: new Map() } as never); }
       finally { setSystemTime(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
       const [row] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name = 'embed' ORDER BY id DESC LIMIT 1");
-      expect(row!.data.startOver).toBeTruthy();
+      expect(row!.data).toMatchObject({ all: false, stale: false, startOver: true });
       const job = { ...row!, updateProgress: async () => {} } as never;
       onText = text => { if (text.includes('body of n-007')) throw Object.assign(new Error('this text cannot be processed'), { status: 400 }); };
       await expect(makeEmbedHandler(capped(engine))(job)).rejects.toThrow();
@@ -293,6 +293,40 @@ for (const kind of ['pglite', 'postgres']) {
       const result = await embedAll(engine);
       expect({ sent: sent.length, left: result.all_run?.pages_left }).toEqual({ sent: 0, left: 0 });
     }, 120_000);
+
+    test('--continue-run without the start of a run is refused before anything is sent', async () => {
+      for (const args of [['--all', '--no-images', '--yes', '--continue-run'], ['--continue-run', '--all', '--yes'], ['--stale', '--yes', '--continue-run', '2026-01-01T00:00:00.000000Z']]) {
+        await expect(runCommand(engine, args)).rejects.toThrow('--continue-run goes with --all');
+      }
+      expect(sent.length).toBe(0);
+    });
+
+    test('a submitted job keeps the cap its price question printed, and names the run it continues', async () => {
+      const submitted = async (...extra: string[]) => {
+        await runJobsSubmit({ args: ['submit', 'embed', '--params', '{"all":true}', '--queue-only', ...extra], engine, queue: new MinionQueue(engine) } as never);
+        const [row] = await engine.executeRaw<{ data: Record<string, unknown>; spend_authorization: { cap_usd: number; cap_source: string; argv: string[] } | null }>("SELECT data, spend_authorization FROM minion_jobs WHERE name = 'embed' ORDER BY id DESC LIMIT 1");
+        return row!;
+      };
+      expect((await submitted('--yes')).spend_authorization).toMatchObject({ cap_usd: 0.25, cap_source: 'derived' });
+      await stoppedRun(engine, 8);
+      const { continue_run: start } = await planEmbedBackfill(engine, { all: true, noImages: true });
+      const job = await submitted('--max-usd', '1');
+      expect(job.spend_authorization!.argv).toEqual(['gbrain', 'embed', '--continue-run', start!, '--all', '--background']);
+      expect(job.data).toMatchObject({ all: false, stale: false, continueRun: start! });
+    });
+
+    test('a worker from before runs were saved refuses a job for one run instead of embedding every page', async () => {
+      await stoppedRun(engine, 8);
+      const { continue_run: continueRun } = await planEmbedBackfill(engine, { all: true, noImages: true });
+      const data = { all: false, stale: false, continueRun };
+      reset();
+      // The older handler reads these fields only.
+      await expect(runEmbedCore(engine, { all: !!data.all, stale: data.all ? false : data.stale !== false })).rejects.toThrow('No embed target');
+      expect(sent.length).toBe(0);
+      const left = await missing(engine);
+      await makeEmbedHandler(capped(engine))(await queued(data));
+      expect(sent.length).toBe(left);
+    });
 
     test.skipIf(kind === 'pglite')('each finished --start-over job is followed by a new one, and a waiting one is reused', async () => {
       const submit = async () => Number(/job_id=(\d+)/.exec((await runCommand(engine, ['--all', '--start-over', '--background', '--no-images', '--yes'])).out)![1]);
@@ -454,7 +488,7 @@ for (const kind of ['pglite', 'postgres']) {
     test('a job for the rest of a run sends nothing when that run finished while it waited', async () => {
       await stoppedRun(engine, 8);
       const plan = await planEmbedBackfill(engine, { all: true, noImages: true });
-      const job = await queued({ all: true, continueRun: plan.continue_run });
+      const job = await queued({ all: false, stale: false, continueRun: plan.continue_run });
       await embedAll(engine);
       reset();
       await makeEmbedHandler(capped(engine))(job);

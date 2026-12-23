@@ -108,16 +108,17 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
       process.exit(1);
     }
     try {
-      const scope = { all: !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true };
+      const scope = { all: name === 'embed' && !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true };
       const plan = await planEmbedBackfill(engine, scope);
-      if (plan.continue_run !== null) data.continueRun = plan.continue_run;
-      if (name === 'embed' && data.all && plan.asked_at) data.allAskedAt = plan.asked_at;
+      if (scope.all && plan.asked_at) data.allAskedAt = plan.asked_at;
+      // The job and the approved command name the run they continue, so neither can start another one (#13396).
+      if (plan.continue_run !== null) Object.assign(data, { continueRun: plan.continue_run, all: false, stale: false });
+      const approved = plan.continue_run === null ? argv : ['gbrain', 'embed', '--continue-run', plan.continue_run, '--all', '--background', ...(scope.sourceId ? ['--source', scope.sourceId] : [])];
       const auth = await requireEmbedBackfillConsent(engine, {
-        command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan,
-        // The approved command names the run it continues, so it can't start another one (#13396).
-        argv: plan.continue_run === null ? argv : ['gbrain', 'embed', '--continue-run', plan.continue_run, '--all', '--background', ...(scope.sourceId ? ['--source', scope.sourceId] : [])],
+        command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan, argv: approved,
       });
-      if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });
+      // A job for every page runs under the cap its price question printed, whoever set it.
+      if (auth && (auth.cap_source === 'user' || scope.all) && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv: approved });
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
       setCliExitVerdict(printConsentRefusal(e, { json: hasFlag(args, '--json') }));

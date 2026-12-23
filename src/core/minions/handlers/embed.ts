@@ -14,6 +14,9 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     rethrowIfAborted(job.signal, 'embed aborted');
     const { runEmbedCore } = await import('../../../commands/embed.ts');
+    // #13396: a job for one run (startOver, continueRun) leaves `all` false, so a worker from before runs were saved finds no
+    // target and refuses it, instead of paying for finished pages.
+    const everyPage = !!job.data.all || job.data.startOver === true || typeof job.data.continueRun === 'string';
     // Primary Minion progress channel is job.updateProgress (DB-backed,
     // readable via `gbrain jobs get <id>`). Stderr from the worker daemon
     // only emits coarse job-start / job-done lines; per-page detail lives
@@ -21,10 +24,10 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
     const embedResult = await runEmbedCore(engine, {
       slug: typeof job.data.slug === 'string' ? job.data.slug : undefined,
       slugs: Array.isArray(job.data.slugs) ? (job.data.slugs as string[]) : undefined,
-      all: !!job.data.all,
-      stale: job.data.all ? false : (job.data.stale !== false),
+      all: everyPage,
+      stale: everyPage ? false : (job.data.stale !== false),
       // #13396: a repeat of this job goes on with the run it began, or finds it finished.
-      ...(!!job.data.all && { allAsk: { askedAt: await embedAllJobAskedAt(engine, job.id, job.data.allAskedAt), startOver: job.data.startOver === true,
+      ...(everyPage && { allAsk: { askedAt: await embedAllJobAskedAt(engine, job.id, job.data.allAskedAt), startOver: job.data.startOver === true,
         ...(typeof job.data.continueRun === 'string' && { continueRun: job.data.continueRun }),
         // A job stopped at its cost cap is resumed by the command on its authorization; from here on that names this run.
         onRun: (startedAt: string) => {
@@ -71,7 +74,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
     assertEmbedNotStalled(embedResult);
     // #13396: a job that met another run was not paid for, so the queue may try it again. One that left pages behind fails for
     // good: whatever refused those pages would be paid again by every automatic retry. The next --all goes on with them.
-    if (job.data.all && embedResult.lock_skipped) throw new Error(embedResult.failure_samples[0]);
+    if (everyPage && embedResult.lock_skipped) throw new Error(embedResult.failure_samples[0]);
     if (embedResult.all_run?.pages_left) throw new UnrecoverableError(`${embedAllLeftMessage(embedResult.all_run)} First error: ${embedResult.failure_samples[0] ?? 'none'}`);
     // Report what happened, not a constant. `embedded: true` claimed a dry run
     // had embedded, which is the same lie in miniature: `gbrain jobs get`

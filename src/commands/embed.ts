@@ -927,7 +927,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
         const bsRaw = bsI >= 0 ? parseInt(cleanArgs[bsI + 1] ?? '', 10) : NaN;
         const prI = cleanArgs.indexOf('--priority');
         return {
-          all: flags.includes('--all'),
+          all: flags.includes('--all') && !startOver && continueRun === undefined, // the handler reads the run instead
           stale: cleanArgs.includes('--stale'),
           ...(startOver && { startOver: true }),
           ...(continueRun !== undefined && { continueRun }),
