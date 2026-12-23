@@ -1224,7 +1224,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content==='string') {
     const parsed=parseMarkdown(content,row.slug,{ activePack });
     assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
-    const compiled_truth=preserveProtectedTakes(parsed.compiled_truth,snapshot?.page.compiled_truth??''), timeline=preserveProtectedTakes(parsed.timeline??'',snapshot?.page.timeline??'');
+    // A new page under a deleted page's name keeps none of that page's takes; the deleted page's version still holds them.
+    const stored = replacesTombstone ? undefined : snapshot?.page;
+    const compiled_truth=preserveProtectedTakes(parsed.compiled_truth,stored?.compiled_truth??''), timeline=preserveProtectedTakes(parsed.timeline??'',stored?.timeline??'');
     if (compiled_truth!==parsed.compiled_truth || timeline!==(parsed.timeline??'')) content=serializePageToMarkdown({
       ...(snapshot?.page??{id:0,source_id:row.source_id,created_at:new Date(),updated_at:new Date()}),...parsed,compiled_truth,timeline},parsed.tags);
   }
@@ -1385,6 +1387,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
       // ENG-1: a managed fence edit keeps the page's tier; CEO-12: an agent rewrite that lowers a page files a queue item.
       const applied = await (isFenceEditWrite(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
+      // The deleted page's takes are switched off before the projection writes the new page's own.
+      if (replacesTombstone) await withTrustKeep(tx, ['takes'], () => tx.executeRaw('UPDATE takes SET active=false, updated_at=now() WHERE page_id=$1 AND active', [snapshot!.page.id]));
       projectionPending = applied?.segmented?.complete === false || applied?.projectionPending === true;
       segmentedWrite = applied?.segmented !== undefined;
       lowered = prior ? await recordAgentPageLowering(tx, row, { tier: heldLabels && labelGuard?.tier ? maxTrust(prior, labelGuard.tier) : prior, revision: snapshot!.revision, pageTier: prior }, undefined, heldLabels) : null;

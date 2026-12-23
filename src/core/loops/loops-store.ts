@@ -460,6 +460,8 @@ export interface ListLoopsOpts {
    */
   loopId?: number;
   limit?: number;
+  /** Leaves out a loop whose page is soft-deleted (a restore brings it back). */
+  skipDeletedPages?: boolean;
 }
 
 export async function listOpenLoops(

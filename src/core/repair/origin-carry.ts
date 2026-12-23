@@ -3,7 +3,9 @@
  * private (a declared derived_from origin, an atom's source_slug origin, a concept whose provenance atom has one) opens
  * once the origin row is gone. So before an origin row is removed, every live same-source page that would gain a reader
  * gets `visibility: private` through the label door (repair/label-write.ts): tighten-only, the trust tier kept, no lowering
- * proposal filed, a managed file changed in that one line, readable_by kept. The dependents are private-labels.ts
+ * proposal filed, a managed file changed in that one line, readable_by kept. While an origin that names readers or
+ * sits under a folder rule exists, no remote caller reads what is made from it, so its dependents get `readable_by: []`
+ * (nobody) as well: a credential that may read private pages would gain them otherwise. The owner can open them again. The dependents are private-labels.ts
  * dependentsSql('remove'): a page already private, pinned or not lineage-dependent is never returned, a page that names
  * readers is returned when its listed readers would gain it, and so is a life-chronicle event the removal opens (its own
  * derived_from, or the lineage of its event.depth page); one whose event.depth page is removed fails closed and is not.
@@ -18,25 +20,26 @@ import { normalizeSlug } from '../utils.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
-import type { OperationContext } from '../ops/contract.ts';
+import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import type { LabelEdit } from '../persistence/label-edit.ts';
+import { labelEditedFrontmatter, type LabelEdit } from '../persistence/label-edit.ts';
 import { maintenancePreflight, publishMaintenancePages } from '../persistence/prepared-maintenance.ts';
 import { clearDerivedOriginParks, DERIVED_ORIGIN_PARKED_CODE, derivedOriginPurgeHold, finishPurgeNote, parkDerivedOrigin, pruneDerivedOriginParks, readDerivedOriginParks, recordOwedPurge, type DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import { privacyPartSql, readHonorAliases, withoutCallerAccess } from '../search/private-visibility.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
+import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import { filesInCheckout, importAtRevision, writeLabelFile } from './label-write.ts';
-import { dependentsSql } from './private-labels.ts';
+import { dependentsSql, readerLimitedSql } from './private-labels.ts';
 
 const bounded = { timeoutMs: 120_000, jitOff: true, prepare: false };
 const PREVIEW = 'gbrain repair visibility';
-const EDIT: LabelEdit = { set: { visibility: 'private' }, remove: [] };
-/** A page whose removal can open another: hidden by the privacy rules itself, or an atom a concept's provenance names. */
-const originSql = (alias: string) => `(${alias}.type = 'atom' OR NOT ${privacyPartSql(alias)})`;
+export const closingEdit = (readers: boolean): LabelEdit => ({ set: { visibility: 'private', ...(readers ? { readable_by: [] } : {}) }, remove: [] });
+/** A page whose removal can open another: hidden by the privacy rules or limited to some readers itself, or an atom a concept's provenance names. */
+const originSql = (alias: string) => `(${alias}.type = 'atom' OR NOT ${privacyPartSql(alias)} OR ${readerLimitedSql(alias)})`;
 
 export interface Origin { id: number; source_id: string; slug: string }
-interface Dependent { id: number; origin_id: number; source_id: string; slug: string; deleted: boolean }
+interface Dependent { id: number; origin_id: number; source_id: string; slug: string; deleted: boolean; opens: boolean; closes_readers: boolean }
 interface Failure { code: string | null; reason: string }
 export interface CarryBlock extends Failure { slug: string | null }
 
@@ -44,44 +47,57 @@ const failureOf = (error: unknown): Failure => ({ code: typeof (error as { code?
   reason: error instanceof Error ? error.message : String(error) });
 
 async function dependentsOf(engine: BrainEngine, origins: Origin[]): Promise<Dependent[]> {
-  const rows = await engine.executeRaw<{ id: number; cleared_id: number; source_id: string; slug: string; deleted: boolean }>(
-    `SELECT d.id, d.cleared_id, p.source_id, p.slug, p.deleted_at IS NOT NULL AS deleted FROM (${dependentsSql('remove')}) d
+  const rows = await engine.executeRaw<{ id: number; cleared_id: number; source_id: string; slug: string; deleted: boolean; opens: boolean; closes_readers: boolean }>(
+    `SELECT d.id, d.cleared_id, d.opens, d.closes_readers, p.source_id, p.slug, p.deleted_at IS NOT NULL AS deleted FROM (${dependentsSql('remove')}) d
       JOIN LATERAL (SELECT pages.source_id, pages.slug, pages.deleted_at FROM pages WHERE pages.id = d.id OFFSET 0) p ON true ORDER BY d.id`,
     [origins.map(o => o.id), origins.map(o => o.source_id), origins.map(o => o.slug), origins.map(() => '')], bounded);
-  return rows.map(row => ({ id: Number(row.id), origin_id: Number(row.cleared_id), source_id: row.source_id, slug: row.slug, deleted: row.deleted === true }));
+  return rows.map(row => ({ id: Number(row.id), origin_id: Number(row.cleared_id), source_id: row.source_id, slug: row.slug, deleted: row.deleted === true, opens: row.opens === true, closes_readers: row.closes_readers === true }));
 }
 
-/** Labels each page private through the label door; the failures by page id. */
-async function stamp(engine: BrainEngine, pages: Dependent[], batch: string): Promise<Map<number, Failure>> {
+export interface LabelPage { id: number; source_id: string; slug: string; edit: LabelEdit }
+
+/** Writes each page's label edit through the label door; the failures by page id. */
+export async function stampLabels(engine: BrainEngine, pages: LabelPage[], batch: string): Promise<Map<number, Failure>> {
   const failed = new Map<number, Failure>();
-  const ready: Array<{ page: Dependent; revision: string; content: string }> = [];
+  const ready: Array<{ page: LabelPage; revision: string; content: string; recorded: boolean }> = [];
   for (const page of pages) {
     const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-    if (!snapshot || Number(snapshot.page.id) !== page.id) { failed.set(page.id, { code: 'page_identity_changed', reason: `${page.slug} changed identity while it was being labelled private.` }); continue; }
+    if (!snapshot || Number(snapshot.page.id) !== page.id) { failed.set(page.id, { code: 'page_identity_changed', reason: `${page.slug} changed identity while it was being labelled.` }); continue; }
     if (isSegmentedPage(snapshot.page)) { failed.set(page.id, { code: 'segmented_page', reason: `${page.slug} is stored in segments, which a label write does not rewrite.` }); continue; }
-    ready.push({ page, revision: snapshot.revision,
-      content: serializePageToMarkdown({ ...snapshot.page, frontmatter: { ...snapshot.page.frontmatter, visibility: 'private' } }, snapshot.tags) });
+    ready.push({ page, revision: snapshot.revision, recorded: snapshot.page.source_path != null,
+      content: serializePageToMarkdown({ ...snapshot.page, frontmatter: labelEditedFrontmatter(snapshot.page.frontmatter ?? {}, page.edit) }, snapshot.tags) });
   }
   for (const sourceId of new Set(ready.map(entry => entry.page.source_id))) {
     const group = ready.filter(entry => entry.page.source_id === sourceId);
     try {
       const authority = await maintenancePreflight(engine, sourceId);
       if (authority) {
-        for (let i = 0; i < group.length; i += 200) {
-          const part = group.slice(i, i + 200);
-          const settled = await publishMaintenancePages(engine, authority, part.map(({ page, revision, content }) => ({ slug: page.slug, content, expectedRevision: revision,
-            requestId: randomUUID(), keepTrust: true as const, labelEdit: EDIT })), { batch });
-          settled.forEach((entry, index) => { if ('error' in entry) failed.set(part[index]!.page.id, failureOf(entry.error)); });
-        }
+        const publish = async (pages: typeof ready, file: boolean) => {
+          const databaseOnly: typeof ready = [];
+          for (let i = 0; i < pages.length; i += 200) {
+            const part = pages.slice(i, i + 200);
+            const settled = await publishMaintenancePages(engine, authority, part.map(({ page, revision, content }) => ({ slug: page.slug, content, expectedRevision: revision,
+              requestId: randomUUID(), keepTrust: true as const, labelEdit: page.edit, file })), { batch: file ? batch : `${batch}:database-only` });
+            settled.forEach((entry, index) => {
+              if (!('error' in entry)) return;
+              const { page, recorded } = part[index]!;
+              if (file && !recorded && entry.error instanceof OperationError && entry.error.detail === CANONICAL_FILE_MISSING) databaseOnly.push(part[index]!);
+              else failed.set(page.id, failureOf(entry.error));
+            });
+          }
+          // A page saved to the database only (a think answer, a report) never recorded a file, so its label goes there too.
+          if (databaseOnly.length) await publish(databaseOnly, false);
+        };
+        await publish(group, true);
         continue;
       }
       const files = await filesInCheckout(engine, group.map(entry => entry.page.id));
       for (const { page, revision, content } of group) {
         try {
           const path = files.get(page.id);
-          const written = path ? await writeLabelFile(engine, page, { revision, content, edit: EDIT, embed: false, preview: PREVIEW, path })
+          const written = path ? await writeLabelFile(engine, page, { revision, content, edit: page.edit, embed: false, preview: PREVIEW, path })
             : await importAtRevision(engine, page, revision, content, false, PREVIEW);
-          if (written === null) failed.set(page.id, { code: 'revision_conflict', reason: `${page.slug} changed while it was being labelled private.` });
+          if (written === null) failed.set(page.id, { code: 'revision_conflict', reason: `${page.slug} changed while it was being labelled.` });
           else if (typeof written !== 'string') failed.set(page.id, { code: written.outcome ?? null, reason: written.reason ?? 'the label write was held' });
         } catch (error) { failed.set(page.id, failureOf(error)); }
       }
@@ -93,20 +109,24 @@ async function stamp(engine: BrainEngine, pages: Dependent[], batch: string): Pr
 /**
  * Labels private every page each origin is the only privacy of, as if the origin rows were gone; the origins still
  * blocked afterwards, by origin id, with the first page that still would open and why. A soft-deleted dependent is not
- * labelled: it blocks its origin until it is purged or restored. Runs outside any caller's view.
+ * labelled: it blocks its origin until it is purged or restored. `keepsRow`: the origins are only soft-deleted, so the
+ * readers they name still hold for what is made from them and no reader list is written. Runs outside any caller's view.
  */
-export async function carryPrivate(engine: BrainEngine, origins: Origin[], batch: string): Promise<Map<number, CarryBlock>> {
+export async function carryPrivate(engine: BrainEngine, origins: Origin[], batch: string, keepsRow = false): Promise<Map<number, CarryBlock>> {
   if (!origins.length) return new Map();
   return withoutCallerAccess(async () => {
     try {
       await readHonorAliases(engine);
-      const pages = [...new Map((await dependentsOf(engine, origins)).map(page => [page.id, page])).values()];
+      const byId = new Map<number, Dependent>();
+      const losing = async () => (await dependentsOf(engine, origins)).filter(page => !keepsRow || page.opens).map(page => keepsRow ? { ...page, closes_readers: false } : page);
+      for (const page of await losing()) byId.set(page.id, { ...page, closes_readers: page.closes_readers || byId.get(page.id)?.closes_readers === true });
+      const pages = [...byId.values()];
       if (!pages.length) return new Map<number, CarryBlock>();
-      const failed = await stamp(engine, pages.filter(page => !page.deleted), batch);
+      const failed = await stampLabels(engine, pages.filter(page => !page.deleted).map(page => ({ ...page, edit: closingEdit(page.closes_readers) })), batch);
       for (const page of pages) if (page.deleted) failed.set(page.id, { code: 'dependent_soft_deleted',
         reason: `${page.slug} is soft-deleted and private only through this page; kept until ${page.slug} is purged or restored.` });
       const blocked = new Map<number, CarryBlock>();
-      for (const page of await dependentsOf(engine, origins)) {
+      for (const page of await losing()) {
         if (!blocked.has(page.origin_id)) blocked.set(page.origin_id, { slug: page.slug,
           ...(failed.get(page.id) ?? { code: null, reason: `${page.slug} still reads as world without its origin.` }) });
       }
@@ -151,7 +171,7 @@ export async function deletePageCarryingPrivate(ctx: OperationContext, p: Record
   if (p.purge !== true) {
     const origin = slug ? await originOf(ctx.engine, sourceId, slug).catch(() => null) : null;
     const result = await submitDelete(p);
-    if (origin && (await originOf(ctx.engine, sourceId, origin.slug).catch(() => null))?.deleted) await carryPrivate(ctx.engine, [origin], batch).catch(() => undefined);
+    if (origin && (await originOf(ctx.engine, sourceId, origin.slug).catch(() => null))?.deleted) await carryPrivate(ctx.engine, [origin], batch, true).catch(() => undefined);
     return finishPagePurge(ctx, result);
   }
   let origin: (Origin & { deleted: boolean }) | null;

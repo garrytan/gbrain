@@ -5,7 +5,7 @@
  * failed every pass (`managed_purge_failed`), the tombstone parked after PURGE_PARK_LIMIT failures and global
  * maintenance never stamped.
  *
- * Protects: the retention purge (the cycle purge phase, `gbrain pages purge-deleted`) removes such a tombstone
+ * Protects: the retention purge (the `purge` job, `gbrain pages purge-deleted`) removes such a tombstone
  * database-only, like an `origin_twin` page: the page row and its facts go, the file and the surviving page (its row,
  * facts and later fact inserts) are untouched, no content or fact tombstone is written and the phase reports ok; a
  * tombstone parked by the old refusal is purged by `--retry-parked`; an owner `--purge` of the tombstone still refuses
@@ -24,7 +24,6 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { orderPurge } from './helpers/ordered-purge.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
@@ -105,13 +104,15 @@ async function expectSurvivorIntact(engine: BrainEngine, root: string, before: A
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   describe(`#7311 #7305 ${backend}: the retention purge of a shared-origin tombstone`, () => {
-    test('the cycle purge phase, finishing a purge an owner ordered, removes it database-only and reports ok; the survivor, its file and its facts stay', () => managedBrain(async ({ engine, ctx, root }) => {
+    test('the cycle purge phase keeps it and reports ok; the automatic purge removes it database-only; the survivor, its file and its facts stay', () => managedBrain(async ({ engine, ctx, root }) => {
       await sharedTombstone(engine, ctx);
       await ageTombstones(engine);
-      await orderPurge(engine, TWIN);
       const before = await snapshotBefore(engine);
       const phase = (await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }))).phases.find(p => p.phase === 'purge')!;
-      expect({ status: phase.status, blocked: phase.details.purged_pages_blocked, slugs: phase.details.purged_page_slugs }).toEqual({ status: 'ok', blocked: [], slugs: [TWIN] });
+      expect({ status: phase.status, blocked: phase.details.purged_pages_blocked, slugs: phase.details.purged_page_slugs }).toEqual({ status: 'ok', blocked: [], slugs: [] });
+      expect(await pageRow(engine, TWIN)).toBeDefined();
+      const purged = await withEnv(CONSENT_ENV, () => purgeDeletedPagesCoordinated(engine, 72, { automatic: true }));
+      expect({ status: purgePhaseStatus(purged), blocked: purged.blocked, slugs: purged.slugs }).toEqual({ status: 'ok', blocked: [], slugs: [TWIN] });
       await expectSurvivorIntact(engine, root, before);
       // The next full sync finds the file unchanged under the survivor: no hold, no deletion, no new page.
       await performManagedSync(engine, { ...OPTS, full: true });

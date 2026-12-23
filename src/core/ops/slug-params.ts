@@ -30,6 +30,7 @@ import type { Page } from '../types.ts';
 import { opError, type Operation, type OperationError } from './contract.ts';
 import { federatedSearchScope, localFederatedScope, pageNotFoundError, parseSourceIdParam, sourceScopeOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
+import { deletedBefore, deletedReadableSince } from './deleted-page-window.ts';
 import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { inspectSlugLineAnchor } from '../line-anchors.ts';
 
@@ -254,7 +255,8 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     }
     const includeDeleted = params.include_deleted === true;
     const pages = new Map(await Promise.all(order.map(async slug => [slug, await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true })] as const)));
-    const readable = (page: Page | null | undefined) => page !== null && page !== undefined && !(excludePrivate && isPrivatePageForCaller(page));
+    const since = op === 'get_page' ? await deletedReadableSince(ctx) : null;
+    const readable = (page: Page | null | undefined) => page !== null && page !== undefined && !deletedBefore(since, page) && !(excludePrivate && isPrivatePageForCaller(page));
     const visible = (slug: string) => readable(pages.get(slug));
     // get_page (and local get_timeline) also answers a former slug of a page (an alias), which no row of this name holds.
     const reached = op === 'get_page' || (op === 'get_timeline' && ctx.remote === false)

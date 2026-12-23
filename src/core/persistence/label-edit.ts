@@ -2,7 +2,7 @@
  * GST-2468: a label-only maintenance page write (`managed_maintenance_page` with `label_edit`) changes the page's
  * privacy labels and nothing else, so its canonical file keeps its own bytes: only the label lines are removed, replaced
  * or appended to the frontmatter block (page-prepare.ts labelEditFile). The edit names `set` (a key and its plain
- * scalar value, or for `readable_by` its readers as a one-line flow list, GST-2476) and `remove` (keys), both among
+ * scalar value, or for `readable_by` its readers as a one-line flow list, `[]` for nobody, GST-2476) and `remove` (keys), both among
  * LABEL_KEYS and READERS_KEY. The editor reads no YAML: a label line it cannot edit as one line (a block scalar or other
  * multi-line value, a duplicate key, a value that needs quoting, no frontmatter block) returns null, and the write refuses
  * instead of re-rendering the file. One multi-line form is edited (GBRA-582 item 9): a block list of plain items, the way
@@ -25,7 +25,7 @@ const READER = new RegExp(`^(?:group:|member:)?${ACCESS_ID_RE.source.slice(1, -1
 /** Readers a label edit can write as one flow-list line: 1-256 member ids or group:<id>, each in its canonical spelling. */
 export const isPlainReaders = (value: unknown): value is string[] => Array.isArray(value) && value.length >= 1 && value.length <= 256
   && value.every(entry => typeof entry === 'string' && READER.test(entry));
-const plainValue = (key: string, value: unknown) => key === READERS_KEY ? isPlainReaders(value) : isPlainLabelValue(value);
+const plainValue = (key: string, value: unknown) => key === READERS_KEY ? isPlainReaders(value) || (Array.isArray(value) && !value.length) : isPlainLabelValue(value);
 
 export interface LabelEdit { set: Record<string, string | string[]>; remove: string[] }
 

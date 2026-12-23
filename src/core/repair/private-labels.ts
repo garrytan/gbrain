@@ -63,7 +63,7 @@ import { modeRequiresSynopsis } from '../embedding-context.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
+import { folderRestrictedSql, namesReadersSql, originAllowedSql, PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
@@ -249,6 +249,9 @@ function namingSql(from: string, depthOnly = false): string {
       JOIN LATERAL (SELECT p.id, p.source_id, p.slug, p.frontmatter FROM pages p WHERE p.frontmatter @? q.path AND p.source_id = q.source_id OFFSET 0) p ON true`;
 }
 
+/** Page `alias` is limited to some readers, by its own `readable_by`, a folder rule or a page it is made from. */
+export const readerLimitedSql = (alias: string): string => `(${namesReadersSql(alias)} OR ${folderRestrictedSql(alias)} OR NOT ${originAllowedSql(alias)})`;
+
 /**
  * The windowDependents statement: (id, cleared_id, category) for each exposed page and the cleared page it is tied to, from
  * the cleared pages ($1 ids, $2 source ids, $3 slugs, $4 comma-joined label keys). It never pairs every page with every
@@ -266,15 +269,21 @@ function namingSql(from: string, depthOnly = false): string {
  * A page that names readers is judged by the same privacy rules, since readable_by never relaxes them: it is returned
  * when the removal would open it to its listed readers. A soft-deleted page is a candidate too, since a restore brings it
  * back with the origin row gone, and so is a removed page tied to another removed page (judged on its own row, against
- * the postimage), since another hold may keep it from the purge.
+ * the postimage), since another hold may keep it from the purge. A page limited through a removed page that names
+ * readers or sits under a folder rule (`readerLimitedSql`) is returned with `closes_readers`, whatever its own label says:
+ * no remote caller reads it while that row exists, and once the row is gone only its own `readable_by` can say so.
+ * That lineage follows a declared origin through a rename, so a `derived_from` entry ties to the page's current slug too.
  */
 export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
   const remove = mode === 'remove';
   const live = (sql: string) => remove ? '' : sql;
+  const opens = `(cand.id IN (SELECT id FROM public_after) AND NOT ${privacyPartSql('p')})`;
+  const losesReaders = `(NOT ${originAllowedSql('p')} AND gbrain_access_readers(p.frontmatter) IS DISTINCT FROM ARRAY['!nobody']
+        AND EXISTS (SELECT 1 FROM pages o WHERE o.id = cand.cleared_id AND ${readerLimitedSql('o')}))`;
   return `WITH cleared AS MATERIALIZED (
       SELECT * FROM unnest($1::integer[], $2::text[], $3::text[], $4::text[]) AS c(id, source_id, slug, keys)),${remove ? `
     named AS MATERIALIZED (SELECT c.source_id, c.slug FROM cleared c
-      UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
+      UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
     naming AS MATERIALIZED (${namingSql('named')}),
     depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : ''}
@@ -288,7 +297,12 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
         UNION ALL SELECT 'source_slug', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
           AND renamed.alias_slug = p.frontmatter->>'source_slug' AND renamed.notes = 'rename'
         UNION ALL SELECT 'source_slug', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
-          AND moved.old_slug = p.frontmatter->>'source_slug'` : ''}) r
+          AND moved.old_slug = p.frontmatter->>'source_slug'
+        UNION ALL SELECT 'declared', n.current_slug FROM (SELECT a.source_id, a.alias_slug AS old_slug, a.canonical_slug AS current_slug FROM slug_aliases a
+            UNION SELECT h.source_id, h.old_slug, h.new_slug FROM slug_rename_history h) n
+          WHERE n.source_id = p.source_id AND n.old_slug IN (SELECT regexp_replace(d.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+            CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
+              WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS d(slug))` : ''}) r
       WHERE p.source_id = ANY($2::text[]) AND r.ref IS NOT NULL),
     hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.deleted_at, r.kind, c.id AS cleared_id
       FROM refs r JOIN cleared c ON c.source_id = r.source_id AND c.slug = r.ref),
@@ -309,9 +323,9 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       SELECT after_clear.id FROM (${remove ? 'SELECT * FROM candidate_rows' : `SELECT a.id, a.source_id, a.slug, a.type, a.frontmatter FROM (SELECT DISTINCT id FROM candidates) k
         JOIN pages a ON a.id = k.id`} OFFSET 0) after_clear WHERE ${privacyPartSql('after_clear', true)})
     SELECT cand.id, cand.cleared_id, CASE WHEN p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN 'life_chronicle'
-        WHEN p.type = 'atom' THEN 'atom' WHEN p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL THEN 'concept' ELSE 'derived_from' END AS category
+        WHEN p.type = 'atom' THEN 'atom' WHEN p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL THEN 'concept' ELSE 'derived_from' END AS category, ${opens} AS opens, ${remove ? losesReaders : 'false'} AS closes_readers
       FROM candidates cand JOIN ${remove ? 'candidate_rows' : 'pages'} p ON p.id = cand.id
-      WHERE cand.id IN (SELECT id FROM public_after) AND NOT ${privacyPartSql('p')}
+      WHERE ${opens}${remove ? ` OR ${losesReaders}` : ''}
       ORDER BY cand.id, cand.cleared_id`;
 }
 

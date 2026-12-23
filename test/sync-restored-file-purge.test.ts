@@ -5,7 +5,7 @@
  * branch switch and back, a later commit that re-adds it, with the same or edited bytes), the next sync brings the page
  * back (same page row) instead of settling it as deleted, so search, get and recall see it again and sync status never
  * says synced while the page is missing. A brain an older version left in that state heals on its next plain sync. The
- * retention purge (the cycle purge phase, the purge job and the consented `gbrain pages purge-deleted`) never removes a
+ * retention purge (the purge job and the consented `gbrain pages purge-deleted`; the cycle's purge phase keeps these pages) never removes a
  * file that is committed at the source's last commit or at HEAD: a sync-made tombstone whose file is back waits for the
  * sync that restores it; a person's delete undone in Git, and a tombstone gbrain can no longer tell was sync-made, are
  * purged database-only with the file left alone; a person's delete whose file stays gone purges as before.
@@ -20,7 +20,6 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { orderPurge } from './helpers/ordered-purge.ts';
 import { makePurgeHandler } from '../src/core/minions/handlers/purge.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -73,13 +72,10 @@ async function cli(engine: BrainEngine, args: string[]): Promise<void> {
   try { await withEnv(CONSENT_ENV, () => runPages(engine, args)); }
   finally { log.mockRestore(); err.mockRestore(); }
 }
-type Purge = 'cycle phase' | 'purge job' | 'CLI purge-deleted';
-const PURGES: Purge[] = ['cycle phase', 'purge job', 'CLI purge-deleted'];
-async function purge(engine: BrainEngine, root: string, how: Purge): Promise<void> {
-  // The cycle purges only what an owner ordered (`gbrain delete --purge`) and a park held.
-  if (how === 'cycle phase') for (const { slug } of await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND deleted_at IS NOT NULL")) await orderPurge(engine, slug);
-  if (how === 'cycle phase') await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }));
-  else if (how === 'purge job') await withEnv(CONSENT_ENV, () => makePurgeHandler(engine)({ data: { scope: 'pages' } } as never));
+type Purge = 'purge job' | 'CLI purge-deleted';
+const PURGES: Purge[] = ['purge job', 'CLI purge-deleted'];
+async function purge(engine: BrainEngine, _root: string, how: Purge): Promise<void> {
+  if (how === 'purge job') await withEnv(CONSENT_ENV, () => makePurgeHandler(engine)({ data: { scope: 'pages' } } as never));
   else await cli(engine, ['purge-deleted', '--json', '--yes']);
 }
 /** The file is on disk with its committed bytes and the checkout has no change to it. */
@@ -358,6 +354,24 @@ for (const backend of testBackends()) {
       expect(after?.compiled_truth).toContain('topic a');
       fileKept(root, A);
       expect(await status(engine)).toEqual({ state: 'synced', reason: 'nothing_pending' });
+    }, { setup, databaseUrl }), 300_000);
+
+    test("cycle phase: a sync-deleted page, a person's delete undone in Git and one whose file stays gone all stay stored, and so do the files", () => managedBrain(async ({ engine, ctx, root }) => {
+      await sync(engine);
+      await personDelete(engine, ctx, USER);
+      restoreInGit(root, USER);
+      await personDelete(engine, ctx, B);
+      if (git(root, 'status', '--porcelain', '--', `${B}.md`)) commit(root, 'remove note b');
+      await removeAndSync(engine, root, [A]);
+      git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'revert', '--no-edit', 'HEAD');
+      await age(engine, 100);
+      const { phases } = await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }));
+      expect(phases.find(entry => entry.phase === 'purge')).toMatchObject({ status: 'ok', details: { purged_pages_count: 0 } });
+      for (const slug of [USER, A, B]) expect((await page(engine, slug))?.deleted_at).not.toBeNull();
+      for (const slug of [USER, A, B]) expect(await page(engine, slug)).toBeDefined();
+      fileKept(root, USER);
+      fileKept(root, A);
+      expect(existsSync(join(root, `${B}.md`))).toBe(false);
     }, { setup, databaseUrl }), 300_000);
 
     for (const how of PURGES) {

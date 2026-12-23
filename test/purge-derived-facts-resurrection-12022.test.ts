@@ -30,7 +30,7 @@ import { finishPagePurge, unpurgePage } from '../src/core/persistence/page-purge
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
-import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { withCoordinatedWrite, withTrustKeep } from '../src/core/persistence/context.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 
@@ -3363,6 +3363,9 @@ for (const backend of testBackends()) {
             `UPDATE pages SET frontmatter = jsonb_build_object('type', 'concept', 'synthesized_by', 'synthesize_concepts') WHERE id = $1`,
             [conceptId],
           );
+          // The purge under test is the concept rebuild's, which only touches a page that concept synthesis wrote.
+          await withTrustKeep(tx, ['pages'], () => tx.executeRaw(`UPDATE pages SET write_origin = '{"channel":"derive:concepts"}'::jsonb WHERE id = $1`, [conceptId]));
+          await tx.executeRaw(`UPDATE page_versions SET write_origin = '{"channel":"derive:concepts"}'::jsonb WHERE page_id = $1`, [conceptId]);
           await tx.executeRaw(
             `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
              SELECT 'pages', id::text, source_id, 'page purge', deleted_at FROM pages WHERE id = $1`,

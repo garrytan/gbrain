@@ -361,10 +361,12 @@ export interface PageFilters {
   /**
    * v0.26.5: include soft-deleted pages (rows with `deleted_at IS NOT NULL`).
    * Default false: hides soft-deleted pages from `list_pages` so agents see the
-   * same set search returns. Set true to enumerate the recoverable set during
-   * the 72h window before the autopilot purge phase hard-deletes them.
+   * same set search returns. Set true to enumerate the recoverable set, which
+   * stays stored until somebody deletes a page for good.
    */
   includeDeleted?: boolean;
+  /** With `includeDeleted`: only pages deleted at or after this time (ops/deleted-page-window.ts). */
+  deletedSince?: Date;
   /**
    * v0.29: ORDER BY enum. Default `updated_desc` matches pre-v0.29 behavior
    * (engines hardcoded `ORDER BY updated_at DESC`). New options: `updated_asc`,

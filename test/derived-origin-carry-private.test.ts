@@ -60,7 +60,8 @@ const SHAPES: Shape[] = ['origin', ...CARRIED, 'listed', ...UNTOUCHED];
 const CALLERS = ['owner', 'granted', 'alice', 'unbound'] as const;
 type Caller = typeof CALLERS[number];
 
-const slugOf = (k: string, shape: Shape) => `${k}/${shape}`;
+/** An origin under a folder rule sits in that rule's folder. */
+const slugOf = (k: string, shape: Shape) => shape === 'origin' && k.startsWith('limited-folder') ? `closed-example/${k}` : `${k}/${shape}`;
 const canaryOf = (k: string, shape: Shape) => `canary${k}${shape}`;
 function frontmatter(k: string, shape: Shape): string[] {
   const origin = slugOf(k, 'origin');
@@ -233,6 +234,40 @@ for (const kind of testBackends()) {
       await nothingKept(origin);
       await expectCarried(k, base.before, base.state, base.proposals);
     }, 240_000);
+
+    for (const limit of ['readable_by', 'folder rule'] as const) for (const renamed of [false, true]) {
+      test(`an explicit purge of an origin limited by a ${limit}${renamed ? ', named by its old slug,' : ''} opens nothing made from it`, async () => {
+        const k = `limited-${limit === 'folder rule' ? 'folder' : 'readers'}${renamed ? '-renamed' : ''}`;
+        if (limit === 'folder rule') {
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [SRC]);
+          await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, created_by, covers_derived)
+            VALUES ($1, 'rule-example', 'closed-example/', ARRAY['member:owner-example'], 1, 'test', true) ON CONFLICT DO NOTHING`, [SRC]);
+        }
+        await seed(k);
+        const named = slugOf(k, 'origin'), origin = renamed ? `${named}-moved` : named;
+        const labels = limit === 'folder rule' ? '' : 'readable_by: [owner-example]\n';
+        expect((await importFromContent(engine, named, `---\ntitle: limited\ntype: note\n${labels}---\n# limited\n\nHarbor ledger ${k}.`, { sourceId: SRC, noEmbed: true })).status).toBe('imported');
+        if (renamed) {
+          await engine.executeRaw('UPDATE pages SET slug = $3 WHERE source_id=$1 AND slug=$2', [SRC, named, origin]);
+          await engine.executeRaw('INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, $2, $3)', [SRC, named, origin]);
+        }
+        const made = [...CARRIED, 'listed', 'own'] as const;
+        const members = async () => Object.fromEntries(Object.entries(await readsOf(k, made)).filter(([key]) => !key.startsWith('owner:')));
+        const nothing = Object.fromEntries((['granted', 'alice', 'unbound'] as const).flatMap(who => made.map(shape => [`${who}:${shape}`, none])));
+        __resetPrivateVisibilityCacheForTests();
+        expect(await members()).toEqual(nothing);
+        const before = await state(k);
+        const out = await localCall('delete_page', { slug: origin, purge: true, request_id: randomUUID(), expected_revision: await revision(origin) });
+        expect(JSON.parse(out.text).status).toBe('purged');
+        expect(await row(origin)).toBeUndefined();
+        __resetPrivateVisibilityCacheForTests();
+        expect(await members()).toEqual(nothing);
+        const after = await state(k);
+        for (const shape of made) expect({ shape, visibility: after[shape].fm.visibility, readers: after[shape].fm.readable_by, tier: after[shape].tier })
+          .toEqual({ shape, visibility: 'private', readers: [], tier: before[shape].tier });
+        expect(after.plain).toEqual(before.plain);
+      }, 240_000);
+    }
 
     test('the retention purge of a backdated tombstone stamps its derived pages private before the row goes', async () => {
       const k = 'expiry';

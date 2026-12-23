@@ -521,6 +521,8 @@ const open_loops: Operation = {
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
       ...(p.counterparty ? { counterparty: p.counterparty as string } : {}),
       ...(loopId === undefined ? {} : { loopId }),
+      // A remote caller never sees a loop that came from a deleted page; a restore brings it back.
+      ...(trusted ? {} : { skipDeletedPages: true }),
       limit: OPEN_LOOPS_ROW_CAP + 1,
     });
     const capped = loops.length > OPEN_LOOPS_ROW_CAP;

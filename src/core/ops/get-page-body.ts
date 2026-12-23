@@ -44,6 +44,7 @@ import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
+import { deletedBefore, deletedReadableSince } from './deleted-page-window.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage, pageBodyBytes } from '../page-body/page-shape.ts';
 import { deepResearchPageUrl, encodeDeepResearchId } from '../deep-research-id.ts';
@@ -995,6 +996,7 @@ export async function hasVisibleSoftDeletedPage(
     const deletedPage = snap?.page ?? null;
     if (!deletedPage || deletedPage.deleted_at == null) return null;
     if (opts.excludePrivate && isPrivatePageForCaller(deletedPage)) return null;
+    if (deletedBefore(await deletedReadableSince(ctx), deletedPage)) return null;
     const readable = await pageTrustForRead(ctx, deletedPage, opts.minTrust);
     if (!readable) return null;
     if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return null;

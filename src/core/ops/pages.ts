@@ -25,6 +25,7 @@ import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { getPageKnownAsOf, KNOWN_AS_OF_PARAM } from './known-as-of.ts';
 import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
+import { deletedBefore, deletedReadableSince } from './deleted-page-window.ts';
 import { currentValidTime } from '../valid-time.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
@@ -170,6 +171,8 @@ const get_page: Operation = {
         resolved_slug = page.slug;
       }
     }
+
+    if (page?.deleted_at && deletedBefore(await deletedReadableSince(ctx), page)) return get_page.handler(ctx, { ...p, include_deleted: false });
 
     if (!page) {
       let elsewhereSource: string | undefined;
@@ -461,7 +464,8 @@ const delete_page: Operation = {
       return { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
     }
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
-    return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId);
+    const { withMadeFromPage } = await import('./made-from-page.ts');
+    return withMadeFromPage(ctx, sourceId, p, async () => (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId));
   },
   cliHints: { name: 'delete', positional: ['slug'] },
 };
@@ -490,7 +494,9 @@ const restore_page: Operation = {
       }
       return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true });
+    const restored = await submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true });
+    if (typeof p.slug === 'string') await (await import('../repair/closed-deletions.ts')).reopenMadeFrom(ctx.engine, sourceId, normalizeSlug(p.slug)).catch(() => undefined);
+    return restored;
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };
@@ -628,12 +634,14 @@ const list_pages: Operation = {
     // list and never learns rows were dropped, and with the default
     // updated_desc sort the dropped rows are always the OLDEST, i.e. exactly
     // the pages such consumers exist to find.
+    const deletedSince = p.include_deleted === true ? await deletedReadableSince(ctx) : null;
     const rows = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
       type: p.type as any,
       tag: typeof p.tag === 'string' && ctx.remote !== false ? unquoteAnyTranscriptText(p.tag) : p.tag as string,
       limit: limit + 1,
       offset,
       includeDeleted: (p.include_deleted as boolean) === true,
+      ...(deletedSince ? { deletedSince } : {}),
       updated_after: updatedAfterKeyset ? undefined : updatedAfter,
       updatedAfterKeyset,
       sort,

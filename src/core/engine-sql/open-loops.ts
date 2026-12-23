@@ -146,6 +146,7 @@ export async function listOpenLoops(exec: LegacyUnscopedRead, opts: ListLoopsOpt
             OR (counterparty_slug = $4 AND ($6::text IS NULL OR COALESCE(counterparty_source_id, source_id) = $6))
             OR counterparty_email = $4)
        AND ($5::bigint IS NULL OR id = $5::bigint)
+       AND (NOT $8::boolean OR NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = open_loops.source_id AND p.slug = open_loops.page_slug AND p.deleted_at IS NOT NULL))
      ORDER BY last_activity_at DESC, id DESC
      LIMIT $7`,
     [
@@ -156,6 +157,7 @@ export async function listOpenLoops(exec: LegacyUnscopedRead, opts: ListLoopsOpt
       opts.loopId === undefined ? null : opts.loopId,
       opts.counterpartySourceId ?? null,
       limit,
+      opts.skipDeletedPages === true,
     ],
   );
 }

@@ -87,7 +87,16 @@ export const listOpenLoops: Member<'listOpenLoops'> = async (brain, opts = {}) =
     limit: Math.min(Math.max(opts.limit ?? 200, 1), 1000),
   };
   const rows: Record<string, unknown>[] = await storeCall({ member: 'listOpenLoops' }, () => brain.listOpenLoops(query));
-  return rows.map(toRow);
+  if (!opts.skipDeletedPages) return rows.map(toRow);
+  // The store's list read has no page condition, so the shim drops the loops whose page is deleted; a full read that lost
+  // rows may hide older matching loops, so it refuses rather than return a short list.
+  const kept: typeof rows = [];
+  for (const row of rows) {
+    const page = row.page_slug ? await storeCall({ member: 'listOpenLoops' }, () => brain.readPageSnapshot(row.page_slug, { sourceId: row.source_id, includeDeleted: true })) as { page: { deleted_at: unknown } } | null : null;
+    if (page?.page.deleted_at == null) kept.push(row);
+  }
+  if (rows.length >= query.limit && kept.length < rows.length) refuseMember('listOpenLoops', 'a full list that holds loops of deleted pages');
+  return kept.map(toRow);
 };
 
 /** `countOpenLoopsByCounterpartyEmail`: the store's per-email count of the source's open loops of that type, with no limit. */

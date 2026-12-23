@@ -1801,6 +1801,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
     const retentionHours = await readPurgeRetentionHours(engine); // #7130: purge.retention_hours (default 72, never less)
     // Deleted pages and archived sources stay stored until somebody deletes them for good; only a purge an owner ordered is finished here.
     const purgedPages = await finishOrderedPurges(engine, retentionHours);
+    const closed = await (await import('./repair/closed-deletions.ts')).closeMadeFromDeletedPages(engine, retentionHours);
     const kept = await countKeptDeletions(engine, retentionHours);
     const purgedClones = await purgeOrphanClones(retentionHours);
     const rebuild = await readHeldConcepts(engine, isAvailable('chat')); // #9653: kept for the next concept synthesis
@@ -1817,7 +1818,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
         (rebuild.held.length ? `; ${rebuild.held.length} concept(s) hidden by an input purge kept for the next concept synthesis${rebuild.kept.length ? ` (${rebuild.kept.length} of them stay hidden, reasons in details)` : ''}` : ''),
       details: {
         purged_sources_count: 0,
-        kept_deleted_pages_count: kept.pages, kept_archived_sources_count: kept.sources,
+        kept_deleted_pages_count: kept.pages, kept_archived_sources_count: kept.sources, ...(closed.retry ? { closed_deletions_to_retry: closed.retry } : {}),
         purged_pages_count: purgedPages.count, purged_pages_blocked: purgedPages.blocked, purged_pages_deferred: purgedPages.deferred, purged_pages_capacity_deferred: purgedPages.capacity_deferred, ...purgedPages.deferral?.detailFields('purged_pages_write_deferred'),
         purged_orphan_clones_count: purgedClones.count,
         purged_orphan_clone_names: purgedClones.names,

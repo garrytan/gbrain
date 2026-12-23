@@ -560,7 +560,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
         : sqlFragment``;
     // v0.26.5: hide soft-deleted by default; opt in via filters.includeDeleted.
     const deletedCondition = filters?.includeDeleted === true
-      ? sqlFragment``
+      ? filters.deletedSince ? sqlFragment`AND (p.deleted_at IS NULL OR p.deleted_at >= ${filters.deletedSince.toISOString()}::timestamptz)` : sqlFragment``
       : sqlFragment`AND p.deleted_at IS NULL`;
     // #4352: untrusted-caller private-page filter (see PageFilters.excludePrivate).
     const privateCondition = filters?.excludePrivate === true
