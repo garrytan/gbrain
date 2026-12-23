@@ -588,13 +588,11 @@ export function mountAdminConnections(
     },
   });
 
-  if (service.vault instanceof FileVaultBackend) {
-    mountKeyFiles(app, {
-      requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env, target: depsOverride.backupTarget,
-      csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
-      readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
-    });
-  }
+  mountKeyFiles(app, {
+    requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env, target: depsOverride.backupTarget,
+    csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
+    readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
+  });
 
   app.post('/admin/api/v1/connections/:id/secret', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'secret', pathSuffix: 'secret', allowEmpty: false, requireIdempotencyKey: false },

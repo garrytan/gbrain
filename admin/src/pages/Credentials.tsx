@@ -76,7 +76,7 @@ export function CredentialsPage() {
     {!list && !error && <p role="status">Loading saved credentials…</p>}
     {files && <Encryption now={files.encryption} canShow={files.can_show_keys} csrf={files.csrf_token} onDone={text => { setNotice(text); void load(); }} />}
     {list && !list.can_show_keys && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>You can save keys and passwords here, but not look at them, because this address is public. Open this page over your private network to see one.</p>}
-    {list && rows.length === 0 && <p>Nothing saved yet.</p>}
+    {list && rows.length === 0 && <p>No keys or website logins yet.</p>}
     {rows.length > 0 && <div style={{ overflowX: 'auto' }}><table className="keys-table" aria-label="Saved credentials">
       <thead><tr><th>Name</th><th>Username</th><th>Key or password</th><th>Saved</th><th><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{rows.map(row => {

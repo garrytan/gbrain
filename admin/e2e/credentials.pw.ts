@@ -17,7 +17,7 @@ async function save(page: Page, name: string, secret: string, note = '') {
 test('the owner saves, looks at, replaces and removes a key, and every step is in the request log', async ({ page, brain }) => {
   await page.goto(await brain.loginLink());
   await page.goto(`${brain.url}/admin/#credentials`);
-  await expect(page.getByText('Nothing saved yet.')).toBeVisible();
+  await expect(page.getByText('No keys or website logins yet.')).toBeVisible();
 
   await save(page, 'Router', FIRST, 'The box in the hall');
   await expect(page.getByRole('status')).toContainText('Router is saved.');
@@ -47,7 +47,7 @@ test('the owner saves, looks at, replaces and removes a key, and every step is i
 
   await row.getByRole('button', { name: 'Remove Router', exact: true }).click();
   await page.getByRole('dialog', { name: 'Remove Router?', exact: true }).getByRole('button', { name: 'Remove for good', exact: true }).click();
-  await expect(page.getByText('Nothing saved yet.')).toBeVisible();
+  await expect(page.getByText('No keys or website logins yet.')).toBeVisible();
 
   await page.goto(`${brain.url}/admin/#log`);
   await expect(page.getByRole('cell', { name: 'saved_key', exact: true })).toHaveCount(7);

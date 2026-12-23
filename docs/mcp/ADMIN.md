@@ -586,13 +586,30 @@ The **Credentials** page lists the API keys and website logins in the [credentia
 
 Below them, the page lists the logins your agents use to reach this GBrain: name, created, last used, sign-in type and scope. A login's own key can't be shown, because GBrain keeps only a fingerprint of it. Add, change or revoke logins on the **Agents** page.
 
-Until you [confirm a recovery key](../guides/credential-vault.md#encryption), what you save is kept as plain text on the computer that runs GBrain, and the page says so. After that it is encrypted.
+<a id="set-up-encryption-on-the-dashboard"></a>
+### Set up encryption
+
+Until you set up [encryption](../guides/credential-vault.md#encryption), what you save is kept as plain text on the computer that runs GBrain, and the page says so.
+
+1. Choose **Set up encryption**, then **Show my recovery key**.
+2. Save that line in two places away from the computer that runs GBrain, such as a password manager and a printed page.
+3. Paste it back from one of them and choose **Turn on encryption**.
+
+Nothing is set up before step 3, so you can stop and start again with a new key. GBrain keeps the recovery key nowhere: not in a file, a log, the page's address or the browser's storage. **In a container, open "Where this computer keeps its own key" in step 3** and name a file on a volume, outside `.gbrain`. If that key is lost, only the recovery key opens your credentials, with `gbrain custody machine-key new`.
+
+If the set-up was started with `gbrain custody init`, the page asks only for that recovery key, and names the copy that is still on the computer. The key is shown only on a private address. On a public one you can paste a recovery key you already have.
+
+### Private key files
+
+Once encryption is on, **Private key files** keeps SSH keys and other files of up to 1 MB in the same encrypted store as [`gbrain custody`](../guides/credential-custody.md). Look at one for 30 seconds, copy it, save it to your device, replace it or remove it. Replacing keeps the version before (`gbrain custody get <name> --previous --out <file>`) and deletes any older one for good. The page doesn't ask for a backup first, and says which files have none.
+
+### Who can see them
 
 Only the dashboard's sign-in opens this page. An MCP login can't use it, not even one with the `admin` scope.
 
-**Keys are shown only on a private address:** this computer, the local network, or a tailnet. On a public address, and through Tailscale Funnel, the page still saves keys and refuses to show them. To allow it anyway, start the server with `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1`; whoever gets hold of an owner session can then read every saved key from the internet. The server's own address, the address in the browser, the computer the request comes from and everything a proxy reports about them all have to be private. A proxy that hides all of that makes the internet look like this computer, so give the server its real address with `--public-url`. A proxy that sends the `Forwarded` header always counts as public.
+**Keys and files are shown only on a private address:** this computer, the local network, or a tailnet. On a public address, and through Tailscale Funnel, the page still saves keys and refuses to show them. To allow it anyway, start the server with `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1`; whoever gets hold of an owner session can then read every saved key from the internet. The server's own address, the address in the browser, the computer the request comes from and everything a proxy reports about them all have to be private. A proxy that hides all of that makes the internet look like this computer, so give the server its real address with `--public-url`. A proxy that sends the `Forwarded` header always counts as public.
 
-**Every look is in the request log** as `saved_key`, with the name of the key, the action, the web sign-in and the time, never the key. If GBrain can't write that row, it doesn't show the key. Saving, editing, replacing, switching and removing are logged too; if that row can't be written, the change stays and the server's own log says so. These rows are never pruned. Changes made with `gbrain creds` on the computer itself aren't in this log.
+**Every look is in the request log** as `saved_key`, with the name of the key or file, the action, the web sign-in and the time, never the key. If GBrain can't write that row, it doesn't show the key. Saving, editing, replacing, switching and removing are logged too; if that row can't be written, the change stays and the server's own log says so. These rows are never pruned. Changes made with `gbrain creds` on the computer itself aren't in this log.
 
 ## Dashboard API keys
 

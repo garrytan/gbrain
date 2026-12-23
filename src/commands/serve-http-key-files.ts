@@ -11,7 +11,7 @@ import { dirname } from 'node:path';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { buildProblemDetails, ConnectionProblemError, isConnectionProblemError, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { SAVED_KEYS_ID } from '../core/creds/vault-seal.ts';
-import type { FileVaultBackend } from '../core/creds/vault.ts';
+import { FileVaultBackend, type CredentialVault } from '../core/creds/vault.ts';
 import { autoUpload, tendSavedKeys, type Target } from '../core/custody/after-change.ts';
 import { countedPlace } from '../core/custody/bundle.ts';
 import type { CustodyDirs } from '../core/custody/change.ts';
@@ -40,7 +40,7 @@ export interface KeyFilesDeps {
   requireAdmin: RequestHandler;
   connectionsLimit: RequestHandler;
   guardMutation: RequestHandler;
-  vault: FileVaultBackend;
+  vault: CredentialVault;
   engine: BrainEngine;
   issuerUrl: URL;
   env: Record<string, string | undefined>;
@@ -67,6 +67,7 @@ function typeOf(bytes: Buffer): 'ssh_private_key' | 'secret_file' {
 
 export function mountKeyFiles(app: Express, deps: KeyFilesDeps): void {
   const { requireAdmin, connectionsLimit, guardMutation, vault } = deps;
+  if (!(vault instanceof FileVaultBackend)) return; // the store of private key files is beside the vault file
   const dirs: CustodyDirs = custodyDirs(dirname(vault.path));
   // The settings are those of this process's own gbrain folder. The storage in them isn't for another folder's keys.
   const own = dirs.home === gbrainPath();

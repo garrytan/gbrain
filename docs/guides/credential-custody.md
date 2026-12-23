@@ -38,6 +38,8 @@ log or on the screen.
 
 ## Set up
 
+You can do this in the browser too: [Set up encryption](../mcp/ADMIN.md#set-up-encryption-on-the-dashboard) on the dashboard's Credentials page. At a terminal:
+
 1. **Make the keys.** On Linux, `/run/user/<your id>/` is in memory, so no machine backup copies it:
 
    ```bash
