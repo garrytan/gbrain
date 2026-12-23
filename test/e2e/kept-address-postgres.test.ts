@@ -168,154 +168,76 @@ describeDb('the first connection to an address decides where it leads', () => {
     }, 60_000);
   }
 
-  /** Runs `during` while opening the main connection to `a` waits for its `config` table. */
-  const whileOpening = async (start: () => Promise<unknown>[], during: () => Promise<void>) => {
-    const blocker = postgres(named(a), { max: 1, onnotice: () => {} });
-    try {
-      await blocker.unsafe('CREATE TABLE IF NOT EXISTS config (key text PRIMARY KEY, value text)');
-      await blocker.unsafe('BEGIN; LOCK TABLE config IN ACCESS EXCLUSIVE MODE');
-      const opened = start().map(work => work.then(() => null, error => error as { code?: string }));
-      for (let i = 0; ; i++) {
-        const [row] = await admin`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = ${a} AND wait_event_type = 'Lock'`;
-        if (row?.n) break;
-        if (i > 200) throw new Error('nothing waits for the lock');
-        await Bun.sleep(25);
-      }
-      await during();
-      await blocker.unsafe('COMMIT');
-      return await Promise.all(opened);
-    } finally {
-      await blocker.end({ timeout: 1 });
-    }
+  const refused = { reason: 'database_url_mismatch' };
+  const onA = async (engine: PostgresEngine) => {
+    expect(await databaseOf(engine)).toBe(a);
+    const ddl = await engine.connectionManager!.openDedicatedDdlClient();
+    expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(a);
+    await ddl!.close();
   };
 
-  test('an engine disconnected while it waits for the main connection keeps the brain it opened next', async () => {
-    const [owner, joining] = [new PostgresEngine(), new PostgresEngine()];
-    const url = named(a);
-    const [first, second] = await whileOpening(
-      () => [owner.connect({ database_url: url }), joining.connect({ database_url: url })],
-      async () => { await joining.disconnect(); await joining.connect({ database_url: named(b), poolSize: 1 }); },
-    );
-    expect(first).toBeNull();
-    expect(second?.code).toBe('CONNECTION_ENDED');
-    expect(await databaseOf(joining)).toBe(b);
-    const ddl = await joining.connectionManager!.openDedicatedDdlClient();
-    expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
-    await ddl!.close();
-    await joining.reconnect();
-    expect(await databaseOf(joining)).toBe(b);
-    await joining.disconnect();
-    expect(await databaseOf(owner)).toBe(a);
-    await owner.disconnect();
-  }, 60_000);
-
-  test('an engine disconnected while it opens the main connection closes it and keeps the brain it opened next', async () => {
-    const opening = new PostgresEngine();
-    const [error] = await whileOpening(
-      () => [opening.connect({ database_url: named(a) })],
-      async () => { await opening.disconnect(); await opening.connect({ database_url: named(b), poolSize: 1 }); },
-    );
-    expect(error?.code).toBe('CONNECTION_ENDED');
-    expect(() => db.getConnection()).toThrow();
-    const ddl = await opening.connectionManager!.openDedicatedDdlClient();
-    expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
-    await ddl!.close();
-    await opening.disconnect();
-  }, 60_000);
-
-  const reconnects: Record<string, (engine: PostgresEngine) => { stale: () => Promise<unknown>; next: () => Promise<void> }> = {
-    'a connect after the reconnect': engine => ({ stale: () => engine.reconnect(), next: () => engine.connect({ database_url: named(b), poolSize: 1 }) }),
-    'a connect after another connect': engine => {
-      const url = named(a);
-      return { stale: () => engine.connect({ database_url: url }), next: () => engine.connect({ database_url: named(b), poolSize: 1 }) };
-    },
-  };
-  for (const [name, order] of Object.entries(reconnects)) {
-    test(`${name}: only the last brain an engine opens counts`, async () => {
+  for (const first of [1, undefined]) for (const second of [1, undefined]) {
+    const kind = (poolSize?: number) => poolSize ? 'a named brain' : 'the main connection';
+    test(`an engine keeps its database: ${kind(first)}, then ${kind(second)}`, async () => {
       const engine = new PostgresEngine();
-      await engine.connect({ database_url: named(a) });
+      const other = new PostgresEngine();
+      const [here, there] = [named(a), named(b)];
+      await engine.connect({ database_url: here, poolSize: first });
+      await expect(engine.connect({ database_url: there, poolSize: second })).rejects.toMatchObject(refused);
+      await onA(engine);
       await engine.disconnect();
-      const { stale, next } = order(engine);
-      const [error] = await whileOpening(() => [stale()], next);
-      expect(error?.code).toBe('CONNECTION_ENDED');
-      expect(() => db.getConnection()).toThrow();
-      expect(await databaseOf(engine)).toBe(b);
-      const ddl = await engine.connectionManager!.openDedicatedDdlClient();
-      expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
-      await ddl!.close();
-      await engine.disconnect();
-    }, 60_000);
-  }
-
-  test('a named brain that reconnects while another one is opened leaves that one alone', async () => {
-    const engine = new PostgresEngine();
-    await engine.connect({ database_url: named(a), poolSize: 1 });
-    await engine.disconnect();
-    const [error] = await whileOpening(() => [engine.reconnect()], () => engine.connect({ database_url: named(b), poolSize: 1 }));
-    expect(error?.code).toBe('CONNECTION_ENDED');
-    expect(await databaseOf(engine)).toBe(b);
-    await engine.disconnect();
-  }, 60_000);
-
-  for (const poolSize of [undefined, 1]) {
-    test(`a reconnect just after the engine started to open another brain leaves that one alone (${poolSize ? 'a named brain' : 'the main connection'} before)`, async () => {
-      const engine = new PostgresEngine();
-      await engine.connect({ database_url: named(a), poolSize });
-      await engine.disconnect();
-      const opening = engine.connect({ database_url: named(b), poolSize: 1 });
+      await other.connect({ database_url: there });
+      await expect(engine.connect({ database_url: there, poolSize: second })).rejects.toMatchObject(refused);
+      await expect(engine.connect({})).rejects.toMatchObject(refused);
+      await expect(engine.connect({ database_url: named(`${b}_gone`), poolSize: 1 })).rejects.toMatchObject(refused);
+      await expect(engine.executeRaw('SELECT 1')).rejects.toThrow();
+      await other.disconnect();
       await engine.reconnect();
-      await opening;
-      expect(await databaseOf(engine)).toBe(b);
-      expect((await (await engine.connectionManager!.ddl())`SELECT current_database() AS name`)[0]?.name).toBe(b);
-      expect(() => db.getConnection()).toThrow();
+      expect(await databaseOf(engine)).toBe(a);
+      await engine.connect({ database_url: here, poolSize: second });
+      await onA(engine);
       await engine.disconnect();
+    }, 60_000);
+
+    test(`an engine that is still connecting takes no other database: ${kind(first)}, then ${kind(second)}`, async () => {
+      const [creator, engine] = [new PostgresEngine(), new PostgresEngine()];
+      const blocker = postgres(named(a), { max: 1, onnotice: () => {} });
+      try {
+        await blocker.unsafe('CREATE TABLE IF NOT EXISTS config (key text PRIMARY KEY, value text)');
+        await blocker.unsafe('BEGIN; LOCK TABLE config IN ACCESS EXCLUSIVE MODE');
+        const url = named(a);
+        const settle = (work: Promise<void>) => work.then(() => null, error => error as { code?: string });
+        const opening = [settle(creator.connect({ database_url: url })), settle(engine.connect({ database_url: url, poolSize: first }))];
+        await expect(engine.connect({ database_url: named(b), poolSize: second })).rejects.toMatchObject(refused);
+        await blocker.unsafe('COMMIT');
+        expect(await Promise.all(opening)).toEqual([null, null]);
+        await onA(engine);
+        await engine.disconnect();
+      } finally {
+        await blocker.end({ timeout: 1 });
+        await creator.disconnect();
+      }
     }, 60_000);
   }
 
-  for (const [name, start] of [
-    ['reconnects', (engine: PostgresEngine) => engine.reconnect()],
-    ['is being opened', (engine: PostgresEngine, url: string) => engine.connect({ database_url: url, poolSize: 2 })],
-  ] as const) {
-    test(`a named brain that ${name} while the main connection is opened never gets its writes`, async () => {
-      const engine = new PostgresEngine();
-      const url = named(a);
-      await engine.connect({ database_url: url, poolSize: 1 });
-      await engine.disconnect();
-      let written: string | undefined;
-      const [error] = await whileOpening(() => [start(engine, url)], async () => {
-        await engine.connect({ database_url: named(b) });
-        written = await databaseOf(engine);
-      });
-      expect(written).toBe(b);
-      expect(error).not.toBeNull();
-      expect(await databaseOf(engine)).toBe(b);
-      const ddl = await engine.connectionManager!.openDedicatedDdlClient();
-      expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
-      await ddl!.close();
-      await engine.disconnect();
-      expect(() => db.getConnection()).toThrow();
-    }, 60_000);
-  }
-
-  test('a brain that failed to open is not replaced by the one the engine had before', async () => {
+  test('an engine that reconnects takes no other database meanwhile', async () => {
     const engine = new PostgresEngine();
     await engine.connect({ database_url: named(a), poolSize: 1 });
-    await engine.disconnect();
-    await expect(engine.connect({ database_url: named(`${b}_gone`), poolSize: 1 })).rejects.toThrow();
-    await engine.reconnect();
-    await expect(engine.executeRaw('SELECT 1')).rejects.toThrow();
-    await engine.connect({ database_url: named(b), poolSize: 1 });
-    expect(await databaseOf(engine)).toBe(b);
+    const reconnecting = engine.reconnect();
+    await expect(engine.connect({ database_url: named(b) })).rejects.toMatchObject(refused);
+    await reconnecting;
+    await onA(engine);
     await engine.disconnect();
   }, 60_000);
 
-  test('disconnect closes only the main connection it was given', async () => {
-    await db.connect({ database_url: named(a) });
-    const first = db.getConnection();
-    await db.disconnect();
-    await db.connect({ database_url: named(b) });
-    await db.disconnect(first);
-    expect((await db.getConnection()`SELECT current_database() AS name`)[0]?.name).toBe(b);
+  test('an engine whose first connect failed can open another database', async () => {
+    for (const poolSize of [1, undefined]) {
+      const engine = new PostgresEngine();
+      await expect(engine.connect({ database_url: named(`${b}_gone`), poolSize })).rejects.toThrow();
+      await engine.connect({ database_url: named(b), poolSize });
+      expect(await databaseOf(engine)).toBe(b);
+      await engine.disconnect();
+    }
   }, 60_000);
 
   test('a direct address that never connected decides nothing for a brain at that address', async () => {
