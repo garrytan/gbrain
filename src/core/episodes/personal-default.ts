@@ -246,7 +246,7 @@ async function checkNotSharedTopology(
     const executeRaw = engine.executeRaw.bind(engine);
     try {
       const shared = await brainShared({
-        getConfig: key => engine.getConfig(key),
+        getConfig: engine.getConfig.bind(engine),
         hasNonOwnerAccessHolder: async owner => (await executeRaw(OTHER_PERSON_ACCESS_SQL, [owner])).length > 0,
       });
       if (shared) {
