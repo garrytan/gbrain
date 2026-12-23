@@ -526,6 +526,7 @@ test/file-upload-follows-rename.test.ts
 test/file-upload-guard-gaps-13149.test.ts
 test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
+test/first-line-indentation-11933.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
@@ -1041,6 +1042,7 @@ test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
+test/purge-indented-page-11933.test.ts
 test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts

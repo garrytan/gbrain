@@ -11,12 +11,15 @@
  * writes only when it still equals the body the caller compared, keeping the replaced body in page_versions first.
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { classifyItemFailure } from '../item-failure.ts';
+import { headHoldsBytes } from '../persistence/pending-import.ts';
+import { trimBody } from '../trim-body.ts';
 
 export interface StoredBody {
   compiled_truth: string | null;
@@ -105,10 +108,14 @@ interface StoredState extends StoredBody {
 
 /**
  * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside), its tags, and the title
- * and type its frontmatter declares equal `state`'s.
+ * and type its frontmatter declares equal `state`'s. `indented` compares the indentation of the first lines too.
  */
-function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolean {
+function fileHeldBy(fileBytes: string, slug: string, state: StoredState, indented: boolean): boolean {
   if (!fileBodyMatchesStored(fileBytes, slug, state)) return false;
+  if (indented) {
+    const file = mirroredBody(fileBytes, slug);
+    if (file.compiled_truth !== trimBody(state.compiled_truth ?? '') || file.timeline !== trimBody(state.timeline ?? '')) return false;
+  }
   const parsed = parseMarkdown(fileBytes, `${slug}.md`);
   const declared = parseMarkdownHead(fileBytes).frontmatter;
   if (declared.title !== undefined && sanitizeText(parsed.title).trim() !== (state.title ?? '').trim()) return false;
@@ -136,7 +143,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, removal = false): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
@@ -147,9 +154,13 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug]);
-  return states.some(state => {
-    if (fileHeldBy(bytes, slug, state)) return true;
+  const held = (indented: boolean) => states.some(state => {
+    if (fileHeldBy(bytes, slug, state, indented)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;
-    return candidate !== null && fileHeldBy(candidate, slug, state);
-  }) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
+    return candidate !== null && fileHeldBy(candidate, slug, state, indented);
+  });
+  // #11933: a page stored before the fix lost its first line's indentation. A file that differs by that alone may also be
+  // an edit, so it is replaced only when Git holds it, or by a `removal`: the write that takes a withdrawn or purged
+  // fact out of the file, which would otherwise stay there and be imported again.
+  return held(true) || held(false) && (removal || await headHoldsBytes(dirname(filePath), filePath)) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
 }

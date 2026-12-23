@@ -448,7 +448,8 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   const hold = classifyImportHold(parsed, { expectedSlug: input.expectedSlug, slugExempt: input.slugExempt, slugConflictMessage: input.slugConflictMessage, createsPage: input.createsPage })
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
-  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
+  // Twice: an older gbrain could purge a page under its hash with the first lines' indentation (facts/purged-indentation.ts).
+  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) ?? input.purgedPages.get(contentHash(parsed, true)) : undefined;
   if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
     message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;

@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import type { ParsedPage } from '../import-file.ts';
+import { indentationOf } from '../trim-body.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { stableJson } from '../persistence/digest.ts';
@@ -35,6 +36,11 @@ export function sameCanonicalImport(existing: PageSnapshot | null, parsed: Parse
   if (!existing || bodyUnread(existing.page)) return false;
   const tags = [...new Set([...existing.tags, ...parsed.tags])].sort();
   return stableJson(canonicalFields(existing.page)) === stableJson(canonicalFields(parsed)) && stableJson([...existing.tags].sort()) === stableJson(tags);
+}
+
+/** #11933: the content hash leaves out the indentation of a region's first line, so a page with an equal hash holds the same body only when this is equal too. */
+export function sameIndentation(existing: Pick<Page, 'compiled_truth' | 'timeline'>, parsed: { compiled_truth: string; timeline?: string | null }): boolean {
+  return indentationOf(existing.compiled_truth ?? '') === indentationOf(parsed.compiled_truth) && indentationOf(existing.timeline ?? '') === indentationOf(parsed.timeline ?? '');
 }
 
 /**

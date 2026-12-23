@@ -41,6 +41,7 @@ import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, SegmentDerivationRaced, segmentDeriveWork, type DerivationScope, type DeriveRun } from './segment-derive.ts';
 import { TakesFenceScan, type TakesRunSummary } from './segment-takes.ts';
 import { BodyScanner } from './body-scan.ts';
+import { RegionHash } from './body-digests.ts';
 import { readBodyRange } from './read-range.ts';
 import { BLOCK_MAX_BYTES, blockTooLargeError, bodyBlocks, readGarbageCollector, segmentedPassWork, type BodyBlock } from './segment-blocks.ts';
 import type { BodyRegion } from './types.ts';
@@ -287,7 +288,7 @@ export async function incrementalFactsFence(engine: BrainEngine, page: { id?: nu
 const FILE_READ_BYTES = 1024 * 1024;
 
 /** Each region's [bytes, SHA-256] as the file splits it (parseMarkdown's compiled_truth and timeline), streamed from the file. */
-async function fileRegionDigests(path: string): Promise<Record<BodyRegion, [number, string]> | null> {
+async function fileRegionDigests(path: string): Promise<Record<BodyRegion, { exact: string; flush: string | null }> | null> {
   const file = await open(path, 'r');
   try {
     const { size } = await file.stat();
@@ -304,14 +305,11 @@ async function fileRegionDigests(path: string): Promise<Record<BodyRegion, [numb
     }
     const scan = scanner.finish();
     if (scan.kind !== 'ok') return null;
-    const digest = async (pieces: typeof scan.truth): Promise<[number, string]> => {
-      const sha = createHash('sha256');
-      let bytes = 0;
+    const digest = async (pieces: typeof scan.truth) => {
+      const sha = new RegionHash();
       for (const piece of pieces) {
         if ('text' in piece) {
-          const text = Buffer.from(piece.text, 'utf8');
-          sha.update(text);
-          bytes += text.length;
+          sha.update(Buffer.from(piece.text, 'utf8'));
           continue;
         }
         for (let at = piece.start; at < piece.end;) {
@@ -320,11 +318,10 @@ async function fileRegionDigests(path: string): Promise<Record<BodyRegion, [numb
           sha.update(buffer.subarray(0, bytesRead));
           segmentedPassWork.bytes += bytesRead;
           collect(bytesRead);
-          bytes += bytesRead;
           at += bytesRead;
         }
       }
-      return [bytes, sha.digest('hex')];
+      return sha.digest();
     };
     return { truth: await digest(scan.truth), timeline: await digest(scan.timeline) };
   } finally {
@@ -355,7 +352,7 @@ export async function segmentedBodyMatchesFile(engine: BrainEngine, page: { id: 
   if (!file) return 'stale';
   for (const region of ['truth', 'timeline'] as const) {
     const stored = await storedRegionDigest(engine, Number(page.id), region);
-    if (stored[0] !== file[region][0] || stored[1] !== file[region][1]) return 'stale';
+    if (stored[1] !== file[region].exact && stored[1] !== file[region].flush) return 'stale';
   }
   return 'fresh';
 }

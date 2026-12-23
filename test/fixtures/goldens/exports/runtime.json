@@ -2885,6 +2885,7 @@
         "sourceGitScope",
         "splitBody",
         "timelineSentinelKind",
+        "trimBody",
         "validatorFrontmatterFence",
         "yamlAliasesWithinLimit",
         "yamlBlockError"

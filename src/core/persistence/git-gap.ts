@@ -17,7 +17,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
-import { alignWithStored } from './align-stored.ts';
+import { alignWithStored, keepStoredFlushStart } from './align-stored.ts';
 import { digest } from './digest.ts';
 import { isDeclaredReason, isNeverFiledDerivedPage } from './git-declared.ts';
 import { classifyDrift } from './reconcile-additive.ts';
@@ -153,6 +153,7 @@ function canonicalFile(raw: Buffer, importPath: string, page: ExportSnapshot['pa
   if (parsed.errors?.some(e => !['MISSING_OPEN', 'EMPTY_FRONTMATTER'].includes(e.code))) return { state: 'unparseable', reason: 'frontmatter' };
   if (parsed.slug !== page.slug) return { state: 'differs', paths: ['/slug'] };
   alignWithStored(parsed, page, reading.inferred, retypeStamp);
+  keepStoredFlushStart(parsed, page);
   return { state: 'parsed', canonical: contentCanonical(parsed, parsed.tags) };
 }
 
@@ -511,11 +512,20 @@ export async function readDirectionEvidence(engine: BrainEngine, input: { source
       const blobs = await readBlobs(root, chunk);
       for (const subject of inline) {
         const i = read.current.indexOf(subject), page = read.snapshots[i]!.page;
+        const storedDigests = new Set((byPage.get(subject.id) ?? []).map(row => read.digests.get(String(row.id))));
         for (const blob of chunk) {
           const key = `${subject.id}:${blob.oid}`;
           if (fileDigests.has(key) || !blobs?.has(blob.oid)) continue;
           if (blob.oid !== subject.blob.oid && !older(subject).list.some(entry => entry.oid === blob.oid)) continue;
-          const reading = (retypeStamp: boolean) => { const file = canonicalFile(blobs.get(blob.oid)!, subject.importPath, page, retypeStamp); return file.state === 'parsed' ? digest(file.canonical) : null; };
+          const reading = (retypeStamp: boolean) => {
+            const file = canonicalFile(blobs.get(blob.oid)!, subject.importPath, page, retypeStamp);
+            if (file.state !== 'parsed') return null;
+            const exact = digest(file.canonical);
+            if (storedDigests.has(exact)) return exact;
+            // #11933: a version stored without its first line's indentation is the file that still has it.
+            const flush = digest({ ...file.canonical, compiled_truth: file.canonical.compiled_truth.trimStart(), timeline: file.canonical.timeline.trimStart() });
+            return storedDigests.has(flush) ? flush : exact;
+          };
           const written = reading(false), stamped = stateOf(subject.id, reading(true));
           fileDigests.set(key, written);
           const ownState = stateOf(subject.id, written);

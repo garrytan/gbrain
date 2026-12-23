@@ -78,6 +78,7 @@ import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../per
 import { buildSegmentedProjection } from './projection.ts';
 import { prepareSegmentedBody, segmentWriteScope, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
 import { readGarbageCollector } from './segment-blocks.ts';
+import { indentationOf } from '../trim-body.ts';
 import type { JsonObject } from './types.ts';
 
 const READ_BYTES = 1024 * 1024;
@@ -450,7 +451,8 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (drift.changed || after.size !== size || after.mtimeMs !== input.stat.mtimeMs) { await abort(); return hold(slug, size, 'the file changed while it was imported (import it again)'); }
   if (fenced) { await abort(); return hold(slug, size, 'facts and takes fences are normalized and checked against withdrawals over the whole body'); }
   const hash = prepared.body.content_hash;
-  if (existing && !existing.deleted_at && !opts.forceRechunk && existing.content_hash === hash && existing.text_projection_revision === existing.knowledge_revision
+  if (existing && !existing.deleted_at && !opts.forceRechunk && existing.content_hash === hash && live!.indentation!.truth === indentationOf(prepared.body.truth_lead ?? '')
+    && live!.indentation!.timeline === indentationOf(prepared.body.timeline_lead ?? '') && existing.text_projection_revision === existing.knowledge_revision
     && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)) {
     await abort();
     const skipped: ImportResult = { slug, status: 'skipped', chunks: 0, ...(typeWarning ? { type_warning: typeWarning } : {}) };

@@ -21,6 +21,7 @@ import type { PageWriteOptions } from '../page-state/types.ts';
 import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.ts';
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
+import { indentedContentHash, refusePurgedHashes } from '../facts/purged-indentation.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion } from '../search/safe-chunks.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql, currentCallerAccess } from '../search/private-visibility.ts';
@@ -116,6 +117,8 @@ export async function putPage(
     const hash = page.content_hash || contentHash(page);
     const frontmatter = page.frontmatter || {};
     const sourceId = opts?.sourceId ?? 'default';
+
+    await refusePurgedHashes((sql, params) => exec.executeRaw(sql, params), { sourceId, slug, hash, hashes: [indentedContentHash(page)] });
 
     // Data-loss guard: a page edit is a read-modify-write; if the read returned
     // empty, the modify lands on nothing and this upsert would blank the body

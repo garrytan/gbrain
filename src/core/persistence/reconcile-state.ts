@@ -4,7 +4,7 @@ import type { BrainEngine } from '../engine.ts';
 import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { loadOperatorLiterals } from '../content-sanity-literals.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { alignWithStored } from './align-stored.ts';
+import { alignWithStored, keepStoredFlushStart } from './align-stored.ts';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -296,6 +296,7 @@ export async function readReconcileState(engine: BrainEngine, sourceId: string, 
   const reading = reconcileFileReading(text, importPath, snapshot.page);
   const parsed = parseMarkdown(reading.content, `${slug}.md`, { validate: true, expectedSlug: slug });
   alignWithStored(parsed, snapshot.page, reading.inferred);
+  keepStoredFlushStart(parsed, snapshot.page);
   const errors = parsed.errors?.filter(e => !['MISSING_OPEN', 'MISSING_CLOSE', 'EMPTY_FRONTMATTER'].includes(e.code)) ?? [];
   if (!errors.length && !parsed.errors?.some(e => e.code === 'MISSING_CLOSE') && parsed.slug !== slug) {
     // #5966 (W14 P1.7): a well-formed file whose path derives another slug is a legacy render of a slug the
@@ -418,6 +419,7 @@ export function readCanonicalFileText(state: Pick<ReconcileState, 'importPath' |
   const reading = reconcileFileReading(text, state.importPath, state.snapshot.page);
   const parsed = parseMarkdown(reading.content, `${slug}.md`, { validate: true, expectedSlug: slug });
   alignWithStored(parsed, state.snapshot.page, reading.inferred);
+  keepStoredFlushStart(parsed, state.snapshot.page);
   return reconcileCanonical(parsed, parsed.tags);
 }
 export function reconcileFileReading(text: string, sourcePath: string, stored: { frontmatter?: Record<string, unknown> | null }): { content: string; inferred: boolean } {

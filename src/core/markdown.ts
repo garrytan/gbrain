@@ -1,4 +1,5 @@
 import { dataFrontmatter as matter, FRONTMATTER_CLOSE_RE, FrontmatterLanguageError, loadBoundedYaml as yamlLoad, YamlAliasBoundError } from './data-frontmatter.ts';
+import { trimBody } from './trim-body.ts';
 import type { Page, PageType } from './types.ts';
 import { resolveSlugForPath, slugifyPath } from './sync.ts';
 import {
@@ -8,6 +9,7 @@ import {
 import { findLineOutsideFencedCode } from './fence-scan.ts';
 import { tagLengthHold } from './tag-limit.ts';
 
+export { trimBody } from './trim-body.ts';
 export {
   recoverFrontmatter, RECOVERY_VERSION, PROTECTED_FRONTMATTER_KEYS, IDENTITY_FRONTMATTER_KEYS,
   type FrontmatterRecovery, type FrontmatterRecoveryStatus, type FrontmatterRecoveryStep, type RecoveryKind,
@@ -324,8 +326,8 @@ export function parseMarkdown(
   const { compiled_truth, timeline } = splitBody(head.body);
   return {
     frontmatter: comparableFrontmatter(head.frontmatter),
-    compiled_truth: compiled_truth.trim(),
-    timeline: timeline.trim(),
+    compiled_truth: trimBody(compiled_truth),
+    timeline: trimBody(timeline),
     ...parsedMarkdownFields(head, () => inferTitleFromBody(head.body) || inferTitleFromEmbeddedFrontmatter(head.body), filePath, opts),
   };
 }
