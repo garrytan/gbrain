@@ -214,7 +214,7 @@ def is_shared(path, now):
     try:
         members = grp.getgrgid(group).gr_mem
     except KeyError:
-        return False
+        members = []
     if set(members) - {"root", pwd.getpwuid(me).pw_name} or any(user.pw_gid == group and user.pw_uid not in (0, me) for user in pwd.getpwall()):
         return True
     if group not in (0, me):

@@ -5,7 +5,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
-import { listSharesChange, safeFolder } from '../src/core/custody/owner-only.ts';
+import { isOwnGroup, listSharesChange, safeFolder } from '../src/core/custody/owner-only.ts';
 import { shellPath } from '../src/core/custody/shown.ts';
 import { cleanMachines, machine, memoryStorage, owner, piped, tree, type Machine } from './helpers/custody-home.ts';
 
@@ -164,6 +164,19 @@ describe('which folders are refused', () => {
     const at = folder(join(root(), 'home'), 0o775);
     expect(answer(join(at, 'new', 'a')).reason).toBeNull();
     if (spawnSync('setfacl', ['-m', 'u:12345:rwx', at]).status === 0) expect(answer(join(at, 'a')).reason).toBe('folder_open_to_others');
+  });
+
+  test('a link that goes back up from a folder that is missing leads nowhere', () => {
+    const at = root(), open = folder(join(at, 'open'), 0o777);
+    for (const [name, to] of [['back', 'missing/../../open'], ['far', `${at}/missing/../open/new`]] as const) {
+      symlinkSync(to, join(at, name));
+      expect([name, answer(join(at, name, 'a')).reason]).toEqual([name, 'folder_unknown']);
+    }
+    expect(readdirSync(open)).toEqual([]);
+  });
+
+  test('a group that has no name can be anybody\'s', () => {
+    expect([isOwnGroup(1234567, 7654321), isOwnGroup(process.getuid!(), 7654321)]).toEqual([false, false]);
   });
 
   const other = process.getgroups!().find(group => group !== 0 && group !== process.getuid!());

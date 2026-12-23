@@ -281,7 +281,7 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       const ended = new Promise<[string, number | null]>(done => { let out = ''; child.stderr.on('data', part => { out += part; }); child.on('close', code => done([out, code])); });
       while (!(existsSync(work) && readdirSync(work).length > 3)) await Bun.sleep(1);
       child.kill('SIGSTOP');
-      while (!/^State:\s+T/m.test(readFileSync(`/proc/${child.pid}/status`, 'utf8'))) await Bun.sleep(1);
+      while (!spawnSync('ps', ['-o', 'stat=', '-p', String(child.pid)], { encoding: 'utf8' }).stdout.trim().startsWith('T')) await Bun.sleep(1);
       swap(work);
       const before = readdirSync(work).map(name => [name, sha(readFileSync(join(work, name)))]);
       child.kill('SIGINT'); child.kill('SIGCONT');

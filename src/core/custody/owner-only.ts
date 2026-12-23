@@ -143,12 +143,12 @@ function nearest(folder: string): string {
 
 type Swap = 'folder_of_another_user' | 'folder_open_to_others' | 'new_folder_in_shared_place' | 'new_folder_open_to_others' | 'folder_unknown';
 const lines = (file: string): string[][] => readFileSync(file, 'utf8').split('\n').map(line => line.split(':'));
-/** The names in a group, from wherever the system keeps them, or null for a number that no group has. */
-function membersOf(gid: number): string[] | null {
+/** The names in a group, from wherever the system keeps them, or nobody for a number that has no name. */
+function membersOf(gid: number): string[] {
   const { read, CString } = require('bun:ffi') as typeof import('bun:ffi');
   const group = Buffer.alloc(64), text = Buffer.alloc(262_144), found = Buffer.alloc(8);
   if (systemCall('getgrgid_r', ['i32', 'ptr', 'ptr', 'u64', 'ptr'])?.(gid, group, text, text.length, found).result !== 0) throw new Error('unknown');
-  if (found.readBigUInt64LE() === 0n) return null;
+  if (found.readBigUInt64LE() === 0n) return [];
   const names: string[] = [];
   for (let at = Number(group.readBigUInt64LE(24)); read.ptr(at as never, 0) !== 0; at += 8) names.push(String(new CString(read.ptr(at as never, 0) as never)));
   return names;
@@ -157,14 +157,12 @@ function membersOf(gid: number): string[] | null {
 const NO_LOGIN = /\/(?:nologin|false|true|sync|shutdown|halt)$/;
 /**
  * Whether a group holds nobody but the folder's owner and root. Linux gives each user a group of his own, and some systems
- * let it change his home folder. A container gets a number that no group has, for the disks it shares with nobody.
+ * let it change his home folder. Any other group counts as shared: nothing here can say who else has its number.
  */
-function isOwnGroup(uid: number, gid: number): boolean {
+export function isOwnGroup(uid: number, gid: number): boolean {
+  if (gid !== 0 && gid !== uid) return false;
   try {
-    const members = membersOf(gid);
-    if (members === null) return true;
-    if (gid !== 0 && gid !== uid) return false;
-    const users = lines('/etc/passwd'), isTrusted = (user: string[]): boolean => user[2] === '0' || user[2] === String(uid);
+    const members = membersOf(gid), users = lines('/etc/passwd'), isTrusted = (user: string[]): boolean => user[2] === '0' || user[2] === String(uid);
     return members.every(name => users.some(user => user[0] === name && isTrusted(user))) && users.every(user => user[3] !== String(gid) || isTrusted(user) || NO_LOGIN.test(user[6] ?? ''));
   } catch { return false; } // silent-read-ok: what can't be checked counts as shared
 }
@@ -225,6 +223,8 @@ function walk(way: string): { real: string } | Found {
       if (name === '..') { found = enter(next); continue; }
       const { folder, stat: held, shared } = above! as Above, stat = lstatSync(next, { throwIfNoEntry: false });
       if (!stat) {
+        // A missing folder has nothing above it to go back to. The system refuses such a link too.
+        if (left.includes('..')) return { reason: 'folder_unknown', folder: next };
         const reason = shared ? 'new_folder_in_shared_place' : opensNew(folder, held) ? 'new_folder_open_to_others' : null;
         return reason ? { reason, folder, missing: next } : { real: join(next, ...left) };
       }
@@ -257,7 +257,7 @@ export function safeFolder(way: string, use: keyof typeof WHERE): string {
   if (missing) refuse(reason === 'new_folder_in_shared_place' ? `Other users can add names in ${shown}, so one of them could put a link at ${shellPath(missing)} before gbrain makes that folder.` : `gbrain would have to make the folder ${shellPath(missing)}, and with the settings here other users could change what is in it.`, `Make the folder yourself first with mkdir -m 700 ${shellPath(missing)} and run this again.`);
   if (reason === 'folder_of_another_user') refuse(`${shown} belongs to another user, who could make gbrain write somewhere else.`, `${place} If that user is you as well, run the command as that user.`);
   if (reason === 'folder_unknown') refuse(`gbrain cannot check who can change the folder ${shown} or what is in it.`, place);
-  return refuse(`Other users can change what is in the folder ${shown}, so one of them could put a different folder there while gbrain writes.`, `${place} If the folder is yours and nobody else needs to write there, ${process.platform === 'darwin' ? `chmod -N ${shown} and ` : ''}chmod go-w ${shown} also helps.`);
+  return refuse(`Other users can change what is in the folder ${shown}, so one of them could put a different folder there while gbrain writes.`, `${place} If nobody else needs to write there, its owner can also run ${process.platform === 'darwin' ? `chmod -N ${shown} and ` : ''}chmod go-w ${shown} and you can try again.`);
 }
 
 /** Refuses before anything is written when others could read what goes to `path`. */

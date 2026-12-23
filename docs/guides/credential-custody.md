@@ -74,6 +74,8 @@ yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of
 gbrain also refuses a path below a folder that belongs to another user or that others can write to, and names that folder.
 It looks at every link on the way too. A new file directly in `/tmp` works. For a new folder there, make it yourself first:
 `mkdir -m 700 /tmp/mine`.
+A volume that a whole group may change, as with `fsGroup` in Kubernetes, is refused until its owner has run `chmod go-w` on
+it, because gbrain can't see who else is in that group.
 
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 
@@ -420,7 +422,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`31fe35780f67e98304a5bfd606d5bda954c4b12e067d4400505423b5729604c5`. **Save the script and this page with
+`305e14283e9938a9fc7b0965ed5bfcf43a38364f4175cb4b20ccd2c96392f438`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
