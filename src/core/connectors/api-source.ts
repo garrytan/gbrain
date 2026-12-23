@@ -448,7 +448,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     }
     const { importFromContent } = await import('../import-file.ts');
     // Only an Apple contact's page carries `rows`, and it is always private, so none of them is in the Git commit above.
-    const result = await publishCarried(engine, carried.rows, (tx) => importFromContent(tx, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
+    const result = await publishCarried(engine, sourceId, slug, carried.rows, (tx) => importFromContent(tx, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) }));
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);

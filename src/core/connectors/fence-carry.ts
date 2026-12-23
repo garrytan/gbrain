@@ -41,12 +41,17 @@ export async function carryStoredFences(engine: BrainEngine, sourceId: string, s
 }
 
 /**
- * Publishes a text `rows` were carried into. `get_timeline` can start to leave one of them out while the text is prepared (what it
- * came from was purged), and the text must not show it then. Asked before anything is written, and again before the commit.
+ * Publishes a text `rows` of the page `slug` were carried into. While the text is prepared, one of them can be deleted, alone or
+ * with its page, or `get_timeline` can start to leave it out (what it came from was purged), and the text must not show it then.
+ * Asked before anything is written, with the page and its rows locked, and again before the commit.
  */
-export async function publishCarried<T>(engine: BrainEngine, rows: readonly number[], publish: (engine: BrainEngine) => Promise<T>): Promise<T> {
+export async function publishCarried<T>(engine: BrainEngine, sourceId: string, slug: string, rows: readonly number[], publish: (engine: BrainEngine) => Promise<T>): Promise<T> {
   if (!rows.length) return publish(engine);
   return maintenanceTransaction(engine, async tx => {
+    const stored = await tx.executeRaw(`SELECT t.id FROM pages p JOIN timeline_entries t ON t.page_id = p.id
+      WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND t.id = ANY($3::bigint[]) ORDER BY t.id FOR UPDATE OF p, t`, [sourceId, slug, [...rows]]);
+    if (stored.length !== rows.length) throw opError('revision_conflict', `${slug} or a timeline entry on it was deleted while this sync was being prepared, so nothing was written.`,
+      'The next sync reads the page again.');
     await assertTimelineRowsShown(tx, rows);
     const published = await publish(tx);
     await assertTimelineRowsShown(tx, rows);

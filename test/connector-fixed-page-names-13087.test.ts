@@ -16,10 +16,12 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-source.ts';
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
+import * as fenceCarry from '../src/core/connectors/fence-carry.ts';
 import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { calendarRelPath } from '../src/core/google/google-render.ts';
 import type { CalendarEventData } from '../src/core/google/types.ts';
+import * as fileGuard from '../src/core/facts/file-body-guard.ts';
 import { importFile } from '../src/core/import-file.ts';
 import * as projections from '../src/core/persistence/canonical-projections.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
@@ -658,6 +660,54 @@ for (const managed of [true, false]) {
         expect((await b.engine.getPage(slug, { sourceId: b.sourceId }))?.title).toContain('Alice Chen');
         expect((await b.memory(slug)).timeline.length).toBe(1);
       }), TIMEOUT);
+    }
+
+    for (const kind of KINDS) {
+      for (const purge of [true, false]) {
+        test(`${kind}: what was added to a page that is ${purge ? 'purged while a sync prepares it reaches no page or file' : 'deleted while a sync prepares it stays deleted with it'}`, () => eachEngine(kind, managed, async (b) => {
+          await b.sync([A]);
+          const slug = b.slug(A);
+          await b.must('add_timeline_entry', { slug, date: '2026-12-01', summary: 'FIRST met the founder', source: 'notes/log' });
+          const { revision } = (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId }))!;
+          let gone = false;
+          const remove = async () => {
+            if (gone) return;
+            gone = true;
+            await b.must('delete_page', { slug, ...(purge ? { purge } : {}), expected_revision: revision });
+          };
+          const [prepared, checked, publish] = [projections.materializeTimeline, fileGuard.replaceableFile, fenceCarry.publishCarried];
+          const spy = managed
+            ? spyOn(projections, 'materializeTimeline').mockImplementation(async (...args) => {
+              const out = await prepared(...args);
+              if (args[2] === slug && out.rows.length) await remove();
+              return out;
+            })
+            : kind === 'apple' ? spyOn(fenceCarry, 'publishCarried').mockImplementation((async (...args: Parameters<typeof publish>) => { await remove(); return publish(...args); }) as typeof publish)
+              : spyOn(fileGuard, 'replaceableFile').mockImplementation(async (...args) => {
+                const out = await checked(...args);
+                if (args[2] === slug) await remove();
+                return out;
+              });
+          const interrupted = b.sync([{ ...A, note: 'Changed' }]);
+          try { await (managed ? expect(interrupted).rejects.toThrow('changed after admission') : interrupted); } finally { spy.mockRestore(); }
+          expect(gone).toBe(true);
+          const expectGone = async () => {
+            const shown = await b.engine.executeRaw(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND concat(p.compiled_truth, p.timeline) LIKE '%FIRST met%'`, [b.sourceId]);
+            const file = join(b.dir, `${slug}.md`);
+            expect([shown, existsSync(file) && readFileSync(file, 'utf8').includes('FIRST met')]).toEqual([[], false]);
+          };
+          await expectGone();
+          expect(await b.slugsOf('c1')).toEqual([]);
+          if (!purge || managed) return;
+          rmSync(join(b.dir, `${slug}.md`), { force: true });
+          for (const note of ['Changed', 'Changed again']) {
+            expect((await b.sync([{ ...A, note }])).failed).toBe(0);
+            await expectGone();
+            expect(JSON.stringify((await b.op('get_versions', { slug, include_body: true })).body)).not.toContain('FIRST met');
+          }
+          expect(await b.slugsOf('c1')).toEqual([slug]);
+        }), TIMEOUT);
+      }
     }
 
     test('calendar: a page saved before gbrain recorded the event date gets it when the event is next read', () => eachEngine('calendar', managed, async (b) => {

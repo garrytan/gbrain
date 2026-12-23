@@ -342,7 +342,7 @@ export async function importRendered(
       ...(activePack ? { activePack } : {}),
       content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
     };
-    const result = await publishCarried(deps.engine, carried.rows, (engine) => databaseOnly
+    const result = await publishCarried(deps.engine, deps.sourceId, slug, carried.rows, (engine) => databaseOnly
       ? importFromContent(engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
       : importFile(engine, tmpPath, relPath, opts));
     if (result.status === 'error' || result.error) {
