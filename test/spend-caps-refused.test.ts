@@ -3,7 +3,7 @@
  * run could still spend the $5 default, because the reader falls back when it cannot read the text.
  *
  * 1. Protects: `gbrain config set` keeps a spending cap only when its reader applies it as written, and a value saved
- *    before that is reported with the amount in force.
+ *    before that is reported with the amount gbrain reads.
  * 2. Fails when: a registered cap accepts text nobody can read, a refused value replaces the good one, a value its
  *    reader does apply is refused, or doctor and `config get` stay silent about a stored bad value.
  * 3. Existing coverage: cycle-synthesize-concepts-budget-config covers one key (#4907).
@@ -100,28 +100,28 @@ for (const backend of testBackends()) {
       expect(zero.text).toContain('above 0, or off, unlimited or none for no cap');
     }, 60_000);
 
-    test('a value saved before is reported by doctor and config get with the amount in force', async () => {
+    test('a value saved before is reported by doctor and config get with the amount gbrain reads', async () => {
       expect((await doctor()).status).toBe('ok');
       await engine.setConfig('dream.synthesize.budget_usd', '0,50');
       await engine.setConfig('autopilot.auto_drain.max_usd_per_day', '3,50');
       await engine.setConfig('embed.backfill_max_usd', '4');
       const warned = await doctor();
       expect(warned.status).toBe('warn');
-      expect(warned.message).toContain('dream.synthesize.budget_usd (in force: $5;');
-      expect(warned.message).toContain('autopilot.auto_drain.max_usd_per_day (in force: $3;');
+      expect(warned.message).toContain('dream.synthesize.budget_usd (read as $5;');
+      expect(warned.message).toContain('autopilot.auto_drain.max_usd_per_day (read as $3;');
       expect(warned.message).not.toContain('embed.backfill_max_usd');
       const read = await config('get', 'dream.synthesize.budget_usd');
       expect(read.exit).toBe(0);
       expect(read.text.split('\n')[0]).toBe('0,50');
-      expect(read.text).toContain('in force: $5');
-      expect((await config('get', 'embed.backfill_max_usd')).text).not.toContain('in force');
+      expect(read.text).toContain('read as $5');
+      expect((await config('get', 'embed.backfill_max_usd')).text).not.toContain('read as');
       await config('set', 'dream.synthesize.budget_usd', '0.50');
       await config('set', 'autopilot.auto_drain.max_usd_per_day', '3.50');
       expect((await doctor()).status).toBe('ok');
       for (const key of SPEND_CAP_KEYS) await engine.unsetConfig(key);
     }, 60_000);
 
-    test('the amount reported as in force is the one the reader applies', async () => {
+    test('the amount reported is the one the reader applies', async () => {
       const readers: Record<string, () => Promise<number>> = {
         'maintenance.embed_daily_usd': () => readEmbedDailyCapUsd(engine),
         'dedupe.exa_total_cap_usd': async () => (await exaSettings(engine, {})).totalCapUsd,
@@ -131,7 +131,7 @@ for (const backend of testBackends()) {
       };
       for (const [key, read] of Object.entries(readers)) for (const value of ['0,50', '3,50', '$4', '-1', 'off']) {
         await engine.setConfig(key, value);
-        expect([key, value, unappliedSpendCap(key, value)?.in_force]).toEqual([key, value, `$${await read()}`]);
+        expect([key, value, unappliedSpendCap(key, value)?.read_as]).toEqual([key, value, `$${await read()}`]);
         await engine.unsetConfig(key);
       }
     }, 60_000);

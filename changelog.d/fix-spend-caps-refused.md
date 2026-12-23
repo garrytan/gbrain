@@ -11,4 +11,4 @@ important: security
 - **Not repaired for you:** a cap already stored that way stays stored, and another amount is in force, usually the default or $0, until you set it again as a plain number such as `0.50`.
 
 ### Added
-- `gbrain doctor` has a `spend_caps` check that lists caps saved by an earlier version that gbrain can't apply, with the amount in force. `gbrain config get` warns about the same value.
+- `gbrain doctor` has a `spend_caps` check that lists caps saved by an earlier version that gbrain can't apply, with the amount gbrain reads instead. `gbrain config get` warns about the same value.

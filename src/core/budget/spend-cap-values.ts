@@ -99,14 +99,14 @@ export function spendCapRefusal(key: string, raw: string): OperationError | null
     });
 }
 
-export interface UnappliedCap { key: string; in_force: string; expected: string }
+export interface UnappliedCap { key: string; read_as: string; expected: string }
 
-/** A stored cap its reader does not apply as written, with what is in force instead; null when it is applied or blank. */
+/** A stored cap its reader does not apply as written, with the amount it reads instead; null when it is applied or blank. */
 export function unappliedSpendCap(key: string, raw: unknown): UnappliedCap | null {
   const cap = SPEND_CAPS[key];
   const text = typeof raw === 'number' ? String(raw) : raw;
   if (!cap || typeof text !== 'string' || text.trim() === '' || applies(cap, text)) return null;
-  return { key, in_force: usd(cap.read(text)), expected: expected(cap) };
+  return { key, read_as: usd(cap.read(text)), expected: expected(cap) };
 }
 
 /** `config set`: a cap its reader would not apply is refused before the write, so the one set before stays. */
@@ -115,8 +115,8 @@ export function assertSpendCapApplies(key: string, raw: string): void {
   if (refusal) throw refusal;
 }
 
-/** `config get`: says on stderr what is in force instead of the stored value. */
+/** `config get`: says on stderr what the reader makes of the stored value. */
 export function warnUnappliedSpendCap(key: string, raw: unknown): void {
   const cap = unappliedSpendCap(key, raw);
-  if (cap) console.error(`[config] WARN: gbrain cannot apply this value; in force: ${cap.in_force}. Expected ${cap.expected}. Fix: gbrain config set ${key} <amount>`);
+  if (cap) console.error(`[config] WARN: gbrain cannot apply this value; read as ${cap.read_as}. Expected ${cap.expected}. Fix: gbrain config set ${key} <amount>`);
 }

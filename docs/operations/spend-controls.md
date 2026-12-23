@@ -145,7 +145,7 @@ number, `off` on a cap that knows only `unlimited`, and `0` on a cap that reads 
 the accepted form.
 
 A value saved by an earlier version isn't changed. `gbrain doctor --only spend_caps` lists each stored cap that gbrain
-can't apply with the amount in force instead, and `gbrain config get <key>` prints the same warning on stderr.
+can't apply with the amount it reads instead (under `spend.posture=tokenmax` the embedding caps don't stop a run), and `gbrain config get <key>` prints the same warning on stderr.
 `0,50` can mean the default or $0, depending on the cap.
 
 ## The gates
