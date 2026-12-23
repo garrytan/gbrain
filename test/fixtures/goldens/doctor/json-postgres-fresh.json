@@ -2228,7 +2228,7 @@
             "repair": "atom-fence-rows"
           },
           "elapsed_ms": "<volatile>",
-          "message": "No world atom carries a fence row its source page shows only to the owner.",
+          "message": "Nothing gbrain wrote for other readers carries a fence row they don't get.",
           "name": "atom_fence_rows",
           "priority": "p0",
           "status": "ok"
@@ -3146,7 +3146,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: life/events/ atoms/ concepts/ extracts/ dream-cycle-summaries/ reports/drift-).",
+          "message": "Every DB page is file-backed or under a declared/default db_only path (derive-phase defaults: life/events/ atoms/ concepts/ extracts/ dream-cycle-summaries/ reports/drift- synthesis/).",
           "name": "undeclared_db_only_pages",
           "priority": "hygiene",
           "status": "ok"
@@ -4048,6 +4048,18 @@
           "message": "No soft-deleted page is kept from the purge to keep a page derived from it private.",
           "name": "derived_origin_parked",
           "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "folders": [],
+            "refused": 0
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "gbrain sync is not refused by a claim on any folder.",
+          "name": "claimed_folder_sync",
+          "priority": "p0",
           "status": "ok"
         },
         {
