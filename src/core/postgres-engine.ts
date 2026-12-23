@@ -760,8 +760,9 @@ export class PostgresEngine implements BrainEngine {
   }
   // Lifecycle
   async connect(given: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine }): Promise<void> {
-    const config = { ...given }; const url = config.database_url; const parent = (config.workerOf as PostgresEngine | undefined)?._savedConfig;
-    const at = { ...rememberedAddress(config.poolSize && parent?.database_url === url ? parent : config), ...(url && config.poolSize && isEmbeddedEngine(this) ? settingsConnectionOptions(url) : {}) };
+    const { database_url: url, poolSize, pool_max, parentConnectionManager, workerOf } = given; // one value per setting, also an inherited one
+    const config = { ...given, database_url: url, poolSize, pool_max, parentConnectionManager, workerOf }; const parent = (workerOf as PostgresEngine | undefined)?._savedConfig;
+    const at = { ...rememberedAddress(poolSize && parent?.database_url === url ? parent : config), ...(url && poolSize && isEmbeddedEngine(this) ? settingsConnectionOptions(url) : {}) };
     return this.home.connect(url ? routeFor(config, at) : db.singletonRoute(), () => this.open(config, at));
   }
   private async open(config: Parameters<PostgresEngine['connect']>[0], at: Record<string, unknown>): Promise<void> {
@@ -826,7 +827,6 @@ export class PostgresEngine implements BrainEngine {
       const epoch = disconnectEpochOf(this); let opened: ReturnType<typeof postgres> | undefined; const current = () => disconnectEpochOf(this) === epoch;
       const owned = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined, pool => { opened = pool; return current(); }); if (!current()) { if (owned) await db.disconnect(opened); throw disconnectedDuringConnect(); }
       this.home.assertLeadsHere(db.singletonRoute()); this._ownsModuleSingleton = owned; adoptChunkFtsPoolSeed(this, db.getConnection()); this._connectionStyle = 'module';
-
       // v0.30.1: connection-manager wraps the module singleton.
       if (url) {
         this.connectionManager = new ConnectionManager({

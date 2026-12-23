@@ -282,16 +282,31 @@ describeDb('the first connection to an address decides where it leads', () => {
     }
   }, 60_000);
 
-  test('an engine reads its settings once', async () => {
-    const engine = new PostgresEngine();
+  test('an engine uses one value per setting, also from a class, a prototype or a hidden property', async () => {
     const [here, there] = [named(a), named(b)];
     let reads = 0;
-    const settings = { get database_url() { return reads++ ? there : here; }, poolSize: 1 };
-    await engine.connect(settings);
-    await onA(engine);
-    await engine.reconnect();
-    await onA(engine);
-    await engine.disconnect();
+    class Settings { get database_url() { return here; } get poolSize() { return 1; } }
+    const written = {
+      'a getter that changes': { get database_url() { return reads++ ? there : here; }, poolSize: 1 },
+      'a class': new Settings(),
+      'a class for the main connection': new (class { get database_url() { return here; } })(),
+      'a prototype': Object.create({ database_url: here, poolSize: 1 }) as { database_url: string },
+      'a hidden property': Object.defineProperty({ poolSize: 1 }, 'database_url', { value: here }) as { poolSize: number },
+    };
+    const other = new PostgresEngine();
+    for (const [name, settings] of Object.entries(written)) {
+      const engine = new PostgresEngine();
+      if (name === 'a class for the main connection') {
+        await other.connect({ database_url: there });
+        await expect(engine.connect(settings)).rejects.toMatchObject(refused);
+        await other.disconnect();
+      }
+      await engine.connect(settings);
+      await onA(engine);
+      await engine.reconnect();
+      await onA(engine);
+      await engine.disconnect();
+    }
   }, 60_000);
 
   test('an engine that reconnects takes no other database meanwhile', async () => {
