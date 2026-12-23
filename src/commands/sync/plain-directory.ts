@@ -71,8 +71,8 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
 /**
  * Sync a plain-directory source by importing its files; a dry run counts them and writes nothing. #8620: on a managed
  * brain, reserved skill-bundle paths (the pack the 0.53.0 export installs) stay with the shared skill publisher, as in
- * managed Git sync discovery, so the importer never refuses them and blocks the source. #11623: a managed import rewrites
- * the file it reads, so a file that is not UTF-8 is left out and named in `fileRefusals`, and the source still finishes.
+ * managed Git sync discovery, so the importer never refuses them and blocks the source. #11623: a managed import
+ * refuses a file that is not UTF-8, so it is left out and named in `fileRefusals`, and the source still finishes.
  */
 export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[]): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
