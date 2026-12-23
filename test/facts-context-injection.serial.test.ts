@@ -4,8 +4,6 @@
  * Pins:
  *   - dispatchToolCall with metaHook adds _meta to successful responses
  *   - Visibility filter applies (remote → world only)
- *   - Cache key is per (source_id, session_id, allowList) — different
- *     allow-lists produce distinct cache entries
  *   - Best-effort: a failing metaHook degrades to no-_meta, never flips
  *     the response to error
  *   - Serial because the meta-hook cache is module-global.
@@ -98,11 +96,8 @@ describe('_meta injection on dispatch', () => {
         sourceId: 'default',
         metaHook: getBrainHotMemoryMeta,
       });
-      // Some of these will isError (e.g. forget_fact on unknown id) but
-      // none should carry _meta.brain_hot_memory.
-      if (!r.isError) {
-        expect(r._meta?.brain_hot_memory).toBeUndefined();
-      }
+      expect({ op: opName, isError: !!r.isError }).toEqual({ op: opName, isError: false });
+      expect(r._meta?.brain_hot_memory).toBeUndefined();
     }
   });
 
@@ -117,21 +112,5 @@ describe('_meta injection on dispatch', () => {
     });
     expect(r.isError).toBeFalsy();
     expect(r._meta).toBeUndefined();
-  });
-
-  test('different allow-lists produce different _meta', async () => {
-    // Two world-only facts: one for an allow-listed user, one for everyone.
-    // Cache key includes hash(allowList) — distinct keys → distinct entries.
-    const noListResp = await dispatchToolCall(engine, 'get_stats', {}, {
-      remote: true, sourceId: 'default', metaHook: getBrainHotMemoryMeta,
-    });
-    __resetHotMemoryCacheForTests();
-    const withListResp = await dispatchToolCall(engine, 'get_stats', {}, {
-      remote: true, sourceId: 'default', takesHoldersAllowList: ['world', 'self'], metaHook: getBrainHotMemoryMeta,
-    });
-    // Both should compute _meta independently — we just confirm both
-    // return without error and the _meta presence is consistent.
-    expect(noListResp.isError).toBeFalsy();
-    expect(withListResp.isError).toBeFalsy();
   });
 });

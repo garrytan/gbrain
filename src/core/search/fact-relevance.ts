@@ -30,6 +30,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
+import { FACT_LIST_COLUMNS } from '../engine-sql/facts.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { addDays } from '../temporal-grammar.ts';
@@ -38,6 +39,7 @@ import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
@@ -52,7 +54,6 @@ import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '..
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
-const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
 /** Words that frame a question's time or tense, never its subject: they count toward neither side of the term share. */
 const DATE_TOKEN = /^\d{4}(-\d{2}(-\d{2})?)?$/;
 const AUXILIARIES = new Set(['had', 'been', 'being', 'having', 'will', 'would', 'could', 'might', 'must', 'shall']);
@@ -62,7 +63,7 @@ const neutralWord = (w: string) => DATE_TOKEN.test(w) || AUXILIARIES.has(w);
 export const MAX_QUERY_TERMS = 12;
 /** The content terms such a question is searched on: its last ones, where a provider puts the turn after its preamble. */
 const SEARCH_TERMS = 24;
-const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
+const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => t.length >= 3 && !STOPWORDS.has(t));
 
 /** The question's content terms: distinct words of 3+ characters, stopwords dropped, at most 12. */
 export function queryTerms(query: string): string[] {
@@ -73,7 +74,7 @@ export function queryTerms(query: string): string[] {
 export const literalQuestion = (query: string) => !contentTerms(query).some(t => !neutralWord(t));
 /** Such a question's terms as written: its distinct words, stopwords dropped, at most 12 (recall's `literalFallback`). */
 export function literalTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
+  return [...new Set(query.toLowerCase().match(FACT_WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
 }
 
 export const DATED_BONUS = 0.1;
@@ -417,8 +418,21 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
  * provenance or trust narrowed after the pool read is not returned. Throws on a database error.
  */
 export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<T[]> {
+  return readPoolRows<T>(engine, scope, filters, n => `f.id = ANY($${n + 1}::bigint[])`, [[...ids]]);
+}
+
+/** Fact rows in the pool that also match `rest`, whose own params follow the pool's `n`. */
+function readPoolRows<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, rest: (n: number) => string, restParams: unknown[], columns = 'f.*'): Promise<T[]> {
   const { where, params } = poolPredicate(scope, filters);
-  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND f.id = ANY($${params.length + 1}::bigint[])`, [...params, [...ids]]);
+  return engine.executeRaw<T>(`SELECT ${columns} FROM facts f WHERE ${where} AND ${rest(params.length)}`, [...params, ...restParams]);
+}
+
+/** `entities`' facts (no embeddings) newer than `after`, newest first, under exactly the pool's read policy and filters (#13260, facts/newer-value.ts). */
+export function readNewerEntityFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined,
+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>, after: Date, limit: number): Promise<T[]> {
+  return readPoolRows<T>(engine, scope, { ...filters, entities: entities.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })) },
+    n => `f.entity_slug = ANY($${n + 1}::text[]) AND COALESCE(f.valid_from, f.created_at) > $${n + 2}::text::timestamptz
+     ORDER BY COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${n + 3}`, [[...new Set(entities.map(e => e.entity_slug))], after.toISOString(), limit], `${FACT_LIST_COLUMNS}, dimension`);
 }
 
 /**
@@ -792,7 +806,7 @@ const MAX_KEY_SCAN_WORDS = 64;
 const MAX_KEY_MATCHES = 8;
 
 function keyCandidates(query: string): string[] {
-  const words = query.split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  const words = query.split(NAME_BREAK_RE).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
   const keys = new Set<string>();
   for (let i = 0; i < words.length; i++) {
     for (let n = 2; n <= MAX_KEY_WORDS && i + n <= words.length; n++) {
@@ -856,7 +870,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
-    const name = new Set(slug.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    const name = new Set(slug.toLowerCase().split(NAME_BREAK_RE));
     return new Set(contentTerms(text).flatMap(w => w.replace(/'s$/, '').split('-')).filter(w => w.length >= 3 && !STOPWORDS.has(w) && !neutralWord(w) && !name.has(w)));
   };
   for (const f of keyed) {
@@ -895,7 +909,7 @@ export interface ScoredFact {
 
 const wordsOf = (c: FactCandidate) => {
   const slug = c.entity_slug ?? '';
-  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(WORD_RE) ?? []);
+  return new Set(`${c.fact} ${slug} ${slug.replace(/-/g, ' ')}`.toLowerCase().match(FACT_WORD_RE) ?? []);
 };
 
 export const isDatedFact = (f: Pick<FactCandidate, 'valid_from' | 'created_at'>) =>
