@@ -1370,6 +1370,58 @@ for (const backend of testBackends()) {
       });
     }, 120_000);
 
+    /** A page whose one link still has the target's old name, and `edit`, which changes its file, syncs and returns its links and dates. */
+    const editedInGit = (row: string, run: (f: { engine: BrainEngine; stored: string[]; edit: (content: string) => Promise<string[]> }) => Promise<void>) =>
+      withManagedGitBrain(backend, async ({ engine, git, sync, writeAndCommit }) => {
+        const linked = async () => [...(await rawEdgesFrom(engine, 'default')).map(e => `${e.to_slug} ${e.link_type} ${e.link_source}`),
+          ...(await rawTransitionsFrom(engine, 'default')).map(t => `${t.link_type} ${t.kind} ${t.occurred_on}`)];
+        const edit = async (content: string) => {
+          await settleManagedGitEffects(engine);
+          writeAndCommit(ALICE, content, 'edit alice');
+          await sync();
+          return linked();
+        };
+        await edit(twoPeriods([row]));
+        await renameZebra(git, sync);
+        const stored = await linked();
+        expect(stored[0]).toBe(`${ALPHA_CO} works_at manual`);
+        await run({ engine, stored, edit });
+      });
+    const DATED = `| ${ZEBRA} | works_at | manual | 2019-01-01 |  | first period |`, UNDATED = `| ${ZEBRA} | works_at | manual |  |  |  |`;
+    const NO_SECTION = note('Alice Example', 'Alice works on distributed systems.', NOTE);
+
+    test.each([['dated', DATED], ['undated', UNDATED]])('a %s row under the old name whose type or source is corrected stays that link', async (_name, row) => {
+      await editedInGit(row, async ({ stored, edit }) => {
+        const advises = stored.map(line => line.replace('works_at', 'advises'));
+        expect(await edit(twoPeriods([row.replace('works_at', 'advises')]))).toEqual(advises);
+        expect(await edit(twoPeriods([row.replace('works_at', 'advises').replace('manual', 'registry').replace('first period', 'first period, corrected')]))).toEqual(advises.map(line => line.replace('manual', 'registry')));
+      });
+    }, 120_000);
+
+    test.each([
+      ['a dated row', DATED, NO_SECTION],
+      ['an undated row', UNDATED, NO_SECTION],
+      ['a dated row', DATED, twoPeriods([DATED]).replace('<!--- gbrain:links:end -->', '')],
+      ['an undated row', UNDATED, twoPeriods([UNDATED]).replace('<!--- gbrain:links:end -->', '')],
+    ])('%s under the old name keeps its link when its section was gone or unreadable for a while (%#)', async (_name, row, broken) => {
+      await editedInGit(row, async ({ stored, edit }) => {
+        expect(await edit(broken)).toEqual(stored);
+        expect(await edit(twoPeriods([row]))).toEqual(stored);
+      });
+    }, 120_000);
+
+    test('a row added under the old name, or put back with another date, is not taken for the stored link', async () => {
+      await editedInGit(DATED, async ({ engine, stored, edit }) => {
+        expect(await edit(twoPeriods([DATED, DATED.replace('works_at', 'advises')]))).toEqual(stored);
+        expect(await edit(NO_SECTION)).toEqual(stored);
+        await putManagedPage(engine, 'default', ZEBRA, note('Second Zebra', 'Another company.', ['type: company']));
+        await settleManagedGitEffects(engine);
+        const second = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+        await deletePage.handler(ctxFor(engine), { slug: ZEBRA, expected_revision: second.revision, purge: true });
+        expect(await edit(twoPeriods([DATED.replace('2019-01-01', '2021-03-04')]))).toEqual([]);
+      });
+    }, 120_000);
+
     test('a local unlink or link queued before the upgrade changes only the name it was accepted for', async () => {
       await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
         const ctx = ctxFor(engine);

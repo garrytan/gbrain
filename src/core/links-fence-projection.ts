@@ -51,23 +51,33 @@ type StoredStatement = { to_page_id: number | string; link_type: string; link_so
  * stored, and no other row there states the same edge, or the row states a stored date that none of those others does.
  * Another row may also have put the edge there when its name once led to this page (`former`) and is another page's now,
  * unless the edge to that other page is stored too.
+ * A row of `rows` with another type or source than such a row, which is gone, and with its dates (without any, its note) is
+ * that row corrected, so it is that link too. `prior` is null when the body before had no fence that could be read. Such a
+ * body retired nothing, so the stored edges are still those of the fence before it, and a row counts when its dates are stored.
  */
-export function oldNameLinks(prior: readonly LinksFenceRow[], targets: ReadonlyMap<string, { id: number; slug?: string }>, edges: readonly StoredEdge[],
-  statements: readonly StoredStatement[], former: ReadonlyMap<string, ReadonlySet<string>> = new Map()): (row: LinksFenceRow) => boolean {
+export function oldNameLinks(prior: readonly LinksFenceRow[] | null, targets: ReadonlyMap<string, { id: number; slug?: string }>, edges: readonly StoredEdge[],
+  statements: readonly StoredStatement[], former: ReadonlyMap<string, ReadonlySet<string>> = new Map(), rows: readonly LinksFenceRow[] = prior ?? []): (row: LinksFenceRow) => boolean {
   const sameEdge = (a: LinksFenceRow, b: LinksFenceRow) => a.type === b.type && a.source === b.source;
+  const sameRow = (a: LinksFenceRow, b: LinksFenceRow) => a.to === b.to && sameEdge(a, b);
   const stored = (row: LinksFenceRow, id: number) => edges.some(e => Number(e.to_page_id) === id && e.link_type === row.type && e.link_source === row.source);
-  return row => {
-    const { id, slug } = targets.get(row.to) ?? {}, before = prior.find(r => r.to === row.to && sameEdge(r, row));
+  const known = prior ?? rows;
+  const isLink = (row: LinksFenceRow): boolean => {
+    const { id, slug } = targets.get(row.to) ?? {}, before = known.find(r => sameRow(r, row));
     if (id === undefined || !before || !stored(row, id)) return false;
-    const others = prior.filter(r => {
+    const dates = statements.filter(s => Number(s.to_page_id) === id && s.link_type === row.type && (s.link_source === row.source || (!prior && s.link_source === null)));
+    const has = (kind: string, on: string | undefined) => dates.some(s => s.kind === kind && s.occurred_on === on);
+    if (!prior && (row.validFrom || row.validUntil ? !!row.validFrom && !has('start', row.validFrom) || !!row.validUntil && !has('end', row.validUntil)
+      : dates.some(s => s.link_source !== null))) return false;
+    const others = known.filter(r => {
       if (r === before || !sameEdge(r, before)) return false;
       const other = targets.get(r.to)?.id;
       return other === id || (slug !== undefined && !!former.get(r.to)?.has(slug) && (other === undefined || !stored(r, other)));
     });
-    const own = (kind: string, on: string | undefined, stated: (r: LinksFenceRow) => string | undefined) => !!on && !others.some(r => stated(r) === on)
-      && statements.some(s => Number(s.to_page_id) === id && s.link_type === row.type && s.link_source === row.source && s.kind === kind && s.occurred_on === on);
+    const own = (kind: string, on: string | undefined, stated: (r: LinksFenceRow) => string | undefined) => !!on && !others.some(r => stated(r) === on) && has(kind, on);
     return !others.length || own('start', before.validFrom, r => r.validFrom) || own('end', before.validUntil, r => r.validUntil);
   };
+  return row => isLink(row) || (!known.some(r => sameRow(r, row)) && known.some(before => before.to === row.to && before.validFrom === row.validFrom
+    && before.validUntil === row.validUntil && (!!row.validFrom || !!row.validUntil || before.context === row.context) && !rows.some(r => sameRow(r, before)) && isLink(before)));
 }
 
 /** `loadFormerNames` for the rows of a fence, read only when one of them has an old name of the page it resolves to. */
@@ -75,14 +85,17 @@ export async function formerRowNames(tx: Tx, sourceId: string, rows: readonly Li
   return [...targets].some(([name, target]) => target.slug !== name) ? loadFormerNames(tx, sourceId, rows.map(row => row.to)) : new Map();
 }
 
-/** Projects `rows`, the fence of the page's body now; `prior` is the fence of the body it replaces, when a write changed it. */
+/**
+ * Projects `rows`, the fence of the page's body now; `prior` is the fence of the body it replaces, when a write changed it,
+ * or null when that body had none that could be read.
+ */
 export async function projectLinksFence(tx: Tx, page: { id: number | string; source_id?: string | null },
-  rows: readonly LinksFenceRow[], prior: readonly LinksFenceRow[] = rows): Promise<{ created: number; removed: number }> {
+  rows: readonly LinksFenceRow[], prior: readonly LinksFenceRow[] | null = rows): Promise<{ created: number; removed: number }> {
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
   const edgeKey = (row: FenceEdge) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
   const [targets, existing, existingTransitions] = await Promise.all([
-    rows.length ? resolveLinksFenceTargets(tx, sourceId, [...rows, ...prior].map(row => row.to)) : new Map<string, ResolvedFenceTarget>(),
+    rows.length ? resolveLinksFenceTargets(tx, sourceId, [...rows, ...prior ?? []].map(row => row.to)) : new Map<string, ResolvedFenceTarget>(),
     tx.executeRaw<{ id: number; to_page_id: number; link_type: string; link_source: string; context: string }>(
       'SELECT id, to_page_id, link_type, link_source, context FROM links WHERE origin_page_id=$1 AND from_page_id=$1 AND origin_field=$2',
       [pageId, LINKS_FENCE_ORIGIN_FIELD]),
@@ -91,7 +104,7 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
         WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
   ]);
   const have = new Map(existing.map(row => [edgeKey(row), row]));
-  const linked = oldNameLinks(prior, targets, existing, existingTransitions, await formerRowNames(tx, sourceId, prior, targets));
+  const linked = oldNameLinks(prior, targets, existing, existingTransitions, await formerRowNames(tx, sourceId, prior ?? rows, targets), rows);
   // Rows under the target's current and old names state one edge. Its dates are every row's; its context is the
   // current-name row's, else an old name's: the first that has one, or beside a current-name row only the stored one, so
   // neither the row order nor a deleted target changes it.

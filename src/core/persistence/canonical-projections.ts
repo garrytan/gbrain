@@ -678,7 +678,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   const fenceReads = { facts: readFenceBlocks(page, 'facts'), takes: readFenceBlocks(page, 'takes') };
   // G5: the links fence projects its own edges; a body with no fence (or one that does not parse) leaves them as they are.
   const fenceLinks = projectFences && !bodyUnread(page) ? await linksFenceProjectionRows(engine, sourceId, page) : null;
-  const priorFenceLinks = fenceLinks && prior && !bodyUnread(prior.page) ? readPageLinksFence(prior.page).rows : [];
+  const priorFence = fenceLinks && prior && !bodyUnread(prior.page) ? readPageLinksFence(prior.page) : null;
+  const priorFenceLinks = !prior ? [] : priorFence?.state === 'parsed' ? priorFence.rows : null;
   const storedRows = prior ? await storedTimeline(engine, prior.page.id) : [];
   const prior_ = prior ? await priorView(engine, prior.page, slug, storedRows) : null;
   // #8819: the fence rows of the body this write replaces, read at the observed revision, for the fact generation's evidence.

@@ -4,7 +4,7 @@ important: data-loss
 **Preserve typed `## Links` fence edges and dates across target renames and recovery-window soft-deletes.**
 
 ### Fixed
-- Keep a `## Links` row's stored link and dates after its target is renamed, merged or soft-deleted, even though the row still has the old name. A row newly written under an old name makes no link, because another page may have used that name in between. Give it the page's current name instead. The same goes for a link an earlier version already dropped, which `add_link` also restores.
+- Keep a `## Links` row's stored link and dates after its target is renamed, merged or soft-deleted, even though the row still has the old name. A row newly written under an old name makes no link, because another page may have used that name in between. Give it the page's current name instead. The link also stays when the row's type or source is corrected, and when the section was missing or unreadable for a while and comes back with the same dates. The same goes for a link an earlier version already dropped, which `add_link` also restores.
 - Resolve targets with live-exact precedence, deduplicating alias and canonical rows before upsert so PostgreSQL never raises `SQLSTATE 21000`.
 - Keep every dated period when a page has one row under a target's old name and another under its new one. All their dates are stored, and the note comes from the current-name row even while the target is deleted.
 - Retire the redirect under a slug whenever a write, sync or file import brings back the deleted page there, so deleting that page later never moves its links to another page. A redirect that holds a note of its own is kept and only disabled.
