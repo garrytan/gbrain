@@ -44,6 +44,7 @@ import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { gitLsFilesWithStderr } from '../core/git-visible-files.ts';
 import { createSymlinkAncestorGuard, gitIgnoresDir } from './import-reserved-paths.ts';
 import { getWorktreeBinding } from '../core/persistence/ownership.ts';
+import { readOnlyCheckout } from '../core/persistence/mirror-read-only.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { syncExcludePatterns } from '../core/persistence/sync-discovery.ts';
 import { isManagedBrain } from '../core/cycle/phase-table.ts';
@@ -780,6 +781,8 @@ export interface LintResult {
   /** #5180: where fixes went — the worktree (legacy), the persistence
    *  coordinator (managed brain), or nowhere (report-only / dry-run). */
   write_path: 'filesystem' | 'coordinator' | 'none';
+  /** #13794: fixes were asked for, but the target lies in a checkout gbrain never writes, so this run only reported. */
+  read_only?: 'mirror_read_only' | 'url_clone';
   /** Fixes not applied this run: a managed brain could not publish them (#5180:
    *  no indexed page, or the page changed mid-scan; `managed-write-pending`),
    *  or the file refused the write (`fix-not-writable`). Each is a non-fixable
@@ -1151,7 +1154,10 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // line even though the later push landed) — a single end-of-run
   // multi-path commit would need a new helper.
   const repoProbe = isSingleFile ? dirname(opts.target) : opts.target;
-  const applyFixes = !!opts.fix && !opts.dryRun;
+  // #13794: gbrain pulls a read-only checkout with `git pull --ff-only`, which refuses over a changed file, so lint only
+  // reports there. On a managed brain the coordinator already writes no file into one.
+  const readOnly = opts.fix && !managed && owner ? await readOnlyCheckout(opts.engine!, owner.id) : null;
+  const applyFixes = !!opts.fix && !opts.dryRun && !readOnly;
   // #5180: on a managed brain the coordinator commits what it publishes, so
   // the durability commit stays on the legacy path only.
   const commitFixes = applyFixes && !managed && isDurabilityHardened(repoProbe);
@@ -1246,7 +1252,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     totalFixable += issues.filter(i => i.fixable).length;
 
     let fixCount = 0;
-    if (opts.fix && issues.some(i => i.fixable)) {
+    if (opts.fix && !readOnly && issues.some(i => i.fixable)) {
       const { content: fixed, strippedPreamble, unwrappedFence } = applyContentFixes(content);
       const fixable = issues.filter(i => i.fixable && (
         (i.rule === 'llm-preamble' && strippedPreamble) ||
@@ -1295,6 +1301,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
     dryRun: !!opts.dryRun,
     applied_fix: !!opts.fix,
     write_path: !applyFixes ? 'none' : maintenance ? 'coordinator' : 'filesystem',
+    ...(readOnly ? { read_only: readOnly } : {}),
     fix_pending: fixPending,
     pending_issues: pendingIssues,
   };
