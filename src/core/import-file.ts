@@ -47,6 +47,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
+import { codeIndexOf, type ImportCodePageOptions } from './exported-code-page.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -335,7 +336,7 @@ export async function importFromContent(
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
     preserveDbOnlyFences?: boolean;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
-  } & ImportFenceOptions = {},
+  } & ImportFenceOptions & ImportCodePageOptions = {},
 ): Promise<ImportResult> {
   // Normalize BEFORE any tx write: putPage lowercases via validateSlug but
   // upsertChunks used to query by the caller's raw slug, so a mixed-case slug
@@ -525,6 +526,7 @@ export async function importFromContent(
       tags: parsed.tags,
     };
 
+    const codeFile = await codeIndexOf(engine, parsedPage, slug, existing, opts.restoreCodePages === true); // #12572
     const originUri = fileOriginUri(existing?.source_uri, opts.sourceRoot, opts.sourcePath);
     const persistUnchanged = async (refreshBody = false) => {
       return maintenanceTransaction(engine, async tx => {
@@ -628,8 +630,9 @@ export async function importFromContent(
     // Preserve the importer projection (including fenced code and zero-chunk
     // dispositions) in the provider-free path used by background rebuilds too.
     const bodyBytes = Buffer.byteLength(parsed.compiled_truth, 'utf-8') + Buffer.byteLength(parsed.timeline ?? '', 'utf-8');
-    const storage = await stringWriteStorage(engine, bodyBytes, bodyStorageOf(existing));
-    const chunks = storage.storage === 'segmented' ? [] : await prepareFenceAwareMarkdownChunks(engine, sourceId ?? 'default', slug, parsed);
+    const storage = codeFile !== null ? { storage: 'inline' as const, policy: null } : await stringWriteStorage(engine, bodyBytes, bodyStorageOf(existing));
+    const code = codeFile !== null ? await prepareCodeChunks(parsed, codeFile) : null;
+    const chunks = code ? code.chunks : storage.storage === 'segmented' ? [] : await prepareFenceAwareMarkdownChunks(engine, sourceId ?? 'default', slug, parsed);
 
     // Embedding failures propagate unless onPostCommitEmbedding lets the caller
     // report enrichment separately from the already-persisted content.
@@ -649,7 +652,7 @@ export async function importFromContent(
     // mode, so an unstamped page would stay unwrapped. No provider runs here.
     // #3885: the real source row applies (a stored `sources set-cr-mode`); the
     // inline path demotes per_chunk_synopsis to the free title tier.
-    const { mode: effectiveCRMode, corpusGeneration } = await resolveImportContextualMode(engine, sourceId ?? 'default', parsed.frontmatter, opts.prepare !== undefined);
+    const { mode: effectiveCRMode, corpusGeneration } = code ? { mode: 'none' as const, corpusGeneration: null } : await resolveImportContextualMode(engine, sourceId ?? 'default', parsed.frontmatter, opts.prepare !== undefined);
     // Wave B: a body staged as segments publishes with the generation flip instead of putPage and the chunk replacement.
     const segmented = storage.policy && storage.storage === 'segmented' ? await stageSegmentedImport(engine, { slug, sourceId: sourceId ?? 'default', existing,
       page: parsedPage, policy: storage.policy, owner: opts.segmentedOwner, reuse: opts.reuseSegments, baseRevision: (existing as { knowledge_revision?: string } | null)?.knowledge_revision ?? null,
@@ -751,7 +754,7 @@ export async function importFromContent(
       const keptIds = [...kept.values()].map(row => row.id);
       // #7172: a kept row whose chunk moved changes index in place; a managed publication over CHUNK_VECTOR_WRITE_BUDGET
       // vector-index writes deletes the rows it does not keep, commits the page pending and finishes after commit (chunk-moves.ts).
-      const chunkWrites = planImportChunkWrites(fresh, kept, !segmented && !!opts.prepare && opts.boundedChunkWrites === true);
+      const chunkWrites = planImportChunkWrites(fresh, kept, !segmented && !code && !!opts.prepare && opts.boundedChunkWrites === true);
       const deferChunks = chunkReplacementDeferred = chunkWrites.defer;
       let written: Page | undefined;
       const ingest = { ...(opts.keepIngestColumns && existing ? { source_kind: null, source_uri: null, ingested_via: null }
@@ -765,7 +768,7 @@ export async function importFromContent(
             effective_date: effectiveDate, effective_date_source: effectiveDateSource, import_filename: filenameForChain, source_path: opts.sourcePath ?? null,
             ...ingest }, { mode: effectiveCRMode, corpusGeneration });
           written = await tx.putPage(slug, {
-            type: parsed.type,
+            type: parsed.type, ...(code ? { page_kind: 'code' as const } : {}),
             title: parsed.title,
             compiled_truth: parsed.compiled_truth,
             timeline: parsed.timeline || '',
@@ -837,6 +840,7 @@ export async function importFromContent(
           }
         },
       ]);
+      if (code) await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
       if (!opts.coordinated && !segmented && !deferChunks) await sealPageTextProjection(tx, slug, txOpts.sourceId);
       if (!opts.coordinated && segmented?.applied?.complete) await sealSegmentedPage(tx, segmented.applied.pageId);
 
@@ -1186,7 +1190,7 @@ export async function importFromFile(
   const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
   const preserveDbOnlyFences = await isImportDbOnlySlug(engine, opts.sourceId ?? 'default', resolvedSlug, sourceRoot);
   const imported = await importFromContent(engine, resolvedSlug, content, {
-    ...opts, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
+    ...opts, restoreCodePages: true, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
     filename: fileBasename,
     sourcePath: relativePath,
     sourceRoot,
@@ -1313,7 +1317,7 @@ export async function importCodeFile(
   // chunk-grain FTS trigger picks up scope for ranking and downstream
   // Layer 5 edge resolution can use scope-qualified identity.
   const code = await prepareCodeChunks(parsedPage, relativePath);
-  const { chunks, edges: extractedEdges } = code;
+  const { chunks, edges: extractedEdges } = code, noEmbed = opts.noEmbed || isEmbedSkipped(parsedPage.frontmatter);
 
   // v0.19.0 E2 — incremental chunking. Embedding calls dominate the cost
   // of a sync; re-embedding unchanged chunks wastes money without
@@ -1325,7 +1329,7 @@ export async function importCodeFile(
   // byte-identical bodies.
   // `includeEmbedding` is load-bearing: #2544 dropped the vector from the
   // default column list, which silently made this whole cache a no-op.
-  const existingChunks = existing && !opts.noEmbed
+  const existingChunks = existing && !noEmbed
     ? await engine.getChunks(slug, { sourceId: sourceId ?? 'default', includeEmbedding: true, requireSafeChunks: true })
     : [];
   const { reuse, needsEmbedIndexes } = planEmbeddingReuse(existingChunks, chunks);
@@ -1339,7 +1343,7 @@ export async function importCodeFile(
 
   // Embed only the new/changed chunks.
   let codeEmbeddingFailed = false;
-  if (!opts.noEmbed && needsEmbedIndexes.length > 0) {
+  if (!noEmbed && needsEmbedIndexes.length > 0) {
     try {
       const textsToEmbed = needsEmbedIndexes.map((i) => chunks[i]!.chunk_text);
       const embeddings = await embedBatchWithBackoff(textsToEmbed);
@@ -1397,7 +1401,7 @@ export async function importCodeFile(
       // carrying old-model vectors). Mixed pages stay unstamped rather than
       // falsely marked current; `reindex --code --force` / `embed --stale`
       // handle the swap for those.
-      if (!opts.noEmbed && !codeEmbeddingFailed && needsEmbedIndexes.length === chunks.length) {
+      if (!noEmbed && !codeEmbeddingFailed && needsEmbedIndexes.length === chunks.length) {
         // D9: no stamp without a gateway (wrong signature is worse than none).
         const codeSig = currentEmbeddingSignature();
         if (codeSig) {
