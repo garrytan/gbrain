@@ -3,7 +3,7 @@
  * (a full disk, #12138). Opens a throwaway COPY with no repair and lifts the block only when the copy opens and reads
  * back, so a brain that really is damaged is never opened or written. Runs under the data-dir lock its caller holds.
  */
-import { constants, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { constants, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -67,6 +67,7 @@ export async function recheckBlockedBrain(dataDir: string): Promise<RecheckResul
     const why = error instanceof Error ? error.message : String(error);
     return { ok: false, code: 'recheck_failed', message: `${copied ? `A copy of the brain did not open either (${why})` : `The brain could not be copied (${why})`}, so the brain stays blocked. Nothing in it was changed.` };
   } finally {
-    if (scratch && existsSync(scratch)) rmSync(scratch, { recursive: true, force: true });
+    try { if (scratch) rmSync(scratch, { recursive: true, force: true }); }
+    catch (error) { console.error(`The temporary copy at ${scratch} could not be removed (${error instanceof Error ? error.message : String(error)}). You can delete it.`); }
   }
 }

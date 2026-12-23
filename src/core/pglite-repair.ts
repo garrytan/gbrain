@@ -39,7 +39,7 @@ import {
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
+import { resetWal, walWasReset, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { probeDataDirWrite, writeRefusedCode, type WriteRefusedCode } from './pglite-disk.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
@@ -189,7 +189,10 @@ function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
 /** The marker, or null when absent. An unreadable marker still counts (fail closed). */
 export function readRepairFailedMarker(dataDir: string): RepairFailedMarker | null {
   const path = resolveExistingRepairFailedMarkerPath(dataDir);
-  if (!path) return null;
+  return path ? readMarkerFile(path) : null;
+}
+
+function readMarkerFile(path: string): RepairFailedMarker {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<RepairFailedMarker>;
     return {
@@ -229,33 +232,49 @@ function allRepairBackups(dir: string): string[] {
     .flatMap(([parent, prefix]) => readdirSync(parent!).filter(name => name.startsWith(prefix!)).map(name => join(parent!, name)));
 }
 
-/** True unless the backup certainly has no pg_wal: one that cannot be looked into may hold it. */
+/** True unless the backup is there and has no pg_wal: one that is gone or cannot be looked into may hold it. */
 function mayHoldWal(backup: string): boolean {
-  try { lstatSync(join(backup, 'pg_wal')); return true; }
-  catch (error) { return !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''); }
+  try {
+    lstatSync(backup);
+    return !!lstatSync(join(backup, 'pg_wal'), { throwIfNoEntry: false });
+  } catch { return true; }
+}
+
+/** The sidecar, or a throw when it exists and cannot be read: its attempts are evidence here, not a cooldown hint. */
+function sidecarEvidence(dataDir: string): RepairSidecar {
+  if (lstatSync(sidecarPath(dataDir), { throwIfNoEntry: false })) JSON.parse(readFileSync(sidecarPath(dataDir), 'utf-8'));
+  return readRepairSidecar(dataDir);
 }
 
 /**
- * Why `gbrain pglite-repair --recheck` cannot vouch for this brain, or null when it can. The check is sound only while
- * the data dir still holds its own WAL: with the original pg_wal in a repair backup, a copy could open and hide that
- * the newest changes are missing. So every backup that may hold a pg_wal counts, unless the record shows it is history:
- * its repair was verified, or belongs to an incident a later clean open closed.
+ * Why `gbrain pglite-repair --recheck` cannot vouch for this brain, or null when it can. A copy that opens proves
+ * nothing while the original pg_wal may be elsewhere: the newest changes would be missing without a trace. So the
+ * recheck needs proof that the data dir still has its own log, and anything unknown refuses:
+ *  - every block file says the automatic repair put the log back, or that none ran (cooldown);
+ *  - every backup, and every recorded one whose incident no clean open has closed since, is there without a pg_wal.
+ *    Only the backup of the repair that put its log back may be gone;
+ *  - pg_control does not point at the empty log a reset writes, which also catches a repair nothing recorded.
  */
 export function recheckRefusal(dataDir: string, marker: RepairFailedMarker): string | null {
   const keep = 'Checking the brain as it is now could hide missing changes, so nothing was checked or changed.';
-  let holding: string | undefined;
   try {
     const dir = realpathSync(resolve(dataDir));
-    const sidecars = [dir, `${dir}/`].map(readRepairSidecar);
-    const history = new Set(sidecars.flatMap(({ attempts, episodeStartedAt }) => attempts
-      .filter(a => a.outcome === 'repaired' || (episodeStartedAt !== null && a.ts < episodeStartedAt)).map(a => a.backupPath)));
-    const named = [marker.backup_path, ...sidecars.map(sidecar => sidecar.episodeBackupPath)].filter(path => !!path) as string[];
-    holding = [...named, ...allRepairBackups(dir).filter(backup => !history.has(backup))].find(mayHoldWal);
+    const markers = [marker, ...repairFailedMarkerCandidatePaths(dataDir).filter(path => existsSync(path)).map(readMarkerFile)];
+    const sidecars = [dir, `${dir}/`].map(sidecarEvidence);
+    const attempts = sidecars.flatMap(({ attempts, episodeStartedAt }) => attempts.map(a =>
+      ({ ...a, closed: a.outcome === 'repaired' || episodeStartedAt === null || a.ts < episodeStartedAt })));
+    const unknown = markers.find(({ repair }) => repair !== 'failed-restored' && !(repair === 'skipped-cooldown' && attempts.length));
+    if (unknown) return `The record of the failed repair does not show that the brain's own write-ahead log was put back (${unknown.repair}). ${keep}`;
+    const closed = new Set(attempts.filter(a => a.closed).map(a => a.backupPath));
+    const recorded = [...markers.map(m => m.backup_path), ...sidecars.map(s => s.episodeBackupPath), ...attempts.filter(a => !a.closed).map(a => a.backupPath)]
+      .filter((path): path is string => !!path);
+    const putBack = new Set(markers.filter(m => m.repair === 'failed-restored').map(m => m.backup_path));
+    const holding = [...recorded.filter(path => existsSync(path) || !putBack.has(path)), ...allRepairBackups(dir).filter(path => !closed.has(path))].find(mayHoldWal);
+    if (!holding) return walWasReset(dir) ? `A repair replaced the brain's write-ahead log with an empty one, and nothing shows the brain was used normally since. ${keep}` : null;
+    return `A repair moved the brain's own write-ahead log and may not have put it back; see ${holding}${existsSync(holding) ? '' : ', which is not there now. If you moved it, put it back and run this again'}. ${keep}`;
   } catch (error) {
-    return `The backups of the automatic repair could not be looked for (${error instanceof Error ? error.message : String(error)}). ${keep}`;
+    return `The records of the automatic repair could not be read (${error instanceof Error ? error.message : String(error)}). ${keep}`;
   }
-  if (!holding && marker.repair !== 'failed-not-restored') return null;
-  return `A repair moved the brain's own write-ahead log and may not have put it back${holding ? `; see ${holding}` : ''}. ${keep}`;
 }
 
 export function clearRepairFailedMarker(dataDir: string): void {

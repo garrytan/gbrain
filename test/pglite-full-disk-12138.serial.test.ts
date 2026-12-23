@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runPgliteRepair } from '../src/commands/pglite-repair.ts';
@@ -195,6 +195,72 @@ describe('gbrain pglite-repair --recheck: the way back for a brain already block
         try { expect(await repairCommand('--recheck', '--path', dir)).toMatchObject(refused); } finally { chmodSync(backupPath, 0o700); }
       }
       expect(readRepairFailedMarker(dir)).not.toBeNull();
+    }
+  }, TIMEOUT);
+
+  test('refuses when nothing proves the log was put back: an unreadable or second block file, an unreadable or missing attempt record', async () => {
+    const refused = { exit: 1, doc: { code: 'refused_wal_in_backup' } };
+    const damage: Record<string, (dir: string) => void> = {
+      truncated: dir => writeFileSync(`${dir}.repair-failed.json`, '{"ts":1,"rep'),
+      unrecognized: dir => writeRepairFailedMarker(dir, { ts: 1, repair: 'some-later-outcome' }),
+      second: dir => writeFileSync(join(dir, '.repair-failed.json'), JSON.stringify({ ts: 1, repair: 'failed-not-restored' })),
+      'attempts-unreadable': dir => writeFileSync(`${dir}.wal-repair-attempt.json`, '{'),
+      'cooldown-without-attempts': dir => { rmSync(`${dir}.wal-repair-attempt.json`); writeRepairFailedMarker(dir, { ts: 1, repair: 'skipped-cooldown' }); },
+      ...(process.getuid?.() === 0 ? {} : { 'no-permission': (dir: string) => chmodSync(`${dir}.repair-failed.json`, 0o000) }),
+    };
+    for (const [name, apply] of Object.entries(damage)) {
+      const dir = brain(`blocked-unproven-${name}`);
+      block(dir);
+      apply(dir);
+      expect(await repairCommand('--recheck', '--path', dir), name).toMatchObject(refused);
+      expect(readRepairFailedMarker(dir), name).not.toBeNull();
+    }
+  }, TIMEOUT);
+
+  test('refuses when the backup with the original log was moved away to free space', async () => {
+    const dir = brain('blocked-backup-moved');
+    const { backupPath } = await repairPgliteWal(dir);
+    recordRepairAttempt(dir, 'failed', backupPath);
+    writeRepairFailedMarker(dir, { ts: Date.now(), repair: 'skipped-cooldown' });
+    renameSync(backupPath, join(root, 'moved-backup'));
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining('not there now') } });
+    // The same over a log that was not reset: the missing backup alone is enough to refuse.
+    const other = brain('blocked-backup-gone');
+    block(other);
+    writeRepairFailedMarker(other, { ts: Date.now(), repair: 'skipped-cooldown' });
+    rmSync(`${other}.wal-repair-backup-1`, { recursive: true });
+    expect(await repairCommand('--recheck', '--path', other)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining('not there now') } });
+    for (const blocked of [dir, other]) expect(readRepairFailedMarker(blocked)).not.toBeNull();
+  }, TIMEOUT);
+
+  test('refuses when a later repair stopped before it was recorded and its backup is gone', async () => {
+    const dir = brain('blocked-interrupted-gone');
+    block(dir);
+    renameSync((await repairPgliteWal(dir)).backupPath, join(root, 'interrupted-backup'));
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 1, doc: { code: 'refused_wal_in_backup', message: expect.stringContaining('with an empty one') } });
+    expect(readRepairFailedMarker(dir)).not.toBeNull();
+  }, TIMEOUT);
+
+  test('the emptied backup of a repair that put its log back may be deleted', async () => {
+    const dir = brain('blocked-emptied-backup');
+    block(dir);
+    rmSync(`${dir}.wal-repair-backup-1`, { recursive: true });
+    expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 0, doc: { blocked: false, pages: 1 } });
+  }, TIMEOUT);
+
+  test.skipIf(process.getuid?.() === 0)('a temporary copy that cannot be deleted is named, and does not fail the check', async () => {
+    const dir = brain('blocked-leftover');
+    block(dir);
+    mkdirSync(join(dir, 'extra'));
+    writeFileSync(join(dir, 'extra', 'file.txt'), 'x');
+    chmodSync(join(dir, 'extra'), 0o500);
+    const spy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await repairCommand('--recheck', '--path', dir)).toMatchObject({ exit: 0, doc: { blocked: false } });
+      expect(spy.mock.calls.flat().join(' ')).toContain('.recheck-');
+    } finally {
+      spy.mockRestore();
+      for (const path of [dir, ...siblings(dir).filter(name => name.includes('recheck')).map(name => join(dirname(dir), name, 'brain.pglite'))]) chmodSync(join(path, 'extra'), 0o700);
     }
   }, TIMEOUT);
 
