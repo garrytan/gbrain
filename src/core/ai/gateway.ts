@@ -42,7 +42,7 @@ import { failedCallUsage, failedChatBudgetRecord, partialChatCostUsd, recordOnTr
 import { estimateChatInputTokens } from './chat-input-estimate.ts';
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, OCR_SYSTEM_PROMPT, ocrInputTokenCeiling } from './image-token-ceilings.ts';
 import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
-import { applyThinkingOff, setThinkingOffBaseUrls, thinkingOffMaxOutputTokens } from './thinking-off.ts';
+import { applyThinkingOff, normalizeAnthropicThinking, setThinkingOffBaseUrls, thinkingOffMaxOutputTokens } from './thinking-off.ts';
 import type {
   AIGatewayConfig,
   EmbedMultimodalOpts,
@@ -3589,6 +3589,7 @@ function resolveChatCachePolicy(opts: ChatOpts, model: string, cfg?: AIGatewayCo
   if (cfg && recipe) applyConfiguredChatProviderOptions(providerOptions, cfg, recipe.id, modelId);
   providerOptions = deepMergeRecords(providerOptions, opts.providerOptions);
   if (opts.thinking === 'off' && recipe) applyThinkingOff(providerOptions, `${recipe.id}:${modelId}`);
+  if (recipe) normalizeAnthropicThinking(providerOptions, `${recipe.id}:${modelId}`);
   const cacheControlValue = useCache ? providerOptions.anthropic?.cacheControl ?? { type: 'ephemeral' } : undefined;
   const controls = [providerOptions.anthropic?.cacheControl, cacheControlValue];
   for (const m of opts.messages) {

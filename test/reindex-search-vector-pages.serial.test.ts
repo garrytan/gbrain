@@ -50,7 +50,7 @@ async function vector(slug: string): Promise<string> {
 async function reindex(lang: string) {
   process.env[ENV_KEY] = lang;
   resetFtsLanguageCache();
-  return runReindexSearchVector(engine, { yes: true, json: true });
+  return runReindexSearchVector(engine, { json: true });
 }
 
 describe('reindex-search-vector page vectors (#6374)', () => {
