@@ -66,12 +66,12 @@ Without a cursor a thread page holds the newest messages, oldest first. With `si
 
 ### Search
 
-`GET /v1/imessage/search?query=dinner` looks at the text a message shows now, so an edited message matches its new words. Upper and lower case are the same, curly and straight quotes are the same, and `%` and `_` are ordinary characters. Reactions and retracted messages are left out.
+`GET /v1/imessage/search?query=dinner` looks at the text a message shows now, so an edited message matches its new words. Upper and lower case are the same, phone punctuation (curly quotes, long dashes, special spaces) matches the plain kind, and `%` and `_` are ordinary characters. Reactions and retracted messages are left out.
 
-- `thread_id` or `contact` (a phone number or email address) narrows it; give at most one. With `contact` you get everything in that person's one-to-one threads, your own messages included, and in groups only what they wrote.
+- `thread_id` or `contact` (a phone number or email address) narrows it; give at most one. With `contact` you get everything in that person's one-to-one threads, your own messages included, and in groups only what they wrote. A thread or contact that isn't in Messages answers `not_found`. Write a number with its country code, such as `+447700900123`; ten digits alone count as a US number.
 - `since_iso` defaults to 90 days back. `limit` is 1 to 50, default 20.
 - Each hit has the fields of a message from `/v1/imessage/thread`, plus `thread_id`, `chat_rowid`, `chat_guid` and `is_group`.
-- `meta.has_more` and `meta.next_cursor` lead to the next page: send the same request with `cursor`. `meta.undecodable` counts messages whose text couldn't be read, so they couldn't match.
+- `meta.has_more` and `meta.next_cursor` lead to the next page: send the same request with `cursor`, and `meta.since` as `since_iso`. A page stops after about 5 seconds of searching, so it can hold few hits or none and still have more. `meta.undecodable` counts messages whose text couldn't be read, so they couldn't match.
 
 ## Safety
 

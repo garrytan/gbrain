@@ -98,7 +98,7 @@ public final class IMessageSource: SourceModule {
     }
 
     static func searchScope(_ query: [String: String]) throws -> Reader.SearchScope {
-        switch (query["thread_id"], query["contact"]) {
+        switch (query["thread_id"], query["contact"]?.trimmingCharacters(in: .whitespacesAndNewlines)) {
         case (nil, nil): return .everything
         case (let thread?, nil) where !thread.isEmpty: return .thread(thread)
         case (nil, let contact?) where !contact.isEmpty: return .contact(contact)

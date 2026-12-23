@@ -30,6 +30,8 @@ import Testing
         #expect(try texts(fixture, "can't say \"NO\"").count == 1)
         #expect(try texts(fixture, "caf\u{E9} \u{E4}RGER").count == 1)
         #expect(try texts(fixture, "cafe ").isEmpty)
+        fixture.message(24, chat: 1, text: "10:30\u{202F}PM \u{2014} or later\u{2026}", date: minutes(24), handle: 1)
+        #expect(try texts(fixture, "10:30 pm - or later...").count == 1)
     }
 
     @Test func aContactGivesTheirThreadsWithTheOwnersWordsAndOnlyTheirOwnInGroups() throws {
@@ -42,7 +44,18 @@ import Testing
         #expect(try texts(fixture, "plan", .contact("+1 555-0111")) == ["plan from the other"])
         #expect(try texts(fixture, "reply", .contact("+1 (555) 0100")) == ["reply"])
         #expect(try texts(fixture, "sms", .contact("+15550100")) == ["sms msg"])
-        #expect(try texts(fixture, "plan", .contact("nobody@example.invalid")).isEmpty)
+        #expect(try texts(fixture, "nothing like it", .contact("+15550100")).isEmpty)
+        for unknown in ["nobody@example.invalid", "5550100", "chat900001"] {
+            #expect(try reader(fixture).search("plan", in: .contact(unknown), since: start) == nil, "\(unknown)")
+        }
+    }
+
+    @Test func aSecondPersonInAnUnmarkedThreadIsNotTheContact() throws {
+        let fixture = Fixture.standard()
+        fixture.chat(6, guid: "SMS;-;+15550100x", identifier: "+1 555 0100", service: "SMS", style: 0, handles: [1, 3])
+        fixture.message(34, chat: 6, text: "pair from the other", date: minutes(34), handle: 3)
+        fixture.message(35, chat: 6, text: "pair from them", date: minutes(35), handle: 1)
+        #expect(try texts(fixture, "pair", .contact("+15550100")) == ["pair from them"])
     }
 
     @Test func aThreadCoversAllItsChatsAndAnUnknownOneIsNotAnEmptyAnswer() throws {
@@ -67,6 +80,23 @@ import Testing
         } while cursor != nil && pages < 20
         #expect(seen == stride(from: 1200, through: 0, by: -3).map { Int64(100 + $0) })
         #expect(pages == 9)
+    }
+
+    @Test func aPageThatRunsOutOfTimeGoesOnWhereItStopped() throws {
+        let fixture = Fixture.standard()
+        for i in 0..<1100 { fixture.message(Int64(100 + i), chat: 1, text: i % 550 == 0 ? "needle" : "hay", date: minutes(100 + Int64(i)), handle: 1) }
+        let db = try reader(fixture)
+        var seen: [Int64] = [], cursor: SearchCursor?, pages = 0, undecodable = 0
+        repeat {
+            let page = try #require(try db.search("needle", since: start, limit: 1, after: cursor, seconds: 0))
+            seen += page.data.map(\.message.rowid)
+            undecodable += page.meta.undecodable
+            cursor = page.meta.nextCursor.flatMap(SearchCursor.init)
+            pages += 1
+        } while cursor != nil && pages < 20
+        #expect(seen == [650, 100])
+        #expect(pages > 2 && pages < 20)
+        #expect(undecodable == 1)
     }
 
     @Test func aMessageInTwoThreadsIsOneHitAndADeletedOneIsNone() throws {
@@ -105,10 +135,13 @@ import Testing
         let next = json(send(r, request("/v1/imessage/search?query=group&limit=1&since_iso=2025-12-01T00:00:00Z&cursor=\(cursor)")))
         #expect((next["data"] as? [[String: Any]])?.map { $0["id"] as? String } == ["GUID-6"])
         for bad in ["", "?query=", "?query=%20", "?query=a&limit=0", "?query=a&limit=51", "?query=a&since_iso=soon", "?query=a&cursor=x", "?query=a&cursor=",
-                    "?query=a&thread_id=a&contact=b", "?query=a&contact="] {
+                    "?query=a&thread_id=a&contact=b", "?query=a&contact=", "?query=a&contact=%20", "?query=+"] {
             #expect(code(send(r, request("/v1/imessage/search\(bad)"))) == "bad_param", "\(bad)")
         }
-        #expect(code(send(r, request("/v1/imessage/search?query=a&thread_id=nobody"))) == "not_found")
+        for unknown in ["thread_id=nobody", "contact=nobody"] { #expect(code(send(r, request("/v1/imessage/search?query=a&\(unknown)"))) == "not_found") }
+        for words in ["FROM+body", "from%20body", "from+body&contact=+15550100", "from+body&contact=%2B1%20555-0100"] {
+            #expect(send(r, request("/v1/imessage/search?query=\(words)&since_iso=2025-12-01T00:00:00Z")).rows == 1, "\(words)")
+        }
     }
 
     @Test func theDefaultLooksBackNinetyDays() throws {

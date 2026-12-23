@@ -408,12 +408,12 @@ public final class Reader {
         """
     }
 
-    private func dateRanges(_ column: String) -> [String] {
+    func dateRanges(_ column: String) -> [String] {
         let threshold = AppleTime.secondsThreshold
         return ["\(column) >= ?", "\(column) BETWEEN ? AND \(threshold - 1)", "\(column) BETWEEN ? AND -\(threshold)"]
     }
 
-    private func dateRangeBinds(_ raw: Int64) -> [SQLValue] {
+    func dateRangeBinds(_ raw: Int64) -> [SQLValue] {
         [.int(max(raw, AppleTime.secondsThreshold)), .int(raw / 1_000_000_000), .int(raw)]
     }
 

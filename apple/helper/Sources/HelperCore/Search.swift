@@ -59,16 +59,22 @@ extension Reader {
     public static let searchDays: TimeInterval = 90
 
     /// Messages whose text contains `query`, newest first, without reactions and retracted messages. Upper and lower case are the same.
-    /// Nil when `scope` names a thread that isn't there.
+    /// Nil when `scope` names a thread or contact that isn't there. After `seconds` a page ends with what it has, and `nextCursor` goes on from there.
     public func search(_ query: String, in scope: SearchScope = .everything, since: Date = Date(timeIntervalSinceNow: -Reader.searchDays * 86400),
-                       limit: Int = 20, after cursor: SearchCursor? = nil) throws -> Envelope<[SearchHit], SearchMeta>? {
+                       limit: Int = 20, after cursor: SearchCursor? = nil, seconds: TimeInterval = 5) throws -> Envelope<[SearchHit], SearchMeta>? {
         let wanted = Self.folded(query)
-        let threads = try searchThreads(in: scope)
-        if case .thread = scope, threads.isEmpty { return nil }
+        let started = Date()
+        guard let threads = try searchThreads(in: scope) else { return nil }
         let candidates = try searchCandidates(in: threads, since: since, after: cursor)
-        var hits: [(SearchHit, SearchCursor)] = []
+        var hits: [SearchHit] = []
+        var lastHit: (cursor: SearchCursor, undecodable: Int)?
         var undecodable = 0
+        var next: SearchCursor?
         scan: for start in stride(from: 0, to: candidates.count, by: 500) {
+            if start > 0, Date().timeIntervalSince(started) >= seconds {
+                next = SearchCursor(date: candidates[start - 1].date, rowid: candidates[start - 1].rowid)
+                break
+            }
             let chunk = candidates[start..<min(start + 500, candidates.count)]
             var messages: [Int64: Message] = [:]
             try db.query(searchTextSQL(count: chunk.count), chunk.map { .int($0.rowid) }) { messages[$0.int(0)] = Self.message(from: $0) }
@@ -76,15 +82,18 @@ extension Reader {
                 guard let message = messages[candidate.rowid], !message.retracted else { continue }
                 if message.textStatus == "undecodable" { undecodable += 1 }
                 guard TypedStream.find(wanted, in: Self.folded(message.text), from: 0) != nil else { continue }
-                hits.append((SearchHit(threadId: candidate.thread.id, chatRowid: candidate.chat.rowid, chatGuid: candidate.chat.guid,
-                                       isGroup: candidate.thread.isGroup, message: message), SearchCursor(date: candidate.date, rowid: candidate.rowid)))
-                if hits.count > limit { break scan }
+                if hits.count == limit, let lastHit {
+                    next = lastHit.cursor
+                    undecodable = lastHit.undecodable
+                    break scan
+                }
+                hits.append(SearchHit(threadId: candidate.thread.id, chatRowid: candidate.chat.rowid, chatGuid: candidate.chat.guid,
+                                      isGroup: candidate.thread.isGroup, message: message))
+                lastHit = (SearchCursor(date: candidate.date, rowid: candidate.rowid), undecodable)
             }
         }
-        let page = hits.prefix(limit)
-        let more = hits.count > limit
-        return Envelope(data: page.map(\.0), meta: SearchMeta(count: page.count, undecodable: undecodable, since: AppleTime.iso(since), hasMore: more,
-                                                              nextCursor: more ? page.last?.1.description : nil))
+        return Envelope(data: hits, meta: SearchMeta(count: hits.count, undecodable: undecodable, since: AppleTime.iso(since), hasMore: next != nil,
+                                                     nextCursor: next?.description))
     }
 
     struct SearchThread {
@@ -104,7 +113,8 @@ extension Reader {
     /// The messages to look at, newest first, without their text, so a long time range stays small in memory.
     func searchCandidates(in threads: [Int64: (ChatInfo, SearchThread)], since: Date, after cursor: SearchCursor?) throws -> [SearchCandidate] {
         var found: [Int64: SearchCandidate] = [:]
-        try db.query(searchSQL(), [.int(AppleTime.raw(from: since))]) { row in
+        let raw = AppleTime.raw(from: since)
+        try db.query(searchSQL(), dateRangeBinds(raw) + [.int(raw)]) { row in
             let rowid = row.int(0), date = row.int(1)
             if let cursor, (date, rowid) >= (cursor.date, cursor.rowid) { return }
             guard let (chat, thread) = threads[row.int(2)] else { return }
@@ -115,8 +125,8 @@ extension Reader {
         return found.values.sorted { ($0.date, $0.rowid) > ($1.date, $1.rowid) }
     }
 
-    /// The chats a scope covers, by row id.
-    func searchThreads(in scope: SearchScope) throws -> [Int64: (ChatInfo, SearchThread)] {
+    /// The chats a scope covers, by row id. Nil when it names a thread or contact that isn't there, so that never looks like "no such message".
+    func searchThreads(in scope: SearchScope) throws -> [Int64: (ChatInfo, SearchThread)]? {
         var person: (key: String, handles: Set<Int64>)?
         if case .contact(let contact) = scope {
             let key = Self.contactKey(contact)
@@ -125,6 +135,7 @@ extension Reader {
             person = (key, handles)
         }
         var result: [Int64: (ChatInfo, SearchThread)] = [:]
+        var known = scope == .everything || person?.handles.isEmpty == false
         let byKey = try allChatsByKey()
         let handles = try participantsByChat(byKey.values.flatMap { $0 }.map(\.rowid))
         for chats in byKey.values {
@@ -134,25 +145,30 @@ extension Reader {
             var onlyFrom: Set<Int64>?
             if let person {
                 let isTheirs = !chats.contains { $0.style == 43 }
-                    && (Self.contactKey(id) == person.key || !participants.isEmpty && participants.allSatisfy { Self.contactKey($0) == person.key })
-                if !isTheirs { onlyFrom = person.handles }
+                    && (participants.isEmpty ? [id] : participants).allSatisfy { Self.contactKey($0) == person.key }
+                if isTheirs { known = true } else { onlyFrom = person.handles }
+            } else {
+                known = true
             }
             for chat in chats { result[chat.rowid] = (chat, SearchThread(id: id, isGroup: isGroup(chats, participants), onlyFrom: onlyFrom)) }
         }
-        return result
+        return known ? result : nil
     }
 
     static func contactKey(_ raw: String) -> String {
         PhoneKey.canonical(raw) ?? PhoneKey.email(raw)
     }
 
-    /// Phones type curly quotes and people search with straight ones, so both count as the same.
+    /// Phones type curly quotes, long dashes and special spaces, and people search with the plain ones, so both count as the same.
     static func folded(_ text: String) -> [UInt8] {
         var out = ""
         for scalar in text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars {
             switch scalar {
             case "\u{2018}", "\u{2019}": out.unicodeScalars.append("'")
             case "\u{201C}", "\u{201D}": out.unicodeScalars.append("\"")
+            case "\u{2013}", "\u{2014}": out.unicodeScalars.append("-")
+            case "\u{2026}": out += "..."
+            case _ where scalar.properties.isWhitespace: out.unicodeScalars.append(" ")
             default: out.unicodeScalars.append(scalar)
             }
         }
@@ -164,7 +180,7 @@ extension Reader {
         return """
         SELECT m.ROWID, \(date), cmj.chat_id, m.handle_id, m.is_from_me
         FROM message m JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-        WHERE \(date) >= ? AND COALESCE(\(column("message", "date_retracted", "m", fallback: "0")), 0) = 0\(reactionFilter())
+        WHERE (\(dateRanges("m.date").joined(separator: " OR "))) AND \(date) >= ? AND COALESCE(\(column("message", "date_retracted", "m", fallback: "0")), 0) = 0\(reactionFilter())
         """
     }
 
