@@ -47,7 +47,8 @@ import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
-import { filterRowsByDateBounds, resolveSearchDateBounds } from '../search/date-bounds.ts';
+import { dateBoundsSql, pageDateSql, type DateBounds } from '../search/date-bounds.ts';
+import { FACT_DATE_SQL, pinPeriod } from './period.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, paragraphCitation, type EvidenceKind } from './freshness.ts';
@@ -188,18 +189,16 @@ interface CandidatePage { id: number; slug: string; source_id: string; generatio
  * newest note about the entity can fall outside the window once notes
  * accumulate.
  */
-async function anchoredSlugs(engine: BrainEngine, pin: PinRow): Promise<string[]> {
-  if (pin.scope_entity) return [pin.scope_entity, ...(await entityAnchoredPages(engine, pin.source_id, pin.scope_entity)).pages.map(p => p.slug)];
-  if (pin.scope_slug_prefix) return (await prefixAnchoredPages(engine, pin.source_id, pin.scope_slug_prefix)).map(p => p.slug);
+async function anchoredSlugs(engine: BrainEngine, pin: PinRow, bounds: DateBounds): Promise<string[]> {
+  if (pin.scope_entity) return [pin.scope_entity, ...(await entityAnchoredPages(engine, pin.source_id, pin.scope_entity, bounds)).pages.map(p => p.slug)];
+  if (pin.scope_slug_prefix) return (await prefixAnchoredPages(engine, pin.source_id, pin.scope_slug_prefix, bounds)).map(p => p.slug);
   return [];
 }
 
-/** Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes anchored to them. */
+/** Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes anchored to them, all inside the pin's period. */
 export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promise<EvidenceItem[]> {
-  const period = { ...(pin.since ? { since: pin.since } : {}), ...(pin.until ? { until: pin.until } : {}) };
-  const bounds = resolveSearchDateBounds(period);
-  const anchored = (await anchoredSlugs(engine, pin)).map(slug => ({ slug, source_id: pin.source_id }));
-  const slugs = new Set<string>((await filterRowsByDateBounds(engine, anchored, { ...bounds, sourceId: pin.source_id })).map(r => r.slug));
+  const { period, bounds } = pinPeriod(pin);
+  const slugs = new Set<string>(await anchoredSlugs(engine, pin, bounds));
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
     const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
@@ -207,11 +206,12 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   } catch {
     for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2, ...bounds }).catch(() => [])) slugs.add(r.slug);
   }
+  const pageParams: unknown[] = [pin.source_id, [...slugs]];
   const candidates = slugs.size === 0 ? [] : await engine.executeRaw<CandidatePage>(
     `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
        (frontmatter ? '${PINNED_QUESTION_MARKER}') AS marker, ${PAGE_SHELL_HASH_SQL('pages')} AS shell
      FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND body_storage = 'inline'
-       AND ${quarantineFilterFragment('pages')}`, [pin.source_id, [...slugs]]);
+       AND ${quarantineFilterFragment('pages')} AND ${dateBoundsSql(pageDateSql('pages'), bounds, pageParams)}`, pageParams);
   const laundered = launderingIndex(await engine.executeRaw<PublishedAnswer>(
     `SELECT q.answer, q.last_refresh_at AS published_at,
        COALESCE(array_agg(e.page_id) FILTER (WHERE e.page_id IS NOT NULL), ARRAY[]::integer[]) AS cited
@@ -242,14 +242,15 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   const pageIds = pages.map(p => p.id);
   const entitySlugs = [...new Set([...pages.map(p => p.slug), ...(pin.scope_entity ? [pin.scope_entity] : [])])];
   if (entitySlugs.length > 0) {
+    const factParams: unknown[] = [pin.source_id, entitySlugs];
     const facts = await engine.executeRaw<{ id: string | number; fact: string; entity_slug: string | null; valid_from: unknown; hash: string }>(
       `SELECT f.id, f.fact, f.entity_slug, f.valid_from, ${FACT_HASH_SQL('f')} AS hash FROM facts f
        WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND ${projectionEligibleSql('facts', 'f', undefined)}
+         AND ${projectionEligibleSql('facts', 'f', undefined)} AND ${dateBoundsSql(FACT_DATE_SQL('f'), bounds, factParams)}
          AND NOT EXISTS (SELECT 1 FROM pages fp WHERE fp.source_id = f.source_id AND fp.slug = f.source_markdown_slug
            AND (fp.type IN ('question', 'synthesis') OR fp.frontmatter ? '${PINNED_QUESTION_MARKER}'))
-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT ${MAX_FACTS}`, [pin.source_id, entitySlugs]);
+       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT ${MAX_FACTS}`, factParams);
     for (const f of facts) {
       push({ kind: 'fact', source_id: pin.source_id, page_id: null, page_slug: f.entity_slug, page_generation: null, page_revision: null,
         item_id: Number(f.id), content_hash: f.hash, text: `[fact about ${f.entity_slug ?? 'unknown'}, from ${f.valid_from == null ? 'an unknown date' : String(f.valid_from).slice(0, 10)}] ${neutralizeForPrompt(f.fact).text}` });
@@ -289,7 +290,7 @@ const JSON_RETRY_NOTE = 'Your previous reply could not be parsed. Reply with onl
 export function buildPrompt(pin: PinRow, items: EvidenceItem[], owner: string[], previous: AnswerSentence[] | null): string {
   const lines = [`Question: ${pin.question}`];
   if (pin.since || pin.until) {
-    const { afterDate, beforeDate } = resolveSearchDateBounds({ since: pin.since ?? undefined, until: pin.until ?? undefined });
+    const { afterDate, beforeDate } = pinPeriod(pin).bounds;
     lines.push(`Period: evidence pages dated ${[afterDate ? `from ${afterDate.slice(0, 10)}` : '', beforeDate ? `before ${beforeDate}` : ''].filter(Boolean).join(' and ')}`);
   }
   if (pin.scope_slug_prefix || pin.scope_entity) {

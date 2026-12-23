@@ -12,19 +12,21 @@ import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { pageParagraphs } from '../paragraphs.ts';
+import { dateBoundsSql, pageDateSql } from '../search/date-bounds.ts';
+import { FACT_DATE_SQL, pinPeriod } from './period.ts';
 import { claimKeySql, findContradictions, type CitedItem, type ConflictCitation } from './contradictions.ts';
 
 export type StaleReason =
   | 'page_missing' | 'page_deleted' | 'page_changed' | 'source_archived' | 'contradicted'
   | 'fact_missing' | 'fact_withdrawn' | 'fact_expired' | 'fact_superseded' | 'fact_changed' | 'fact_source_quarantined'
   | 'timeline_missing' | 'timeline_changed' | 'take_missing' | 'take_inactive' | 'take_changed'
-  | 'owner_edited' | 'unverifiable';
+  | 'owner_edited' | 'outside_period' | 'unverifiable';
 
 /** Reasons that remove or contradict evidence: an incremental edit can't recover from them, so refresh recomputes. */
 const FULL_RECOMPUTE_REASONS: ReadonlySet<StaleReason> = new Set([
   'page_missing', 'page_deleted', 'source_archived', 'fact_missing', 'fact_withdrawn', 'fact_expired',
   'fact_superseded', 'fact_changed', 'fact_source_quarantined', 'timeline_missing', 'take_missing', 'take_inactive', 'take_changed', 'unverifiable',
-  'contradicted',
+  'contradicted', 'outside_period',
 ]);
 
 export type EvidenceKind = 'page' | 'fact' | 'timeline' | 'take' | 'owner';
@@ -100,6 +102,8 @@ interface EvidenceJoinRow {
   p_shell?: string | null;
   readable?: boolean | null;
   scope_unreadable?: boolean | null;
+  /** False when the page or fact is dated outside the pin's current period. */
+  in_period?: boolean | null;
 }
 
 /**
@@ -216,9 +220,12 @@ function citedItem(r: EvidenceJoinRow): CitedItem {
 
 export async function evaluateAnswer(
   engine: BrainEngine,
-  pin: Pick<PinRow, 'id' | 'answer' | 'answer_revision' | 'source_id' | 'scope_slug_prefix' | 'scope_entity' | 'watermark_at' | 'watermark_fact_id'>,
+  pin: Pick<PinRow, 'id' | 'answer' | 'answer_revision' | 'source_id' | 'scope_slug_prefix' | 'scope_entity' | 'watermark_at' | 'watermark_fact_id'> & Partial<Pick<PinRow, 'since' | 'until'>>,
   opts: { readableSources: string[] | null; ownerRead?: { takesHolders: string[] | undefined }; worldFactsOnly: boolean },
 ): Promise<AnswerEvaluation> {
+  const params: unknown[] = opts.ownerRead ? [pin.id, pin.answer_revision, pin.source_id, pin.scope_slug_prefix ? `${pin.scope_slug_prefix.replace(/[\\%_]/g, '\\$&')}%` : null, pin.scope_entity ?? '']
+    : [pin.id, pin.answer_revision];
+  const { bounds } = pinPeriod(pin);
   const rows = pin.answer.length === 0 ? [] : await engine.executeRaw<EvidenceJoinRow>(
     `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_slug, e.page_generation, e.page_revision, e.content_hash,
        p.id AS p_id, p.generation AS p_generation, p.knowledge_revision::text AS p_revision, p.deleted_at AS p_deleted,
@@ -231,7 +238,8 @@ export async function evaluateAnswer(
        t.id AS t_id, ${TIMELINE_HASH_SQL('t')} AS t_hash,
        k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash,
        f.fact AS f_text, f.entity_slug AS f_entity, f.dimension AS f_dimension, f.value AS f_value, ${claimKeySql('f')} AS f_claim_key, f.claim_value AS f_claim_value,
-       t.summary AS t_text, k.claim AS k_text
+       t.summary AS t_text, k.claim AS k_text,
+       CASE WHEN e.kind = 'fact' THEN ${dateBoundsSql(FACT_DATE_SQL('f'), bounds, params)} WHEN e.kind = 'owner' THEN TRUE ELSE ${dateBoundsSql(pageDateSql('p'), bounds, params)} END AS in_period
        ${opts.ownerRead ? `, ${evidenceReadableSql()} AS readable, ${scopeUnreadableSql()} AS scope_unreadable` : ''}
      FROM question_evidence e
      LEFT JOIN pages p ON p.id = e.page_id
@@ -240,8 +248,7 @@ export async function evaluateAnswer(
      LEFT JOIN timeline_entries t ON e.kind = 'timeline' AND t.id = e.item_id
      LEFT JOIN takes k ON e.kind = 'take' AND k.id = e.item_id
      WHERE e.question_id = $1 AND e.answer_revision = $2`,
-    opts.ownerRead ? [pin.id, pin.answer_revision, pin.source_id, pin.scope_slug_prefix ? `${pin.scope_slug_prefix.replace(/[\\%_]/g, '\\$&')}%` : null, pin.scope_entity ?? '']
-      : [pin.id, pin.answer_revision]);
+    params);
   const narrowed = opts.ownerRead !== undefined
     && (opts.ownerRead.takesHolders !== undefined || rows.length === 0 || rows.some(r => r.scope_unreadable !== false));
   const bySentence = new Map<string, EvidenceJoinRow[]>();
@@ -258,7 +265,7 @@ export async function evaluateAnswer(
   }
   const evaluated = pin.answer.map((s): EvaluatedSentence => {
     const evidence = bySentence.get(s.id) ?? [];
-    const reasons = evidence.length === 0 ? ['unverifiable' as const] : [...new Set(evidence.flatMap(evidenceReasons))];
+    const reasons = evidence.length === 0 ? ['unverifiable' as const] : [...new Set(evidence.flatMap(r => { const found = evidenceReasons(r); return found.length === 0 && r.in_period === false ? ['outside_period' as const] : found; }))];
     const hidden = narrowed || (opts.readableSources !== null && evidence.some(e => !opts.readableSources!.includes(e.source_id)))
       || (opts.ownerRead !== undefined && evidence.some(e => e.readable !== true));
     return { ...s, stale: reasons.length > 0, hidden, reasons };

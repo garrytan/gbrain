@@ -66,9 +66,10 @@ gbrain questions pin "What did we ship?" --since 30d
 gbrain questions pin "What did we ship in March?" --since 2026-03-01 --until 2026-03-31
 ```
 
-Only pages dated inside the period are evidence. `30d`, `2w` or `1y` is kept
-as written and counted back from each refresh, so "the last month" keeps
-moving. Over MCP, `questions_pin` takes the same `since` and `until`.
+Only pages dated inside the period are evidence, and facts from those pages.
+A fact without a page counts from the day it became true, or was saved. `30d`,
+`2w` or `1y` is kept as written and counted back from now, so "the last month"
+keeps moving. Over MCP, `questions_pin` takes the same `since` and `until`.
 
 To set or change the period of an existing pin, pass it with the id. `none`
 clears it. This refreshes the answer, which is a paid model call; `--defer`
@@ -121,6 +122,8 @@ A sentence is stale when its evidence:
 - was forgotten, superseded, or expired because its `valid_until` passed;
 - is a fact whose source page the content-quality gate has since quarantined;
 - is a take that was deactivated or changed, or a timeline entry that was removed;
+- is dated outside the question's period (`outside_period`), because the period
+  was changed or a period such as `30d` moved on;
 - can't be found or verified (a sentence with no citation is always stale);
 - is contradicted (`contradicted`): its evidence is unchanged, but a page in
   the pin's scope changed after the answer, or a fact newer than it, states

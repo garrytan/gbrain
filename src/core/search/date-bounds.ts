@@ -157,6 +157,17 @@ export interface DateBounds {
   beforeDateInclusive?: boolean;
 }
 
+/** The date a page counts under for `since` and `until`. */
+export const pageDateSql = (alias: string) => `COALESCE(${alias}.effective_date, ${alias}.updated_at, ${alias}.created_at)`;
+
+/** SQL condition that `dateExpr` lies inside the bounds, appending its values to `params`; TRUE without bounds. */
+export function dateBoundsSql(dateExpr: string, bounds: DateBounds, params: unknown[]): string {
+  const clauses: string[] = [];
+  if (bounds.afterDate) clauses.push(`${dateExpr} ${bounds.afterDateInclusive ? '>=' : '>'} $${params.push(bounds.afterDate)}::text::timestamptz`);
+  if (bounds.beforeDate) clauses.push(`${dateExpr} ${bounds.beforeDateInclusive ? '<=' : '<'} $${params.push(bounds.beforeDate)}::text::timestamptz`);
+  return clauses.length ? `(${clauses.join(' AND ')})` : 'TRUE';
+}
+
 /** Parse a Date or ISO-8601 timestamp into UTC epoch microseconds (preserving sub-millisecond fractional digits on strings). */
 export function toEpochMicros(value: Date | string): bigint | null {
   if (value instanceof Date) {
