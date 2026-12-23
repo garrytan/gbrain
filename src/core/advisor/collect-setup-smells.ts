@@ -53,6 +53,7 @@ export const collectSetupSmells: AdvisorCollector = {
       });
     } else {
       const { getRecipe } = await import('../ai/recipes/index.ts');
+      const { savedKeyNote, savedProviderKeys } = await import('../ai/saved-provider-keys.ts');
       const effectiveModel = cfg.embedding_model;
       const provider = effectiveModel.split(':')[0];
       const recipe = getRecipe(provider);
@@ -61,14 +62,14 @@ export const collectSetupSmells: AdvisorCollector = {
         OPENAI_API_KEY: cfg.openai_api_key,
         VOYAGE_API_KEY: cfg.voyage_api_key,
       };
-      const keyMissing = !!keyName && !process.env[keyName] && !fileKeys[keyName];
+      const keyMissing = !!keyName && !process.env[keyName] && !fileKeys[keyName] && !savedProviderKeys()[keyName];
       if (keyMissing) {
         findings.push({
           id: 'embedding_key_missing',
           severity: 'warn',
           title: `Embedding resolves to ${effectiveModel} but ${keyName} is not set — embedding will fail at write time.`,
           detail:
-            `Set ${keyName} in the environment (or add it to ~/.gbrain/config.json).` +
+            `Set ${keyName} in the environment (or add it to ~/.gbrain/config.json).${savedKeyNote(keyName)}` +
             ' To switch providers: `gbrain init --force --embedding-model voyage:voyage-4` with VOYAGE_API_KEY set.',
           fix: { command_argv: null },
           collector: 'setup-smells',
