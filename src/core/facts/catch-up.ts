@@ -143,7 +143,7 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   if (await guestSourceSkip(engine, 'facts_backstop', opts.sourceId)) throw opError('invalid_params', `${opts.sourceId} is a guest source; facts are never made from it.`, 'Pass another source with --source.');
   if (opts.apply && opts.maxUsd === undefined) throw opError('invalid_params', 'A paid run needs a limit in dollars.', 'Add --max-usd <amount>; the preview shows the estimated cost.');
   if (opts.apply && !await isFactsExtractionEnabled(engine)) {
-    throw opError('extraction_disabled', 'Fact extraction is switched off, so nothing was sent.', 'Switch it on first: gbrain config set facts.extraction_enabled true. New pages and saved sessions then give facts again, too.');
+    throw opError('config_error', 'Fact extraction is switched off, so nothing was sent.', 'Switch it on first: gbrain config set facts.extraction_enabled true. New pages and saved sessions then give facts again, too.');
   }
   const limit = opts.limit ?? CATCH_UP_DEFAULT_LIMIT;
   const notes = await pick(engine, opts, NOTES, limit);

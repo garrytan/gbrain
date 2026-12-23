@@ -90,7 +90,7 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     expect(rows[0]?.n).toBeGreaterThan(0);
   }, 60_000);
   /** A Postgres GBRAIN_HOME + workspace + one-turn OpenClaw session (the fixture above). */
-  function rung3Fixture(session: string): { home: string; workspace: string; sessionFile: string } {
+  function rung3Fixture(session: string, text = 'We chose a local extraction model for the synthetic project.'): { home: string; workspace: string; sessionFile: string } {
     const home = mkdtempSync(join(tmpdir(), 'gb-ce-rung3-'));
     const workspace = mkdtempSync(join(tmpdir(), 'gb-ce-rung3-ws-'));
     dirs.push(home, workspace);
@@ -103,7 +103,7 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
     writeFileSync(sessionFile, [
       line({ type: 'session', id: session, cwd: '/w', timestamp: '2026-08-01T10:00:00Z' }),
       line({ type: 'compaction', timestamp: '2026-08-01T10:00:01Z' }),
-      line({ type: 'message', timestamp: '2026-08-01T10:00:02Z', message: { role: 'user', content: [{ type: 'text', text: 'We chose a local extraction model for the synthetic project.' }] } }),
+      line({ type: 'message', timestamp: '2026-08-01T10:00:02Z', message: { role: 'user', content: [{ type: 'text', text }] } }),
     ].join('\n') + '\n');
     return { home, workspace, sessionFile };
   }
@@ -144,6 +144,16 @@ describeE2E('context engine compact() rung 3 — DB-plane extraction model (#573
       expect(JSON.parse(readFileSync(segment + '.failures.json', 'utf8')).count).toBe(1);
     }
     expect(results.at(-1)).toMatchObject({ status: 'banked', reason: 'corpus_window_backoff' });
+  }, 60_000);
+
+  test('#13603: an excluded conversation is banked without a model call', async () => {
+    const f = rung3Fixture('oc-rung3-excluded', 'We moved the medical appointment to the morning.');
+    await getEngine().setConfig('facts.extraction_model', 'ollama:qwen2.5-coder:14b');
+    let calls = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => { calls++; throw new Error('sent'); });
+    expect(await compactOnce(f, 'oc-rung3-excluded')).toMatchObject({ status: 'banked', reason: 'excluded_conversation' });
+    expect(calls).toBe(0);
+    for (const segment of segmentFiles(f.home)) expect(existsSync(segment + '.ingested')).toBe(false);
   }, 60_000);
 
   test('#6785: a claimed, not activated worktree is held before any model call', async () => {

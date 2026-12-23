@@ -516,6 +516,27 @@ describe('writeback lane (ambient memory backstop)', () => {
     }
   });
 
+  test('#13603: an excluded conversation is sent from neither lane and stays pending; unreadable exclusions send nothing', async () => {
+    await engine.setConfig('memory.auto_writeback', 'salient');
+    let calls = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => { calls++; throw new Error('sent'); });
+    const reasons = async (lane: 'writeback' | undefined, sessionId: string, file: string) => {
+      __resetCheckpointHarvestForTests();
+      scheduleCheckpointHarvest({ engine, sourceId: 'default', sessionId, corpusDir, file, capabilities: KEYED, ...(lane ? { lane } : {}) });
+      await __drainCheckpointHarvestForTests();
+      expect(existsSync(join(corpusDir, file + CORPUS_INGESTED_SUFFIX))).toBe(false);
+      return (await readHeartbeatTail(5)).at(-1)?.reason;
+    };
+    const turn = await bankWb('sess-ex1', 'I always want my medical appointments in the morning, set it everywhere.');
+    const seg = bankSegment('sess-ex2', '[user]\nPlease plan the therapy appointment for the morning.\n');
+    expect(await reasons('writeback', 'sess-ex1', turn)).toBe('excluded_conversation');
+    expect(await reasons(undefined, 'sess-ex2', seg.file)).toBe('excluded_conversation');
+    const plain = bankSegment('sess-ex3', '[user]\nPlease plan the visit for the morning.\n');
+    await engine.setConfig('dream.synthesize.exclude_patterns', '["(unclosed"]');
+    try { expect(await reasons(undefined, 'sess-ex3', plain.file)).toBe('exclusions_unreadable'); } finally { await engine.unsetConfig('dream.synthesize.exclude_patterns'); }
+    expect(calls).toBe(0);
+  });
+
   test('gate ON: extracts with hook:writeback provenance, writeback heartbeat, NO manifest, terminal .ingested', async () => {
     await engine.setConfig('memory.auto_writeback', 'salient');
     chatStub([{ fact: 'prefers dark mode in every editor', entity: null }]);
