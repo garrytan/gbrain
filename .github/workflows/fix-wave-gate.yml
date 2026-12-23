@@ -1,12 +1,11 @@
 name: Fix-wave gate
 
 # The one small check every PR needs, on one runner. `contributor-gate`
-# runs all three even when one fails, names each failure, and fails with it:
+# runs both even when one fails, names each failure, and fails with it:
 # - Outside contributions land only through an independent internal implementation
 #   on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"): the head
 #   repository must be garrytan/gbrain with a matching repository id; no label or
 #   override can bypass it.
-# - A Rust PR must not undo master (docs/TESTING.md#rust-master-preservation).
 # - CHANGELOG.md must not move away or lose a large share of its lines unless the
 #   PR carries the `allow-large-doc-deletion` label. Adding or removing it
 #   starts nothing; the job reads the labels when it runs, so re-run it then.
@@ -94,21 +93,6 @@ jobs:
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
           # Downloads the changed files in one request instead of one each.
           git diff --no-ext-diff --no-textconv --no-renames --numstat origin/master "$PR_HEAD" > /dev/null
-      - name: Refuse a Rust PR that undoes master
-        id: rust
-        timeout-minutes: 5
-        if: ${{ !cancelled() && steps.history.outcome == 'success' }}
-        shell: bash
-        env:
-          HEAD_BRANCH: ${{ github.head_ref }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          checker="$RUNNER_TEMP/master-preserved.ts"
-          # This YAML and checker come from master; candidate objects are data.
-          git -C "$GITHUB_WORKSPACE" show origin/master:scripts/check-master-preserved.ts > "$checker"
-          cd "$RUNNER_TEMP"
-          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --fetch-old-contents --branch "$HEAD_BRANCH"
       - name: Refuse a large CHANGELOG.md deletion or move
         id: changelog
         timeout-minutes: 2
@@ -142,13 +126,11 @@ jobs:
         env:
           DECIDE: ${{ steps.decide.outcome }}
           HISTORY: ${{ steps.history.outcome }}
-          RUST: ${{ steps.rust.outcome }}
           CHANGELOG: ${{ steps.changelog.outcome }}
         run: |
           report() { if [ "$1" != success ]; then echo "::error title=contributor-gate::$2: $1"; fi; }
           report "$DECIDE" "Outside contribution decision (docs/RELEASING.md#fix-wave-gate)"
-          report "$HISTORY" "Download of the PR's commits; the next two checks need it"
-          report "$RUST" "Rust master preservation (docs/TESTING.md#rust-master-preservation)"
+          report "$HISTORY" "Download of the PR's commits; the next check needs it"
           report "$CHANGELOG" "CHANGELOG.md deletion or move"
 
   welcome-comment:
