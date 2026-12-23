@@ -48,6 +48,7 @@ const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').diges
 
 function fileText(ref: TranscriptRef): string | null {
   if (ref.content !== undefined) return ref.content;
+  // silent-read-ok: a transcript that is gone or unreadable has no header to pass on; its name and session still count
   try { return readFileSync(ref.filePath, 'utf8'); } catch { return null; }
 }
 

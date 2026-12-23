@@ -144,6 +144,10 @@ src/core/cycle/concept-publication.ts	preserveCanonicalFences	call:serializeMark
 src/core/cycle/concept-publication.ts	preserveCanonicalFences	field	INLINE	assertInlineBody: refuses a segmented page (concept pages inline; enrich/connector callers SEGW)
 src/core/cycle/concept-publication.ts	publishClassicConcept	call:serializeMarkdown	INLINE	
 src/core/cycle/concept-publication.ts	publishClassicConcept	field	INLINE	
+src/core/cycle/dream-visibility.ts	privateTranscripts	sql	INLINE	compares a transcript with private pages of the same length by hash inside SQL; a segmented page has no inline body, so it matches by its file, name or session only
+src/core/cycle/dream-visibility.ts	readFile	field	INLINE	the parsed transcript file, never a stored body
+src/core/cycle/dream-visibility.ts	withPrivateMark	call:serializeMarkdown	INLINE	serializes the content of a page write that is about to happen, never a stored body
+src/core/cycle/dream-visibility.ts	withPrivateMark	field	INLINE	serializes the content of a page write that is about to happen, never a stored body
 src/core/cycle/drift.ts	runPhaseDrift	call:serializeMarkdown	INLINE	
 src/core/cycle/edge-contradictions.ts	removeTimelineLine	call:serializeMarkdown	SEGW	
 src/core/cycle/edge-contradictions.ts	removeTimelineLine	field	SEGW	
