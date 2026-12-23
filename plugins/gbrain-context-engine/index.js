@@ -17336,6 +17336,13 @@ __export(exports_source_resolver, {
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
 import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6 } from "path";
+function pinnedSourceAdvice(id, tier) {
+  const restore = `If it was archived, \`gbrain sources restore ${id}\` brings it back.`;
+  if (tier === "brain_default") {
+    return `It is this brain's default source, set as sources.default. ${restore} Otherwise choose another with \`gbrain sources default\` and an id from \`gbrain sources list\`, or clear the setting with \`gbrain config unset sources.default\`.`;
+  }
+  return tier === "dotfile" ? `A ${DOTFILE} file in this folder or above it names it. ${restore} Otherwise change or delete that file.` : `This folder belongs to it. ${restore} Otherwise work from another folder.`;
+}
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -17422,7 +17429,7 @@ async function resolveSourceIdChain(engine, explicit, cwd, opts, seen = {}) {
   }
   const dotfile = opts.skipLocalSignals ? null : readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, "dotfile");
     return dotfile;
   }
   const defaultRead = engine.getConfig("sources.default");
@@ -17430,12 +17437,12 @@ async function resolveSourceIdChain(engine, explicit, cwd, opts, seen = {}) {
   const registered = seen.registered = await listRegisteredLocalPathSources(engine);
   const best = await resolveRegisteredPathMatch(registered, cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, "local_path");
     return best.id;
   }
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, "brain_default");
     return globalDefault;
   }
   const soleNonDefault = await pickSoleNonDefaultSource(engine);
@@ -17631,12 +17638,16 @@ async function assessUnscopedDefaultWrite(engine, tier, mutating) {
     return { warning: null, assessed: false };
   return { warning: assessment.shouldGuard ? formatDefaultWriteWarning(assessment) : null, assessed: true };
 }
-async function assertSourceExists(engine, id) {
+async function assertSourceExists(engine, id, tier) {
   const routing = await syncDispatchRow(engine, id);
   const pending = routing ? undefined : requestSourceRows(engine);
   const request = pending && await pending;
   const rows = routing ? routing.id !== null && routing.archived === false ? [routing] : [] : request ? request.filter((row) => row.id === id && row.archived === false) : await engine.readSourceRow(id).then((row) => row && !row.archived ? [row] : []);
   if (rows.length === 0) {
+    if (tier) {
+      const advice = pinnedSourceAdvice(id, tier);
+      throw new SourceTargetError(`Source "${id}" not found or is archived. ${advice}`, advice);
+    }
     const nearest = await nearestSourceId(engine, id);
     throw new SourceTargetError(`Source "${id}" not found or is archived. Available active sources: ` + `run \`gbrain sources list\` to see registered sources, ` + `or create/restore "${id}" before retrying.${nearest ? ` Did you mean "${nearest}"?` : ""}`);
   }
@@ -17736,19 +17747,19 @@ async function resolveSourceWithTierChain(engine, explicit, cwd, opts) {
   }
   const dotfile = readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, "dotfile");
     return { source_id: dotfile, tier: "dotfile", detail: `.gbrain-source` };
   }
   const defaultRead = engine.getConfig("sources.default");
   defaultRead.catch(() => {});
   const best = await resolveRegisteredPathMatch(await listRegisteredLocalPathSources(engine), cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, "local_path");
     return { source_id: best.id, tier: "local_path", detail: best.path };
   }
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, "brain_default");
     return { source_id: globalDefault, tier: "brain_default", detail: "sources.default config" };
   }
   const soleNonDefault = await pickSoleNonDefaultSource(engine);
@@ -18009,7 +18020,7 @@ async function assertCanonicalCheckoutForWrite(engine, op, params, sourceImplici
     throw nonCanonicalCheckoutError(op.cliHints?.name ?? op.name ?? "write", conflict, undefined, { sourceScopeViaEnv });
   }
 }
-var SourceTargetError, DOTFILE = ".gbrain-source", AUXILIARY_SKILL_SOURCE_KINDS, warnedStaleImplicitDefaults, GBRAIN_ALLOW_DEFAULT_WRITE_ENV = "GBRAIN_ALLOW_DEFAULT_WRITE", defaultWriteAssessments, SOURCE_TIER_NAMES, WRITE_SAFE_SOURCE_TIERS, sourcesQueryShape = null, __testing;
+var DOTFILE = ".gbrain-source", SourceTargetError, AUXILIARY_SKILL_SOURCE_KINDS, warnedStaleImplicitDefaults, GBRAIN_ALLOW_DEFAULT_WRITE_ENV = "GBRAIN_ALLOW_DEFAULT_WRITE", defaultWriteAssessments, SOURCE_TIER_NAMES, WRITE_SAFE_SOURCE_TIERS, sourcesQueryShape = null, __testing;
 var init_source_resolver = __esm(() => {
   init_sync_dispatch_read();
   init_config_snapshot();
@@ -18024,8 +18035,10 @@ var init_source_resolver = __esm(() => {
   init_sources();
   init_utils();
   SourceTargetError = class SourceTargetError extends Error {
-    constructor(message) {
+    pinned;
+    constructor(message, pinned) {
       super(message);
+      this.pinned = pinned;
       this.name = "SourceTargetError";
     }
   };

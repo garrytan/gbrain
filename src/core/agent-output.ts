@@ -750,14 +750,15 @@ const ROWS: Row[] = [
   {
     // source-resolver: a caller-selected source (--source, GBRAIN_SOURCE) that is malformed, unregistered or archived.
     match: named('SourceTargetError'),
-    map: (e: Error) => {
+    map: (e: Error & { pinned?: string }) => {
       const code = e.message.startsWith('Invalid ') ? 'invalid_source' : 'unknown_source';
       return {
         error: code, code, message: e.message,
-        suggestion: 'Pass a registered, active source id with --source or GBRAIN_SOURCE (or unset it for the default source); `gbrain sources list --json` shows them.',
+        suggestion: e.pinned ?? 'Pass a registered, active source id with --source or GBRAIN_SOURCE (or unset it for the default source); `gbrain sources list --json` shows them.',
         fix: {
           argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} }, consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Lists the source ids this brain has, so the next call can name one that exists.',
+          ...(e.pinned ? { user_message: e.message } : {}),
         },
       };
     },

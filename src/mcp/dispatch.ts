@@ -54,6 +54,7 @@ import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { mcpOnboardingNotices } from '../core/onboard/mcp-onboarding.ts';
 import { takeFactsDrainNotice } from '../core/facts/drain.ts';
 import { sourceGuardBlocksWrite } from '../core/source-resolver.ts';
+import { needsBoundSource } from './source-preflight.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
 import {
   normalizeOptionalParams,
@@ -279,6 +280,8 @@ export interface DispatchOpts {
    * existing serves are untouched). Reads always pass.
    */
   sourceGuardTier?: import('../core/source-resolver.ts').SourceTier;
+  /** #13509: the source a setting names is gone. A call that names no source is refused with this (source-preflight.ts). */
+  sourceRefusal?: import('../core/source-resolver.ts').SourceTargetError;
   /**
    * CX2-11: opaque session identity resolved by the transport (e.g. from the
    * MCP request-level `_meta.session_id`). Clamped to 256 chars before it
@@ -1277,6 +1280,8 @@ async function dispatchResolvedCall(
   }
   // F5: an owner-only op is never listed on MCP; a call gets the exact CLI command.
   if (op.cliOnly && opts.remote !== false) return errorResult(cliOnlyRefusal(op), opts, { op: name });
+
+  if (opts.sourceRefusal && await needsBoundSource(engine, name, params)) { logVerb(false); return errorResult(opts.sourceRefusal, opts, { op: name }); }
 
   // --source-guard (plugin lanes): fail-closed write routing. A user-global
   // plugin serve has no per-workspace source binding, so an ambient-tier
