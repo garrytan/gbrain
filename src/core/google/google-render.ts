@@ -377,6 +377,14 @@ export function withPrivateVisibility(markdown: string): string {
   return `---\n${[...lines, 'visibility: private'].join('\n')}\n---${markdown.slice(match[0].length - match[2]!.length)}`;
 }
 
+/** The rendered page with these access labels in its frontmatter. */
+export function withLabels(markdown: string, labels: Record<string, unknown>): string {
+  const { visibility, ...rest } = labels;
+  const lines = Object.entries(rest).map(([key, value]) => `${key}: ${JSON.stringify(value)}\n`).join('');
+  const labelled = lines ? markdown.replace(/^---\n/, () => `---\n${lines}`) : markdown;
+  return visibility === 'private' ? withPrivateVisibility(labelled) : labelled;
+}
+
 // ── Calendar event page ──────────────────────────────────────────────────────
 
 export function calendarRelPath(ev: CalendarEventData): string {
@@ -454,6 +462,9 @@ export function personSlugFromContact(c: ContactData, disambiguate = false, dir:
   return disambiguate ? `${dir}/${slug}-${sha8(c.resourceName)}` : `${dir}/${slug}`;
 }
 
+/** The title of a contact's page. */
+export const contactTitle = (c: ContactData): string => c.displayName ?? c.emails[0] ?? c.phones[0] ?? '';
+
 /**
  * How another contacts source renders the same page shape (apple-contacts): its own ownership key and source line,
  * groups as `tags`, the name parts and nickname, and each value's label in the contact line. Empty for Google.
@@ -478,7 +489,7 @@ export interface PersonPageOptions {
 export function renderPersonPage(c: ContactData, disambiguate = false, dir: string = DEFAULT_CONTACTS_DIR, opts: PersonPageOptions = {}): RenderedPage | null {
   const slug = personSlugFromContact(c, disambiguate, dir);
   if (!slug || (c.emails.length === 0 && c.phones.length === 0)) return null;
-  const name = c.displayName ?? c.emails[0] ?? c.phones[0];
+  const name = contactTitle(c);
   // Phones are exact identifiers (`phones:`), not aliases: a digit string as
   // an alias would pollute mention matching.
   const aliases = [...new Set([...c.emails, ...(c.displayName ? [c.displayName] : [])])];

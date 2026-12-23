@@ -188,9 +188,9 @@ Two remedies, independent of each other:
 - **Keep contacts out of `people/`.** Add the source with
   `--contacts-dir contacts` (stored as the source's `g_contacts_dir`; any
   relative directory of lower-case segments). Contact pages are found by
-  their `google_contact_id`, not by directory, so a source whose directory
-  changes moves every contact on its next sweep: the new page lands first,
-  then the page under the old directory is retired. The default stays
+  their `google_contact_id`, not by directory. A changed directory applies to
+  contacts that have no page yet; the ones that do keep
+  [the page they have](#page-names). The default stays
   `people` for every existing source.
 - **Let the stub yield.** With `gbrain config set link_resolution.cross_source
   true`, a mention in the Gmail source of a name that has a real page in
@@ -305,11 +305,46 @@ title, phone numbers and user-created contact groups:
   does a contact whose name has no Latin letters or digits (`张三`), which
   keeps its name as the page title. A contact with neither emails nor phones
   renders nothing.
-- <a id="contact_page_owned"></a>`contact_page_owned`: when the path a
+- <a id="page-names"></a>A page keeps the name it was created with. When a
+  contact is renamed, or an event is renamed or rescheduled, sync changes the
+  title and text of the page it already has, so everything you added to it
+  stays. A dated entry whose source is a diary page, or one sync can't write
+  back exactly, leaves the page's text and stays on its timeline
+  (`gbrain timeline <slug>`). The date in a calendar page's name can therefore be an old one: to
+  list the meetings on a day, use
+  `gbrain list --where event_date=2026-12-22 --source-id __all__ --json`.
+  Changing `g_contacts_dir` applies to contacts that have no page yet. An
+  access rule on a month folder such as `calendar/2027/01/` covers the pages
+  named there, not every meeting in that month.
+- When a new contact has the name of a deleted page, it gets a page with a
+  longer name, and sync prints the command that restores the deleted one. When
+  a deleted contact or event comes back, also under another name, it gets its
+  own page back until deleted pages are purged (on an unmanaged brain a deleted
+  Google page is usually gone at once, so it gets a new one, and an Apple contact gets
+  its old page back only under its old name). A page you deleted with
+  `gbrain delete` comes back only while the item is still called what it was
+  called then; under another name the item gets a new page. A new page for an
+  item that has another page, also a deleted one, starts with that page's
+  private label or named readers; if its pages have different ones, or an
+  access rule covers the old page and not the new one, it starts private. If an
+  earlier version left
+  an item with two pages, sync updates one, leaves the other as it is (it turns
+  private when the event does) and merges neither; `gbrain delete` the one you
+  do not need after moving what you want to keep. A deleted page that still
+  holds notes for an item with another page is named at each sync until it is
+  purged, unless you deleted it yourself.
+- Sync writes to and deletes only the pages it made. For an event that is a
+  page under `calendar/` whose name ends in the event's own code; for a contact,
+  a page that has the contact's ID and opens with the line `Contact: … [Source: Google
+  Contacts]`. If you change the company, the role beside it or the opening
+  lines, sync no longer updates the page.
+- <a id="contact_page_owned"></a>`contact_page_owned`: when the path a new
   contact renders to already belongs to another contact, the contact is
-  refused before anything is written or its old page removed, retried on the
-  next sync and held after repeated refusals (`gbrain sources status <id>`).
-  Rename one of the two contacts in Google, or remove the other page.
+  refused before anything is written, retried on the next sync and held after
+  repeated refusals (`gbrain sources status <id>`). Rename one of the two
+  contacts in Google, or remove the other page. A contact is also refused when
+  its file names a different contact than the stored page does: compare the two,
+  then re-save the stored page or import the file with `gbrain sync`.
 
 The contacts cursor is bound to the field mask that minted it: the People
 API rejects a sync token reused with different request parameters, so the

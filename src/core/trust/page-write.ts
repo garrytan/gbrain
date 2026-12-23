@@ -288,12 +288,28 @@ export async function labelGuardTier(engine: BrainEngine, trust: WriteTrust, pag
   const labels = page.frontmatter ?? {};
   let tier: TrustTier | null = null;
   if (labelledPrivate(labels) || normalizeReaders(labels) !== null) {
-    const guard = await engine.readLabelGuardTiers(Number(page.id));
-    tier = maxTrust(stored === 'unknown' ? minTrust(OWNER_TIER_FLOOR, ...frontmatterTrustCaps(labels)) : stored,
-      ...[guard.owner_set, ...guard.priors].filter(isTrustTier));
+    tier = await labelTier(engine, page, stored);
     if (compareTrust(trust.tier, tier) >= 0) tier = null;
   }
   return tier;
+}
+
+/** The tier a write needs to widen the labels of `page`, stored at tier `stored`. */
+async function labelTier(engine: BrainEngine, page: { id: number; frontmatter?: Record<string, unknown> | null }, stored: TrustTier): Promise<TrustTier> {
+  const guard = await engine.readLabelGuardTiers(Number(page.id));
+  return maxTrust(stored === 'unknown' ? minTrust(OWNER_TIER_FLOOR, ...frontmatterTrustCaps(page.frontmatter ?? {})) : stored,
+    ...[guard.owner_set, ...guard.priors].filter(isTrustTier));
+}
+
+/**
+ * #13087: records the tier that guards a page's labels now, before a sync that only makes the page private writes it at the
+ * connector's own low tier. Without it, a later local write could drop labels it could not have dropped before.
+ */
+export async function keepPageLabelGuard(tx: BrainEngine, page: { id: number; slug: string; frontmatter?: Record<string, unknown> | null }, sourceId: string): Promise<void> {
+  const stored = await storedPageTier(tx, sourceId, page.slug);
+  if (!stored) return;
+  await tx.executeRaw(`INSERT INTO page_label_guards (page_id, tier) VALUES ($1, $2)
+    ON CONFLICT (page_id) DO UPDATE SET tier = EXCLUDED.tier, set_at = now()`, [Number(page.id), await labelTier(tx, page, stored)]);
 }
 
 /**

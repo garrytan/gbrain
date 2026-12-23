@@ -35,12 +35,17 @@ reconciliation and write-back (`task-hygiene`).
 2. **Enumerate today's calendar pages across all sources:**
    *(GBrain's native calendar connector writes calendar event pages under
    `calendar/` with `type: "meeting"` — do **not** filter by `type: "calendar"`.)*
-   - **MCP:** call `list_pages({ slug_prefix: "calendar/YYYY/MM/YYYY-MM-DD", source_id: "__all__" })`
-     (also checking adjacent UTC dates when local timezone spans midnight; do
-     **not** pass `slug_prefix` to `find_pages`, which requires `pattern`). If
-     empty, broaden to `list_pages({ slug_prefix: "calendar/", source_id: "__all__" })`
-     and filter events matching today's local date.
-   - **CLI:** `gbrain list --slug-prefix calendar/ --source-id __all__ --json`.
+   *(A meeting keeps its page name when it is rescheduled, so the date in the
+   name can be an old one. `event_date` is the meeting's date; a page saved
+   before gbrain recorded it has none, and its name is still right.)*
+   - **MCP:** for today's date (and the adjacent UTC dates when local today spans
+     midnight) make both calls and join them by `(source_id, slug)`:
+     `list_pages({ where: { event_date: "YYYY-MM-DD" }, source_id: "__all__" })` and
+     `list_pages({ slug_prefix: "calendar/YYYY/MM/YYYY-MM-DD", source_id: "__all__" })`.
+     Keep the pages whose `start` falls on today's local date. Do **not** pass
+     `slug_prefix` to `find_pages`, which requires `pattern`.
+   - **CLI:** `gbrain list --where event_date=YYYY-MM-DD --source-id __all__ --json` and
+     `gbrain list --slug-prefix calendar/YYYY/MM/YYYY-MM-DD --source-id __all__ --json`.
    - Always carry each result's exact `(source_id, slug)` into
      `get_page({ slug, source_id, include_content: true })` or
      `gbrain get --source-id <source_id> <slug>`.

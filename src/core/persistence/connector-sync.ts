@@ -58,6 +58,7 @@ import { intentCarriesPurgedContent } from './purged-intent.ts';
 import { PERSISTENCE_IPC_MAX_BYTES } from './ipc.ts';
 import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.ts';
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
+import { addedTimelinePolicy, storedAccessLabels } from '../connectors/fence-carry.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
@@ -318,8 +319,7 @@ async function connectorFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 
  */
 async function strictPrivateImport(engine: BrainEngine, sourceId: string, content: string, sourcePath: string, snapshot: PageSnapshot | null): Promise<boolean> {
   const parsed = parseMarkdown(content, sourcePath);
-  const frontmatter = snapshot?.page.frontmatter.visibility === 'private' ? { ...parsed.frontmatter, visibility: 'private' } : parsed.frontmatter;
-  return isPrivacyPrivatePage({ type: parsed.type, frontmatter }) && await sourceCanonicalGit(engine, sourceId);
+  return isPrivacyPrivatePage({ type: parsed.type, frontmatter: { ...parsed.frontmatter, ...storedAccessLabels(snapshot?.page, parsed.frontmatter) } }) && await sourceCanonicalGit(engine, sourceId);
 }
 
 /**
@@ -1404,7 +1404,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (parsed.slug !== row.slug) throw connectorPublicationRefusal('invalid_params', 'The connector content changes its page identity.', row,
     `The provider content's frontmatter names a slug other than ${row.slug}.`);
   // #5567: carry materialized and database-only timeline rows forward into the connector render.
-  const carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving');
+  const timelinePolicy = addedTimelinePolicy(parsed, row.slug), carried = await materializeTimeline(engine, parsed, row.slug, snapshot, 'preserving', timelinePolicy);
   // Facts and takes fences added on the brain (remember, loop extraction) are not part of the provider's render;
   // carry them over verbatim so a re-render does not expire those facts. A render that brings its own fence
   // (a provider body that contains one) owns it, and ambiguous stored fences are left to the existing path.
@@ -1426,7 +1426,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {
-      if (snapshot?.page.frontmatter.visibility === 'private') page.frontmatter.visibility = 'private';
+      Object.assign(page.frontmatter, storedAccessLabels(snapshot?.page, page.frontmatter));
       // #9676: every import renders the marker (#8052 carried an existing one only), as the least trusted of the stored marker
       // and this import's tier, so the file and the stored tier agree from the first write and a marker never raises the page.
       const stored = snapshot?.page.frontmatter.trust_tier;
@@ -1438,7 +1438,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
-  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
+  const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving', timelinePolicy);
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
     : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));

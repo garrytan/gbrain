@@ -25,7 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { carryStoredFences } from './fence-carry.ts';
+import { carryStoredFences, publishCarried } from './fence-carry.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -337,7 +337,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else if (ctx.stagedGit) {
     const existing = await engine.getPage(slug, { sourceId });
     if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    ({ markdown } = await carryStoredFences(engine, sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`, { entries: false }));
     const parsed = parseMarkdown(markdown, relPath);
     const folderRestr = await folderRestricted(engine, sourceId, slug);
     const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
@@ -429,7 +429,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     }
   } else {
     const existing = await engine.getPage(slug, { sourceId });
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const carried = await carryStoredFences(engine, sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    markdown = carried.markdown;
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
@@ -446,9 +447,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       }
     }
     const { importFromContent } = await import('../import-file.ts');
-    const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
+    // Only an Apple contact's page carries `rows`, and it is always private, so none of them is in the Git commit above.
+    const result = await publishCarried(engine, sourceId, slug, carried.rows, (tx) => importFromContent(tx, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
-      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) }));
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
     created = !existing;

@@ -66,8 +66,8 @@ export interface GoogleSourceConfig {
    * Directory (relative to `dir`) the contact pages render under
    * (`g_contacts_dir`, default DEFAULT_CONTACTS_DIR = `people`; #4845). A brain
    * that maintains its own `people/` pages points its Google source at
-   * `contacts` so the two namespaces never collide. Contact pages are found
-   * by `google_contact_id`, not by directory, so changing it moves them.
+   * `contacts` so the two namespaces never collide. It applies to contacts
+   * that have no page yet; a contact with one keeps it where it is.
    */
   contactsDir: string;
   /** Managed dir where pages are materialized. */
