@@ -387,7 +387,6 @@ src/commands/hook.ts#statusFileNotice	catch_empty	1
 src/commands/hook.ts#stopPushDebounceMs	catch_empty	1
 src/commands/hook.ts#stopPushIfDue	catch_empty	1
 src/commands/import-calls.ts#callScopeStdio	catch_empty	1
-src/commands/import-calls.ts#listCallFiles>walk	catch_empty	1
 src/commands/import.ts#resealEmbeddingUsd	catch_empty	1
 src/commands/import.ts#runImport	catch_empty	4
 src/commands/import.ts#runImport	promise_catch_empty	1
@@ -581,7 +580,6 @@ src/core/access/caller.ts#appliedAccessSummary	catch_empty	1
 src/core/access/caller.ts#resolveAudienceIdentities	catch_empty	1
 src/core/access/handover.ts#previewHandover	capability_refusal_swallowed	2
 src/core/access/lineage.ts#membersReadLineageOn	catch_empty	1
-src/core/access/member-sources.ts#hiddenPersonalSources	capability_refusal_swallowed	1
 src/core/access/members.ts#addMember	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/access/members.ts#audienceMemberIds	capability_refusal_swallowed	1
 src/core/access/members.ts#audienceMemberIds	catch_empty	1
@@ -623,7 +621,7 @@ src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
 src/core/ai/gateway.ts#isAvailable	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
-src/core/ai/gateway.ts#resolveGatewayModels	catch_empty	1
+src/core/ai/gateway.ts#resolveModelsFrom	catch_empty	1	moved unchanged out of resolveGatewayModels (#13461)
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
 src/core/ai/multimodal-model.ts#multimodalEmbeddingModel	catch_empty	1
@@ -691,7 +689,7 @@ src/core/bootstrap/format.ts#readReceipt	catch_empty	1
 src/core/bootstrap/harness-cleanup.ts#lookupStates	promise_catch_empty	1
 src/core/bootstrap/harness-skills.ts#localEnrollment	catch_empty	1
 src/core/bootstrap/harness.ts#applyHarness	catch_empty	1
-src/core/bootstrap/harness.ts#applyHarness<anon@19>	catch_empty	1
+src/core/bootstrap/harness.ts#applyHarness<anon@17>	catch_empty	1
 src/core/bootstrap/harness.ts#codexBlockOwnsName	catch_empty	1
 src/core/bootstrap/harness.ts#statusHarness	catch_empty	1
 src/core/bootstrap/hooks.ts#committedHookEvents	catch_empty	1
@@ -807,7 +805,7 @@ src/core/context/checkpoint-harvest.ts#readReceipt	catch_empty	1
 src/core/context/checkpoint-harvest.ts#runOne	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusArtifacts	catch_empty	2
 src/core/context/corpus-segments.ts#gcCorpusArtifacts<anon@1>	catch_empty	1
-src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	2
+src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	1
 src/core/context/corpus-segments.ts#listCorpusFailures	catch_empty	1
 src/core/context/corpus-segments.ts#readCorpusFailure	catch_empty	1
 src/core/context/corpus-segments.ts#readOpenclawBoundaryTail	catch_empty	1
@@ -1900,7 +1898,6 @@ src/core/sync-metafile-pages.ts#metafileBackfillDue	catch_empty	1
 src/core/sync-pending.ts#readFirstDue	capability_refusal_swallowed	1
 src/core/sync-pending.ts#readPendingCommits<anon@2>	promise_catch_empty	1
 src/core/sync-pending.ts#readTail	catch_empty	1
-src/core/sync-policy.ts#loadActivationPendingSourceIds	capability_refusal_swallowed	1
 src/core/sync-policy.ts#loadActivationPendingSourceIds	catch_empty	1
 src/core/sync-rename-identity.ts#redecideHeldRename	capability_refusal_swallowed	1
 src/core/sync-rename-identity.ts#workingTreeHead	catch_empty	1

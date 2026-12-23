@@ -8,4 +8,4 @@
 - Both programs need Postgres and must be started by an operator. Before they start they apply every pending schema migration, not only this one.
 
 ### Fixed
-- Takes holders named when a client is created through the admin API are now kept. Before, they were silently ignored. `world` isn't included unless you name it. Existing clients don't change.
+- Takes holders named in `POST /admin/api/register-client` and `POST /admin/api/rescope-client` are now kept. Before, they were silently ignored. `world` isn't included unless you name it. Existing clients don't change.
