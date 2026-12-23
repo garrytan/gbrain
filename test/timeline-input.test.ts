@@ -15,6 +15,7 @@ import { chronicleJudgeContext, JUDGE_BODY_CHARS, runChronicleExtract, type Chro
 import { renderFactsTable, FACTS_FENCE_BEGIN } from '../src/core/facts-fence.ts';
 import { renderTakesFence, TAKES_FENCE_BEGIN } from '../src/core/takes-fence.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 
@@ -119,6 +120,27 @@ describe('the timeline judge reads a page without its facts and takes tables', (
       expect((await events(b)).join('\n')).toContain(AFTER);
     }), 120_000);
   }
+
+  test('an event somebody made private stays private when its page is read again', () => brain(async b => {
+    const { judge } = echo();
+    await writeBody(b, `${BEFORE}\n\n${AFTER}`);
+    await runPhaseChronicle(b.engine, { judge });
+    const find = async () => (await b.engine.executeRaw<{ slug: string; visibility: string }>(
+      "SELECT slug, frontmatter->>'visibility' AS visibility FROM pages WHERE type='event' AND deleted_at IS NULL AND compiled_truth LIKE $1", [`${AFTER}%`]));
+    const [event] = await find();
+    expect(event!.visibility).toBe('world');
+    const saved = (await b.engine.readPageSnapshot(event!.slug, { sourceId: 'default' }))!;
+    await operationsByName.put_page!.handler(b.ctx, { slug: event!.slug, expected_revision: saved.revision,
+      content: serializePageToMarkdown({ ...saved.page, frontmatter: { ...saved.page.frontmatter, visibility: 'private' } }, saved.tags) });
+    for (const line of ['Dave joined for the last part.', 'Erin joined for the last part.', 'Frank joined for the last part.']) {
+      await writeBody(b, `${BEFORE}\n\n${line}\n\n${AFTER}`);
+      await runPhaseChronicle(b.engine, { judge });
+      expect((await events(b)).join('\n')).toContain(line);
+      expect(await find()).toEqual([{ slug: event!.slug, visibility: 'private' }]);
+      await runChronicleExtract(b.engine, { slug: MEETING, sourceId: 'default', judge });
+      expect(await find()).toEqual([{ slug: event!.slug, visibility: 'private' }]);
+    }
+  }), 120_000);
 
   test('also when the text was cut inside a table', () => {
     const cut = body().slice(0, body().indexOf(ROWS[1]!) + 4);
