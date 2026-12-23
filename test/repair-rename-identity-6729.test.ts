@@ -191,6 +191,25 @@ for (const kind of testBackends()) describe(`gbrain repair rename-identity (#672
     }
   }), 240_000);
 
+  test('a save of the new file while the pair is carried refuses changed_since_preview and writes nothing', () => withEnv(env, async () => {
+    const s = await classicDowngrade([[1, 'Alpha ships payments']]);
+    const args = ['rename-identity', '--source', s.id, '--slug', 'notes/roadmap'], preview = await repairJson(args);
+    const before = await facts(s.id), { updateSlug } = engine.constructor.prototype as BrainEngine;
+    let saves = 0;
+    engine.constructor.prototype.updateSlug = function (this: BrainEngine, ...call: Parameters<BrainEngine['updateSlug']>) {
+      if (!saves++) write(s.root, 'notes/roadmap.md', doc([[1, 'Alpha ships payments']], 'Saved in an editor meanwhile.\n'));
+      return updateSlug.apply(this, call);
+    };
+    try {
+      expect((await refusal(() => repair([...args, '--apply', '--expect', preview.preview_hash, '--yes']))).code).toBe('changed_since_preview');
+    } finally { engine.constructor.prototype.updateSlug = updateSlug; }
+    expect(saves).toBe(1);
+    expect(await facts(s.id)).toEqual(before);
+    expect((await page(s.id, 'notes/roadmap'))!.id).toBe(s.fresh.id);
+    expect((await page(s.id, 'notes/plan'))!.deleted_at).not.toBeNull();
+    expect((await openRecords(s.id)).length).toBe(1);
+  }), 240_000);
+
   test('--close releases the purge hold and moves nothing; the purge then takes the old page', () => withEnv(env, async () => {
     const s = await classicDowngrade([]);
     expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).not.toContain('notes/plan');

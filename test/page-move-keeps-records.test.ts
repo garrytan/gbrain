@@ -644,6 +644,34 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(await rows('SELECT status, promoted_row_num AS n FROM take_proposals WHERE source_id = $1 AND page_slug = $2', [p.source, p.nowSlug])).toEqual([{ status: 'superseded', n: null }]);
   }, 60_000);
 
+  test('an accepted proposal never comes to name another claim, and one that a crash left without its row gets the row its take has', async () => {
+    const propose = (p: Ids, slug: string, claim: string, row: number | null) => run(`INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, status, claim_text, kind, holder, weight, model_id, promoted_row_num)
+      VALUES ($1, $2, 'c', 'v', 'r', 'accepted', $3, 'bet', 'a', 0.5, 'm', $4) RETURNING id`, [p.source, slug, claim, row]);
+    const proposals = (p: Ids & { nowSlug: string }) => rows('SELECT claim_text AS claim, status, promoted_row_num AS n FROM take_proposals WHERE source_id = $1 AND page_slug = $2 ORDER BY 1', [p.source, p.nowSlug]);
+    // Its take was removed from the old page, which has no take left.
+    let p = await pair();
+    await propose(p, p.oldSlug, 'Ships in May', 1);
+    await addTake(p.now, 1, 'Ships in June');
+    await p.move();
+    expect(await proposals(p)).toEqual([{ claim: 'Ships in May', status: 'superseded', n: null }]);
+    // Its take was removed from the surviving page, and a take that moves there gets the number; nobody uses number 5.
+    p = await pair();
+    await propose(p, p.nowSlug, 'Ships in May', 1);
+    await propose(p, p.nowSlug, 'Ships in July', 5);
+    await addTake(p.now, 7, 'Hires in May', { superseded_by: 1 });
+    await addTake(p.old, 1, 'Ships in June');
+    await p.move();
+    expect(await proposals(p)).toEqual([{ claim: 'Ships in July', status: 'accepted', n: 5 }, { claim: 'Ships in May', status: 'superseded', n: null }]);
+    expect(await rows('SELECT row_num AS n, superseded_by FROM takes WHERE page_id = $1 ORDER BY 1', [p.now])).toEqual([{ n: 1, superseded_by: null }, { n: 7, superseded_by: null }]);
+    // The accept wrote the take, and a crash stopped it before it saved the row number.
+    p = await pair();
+    const [{ id }] = await propose(p, p.oldSlug, 'Ships in May', null) as Array<{ id: number }>;
+    await addTake(p.old, 1, 'Ships in May', { source: `take_proposals#${id} (edited)` });
+    await addTake(p.now, 1, 'Ships in June');
+    await p.move();
+    expect(await proposals(p)).toEqual([{ claim: 'Ships in May', status: 'accepted', n: 2 }]);
+  }, 60_000);
+
   test('a saved version of a large page keeps its text, and does not mix with the surviving page', async () => {
     const source = `mv-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     await rows("INSERT INTO sources (id, name, config) VALUES ($1, $1, '{}')", [source]);

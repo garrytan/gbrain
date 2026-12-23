@@ -352,18 +352,21 @@ async function moveTakes(tx: Raw, from: number, to: number, provisional: Provisi
     row_num: Number(row.row_num), superseded_by: row.superseded_by == null ? null : Number(row.superseded_by) }));
   const textPage = provisional ? from : to;
   const hosts = rows.filter(row => row.page_id === textPage), guests = rows.filter(row => row.page_id !== textPage);
-  if (!guests.length && textPage === to) return;
+  // Accepted proposals name their take by page slug and row number. In the repair both pages are under one slug by now, and those are the provisional page's.
+  const proposed = `r.page_slug = (SELECT COALESCE($2::text, slug) FROM pages WHERE id = $1::bigint) AND ${SAME_SOURCE}`;
+  const accepted = new Map<number, number[]>();
+  if (present.has('take_proposals')) for (const page of provisional ? [from] : [from, to]) {
+    // An accept that a crash stopped after its take was written gets its row now: finishing it later would use the old number.
+    await tx.executeRaw(`UPDATE take_proposals r SET promoted_row_num = k.row_num FROM takes k WHERE k.page_id = $1::bigint AND split_part(k.source, ' ', 1) = 'take_proposals#' || r.id
+      AND r.status = 'accepted' AND r.promoted_row_num IS NULL AND ${proposed}`, [page, provisional?.slug ?? null]);
+    accepted.set(page, (await tx.executeRaw<{ n: number }>(`SELECT DISTINCT r.promoted_row_num AS n FROM take_proposals r WHERE r.promoted_row_num IS NOT NULL AND ${proposed}`, [page, provisional?.slug ?? null])).map(row => Number(row.n)));
+  }
+  if (!guests.length && textPage === to && !accepted.get(from)?.length) return;
 
   // synthesis_evidence names a take by page and row number, so its rows step aside while the takes move.
   const cited = present.has('synthesis_evidence') ? await tx.executeRaw<{ synthesis_page_id: number; take_page_id: number; take_row_num: number; citation_index: number; created_at: string }>(
     `DELETE FROM synthesis_evidence e WHERE e.take_page_id IN ($1::bigint, $2::bigint) RETURNING e.synthesis_page_id, e.take_page_id, e.take_row_num, e.citation_index, e.created_at::text AS created_at`, [from, to]) : [];
   const citing = (row: TakeRow) => cited.filter(c => Number(c.take_page_id) === row.page_id && Number(c.take_row_num) === row.row_num).map(c => Number(c.synthesis_page_id));
-  // Accepted proposals name their take by page slug and row number. In the repair both pages are under one slug by now, and those are the provisional page's.
-  const proposed = `r.promoted_row_num IS NOT NULL AND r.page_slug = (SELECT COALESCE($2::text, slug) FROM pages WHERE id = $1::bigint) AND ${SAME_SOURCE}`;
-  const accepted = new Map<number, number[]>();
-  if (present.has('take_proposals')) for (const page of provisional ? [from] : [from, to]) {
-    accepted.set(page, (await tx.executeRaw<{ n: number }>(`SELECT DISTINCT r.promoted_row_num AS n FROM take_proposals r WHERE ${proposed}`, [page, provisional?.slug ?? null])).map(row => Number(row.n)));
-  }
   const byHand = new Set<number>();
   for (const move of TAKE_ROWS) {
     if (!move.byHand || !present.has(move.table)) continue;
@@ -418,6 +421,10 @@ async function moveTakes(tx: Raw, from: number, to: number, provisional: Provisi
     place(row, twin ? numbers.get(twin.id)! : replaced ? next++ : row.row_num);
   }
   const numberOf = (page: number, row: number | null) => numbers.get(rows.find(other => other.page_id === page && other.row_num === row)?.id ?? -1);
+  const used = new Set(numbers.values());
+  /** Where a reference to a take's number points now. The number of a removed take stays on the page whose text survives until another take gets it. */
+  const follow = (page: number, row: number | null) => numberOf(page, row) ?? (row !== null && page === textPage && !rows.some(take => take.page_id === page && take.row_num === row)
+    && (text.rows.has(row) || !used.has(row)) ? row : null);
 
   const folded = new Set<number>();
   for (const row of guests) {
@@ -432,7 +439,7 @@ async function moveTakes(tx: Raw, from: number, to: number, provisional: Provisi
   }
 
   const places = rows.filter(row => numbers.has(row.id) && !folded.has(row.id)).map(row => ({ id: row.id, page_id: row.page_id, was: row, row_num: numbers.get(row.id)!,
-    superseded_by: numberOf(row.page_id, row.superseded_by) ?? null })).filter(place => place.page_id === from || place.was.row_num !== place.row_num || place.was.superseded_by !== place.superseded_by);
+    superseded_by: follow(row.page_id, row.superseded_by) })).filter(place => place.page_id === from || place.was.row_num !== place.row_num || place.was.superseded_by !== place.superseded_by);
   // Takes already on the surviving page step aside first, so no two rows ever share a number.
   const aside = places.filter(place => place.page_id === to && place.was.row_num !== place.row_num).map(place => place.id);
   if (aside.length) await tx.executeRaw('UPDATE takes SET row_num = row_num + $2::int WHERE id = ANY($1::bigint[])', [aside, next]);
@@ -455,8 +462,8 @@ async function moveTakes(tx: Raw, from: number, to: number, provisional: Provisi
       AND (d.page_id = $1::bigint OR k.page_id = $2::bigint) AND (d.page_id, d.row_num) IS DISTINCT FROM (k.page_id, k.row_num)`, [from, to]);
   }
   for (const [page, was] of accepted) {
-    // One whose take stayed behind is closed: an accepted one without a take would be finished again.
-    const now = was.filter(n => numberOf(page, n) !== n && (page === from || rows.some(row => row.page_id === to && row.row_num === n))).map(n => ({ was: n, is_now: numberOf(page, n) ?? null }));
+    // One left without a take is closed: it must never name another claim, nor be finished again.
+    const now = was.map(n => ({ was: n, is_now: follow(page, n) })).filter(row => row.was !== row.is_now);
     if (now.length) await tx.executeRaw(`UPDATE take_proposals r SET promoted_row_num = n.is_now, status = CASE WHEN n.is_now IS NULL THEN 'superseded' ELSE r.status END
       FROM jsonb_to_recordset($3::text::jsonb) AS n(was int, is_now int) WHERE r.promoted_row_num = n.was AND ${proposed}`, [page, provisional?.slug ?? null, JSON.stringify(now)]);
   }

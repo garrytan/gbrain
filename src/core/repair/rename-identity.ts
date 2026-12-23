@@ -266,6 +266,7 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
     });
     const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId });
     if (imported.slug !== newSlug || imported.error) throw changedSincePreview(record, `the new file did not import onto ${newSlug} (${imported.error ?? imported.slug})`);
+    if ((await readNewFile(tx, record)).text !== file.text) throw changedSincePreview(record, 'the new file changed while it was carried');
     if (!await settleIdentityDowngrade(tx, oldId, 'remedied')) throw changedSincePreview(record, 'its record was settled since the preview');
     return { applied: true, outcome: 'carried', detail: { old_page_id: oldId, from: oldSlug, to: newSlug, retired_page_id: provisionalId, retired_slug: retired,
       facts_merged: merged.length, import: imported.status } } satisfies RepairItemOutcome;
