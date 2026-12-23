@@ -28,7 +28,6 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
-import { dedupReader } from '../src/core/facts/dedup-reader.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -206,7 +205,7 @@ for (const kind of testBackends()) for (const managed of [false, true]) {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     const tokens: Record<string, string> = {};
-    let claim = CLAIM, alone: boolean | null = null;
+    let claim = CLAIM;
     const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
     const call = async (who: string, op: string, params: Record<string, unknown>, onBehalfOf?: string[]) => {
       const auth = await provider().verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
@@ -233,7 +232,6 @@ for (const kind of testBackends()) for (const managed of [false, true]) {
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
       await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('owner-notes', 'owner-notes', '{"owner_only": true}'::jsonb)`);
       await addMember(engine, 'owner-example'); await engine.setConfig('access.owner_member', 'owner-example'); await engine.setConfig('access.requester_scope_enforce', 'false');
-      alone = (await dedupReader(engine, true, 'mcp:extract_facts')).compares('private');
       for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
       await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
       const page = (slug: string, front = '') => importFromContent(engine, slug, `---\ntype: note\ntitle: Example\n${front}---\n# Example\n\nHarbor ledgers.`, { sourceId: SRC });
@@ -297,7 +295,9 @@ for (const kind of testBackends()) for (const managed of [false, true]) {
         expect((reply.fact_ids ?? []).map(Number)).not.toContain(owned!);
       }
       expect(await ids(OTHER)).toHaveLength(4);
-      expect(alone).toBe(true);
+      const { dedupReader } = await import('../src/core/facts/dedup-reader.ts');
+      const alone = Object.create(engine, { readAccessMembers: { value: async () => [{ id: 'owner-example' }] } }) as BrainEngine;
+      expect((await dedupReader(alone, true, 'mcp:extract_facts')).compares('private')).toBe(true);
       expect((await dedupReader(engine, true, 'mcp:extract_facts')).compares('private')).toBe(false);
     }, 60_000);
 
@@ -306,6 +306,7 @@ for (const kind of testBackends()) for (const managed of [false, true]) {
         const [known] = await ids(fact);
         expect(await extract(fact, visibility, 'owner')).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: [known] });
       }
+      const { dedupReader } = await import('../src/core/facts/dedup-reader.ts');
       const page = await dedupReader(engine, true, 'mcp:put_page');
       expect([page.compares('private'), page.sql]).toEqual([true, null]);
     }, 60_000);
