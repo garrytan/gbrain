@@ -660,8 +660,9 @@ export function renderFactsTable(facts: ParsedFact[]): string {
  *     cells win and only the writer's visibility is kept (a held row is a
  *     world cell, so that can only narrow it: the GST-2511 withdrawal).
  *   - Either side parsing with warnings returns null: re-rendering a
- *     fence we could not fully parse would drop the caller's unparsed
- *     rows. The residual data loss is surfaced by factsGapWarning below.
+ *     fence we could not fully parse would drop its unparsed rows. The
+ *     remote write-back (import-hidden-rows.ts) then refuses the write
+ *     unless it keeps the rows anyway.
  *
  * Returns null when there is nothing to restore (pure-world fence, no
  * hidden rows missing, or a non-authoritative parse) — the caller writes
@@ -832,42 +833,6 @@ export function settleRepeatedHiddenRows(
     }
   }
   return { facts, max, moved };
-}
-
-/**
- * Surfacing-only diagnostic for the residual data-loss case the #4548
- * row-level merge (restoreHiddenFactRows above) deliberately does not
- * cover: when either fence parses with warnings, the merge refuses to
- * re-render it (that would drop the caller's unparsed rows), so non-'world'
- * rows present before the remote write and missing from the incoming write
- * are still dropped. This warning surfaces exactly that.
- *
- * With clean parses the merge always restores hidden rows, so `restored`
- * is true and this returns null — the pre-#4548 gap (a mixed fence's
- * hidden row silently dropped) no longer occurs.
- *
- * Returns a warning string, or null if nothing to flag. Pure and
- * side-effect-free — the caller decides how to surface it (console.warn
- * today).
- */
-export function factsGapWarning(
-  slug: string,
-  incoming: { facts: ParsedFact[]; warnings: string[] },
-  existing: { facts: ParsedFact[]; warnings: string[] },
-  restored: boolean,
-): string | null {
-  if (restored) return null;
-  if (existing.facts.length === 0) return null;
-
-  const incomingRowNums = new Set(incoming.facts.map((f) => f.rowNum));
-  const dropped = existing.facts.filter(
-    (f) => f.visibility !== 'world' && !incomingRowNums.has(f.rowNum),
-  ).length;
-  if (dropped === 0) return null;
-  return `[gbrain] #2044 gap on ${slug}: ${dropped} non-'world' fact row(s) present before this ` +
-    `remote write are missing from the incoming write and were NOT restored (the fence parsed ` +
-    `with warnings, so the row-level merge could not rewrite it safely). If these rows were ` +
-    `dropped by a caller who never saw them, they are now lost.`;
 }
 
 export type NewFactRow = Omit<ParsedFact, 'rowNum' | 'active' | 'supersededBy' | 'forgotten'> & {

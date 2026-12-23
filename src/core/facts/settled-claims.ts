@@ -34,7 +34,7 @@ export async function readClaimPurges(engine: BrainEngine, sourceId: string, cla
 export async function assertGroupNotPurged(engine: BrainEngine, sourceId: string, group: ReadonlyArray<{ fact: { fact: string; entity_slug: string | null }; originalSubject: string | null }>): Promise<void> {
   for (const { fact: { fact, entity_slug }, originalSubject } of group) for (const subject of new Set([entity_slug, originalSubject || entity_slug])) {
     const { owner, retention } = await readClaimPurges(engine, sourceId, fact, subject);
-    if (retention || owner.length) for (const visibility of ['private', 'world']) await assertFactNotPurged(engine, sourceId, { visibility, fact, entity_slug: subject });
+    if (retention || owner.length) await assertFactNotPurged(engine, sourceId, { fact, entity_slug: subject });
   }
 }
 
