@@ -30,6 +30,7 @@ import { ConnectorRunLimitError, probeFailure } from '../client.ts';
 import type { ConnectorClient } from '../client.ts';
 import { readsGbrain, servesLibraryText } from '../../libraries/session-mark.ts';
 import { byTime } from '../../transcripts/export-library-check.ts';
+import { claudeMessageText } from '../../transcripts/claude-export.ts';
 import { toIso } from './chatgpt.ts';
 import type {
   ChatHistoryProvider,
@@ -90,6 +91,7 @@ interface MsgRow {
   sender?: string;
   created_at?: string;
   text?: string;
+  attachments?: unknown;
   content?: Array<{ type?: string; text?: string; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown; content?: unknown }>;
 }
 
@@ -128,19 +130,6 @@ async function orgFetch<T>(client: ConnectorClient, org: string, path: string, s
   return client.fetchJSON<T>(`/api/organizations/${encodeURIComponent(org)}${path}`, { signal });
 }
 
-/** Assemble message text: prefer flat `text`, else join text-type content blocks. */
-function messageText(m: MsgRow): string {
-  if (typeof m.text === 'string' && m.text.trim()) return m.text;
-  if (Array.isArray(m.content)) {
-    return m.content
-      .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text as string)
-      .join('\n')
-      .trim();
-  }
-  return '';
-}
-
 const noticesIn = (text: string | undefined): number => text?.match(NOTICE_LINE_RE)?.length ?? 0;
 
 /** Whether the result of a gbrain read is text to look in, and nothing else. */
@@ -162,7 +151,7 @@ function hidesToolResults(rows: readonly MsgRow[]): boolean {
     const steps = blocks.filter((b) => b?.type === 'tool_use' || b?.type === 'tool_result').length;
     if (m.sender === 'assistant' && (blocks.length === 0 || noticesIn(m.text) > steps)) return true;
     // Words beside a tool step can be the person's or what the tool returned.
-    if (m.sender === 'human' && steps > 0 && messageText(m)) return true;
+    if (m.sender === 'human' && steps > 0 && claudeMessageText(m)) return true;
     for (const b of blocks) {
       if (!READABLE_BLOCKS.has(b?.type) && !(m.sender === 'human' && PERSON_BLOCKS.has(b?.type))) return true;
       if (m.sender === 'assistant' && b.type === 'text' && noticesIn(b.text)) return true;
@@ -296,7 +285,7 @@ export const claudeProvider: ChatHistoryProvider = {
       uuid: typeof m.uuid === 'string' ? m.uuid : '',
       sender: m.sender,
       created_at: typeof m.created_at === 'string' ? m.created_at : '',
-      text: messageText(m),
+      text: claudeMessageText(m),
       ...(Array.isArray(m.content) ? { content: m.content } : {}),
     }));
     return {
