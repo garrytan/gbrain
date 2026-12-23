@@ -34,6 +34,7 @@ import {
   computeExtractableContentHash,
   computeFactsPolicyHash,
   markFactsPending,
+  markUnmanagedInProcessFactsPending,
   reconcileDueFactsPages,
   resetHeldDerivedCoverageForJobRetry,
 } from '../src/core/facts/durable-coverage.ts';
@@ -444,6 +445,68 @@ for (const backend of testBackends()) {
       expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
       expect(await runNextJob()).toMatchObject({ error: { message: expect.stringContaining('held') } });
       expect([calls, (await coverage(page.id)).outcome]).toEqual([1, 'ambiguous_held']);
+    });
+
+    test('a tag edit on a page an upgrade marked as already extracted does not pay for its text again', async () => {
+      const page = await insertPage('meetings/seeded-tagged-example');
+      await markedByUpgrade(page);
+      // The watermark is why the migration marked it.
+      await engine.executeRaw(
+        `UPDATE page_extraction_state s SET watermark_bytes = octet_length(convert_to(p.compiled_truth, 'UTF8')), watermark_sha256 = encode(sha256(convert_to(p.compiled_truth, 'UTF8')), 'hex')
+           FROM pages p WHERE p.id = s.page_id AND p.id = $1`, [page.id]);
+      const tagEdit = () => engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
+      await tagEdit();
+      await olderJob(page.slug, 'private');
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      expect(calls).toBe(0);
+      await saveUnoffered(page.id);
+      await olderJob(page.slug, 'private');
+      expect((await runNextJob()).result).not.toHaveProperty('skipped');
+      expect([calls, await harborFacts()]).toEqual([1, 1]);
+    });
+
+    const underOtherOrigin = (slug: string) => new MinionQueue(engine).add('facts-absorb', { slug, sourceId: 'default', source: 'mcp:put_page', notabilityFilter: 'high-only', visibility: 'private' });
+
+    for (const [left, held] of [['an interrupted call', 'ambiguous_held'], ['a page held after an unexplained drop', 'ambiguous_held'], ['a page whose failure budget is spent', 'budget_exhausted']] as const) {
+      test(`${left} is not paid for again by a job or an offer for the same text from another origin`, async () => {
+        const page = await insertPage('meetings/two-origins-example');
+        await publish(page.slug);
+        expect((await runNextJob()).error).toBeNull();
+        expect(calls).toBe(1);
+        await engine.executeRaw('DELETE FROM facts');
+        await engine.executeRaw('DELETE FROM ingest_log');
+        await engine.executeRaw('DELETE FROM minion_jobs');
+        await engine.executeRaw(
+          `UPDATE page_extraction_state SET covered_revision = NULL, covered_extractable_hash = NULL, watermark_sha256 = NULL, watermark_bytes = NULL, outcome = $2,
+                  last_attempted_revision = $3::uuid, dispatched_at = now() - interval '1 hour', failure_budget_spent = 1, first_pending_at = now() - interval '1 hour'
+            WHERE page_id = $1`, [page.id, left === 'an interrupted call' ? 'pending' : held, page.revision]);
+        await underOtherOrigin(page.slug);
+        expect(await runNextJob()).toMatchObject({ error: { message: expect.stringContaining('held') } });
+        expect([calls, (await coverage(page.id)).outcome]).toEqual([1, held]);
+
+        await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
+        await markUnmanagedInProcessFactsPending(engine, {
+          slug: page.slug, sourceId: 'default', compiledTruth: BODY, source: 'mcp:put_page', notabilityFilter: 'high-only', visibility: 'private', remote: false, sessionId: null,
+          policyHash: computeFactsPolicyHash({ notabilityFilter: 'high-only', visibility: 'private', originKind: 'mcp:put_page' }),
+        });
+        expect((await coverage(page.id)).outcome).toBe(held);
+        await publish(page.slug);
+        while ((await jobs()).some(job => job.status === 'waiting')) await runNextJob();
+        expect([calls, (await coverage(page.id)).outcome]).toEqual([1, held]);
+      });
+    }
+
+    test('text one origin already had extracted is not paid for again when another offers it, but a new visibility is', async () => {
+      const page = await insertPage('meetings/two-origins-covered-example');
+      await publish(page.slug);
+      expect((await runNextJob()).error).toBeNull();
+      await underOtherOrigin(page.slug);
+      expect((await runNextJob()).result).toMatchObject({ skipped: 'already_covered' });
+      expect(calls).toBe(1);
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
+      await underDefault('world', () => publish(page.slug));
+      expect((await runNextJob()).result).not.toHaveProperty('skipped');
+      expect(calls).toBe(2);
     });
 
     test('an older world job saved as private still lands on its next attempt when the first one fails', async () => {

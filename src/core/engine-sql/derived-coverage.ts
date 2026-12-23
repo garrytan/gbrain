@@ -413,6 +413,7 @@ export async function claimDerivedCoverageLeaseSql(
     leaseMs?: number;
     idempotencyKey?: string;
     offer?: FactsOffer;
+    bodyWatermarked?: boolean;
   },
 ): Promise<ClaimLeaseResult> {
   const pipeline = params.pipeline ?? 'facts_backstop';

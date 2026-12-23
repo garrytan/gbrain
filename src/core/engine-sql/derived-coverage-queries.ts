@@ -581,6 +581,16 @@ export async function probeCutCFactsReceiptsSql(
   };
 }
 
+/** Whether the page's stored facts watermark is for exactly this body, i.e. the text was extracted already. */
+export async function isFactsBodyWatermarkedSql(engine: BrainEngine, pageId: number, bodySha256Candidates: readonly string[]): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ matched: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM page_extraction_state
+       WHERE page_id = $1::integer AND pipeline = 'facts_backstop' AND watermark_sha256 = ANY($2::text[])) AS matched`,
+    [pageId, [...bodySha256Candidates]],
+  );
+  return row?.matched === true;
+}
+
 /** A fact job no write request authorizes: the policy and the text it was queued for. */
 export interface UnmanagedFactsJob extends FactsOffer {
   revision: string | null;

@@ -21,6 +21,7 @@ import {
   FACTS_DURABLE_SINCE_KEY,
   grantShutdownRetrySql,
   hasLiveFactsWorkForRevisionSql,
+  isFactsBodyWatermarkedSql,
   markDerivedDispatchedSql,
   markDerivedPendingSql,
   offerCoversBody,
@@ -402,6 +403,9 @@ export async function claimAndReconcileFactsAttempt(
     owner: params.owner,
     leaseMs: params.leaseMs ?? DEFAULT_IN_FLIGHT_LEASE_MS,
     offer: params.offer,
+    // Only a job that names no text needs it: the row migration v358 left for a page has a watermark but no text hash.
+    bodyWatermarked: params.offer?.currentText === true && !params.segmented
+      && await isFactsBodyWatermarkedSql(engine, params.pageId, params.bodySha256Candidates ?? []),
   });
 
   if (!claim.claimed) {

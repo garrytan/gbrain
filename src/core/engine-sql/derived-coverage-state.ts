@@ -175,6 +175,17 @@ export function offerMatches(policy: DerivedCoverageWritePolicy, offer: FactsOff
     && (policy.remote_write === true) === offer.remoteWrite;
 }
 
+/**
+ * Whether an offer asks for the extraction the row already tracks, by another route: same visibility and fact filter for the
+ * same text. The policy hash also covers the origin, so a sync and a save of one text differ there, yet it is paid for once.
+ */
+function sameUnmanagedPolicy(row: DerivedCoverageRow, offer: { visibility?: string; notabilityFilter?: string }): boolean {
+  const policy = row.write_policy;
+  return policy !== null && row.authority_request_id === null && policy.authority_revision === undefined
+    && policy.visibility !== undefined && policy.visibility === offer.visibility
+    && policy.notability_filter !== undefined && policy.notability_filter === offer.notabilityFilter;
+}
+
 export function isLiveLease(row: Pick<DerivedCoverageRow, 'in_flight_attempt_id' | 'in_flight_lease_expires_at'>, nowMs: number): boolean {
   if (!row.in_flight_attempt_id || !row.in_flight_lease_expires_at) return false;
   const expMs = Date.parse(row.in_flight_lease_expires_at);
@@ -307,7 +318,17 @@ export function transitionMarkPending(
     };
   }
 
-  const samePolicy = (existing.policy_hash ?? null) === (input.policyHash ?? null);
+  const sameExtractableContent =
+    (extractableHash !== null
+      && existing.write_policy?.authority_extractable_hash != null
+      && existing.write_policy.authority_extractable_hash === extractableHash)
+    || (input.bodyGeneration != null
+      && existing.write_policy?.authority_body_generation != null
+      && existing.write_policy.authority_body_generation === input.bodyGeneration);
+  const samePolicyHash = (existing.policy_hash ?? null) === (input.policyHash ?? null);
+  const samePolicy = samePolicyHash
+    || (sameExtractableContent && authReqId === null && effectivePolicy !== null && effectivePolicy.authority_revision === undefined
+      && sameUnmanagedPolicy(existing, { visibility: effectivePolicy.visibility, notabilityFilter: effectivePolicy.notability_filter }));
   const sameCoveredPolicy = samePolicy || existing.policy_hash === null;
 
   if (isContentCoveredOutcome(existing.outcome) && sameCoveredPolicy) {
@@ -332,13 +353,6 @@ export function transitionMarkPending(
   }
 
   const sameAttemptRevision = existing.last_attempted_revision === input.revision;
-  const sameExtractableContent =
-    (extractableHash !== null
-      && existing.write_policy?.authority_extractable_hash != null
-      && existing.write_policy.authority_extractable_hash === extractableHash)
-    || (input.bodyGeneration != null
-      && existing.write_policy?.authority_body_generation != null
-      && existing.write_policy.authority_body_generation === input.bodyGeneration);
   const sameContentScope = sameAttemptRevision || sameExtractableContent;
   const liveLease = existing.in_flight_attempt_id !== null && isLiveLease(existing, clock.nowMs);
   const nextAttemptRevision = liveLease
@@ -348,13 +362,16 @@ export function transitionMarkPending(
   const keepUsedRetry = (policy: DerivedCoverageWritePolicy | null): DerivedCoverageWritePolicy | null =>
     policy && existing.write_policy?.shutdown_retry_used ? { ...policy, shutdown_retry_used: true } : policy ?? existing.write_policy;
 
+  // Held or running work stays with the offer it was made for, so the job that did it can still be retried; only its revision moves.
+  const trackedPolicy = samePolicyHash ? effectivePolicy : { ...existing.write_policy!, pending_revision: input.revision };
+
   if (isHeldOutcome(existing.outcome) && sameContentScope && samePolicy) {
     return {
       write: {
         ...existing,
         last_attempted_revision: nextAttemptRevision,
         authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: keepUsedRetry(effectivePolicy),
+        write_policy: keepUsedRetry(trackedPolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: true },
@@ -373,7 +390,7 @@ export function transitionMarkPending(
         ...existing,
         last_attempted_revision: nextAttemptRevision,
         authority_request_id: authReqId ?? existing.authority_request_id,
-        write_policy: keepUsedRetry(effectivePolicy),
+        write_policy: keepUsedRetry(trackedPolicy),
         updated_at: clock.nowIso,
       },
       result: { noopAdvanced: false, held: false },
@@ -719,6 +736,8 @@ export interface ClaimLeaseInput {
   idempotencyKey: string;
   /** Set by an unmanaged extraction; a managed one is authorized by its write request. */
   offer?: FactsOffer;
+  /** The page's stored watermark is for exactly this body: it was extracted already, also when the row records no hash. */
+  bodyWatermarked?: boolean;
 }
 
 /**
@@ -731,7 +750,7 @@ function mayOfferCurrentText(row: DerivedCoverageRow, input: ClaimLeaseInput, of
   return !offerWithdrawn(row) || (
     isContentCoveredOutcome(row.outcome)
     && row.covered_revision !== input.readRevision
-    && (input.extractableHash == null || row.covered_extractable_hash !== input.extractableHash)
+    && (row.covered_extractable_hash === null ? !input.bodyWatermarked : row.covered_extractable_hash !== input.extractableHash)
   );
 }
 
@@ -782,7 +801,8 @@ export function transitionClaimLease(
     }
 
     const sameVer = existing.pipeline_version === targetVer;
-    const samePolicy = !input.policyHash || existing.policy_hash === null || existing.policy_hash === input.policyHash;
+    const samePolicy = !input.policyHash || existing.policy_hash === null || existing.policy_hash === input.policyHash
+      || (input.offer !== undefined && covered && sameUnmanagedPolicy(existing, input.offer));
 
     if (sameVer && samePolicy && isTerminalCoveredOutcome(existing.outcome)) {
       if (existing.covered_revision === input.readRevision) {
