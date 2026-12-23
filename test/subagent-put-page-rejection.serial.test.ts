@@ -5,6 +5,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { operations } from '../src/core/operations.ts';
 import { MAX_FILE_SIZE } from '../src/core/import-file.ts';
+import { exclusionRulesId } from '../src/core/cycle/conversation-exclusions.ts';
+import { DEFAULT_EXCLUDE_PATTERNS } from '../src/core/cycle/transcript-discovery.ts';
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import { makeSubagentHandler, type MessagesClient } from '../src/core/minions/handlers/subagent.ts';
 import { finalizeWriteAccounting } from '../src/core/minions/handlers/subagent-persistence.ts';
@@ -48,7 +50,7 @@ async function makeContext(lane: 'anthropic' | 'gateway' | 'oneshot'): Promise<M
     prompt: 'Write a note.', require_writes: true,
     model: lane === 'gateway' ? 'openai:gpt-5.2' : 'anthropic:claude-sonnet-4-6',
     allowed_tools: ['put_page'], allowed_slug_prefixes: ['wiki/personal/reflections/*'],
-    ...(lane === 'oneshot' ? { mode: 'oneshot', oneshot_slug_suffix: 'abc123' } : {}),
+    ...(lane === 'oneshot' ? { mode: 'oneshot', oneshot_slug_suffix: 'abc123', exclusion_rules: exclusionRulesId([...DEFAULT_EXCLUDE_PATTERNS]) } : {}),
   };
   const job = await queue.add('subagent', data, {}, { allowProtectedSubmit: true });
   return {

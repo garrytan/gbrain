@@ -14,6 +14,8 @@
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { exclusionRulesId } from '../src/core/cycle/conversation-exclusions.ts';
+import { DEFAULT_EXCLUDE_PATTERNS } from '../src/core/cycle/transcript-discovery.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import {
   makeSubagentHandler,
@@ -1047,6 +1049,8 @@ describe('resolveMaxOutputTokens model-aware default', () => {
 describe('oneshot mode dispatch (#4216)', () => {
   const PREFIXES = ['wiki/personal/reflections/*', 'wiki/originals/*'];
   const SUFFIX = 'abc123';
+  // What the synthesize phase stamps on every child; one without it is refused (conversation-exclusions-13603.test.ts).
+  const RULES = exclusionRulesId([...DEFAULT_EXCLUDE_PATTERNS]);
   const SLUG_A = `wiki/personal/reflections/2026-08-16-topic-${SUFFIX}`;
   const SLUG_B = `wiki/originals/ideas/2026-08-16-idea-${SUFFIX}`;
   const VALID = JSON.stringify({
@@ -1070,7 +1074,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: chatStub(VALID) });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     const result = await handler(ctx);
     expect(result.synth_mode_used).toBe('oneshot');
@@ -1087,7 +1091,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: chatStub(skip) });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     const result = await handler(ctx);
     expect(result.synth_mode_used).toBe('oneshot');
@@ -1103,7 +1107,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: chatStub(skip) });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     expect((await handler(ctx)).oneshot_skipped).toBe(true);
 
@@ -1124,7 +1128,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: spy });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     await engine.executeRaw(
       `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks)
@@ -1143,7 +1147,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: chatStub(JSON.stringify({ pages: [], skipped: false })) });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     await expect(handler(ctx)).rejects.toThrow('zero required put_page writes');
   });
@@ -1155,7 +1159,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: chatStub('not json at all') });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot',
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     const result = await handler(ctx);
     expect(result.result).toBe('agentic loop answered');
@@ -1204,7 +1208,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot',
       allowed_tools: allowedTools,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     const result = await handler(ctx);
     expect(result.synth_mode_used).toBe('agentic_fallback');
@@ -1263,7 +1267,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: spy });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: SUFFIX, exclusion_rules: RULES,
     });
     // Seed: one message (no terminal assistant row) + a completed oneshot ledger row.
     await engine.executeRaw(
@@ -1294,7 +1298,7 @@ describe('oneshot mode dispatch (#4216)', () => {
     const handler = makeSubagentHandler({ engine, client, _chat: chatStub(replayOutput) });
     const ctx = await makeCtx({
       prompt: 'synthesize', mode: 'oneshot', require_writes: true,
-      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: replaySuffix,
+      allowed_slug_prefixes: PREFIXES, oneshot_slug_suffix: replaySuffix, exclusion_rules: RULES,
     });
     const first = await handler(ctx);
     expect(first.synth_mode_used).toBe('oneshot');
