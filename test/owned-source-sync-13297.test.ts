@@ -88,6 +88,13 @@ test('a plain folder imports, then has nothing new', async () => withEnv(env, as
     writeFileSync(join(dir, 'example.md'), '# Example\n\nAn observation about acme-example.\n');
     expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true }, deadlineAtMs: Date.now() })).toMatchObject({ outcome: 'stopped' });
     expect(await lastSync(engine, id)).toBeNull();
+    // The slice runs out before the import reaches its first file.
+    const getSource = engine.getSource.bind(engine);
+    const slow = spyOn(engine, 'getSource').mockImplementation(async (...args: Parameters<BrainEngine['getSource']>) => { await new Promise(r => setTimeout(r, 50)); return getSource(...args); });
+    try {
+      expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true }, deadlineAtMs: Date.now() })).toMatchObject({ outcome: 'stopped', result: { added: 0 } });
+    } finally { slow.mockRestore(); }
+    expect(await lastSync(engine, id)).toBeNull();
     expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true } })).toMatchObject({ outcome: 'synced', result: { added: 1 } });
     expect(await runOwnedSourceSync(engine, { sourceId: id, holder, options: { noEmbed: true } })).toMatchObject({ outcome: 'up_to_date' });
   }

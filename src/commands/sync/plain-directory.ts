@@ -96,8 +96,9 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
     assertSourceFilesystemActive(true);
-    if (!(error instanceof ImportAbortError) || !error.partialResult || !signal?.aborted || currentJobSignal()?.aborted) throw error;
-    const partial = error.partialResult;
+    // A stop that lands before the first file throws the signal's own reason: nothing was imported yet.
+    const partial = error instanceof ImportAbortError ? error.partialResult : signal?.aborted && error === signal.reason ? { imported: 0, chunksCreated: 0, total: 0 } : undefined;
+    if (!partial || !signal?.aborted || currentJobSignal()?.aborted) throw error;
     return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: partial.imported, pagesAffected: [], chunksCreated: partial.chunksCreated,
       added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   }
