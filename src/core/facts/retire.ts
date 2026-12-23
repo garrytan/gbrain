@@ -26,11 +26,7 @@ export const connectorFactsSession = (sourceId: string, slug: string) => `connec
 
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string; source: string | null }
 
-/** The newest fact when an update is stored: `upTo` of its retirement, so facts read from the new text by another run stay. */
-export async function lastFactId(tx: Pick<BrainEngine, 'executeRaw'>): Promise<string> {
-  return (await tx.executeRaw<{ id: string }>('SELECT COALESCE(max(id), 0)::text AS id FROM facts'))[0]!.id;
-}
-
+/** `upTo`: the newest fact when the new text was stored, so facts another run read from it stay (facts/owed.ts). */
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext; upTo?: string }): Promise<RetireFactsResult> {
   const pattern = `${input.slug.replace(/[\\%_]/g, m => `\\${m}`)} %`;
   const rows = await engine.executeRaw<FactRow>(`SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts

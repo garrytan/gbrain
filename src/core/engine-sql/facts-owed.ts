@@ -1,7 +1,8 @@
 /**
  * The pages a sync or connector run saved and still owes their facts (#13122, src/core/facts/owed.ts): one `op_checkpoints`
  * row per page, written in the transaction that stores the page. `run` is the run that saved it, `text` the hash of the
- * text it wanted read. Checkpoint GC keeps the rows while their source lives.
+ * text it wanted read, `retire` the old facts an update withdraws: those up to the newest one when the text was stored.
+ * Checkpoint GC keeps the rows while their source lives.
  */
 import type { BrainEngine } from '../engine.ts';
 
@@ -9,20 +10,23 @@ type Raw = Pick<BrainEngine, 'executeRaw'>;
 
 export const FACTS_OWED_OP = 'facts-owed';
 
-export interface OwedFactsRow { page_id: string; run: string; text: string; remote: boolean; slug: string | null }
+export interface OwedFactsRow { page_id: string; run: string; text: string; remote: boolean; slug: string | null; retire: { reason: string; upTo: string } | null }
 
-export async function recordOwedFactsSql(raw: Raw, page: { sourceId: string; pageId: number; slug: string; run: string; text: string; remote: boolean }): Promise<void> {
-  await raw.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-    SELECT $1, $3::text, jsonb_build_array(jsonb_build_object('source_id',s.id,'incarnation',s.incarnation::text,'slug',$4::text,'run',$5::text,'text',$6::text,'remote',$7::boolean))
+export async function recordOwedFactsSql(raw: Raw, page: { sourceId: string; pageId: number; slug: string; run: string; text: string; remote: boolean; retireReason?: string }): Promise<{ upTo?: string }> {
+  const [row] = await raw.executeRaw<{ up_to: string | null }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+    SELECT $1, $3::text, jsonb_build_array(jsonb_build_object('source_id',s.id,'incarnation',s.incarnation::text,'slug',$4::text,'run',$5::text,'text',$6::text,'remote',$7::boolean,
+        'retire',CASE WHEN $8::text IS NOT NULL THEN jsonb_build_object('reason',$8::text,'upTo',(SELECT COALESCE(max(id),0)::text FROM facts)) END))
       FROM sources s WHERE s.id=$2
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
-  [FACTS_OWED_OP, page.sourceId, String(page.pageId), page.slug, page.run, page.text, page.remote]);
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()
+    RETURNING completed_keys->0->'retire'->>'upTo' AS up_to`,
+  [FACTS_OWED_OP, page.sourceId, String(page.pageId), page.slug, page.run, page.text, page.remote, page.retireReason ?? null]);
+  return row?.up_to != null ? { upTo: row.up_to } : {};
 }
 
 /** The source's owed pages, oldest first, by their current slug; null when the page is gone. */
 export async function listOwedFactsSql(raw: Raw, sourceId: string, limit: number): Promise<OwedFactsRow[]> {
   return raw.executeRaw<OwedFactsRow>(`SELECT c.fingerprint AS page_id, c.completed_keys->0->>'run' AS run, c.completed_keys->0->>'text' AS text,
-      (c.completed_keys->0->>'remote')::boolean AS remote, p.slug
+      (c.completed_keys->0->>'remote')::boolean AS remote, p.slug, NULLIF(c.completed_keys->0->'retire', 'null'::jsonb) AS retire
     FROM op_checkpoints c JOIN sources s ON s.id=c.completed_keys->0->>'source_id' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
     LEFT JOIN pages p ON p.id::text=c.fingerprint AND p.source_id=s.id AND p.deleted_at IS NULL
     WHERE c.op=$1 AND s.id=$2 ORDER BY c.updated_at, c.fingerprint LIMIT $3::integer`, [FACTS_OWED_OP, sourceId, limit]);

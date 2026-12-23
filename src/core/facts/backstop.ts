@@ -500,9 +500,7 @@ export async function runFactsBackstop(
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
           // #13122: a sync read this text from the stored page. Whoever stored another since decides whether that one is read.
-          if (ctx.durable && liveCompiledTruth !== null && computeExtractableContentHash(liveCompiledTruth) !== computeExtractableContentHash(parsedPage.compiled_truth)) {
-            return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
-          }
+          if (ctx.durable && liveCompiledTruth !== null && computeExtractableContentHash(liveCompiledTruth) !== computeExtractableContentHash(parsedPage.compiled_truth)) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
           offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {

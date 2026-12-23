@@ -316,6 +316,41 @@ for (const backend of testBackends()) {
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
 
+      test('a fact the new text of a changed day repeats survives another sync that finishes the day first', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        await slackRun(id, fake);
+        await work();
+        fake.channels[0]!.messages[0]!.text = `${decision(100)} ${decision(200)}`;
+        const other = async () => { await slackRun(id, fake); await work(); };
+        await slackRun(id, fake, {}, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        await other();
+        expect([await orders(id), calls]).toEqual([[100, 200], [[100], [100, 200]]]);
+      }, 60_000);
+
+      test('a changed day of a sync killed before it withdrew the old facts keeps only the new ones', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        await slackRun(id, fake);
+        await work();
+        fake.channels[0]!.messages[0]!.text = decision(200);
+        const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) => {
+          if (text.includes('source_session=$2 OR context=$3')) throw new LockStolenError('gbrain-sync');
+          return (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, text, params);
+        } }) as BrainEngine;
+        await slackRun(id, fake, {}, null, { db }).catch(() => undefined);
+        await work();
+        for (let run = 0; run < 2; run++) { await slackRun(id, fake); await work(); }
+        expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
+      }, 60_000);
+
+      test('a record that cannot be written costs no page', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) =>
+          (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, ...(params?.[0] === 'facts-owed' && text.startsWith('INSERT') ? ['SELECT 1/0'] as const : [text, params] as const)) }) as BrainEngine;
+        await slackRun(id, fake, {}, null, { db });
+        await work();
+        expect([await pageCount(id), await orders(id)]).toEqual([1, [100]]);
+      }, 60_000);
+
       test('a run over the page limit starts no paid call while it runs, nor after it was killed', async () => {
         const id = await connectorSource(SLACK), fake = workspace(53);
         await expect(slackRun(id, fake, {}, { days: 52, how: killed }, { reply: async nth => { if (nth === 52) await backgroundPass(); } })).rejects.toThrow();
