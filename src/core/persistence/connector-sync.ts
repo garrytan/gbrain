@@ -22,7 +22,7 @@ import { registerEngineView } from './switches.ts';
 import { SLUG_ROOT_MODE_SQL } from '../sync-anchor.ts';
 import { materializeTimeline, prepareCanonicalProjections } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
-import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor } from './journal.ts';
+import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor, yieldToEventLoop } from './journal.ts';
 import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, type WorktreeBinding } from './ownership.ts';
 import { hostIdFor } from './identity.ts';
 import { assertPersistenceAccepting, startPersistenceConsumer, waitForWrite, writeResponse } from './service.ts';
@@ -1206,6 +1206,8 @@ export class ManagedConnectorSync {
     const mayRetry = (row: WriteRequest | null) => (this.retryFailed || automatic) && row && ['failed', 'conflict'].includes(row.state) &&
       row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId);
     let admitted = false;
+    // A stop that came due while a page's preparation held the event loop fires here, before the page is admitted.
+    if (this.lease) { await yieldToEventLoop(); this.lease.signal.throwIfAborted(); }
     if (mayRetry(row)) {
       const failedRow = row!;
       const lock = this.binding ? await acquireWorktree(this.binding, 1000, undefined, this.engine) : null;

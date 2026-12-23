@@ -159,10 +159,12 @@ test('get and sync answer the same through a live serve, whose stdout stays JSON
     const served = await runSync(sync, 'b');
     expect({ sync: name(sync.args), ...comparable(served, 'b') }).toEqual({ sync: name(sync.args), ...comparable(direct.get(name(syncArgs(sync, 'a')))!, 'a') });
   }
-  // `sync --repo $UNSET` in a shell whose GBRAIN_SOURCE names a connector.
+  // `sync --repo $UNSET`, quoted or not, in a shell whose GBRAIN_SOURCE names a connector.
   writeFileSync(slackLog, '');
-  const dangling = await finish(start(['sync', '--repo', '--json'], undefined, { GBRAIN_SOURCE: 'chat-b' }));
-  expect({ code: dangling.code, message: JSON.parse(dangling.out).message, slack: readFileSync(slackLog, 'utf8') }).toEqual({ code: 1, message: '--repo requires a value.', slack: '' });
+  for (const args of [['sync', '--repo', '--json'], ['sync', '--json', '--repo', '']]) {
+    const dangling = await finish(start(args, undefined, { GBRAIN_SOURCE: 'chat-b' }));
+    expect({ code: dangling.code, message: JSON.parse(dangling.out).message, slack: readFileSync(slackLog, 'utf8') }).toEqual({ code: 1, message: '--repo requires a value.', slack: '' });
+  }
   for (const message of serveOut.split('\n').filter(Boolean)) expect(JSON.parse(message)).toMatchObject({ jsonrpc: '2.0' });
 }, 240_000);
 

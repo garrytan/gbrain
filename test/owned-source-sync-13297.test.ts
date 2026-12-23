@@ -185,13 +185,18 @@ test('a hosted run starts with its first poll, and ends when the process of its 
   const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((input: string, init: RequestInit) => String(input).startsWith('https://slack.com/')
     ? (reached++, new Promise((_, reject) => init.signal!.addEventListener('abort', () => { aborted = true; reject(init.signal!.reason); })))
     : real(input, init)) as typeof fetch);
-  const begin = async () => {
+  const begin = async (id = 'owned-orphan') => {
     const cli = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
     const run_id = randomUUID();
-    expect(await call({ action: 'start', run_id, args: ['--source', 'owned-orphan', '--no-embed'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false, pid: cli.pid })).toEqual({ hosted: true });
+    expect(await call({ action: 'start', run_id, args: ['--source', id, '--no-embed'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false, pid: cli.pid })).toEqual({ hosted: true });
     return { cli, run_id };
   };
-  const poll = async (run_id: string) => await call({ action: 'poll', run_id, after: 0 }) as unknown as SourceSyncPoll;
+  const read = new Map<string, number>();
+  const poll = async (run_id: string) => {
+    const poll = await call({ action: 'poll', run_id, after: read.get(run_id) ?? 0 }) as unknown as SourceSyncPoll;
+    read.set(run_id, poll.next);
+    return poll;
+  };
   try {
     // Its start arrived and its process ended before it could poll, or its only poll arrived after that.
     const late = await begin();
@@ -214,6 +219,36 @@ test('a hosted run starts with its first poll, and ends when the process of its 
     for (const end = Date.now() + 5_000; !aborted && Date.now() < end;) await new Promise(r => setTimeout(r, 50));
     expect(aborted).toBe(true);
     expect(await lastSync(engine, 'owned-orphan')).toBeNull();
+    // A CLI this process cannot see is not hosted.
+    expect(await call({ action: 'start', run_id: randomUUID(), args: ['--source', 'owned-orphan'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false, pid: running.cli.pid })).toEqual({ hosted: false });
+    // The owner is blocked with work at hand while the CLI ends: once free, it admits none of that work, so no page and no embedding follows.
+    const block = async (cli: ReturnType<typeof Bun.spawn>) => { cli.kill('SIGKILL'); await cli.exited; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500); };
+    const requests = async (id: string) => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1', [id]))[0]!.n;
+    const settled = async (run_id: string) => { for (const end = Date.now() + 20_000; Date.now() < end;) if (await poll(run_id).then(p => p.done, () => true)) return; throw new Error('the run did not end'); };
+    const plain = await boundSource(engine, {});
+    for (const n of [1, 2, 3]) writeFileSync(join(plain.dir, `example-${n}.md`), `# Example ${n}\n\nAn observation about acme-example.\n`);
+    const folderRun = await begin(plain.id);
+    const executeRaw = engine.executeRaw;
+    let blocked = 0;
+    const screen = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
+      const rows = await executeRaw.apply(this, args);
+      if (!blocked && args[1]?.[0] === 'managed-file-import') { blocked++; await block(folderRun.cli); }
+      return rows;
+    }) as BrainEngine['executeRaw']);
+    try { await settled(folderRun.run_id); } finally { screen.mockRestore(); }
+    expect(blocked).toBe(1);
+    expect(await requests(plain.id)).toBe(0);
+    expect(await lastSync(engine, plain.id)).toBeNull();
+    const chat = await begin();
+    const answer = slackFetch(slack);
+    fetchSpy.mockImplementation((async (input: string, init: RequestInit) => {
+      if (!String(input).startsWith('https://slack.com/')) return real(input, init);
+      if (String(input).includes('users.list')) { blocked++; await block(chat.cli); }
+      return answer(String(input), init);
+    }) as typeof fetch);
+    await settled(chat.run_id);
+    expect(blocked).toBe(2);
+    expect(await requests('owned-orphan')).toBe(0);
   } finally { fetchSpy.mockRestore(); _uninstallOutputCaptureForTests(); }
 }), 60_000);
 

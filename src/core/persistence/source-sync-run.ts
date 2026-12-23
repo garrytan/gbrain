@@ -61,10 +61,9 @@ const NOT_HOSTED = ['--all', '--watch', '--acknowledge-managed', '--break-lock',
 
 class HostedRun extends OutputCapture {
   /**
-   * `owner`: the CLI registration that started the run; no other one may read, answer or stop it. `cli`: that CLI's
-   * process, null when this one cannot see it (another PID namespace); then only its missing polls show that it left.
+   * `owner`: the CLI registration that started the run; no other one may read, answer or stop it. `cli`: that CLI's process.
    */
-  constructor(readonly owner: string, readonly brain: string, readonly cli: number | null) { super(); }
+  constructor(readonly owner: string, readonly brain: string, readonly cli: number) { super(); }
   /** The work, until the first poll starts it: a CLI that ended while its start was on the way never polls. */
   begin?: () => void;
   readonly controller = new AbortController();
@@ -81,7 +80,7 @@ class HostedRun extends OutputCapture {
     this.wake();
   }
   /** A CLI that a signal ended may not have reached a busy owner with its stop; its process being gone says the same. */
-  get orphaned(): boolean { return this.cli !== null && !isPidAlive(this.cli); }
+  get orphaned(): boolean { return !isPidAlive(this.cli); }
   wake(): void {
     for (const settle of [...this.waiting]) settle();
   }
@@ -143,6 +142,8 @@ async function startRun(engine: BrainEngine, id: string, owner: string, params: 
     || typeof env !== 'object' || env === null || Object.entries(env).some(([key, value]) => !(CALLER_ENV as readonly string[]).includes(key) || typeof value !== 'string' || value.length > 4_096)
     || (params.dry_run === true) !== args.includes('--dry-run')) throw invalid();
   if (runs.has(id)) return { hosted: true };
+  // A CLI whose process this one cannot see (another PID namespace) could end without a trace; it keeps its own path.
+  if (!isPidAlive(pid as number)) return { hosted: false };
   return withCallerShell(cwd, env as CallerEnv, async () => {
     if (!await hostsSync(engine, args as string[])) return { hosted: false };
     if (!runs.has(id)) hostRun(engine, id, args as string[], { owner, brain: brain as string | null, brainId: brain_id, interactive, pid: pid as number });
@@ -176,7 +177,7 @@ async function hostsSync(engine: BrainEngine, args: string[]): Promise<boolean> 
 }
 
 function hostRun(engine: BrainEngine, id: string, args: string[], client: { owner: string; brain: string | null; brainId: string; interactive: boolean; pid: number }): void {
-  const run = new HostedRun(client.owner, client.brainId, isPidAlive(client.pid) ? client.pid : null);
+  const run = new HostedRun(client.owner, client.brainId, client.pid);
   runs.set(id, run);
   let exitCode: number | null = null;
   const io: SyncRunIo = {

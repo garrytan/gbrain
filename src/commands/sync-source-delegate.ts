@@ -33,7 +33,7 @@ export async function maybeHostSourceSync(args: string[], config: GBrainConfig, 
   };
   const run_id = randomUUID();
   if (owner.engine !== 'pglite' || !await hosts(owner)) return false;
-  const start = await call({ action: 'start', run_id, args: args.map((arg, i) => args[i - 1] === '--repo' && !arg.startsWith('--') ? resolve(arg) : arg), cwd: hookSessionCwd(),
+  const start = await call({ action: 'start', run_id, args: args.map((arg, i) => args[i - 1] === '--repo' && arg && !arg.startsWith('--') ? resolve(arg) : arg), cwd: hookSessionCwd(),
     env: Object.fromEntries(CALLER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]])), brain: getCliOptions().brain ?? null, brain_id: brainId, pid: process.pid,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY), ...(args.includes('--dry-run') ? { dry_run: true } : {}) });
   if (start.hosted !== true) return false;
