@@ -13,6 +13,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import * as importFile from '../src/core/import-file.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
+import { LIBRARY_REPLY_WITHHELD } from '../src/core/libraries/session-mark.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { ARCHIVE_TIMEZONE_KEY, type ArchiveRunResult, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_BACKFILL_STATE_KEY, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
@@ -220,6 +223,49 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await turns()).toEqual(['a later question', 'first question', 'second question', 'yes', 'yes', 'yes']);
     for (const note of ['My own note.', 'A note at the end.']) expect((await archive()).split(note)).toHaveLength(2);
     expect(await page('2026-11-12')).not.toContain('note');
+  }, 120_000);
+
+  for (const activity of ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z']) test(`a note on a page an earlier release archived does not make a restarted chat look like it: last active ${activity}`, async () => {
+    writeFileSync(log, SYSTEM + user('Is it ready?') + assistant('Yes.\nDo not deploy until Friday.') + user('And the other one?') + assistant('Yes.'));
+    summary('2026-11-10T10:00:00.000Z', activity);
+    await run('2026-11-10T12:00:00Z');
+    const start = '2026-11-10T10:00:00.000Z';
+    await asEarlierRelease([['user', start, 'Is it ready?'], ['assistant', start, 'Yes.\nDo not deploy until Friday.'], ['user', start, 'And the other one?'], ['assistant', activity, 'Yes.']]);
+    await engine.executeRaw("UPDATE pages SET compiled_truth = compiled_truth || E'\\n\\nMy own note.', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
+    const saved = await page('2026-11-10');
+    writeFileSync(log, SYSTEM + user('Is it ready?') + assistant('Yes.') + user('And the other one?') + assistant('Yes.'));
+    writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, last_active_at: '2026-11-12T13:00:00.000Z' }));
+    for (const hour of ['14', '15']) await run(`2026-11-12T${hour}:00:00Z`);
+    expect(await page('2026-11-10')).toBe(saved);
+    expect((await page('2026-11-12')).match(/^\*\*/gm)).toHaveLength(4);
+  }, 120_000);
+
+  for (const release of ['before ids went by place', 'since']) test(`replies archived in full before library text counted keep their day when the session goes on, archived ${release}`, async () => {
+    const excerpt = fenceLibraryExcerpt({ librarySlug: 'sf-call-1906', citationId: 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef', text: 'Synthetic report of tents in the park.' });
+    const read = line({ type: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'mcp__gbrain__query', arguments: '{}' }] }) + line({ type: 'tool_result', tool_call_id: 'c1', content: excerpt });
+    writeFileSync(log, SYSTEM + user('question one') + read + assistant('answer one') + user('question two') + assistant('answer two'));
+    const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];
+    summary(start, end);
+    await run('2026-11-10T12:00:00Z');
+    expect((await turns()).filter(text => text === LIBRARY_REPLY_WITHHELD)).toHaveLength(2);
+    const said = [['user', start, 'question one'], ['assistant', start, 'answer one'], ['user', start, 'question two'], ['assistant', end, 'answer two']];
+    const times = (await readArchiveLedger(engine, 'conversations'))[0]!.times;
+    await asEarlierRelease(said);
+    if (release === 'since') {
+      const [row] = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+      const ids = said.map(([role, timestamp, text], position) => archiveMessageId({ role: role!, timestamp: timestamp!, text: text!, position }));
+      await engine.setConfig(row!.key, JSON.stringify({ ...JSON.parse(row!.value), ids, times }));
+    }
+    const [stored] = await engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
+    const full = stored!.body.replace(LIBRARY_REPLY_WITHHELD, 'answer one').replace(LIBRARY_REPLY_WITHHELD, 'answer two');
+    await engine.executeRaw('UPDATE pages SET compiled_truth = $1 WHERE slug = $2', [full, stored!.slug]);
+    appendFileSync(log, user('question three') + assistant('answer three'));
+    summary(start, '2026-11-12T13:00:00.000Z');
+    for (const hour of ['14', '15']) {
+      await run(`2026-11-12T${hour}:00:00Z`);
+      expect([...(await page('2026-11-10')).matchAll(/M\): (.*)$/gm)].map(m => m[1]!)).toEqual(['question one', 'answer one', 'question two', 'answer two']);
+      expect([...(await page('2026-11-12')).matchAll(/M\): (.*)$/gm)].map(m => m[1]!)).toEqual(['question three', LIBRARY_REPLY_WITHHELD]);
+    }
   }, 120_000);
 
   test('a log that lost messages keeps the archived turns', async () => {
