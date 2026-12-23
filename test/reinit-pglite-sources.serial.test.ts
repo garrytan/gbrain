@@ -180,6 +180,16 @@ describe('reinit-pglite leaves a brain that can be read alone', () => {
     expect(existsSync(b.bak)).toBe(false);
   }, 240_000);
 
+  test('a linked brain keeps the mark in its real folder', async () => {
+    const b = await oldBrain(async () => {}, brain => {
+      writeRepairFailedMarker(brain, { ts: 1, repair: 'failed-restored' });
+      renameSync(brain, `${brain}-real`);
+      symlinkSync(`${brain}-real`, brain);
+    });
+    await reinit(b, ['--json']);
+    expect(existsSync(join(`${b.brain}-real`, '.repair-failed.json'))).toBe(true);
+  }, 240_000);
+
   test('an embedding width the model does not have, and an existing backup, are refused before anything is read', async () => {
     const b = await oldBrain(async () => {}, noControlFile);
     const wide = await reinit(b, ['--json', '--embedding-dimensions', '16001']);

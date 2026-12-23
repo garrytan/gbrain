@@ -3,7 +3,7 @@
  * which note folders it knew. It carries nothing over. An import into a new brain would need every protection the old
  * one had (purges, exclude rules, access rules, private marks), and those are lost with the brain that cannot be read.
  */
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { configPath, gbrainPath } from '../core/config.ts';
@@ -79,7 +79,8 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
       throw error;
     }
     if (!existsSync(join(copy, 'PG_VERSION'))) return { damage: 'it holds no database', folders: [] };
-    clearRepairFailedMarker(copy); // a failed repair's mark is in the folder, so the copy has it; whether the copy can be read is what's asked here
+    // A failed repair's mark is in the folder, so the copy has it; whether the copy can be read is what's asked here. A linked brain is copied as a link.
+    if (!lstatSync(copy).isSymbolicLink()) clearRepairFailedMarker(copy);
     process.env.GBRAIN_PGLITE_WAL_REPAIR = 'off';
     // capability-refusal-ok: a private PGLite copy; the message is the answer
     try { await engine.connectForRestore({ engine: 'pglite', database_path: copy }); } catch (error) {
