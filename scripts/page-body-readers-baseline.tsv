@@ -614,8 +614,9 @@ src/core/persistence/page-purge.ts	tombstonePage	field	STREAM
 src/core/persistence/page-purge.ts	tombstonePage	sql	STREAM	
 src/core/persistence/prepared-maintenance.ts	stampMaintenancePage	call:serializePageToMarkdown	SEGW	
 src/core/persistence/prepared-maintenance.ts	verifyMaintenanceOutputs	call:serializePageToMarkdown	SEGW	
-src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	call:contentHash	META	
 src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	field	STREAM	
+src/core/persistence/purged-intent.ts	purgeableContentHashes	call:contentHash	META	pure move out of intentCarriesPurgedContent; hashes a parsed markdown write already in memory, never a stored page body
+src/core/persistence/purged-intent.ts	purgeableContentHashes	field	STREAM	pure move out of intentCarriesPurgedContent; hashes a parsed markdown write already in memory, never a stored page body
 src/core/persistence/reconcile-audit.ts	auditCanonicalSource	sql	META	
 src/core/persistence/reconcile-merge.ts	reconcileCanonical	field	INLINE	
 src/core/persistence/reconcile-prepare.ts	prepareReconcileMutation	call:serializePageToMarkdown	INLINE	
