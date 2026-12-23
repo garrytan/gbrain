@@ -617,6 +617,7 @@ src/core/persistence/prepared-maintenance.ts	verifyMaintenanceOutputs	call:seria
 src/core/persistence/purged-intent.ts	intentCarriesPurgedContent	field	STREAM	
 src/core/persistence/purged-intent.ts	purgeableContentHashes	call:contentHash	META	pure move out of intentCarriesPurgedContent; hashes a parsed markdown write already in memory, never a stored page body
 src/core/persistence/purged-intent.ts	purgeableContentHashes	field	STREAM	pure move out of intentCarriesPurgedContent; hashes a parsed markdown write already in memory, never a stored page body
+src/core/persistence/read-quote-guard.ts	storedBodyChunks	field	STREAM	yields an inline body whole and a segmented one from readSegmentedBody in chunks; the tool-call comparison never holds a segmented body (#13054)
 src/core/persistence/reconcile-audit.ts	auditCanonicalSource	sql	META	
 src/core/persistence/reconcile-merge.ts	reconcileCanonical	field	INLINE	
 src/core/persistence/reconcile-prepare.ts	prepareReconcileMutation	call:serializePageToMarkdown	INLINE	
