@@ -25,11 +25,14 @@ import { inferenceNote } from './subject-infer-write.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
 import { isNullLikeEntity } from './write-single.ts';
 
-/** One conversation fact's subject: the inferred entity, or why none was proven (`withdrawn` when the claim was withdrawn on it). */
+/**
+ * One conversation fact's subject: the inferred entity, or why none was proven (`withdrawn` when the claim was withdrawn
+ * on it at `withdrawnAt`, null for any visibility).
+ */
 export async function inferConversationSubject(engine: BrainEngine, sourceId: string, visibility: FactVisibility, fact: string,
-): Promise<InferResult | { slug: null; reason: 'withdrawn'; resolved: string[] }> {
+  withdrawnAt: FactVisibility | null = visibility): Promise<InferResult | { slug: null; reason: 'withdrawn'; resolved: string[] }> {
   const inferred = await inferFactSubject(engine, sourceId, { fact, mode: 'write', excludePrivate: visibility === 'world' });
-  if (inferred.slug !== null && await isFactWithdrawn(engine, sourceId, visibility, fact, inferred.slug)) return { slug: null, reason: 'withdrawn', resolved: [inferred.slug] };
+  if (inferred.slug !== null && await isFactWithdrawn(engine, sourceId, withdrawnAt, fact, inferred.slug)) return { slug: null, reason: 'withdrawn', resolved: [inferred.slug] };
   return inferred;
 }
 
@@ -70,7 +73,7 @@ export async function inferConversationSubjects<T extends { fact: string; entity
   const out: T[] = [];
   for (const [i, row] of rows.entries()) {
     if (!isNullLikeEntity(row.entity_slug)) { out.push(row); continue; }
-    const inferred = await inferConversationSubject(engine, sourceId, visibility, row.fact);
+    const inferred = await inferConversationSubject(engine, sourceId, visibility, row.fact, null);
     if (inferred.slug === null) misses?.set(i, { reason: inferred.reason, resolved: inferred.resolved });
     out.push(inferred.slug === null ? row : { ...row, entity_slug: inferred.slug, context: appendContextNote(row.context, inferenceNote(inferred.via)) });
   }

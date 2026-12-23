@@ -252,8 +252,8 @@ async function applySpeakerOwnerPatchInTx(tx: BrainEngine, manifest: Manifest, i
   const newToken = regularPageVersionToken(next.snapshot.page);
   const t = TERMINAL_AUDIT_SOURCE, n = NON_EXTRACTABLE_AUDIT_SOURCE;
   await tx.executeRaw(`UPDATE facts SET source_session=CASE WHEN source=$3 THEN $5 WHEN source=$4 THEN $6 END
-    WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL AND ((source=$3 AND source_session=$7) OR (source=$4 AND source_session=$8))`,
-  [source.id,item.slug,t,n,outcomeSession(t,item.slug,newToken),outcomeSession(n,item.slug,newToken),outcomeSession(t,item.slug,oldToken),outcomeSession(n,item.slug,oldToken)]);
+    WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL AND source=ANY(ARRAY[$3,$4]::text[]) AND starts_with(source_session, source || ':') AND right(source_session, length($7::text) + 1) = ':' || $7::text`,
+  [source.id,item.slug,t,n,outcomeSession(t,item.slug,newToken),outcomeSession(n,item.slug,newToken),oldToken]);
   await tx.executeRaw(`INSERT INTO extract_atoms_page_state(source_incarnation,page_id,content_hash,fail_count,tombstoned,partial_input_chars,input_sha256,updated_at)
     SELECT source_incarnation,page_id,$4,fail_count,tombstoned,partial_input_chars,input_sha256,updated_at FROM extract_atoms_page_state
     WHERE source_incarnation=$1 AND page_id=$2 AND content_hash=$3 ON CONFLICT DO NOTHING`, [source.incarnation,item.page_id,item.old_content_hash,item.new_content_hash]);

@@ -513,9 +513,11 @@ text, just as it keeps the file's earlier contents. Purge records those commits
 so no later sync stores the reason again ([purge and
 reasons](page-history.md#purge-and-reasons)).
 
-`forget` **expires**: the fact stops being recalled, cannot be saved again in
-the same source and visibility, and its row is struck in the page's Markdown.
-The text stays in the row, the file, page history and backups.
+`forget` **expires**: the fact stops being recalled, and its row is struck in
+the page's Markdown. No extraction saves the claim again in that source,
+whatever visibility it would give it, and `remember` refuses it at the
+visibility it was forgotten at. The text stays in the row, the file, page
+history and backups.
 
 The struck rows are written first: every page file that carries the claim is
 published in one write (one Git commit on a source that commits through
@@ -528,12 +530,14 @@ can save that claim again until it is forgotten there. A fact saved without an
 entity is a row of the `memory/unattributed` page, so its withdrawal has a file
 too.
 
-Automatic extraction (sync import, `put_page`, `extract_facts`, the sweep)
-skips a candidate whose exact claim was forgotten in that source and visibility
+Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
+pages, the sweep) skips a candidate whose exact claim was forgotten in that
+source, at either visibility,
 and still saves the other facts it found about the same entity; the entity and
 completion write receipts and the extraction result count the skips as
 `withdrawn_skipped`, and a group of only forgotten claims completes with nothing
-inserted. Explicitly remembering the forgotten claim still refuses with
+inserted. A conversation page whose new extraction finds only such claims keeps
+the facts it already had. Explicitly remembering the forgotten claim still refuses with
 `fact_withdrawn`, and a purge tombstone still refuses the whole write with
 `purged_content`. A claim forgotten after an extraction's facts were prepared
 refuses that entity's write with `revision_conflict` and a detail naming the
@@ -579,9 +583,11 @@ What one purge does, in one transaction:
   derivers record) and marks them `needs_rederive`; the receipt reports them as
   `retained_inactive`, not as removed text;
 - records a text-free tombstone: the claim's fingerprint, its source,
-  visibility, entity, request id and reason. Any later write of the same
-  normalized claim is refused with `purged_content`, and a stale file, re-sync
-  or revert drops the row on import. The tombstone applies to the whole brain:
+  visibility, entity, request id and reason. Remembering or extracting the same
+  normalized claim later is refused or skipped at either visibility
+  (`purged_content`), and a stale file, re-sync or revert drops the purged row
+  on import. A row with the other visibility is a separate fact that the purge
+  did not remove, so an import keeps it. The tombstone applies to the whole brain:
   it refuses a member's save on its own member page too, even when that member
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.
