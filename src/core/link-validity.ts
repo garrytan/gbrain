@@ -9,7 +9,7 @@
  * - `buildRelationshipState` turns that evidence into stints. It reads only the
  *   evidence, never arrival order, so any ingestion order yields the same state.
  * - `link_relationships` stores the state per read scope; readers filter with
- *   `relationshipFilter`, a primary-key probe. A relationship with no state
+ *   `relationshipFilterSql`, a primary-key probe. A relationship with no state
  *   row reads as live, so a lagging projection never hides an edge.
  * - `closeContradiction` is the date arithmetic applied after something (an LLM
  *   verdict, a declared single-value relation) says two relationships cannot
@@ -18,7 +18,6 @@
  * Pure module except the SQL fragment builders; no engine imports.
  */
 import type { PageReadScope } from './types.ts';
-import { sqlFragment, trustedSql, type SqlFragment } from './engine-sql/fragment.ts';
 import { currentCallerAccess, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
 
 export type RelationSemantics = 'state' | 'event' | 'reference';
@@ -425,52 +424,42 @@ function compareIsoDate(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A validated YYYY-MM-DD date (or exclusive 10000-01-01 upper bound; never user free text). */
-function checkedDate(date: string): string {
+/**
+ * SQL for a validated YYYY-MM-DD date (or exclusive 10000-01-01 upper bound; never user free text): bound to `params`, or
+ * a literal without them. Bound as text, because postgres.js reads a `date` parameter with `new Date`, which rejects 10000-01-01.
+ */
+function dateSql(date: string, params?: unknown[]): string {
   if (date !== MAX_EXCLUSIVE_END && !isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
-  return date;
+  return params ? `$${params.push(date)}::text::date` : `DATE '${date}'`;
 }
 
-/** Bound as text: postgres.js would serialize a `date` parameter through `new Date`, which can't read 10000-01-01. */
-const dateFragment = (date: string): SqlFragment => sqlFragment`${checkedDate(date)}::text::date`;
-const dateParam = (date: string, params: unknown[]): string => `$${params.push(checkedDate(date))}::text::date`;
-
 /**
- * WHERE-clause fragment for a `links` row alias. Renders `TRUE` when no
- * filtering applies. Dates are validated and bound, so a read keeps one
- * prepared statement whatever date it names (#12516).
+ * WHERE-clause fragment for a `links` row alias. Returns `TRUE` when no
+ * filtering applies. Dates are validated and bound to `params`, the values of
+ * the statement so far, so a read keeps one prepared statement whatever date it
+ * names (#12516). Without `params` they are literals, for one-off statements.
  *
  * A row passes when its relationship has no state row (reference type, or not
  * yet refreshed), its type is liveness-exempt (outside `ended` reads), or its
  * state row matches the requested status.
  */
-export function relationshipFilter(linkAlias: string, opts: EdgeTemporalOpts = {}): SqlFragment {
+export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts = {}, params?: unknown[]): string {
   const status = opts.status ?? 'live';
-  if (opts.disabled || (status === 'all' && !opts.during)) return sqlFragment`TRUE`;
+  if (opts.disabled || (status === 'all' && !opts.during)) return 'TRUE';
   const scope = opts.excludePrivate ? 'world' : 'all';
-  const day = opts.asOf ? dateFragment(opts.asOf) : sqlFragment`(now() AT TIME ZONE 'UTC')::date`;
-  const probe = trustedSql(`lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id
-      AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`);
-  const exempt = trustedSql(livenessExemptSql);
+  const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id
+      AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
   if (opts.during) {
-    const range = sqlFragment`daterange(${dateFragment(opts.during.from)}, ${dateFragment(opts.during.until)})`;
-    return sqlFragment`NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${exempt} AND NOT (lr.valid_ranges && ${range}))`;
+    const range = `daterange(${dateSql(opts.during.from, params)}, ${dateSql(opts.during.until, params)})`;
+    return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND NOT (lr.valid_ranges && ${range}))`;
   }
+  const day = opts.asOf ? dateSql(opts.asOf, params) : `(now() AT TIME ZONE 'UTC')::date`;
   if (status === 'ended') {
-    return sqlFragment`EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state'
+    return `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state'
       AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`;
   }
-  const disputedClause = trustedSql(opts.asOf ? ' OR lr.disputed' : '');
-  return sqlFragment`NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${exempt} AND (NOT (lr.valid_ranges @> ${day})${disputedClause}))`;
-}
-
-/**
- * `relationshipFilter` as text, for a statement built as text: its dates go to `params`. Without `params` they are
- * inlined as literals, which is for one-off statements only: every date is then a statement of its own.
- */
-export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts = {}, params?: unknown[]): string {
-  const { strings, values } = relationshipFilter(linkAlias, opts);
-  return strings.reduce((text, next, i) => `${text}${params ? `$${params.push(values[i - 1])}` : `DATE '${values[i - 1]}'`}${next}`);
+  const disputedClause = opts.asOf ? ' OR lr.disputed' : '';
+  return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day})${disputedClause}))`;
 }
 
 export interface CutoffRelationshipFilterOpts extends EdgeTemporalOpts {
@@ -545,15 +534,15 @@ export function temporalRelationshipFilterSql(
     return relationshipFilterSql(linkAlias, opts, params);
   }
 
-  const day = opts.asOf
-    ? opts.during ? '' : dateParam(opts.asOf, params)
+  const day = opts.during ? '' : opts.asOf
+    ? dateSql(opts.asOf, params)
     : hasCutoff
       ? `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`
       : `(now() AT TIME ZONE 'UTC')::date`;
   const scope = opts.excludePrivate ? 'world' : 'all';
   const canUseCachedScope = hasCutoff && !customOriginPolicy;
   const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
-  const fastSql = (opts.asOf || opts.during)
+  const fastSql = () => (opts.asOf || opts.during)
     ? relationshipFilterSql(linkAlias, opts, params)
     : status === 'ended'
       ? `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state' AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`
@@ -617,8 +606,8 @@ export function temporalRelationshipFilterSql(
 
   let preSql: string;
   if (opts.during) {
-    const fromDay = dateParam(opts.during.from, params);
-    const untilDay = dateParam(opts.during.until, params);
+    const fromDay = dateSql(opts.during.from, params);
+    const untilDay = dateSql(opts.during.until, params);
     const stateStartsInWindow = `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start' AND occurred_on >= ${fromDay} AND occurred_on < ${untilDay})`;
     const eventOverlapsWindow = `(NOT ${hasAnyEvent} OR EXISTS (SELECT 1 FROM vis_t WHERE occurred_on < ${untilDay}))`;
     preSql = `(${linkAlias}.link_type = ANY(${exemptParam})
@@ -639,7 +628,7 @@ export function temporalRelationshipFilterSql(
   }
 
   const evalPred = canUseCachedScope
-    ? `(CASE WHEN (EXISTS (SELECT 1 FROM all_a WHERE NOT is_pre) OR EXISTS (SELECT 1 FROM all_t WHERE NOT is_pre)) THEN (${preSql}) ELSE (${fastSql}) END)`
+    ? `(CASE WHEN (EXISTS (SELECT 1 FROM all_a WHERE NOT is_pre) OR EXISTS (SELECT 1 FROM all_t WHERE NOT is_pre)) THEN (${preSql}) ELSE (${fastSql()}) END)`
     : `(${preSql})`;
 
   return `(${outerOriginVisible} AND EXISTS (

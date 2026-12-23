@@ -121,16 +121,17 @@ for (const backend of testBackends()) describe(`[${backend}] a relationship read
     expect(await statements() - before).toBe(0);
   }, 60_000);
 
-  test('an ended relationship, an open-ended window and a day beside a window read the same with and without a cutoff', async () => {
+  test('an ended relationship, an open-ended window and a day beside a window read the same with and without a cutoff or an origin rule of the caller', async () => {
     for (const temporal of [
       { status: 'ended', asOf: '2024-05-01' }, { during: { from: '9999-01-01', until: '10000-01-01' } }, { asOf: '2024-03-15', during: { from: '2024-03-01', until: '2024-06-01' } },
     ] satisfies EdgeTemporalOpts[]) {
       const expected = temporal.during ? temporal.asOf ? [ACME, WIDGET] : [WIDGET] : [ACME];
-      for (const cutoff of [{}, { beforeDate: '2100-01-01T00:00:00Z' }]) {
+      const originRule = { excludePrivate: true, originPublicFilter: (alias: string) => `${alias}.id > 0` };
+      for (const cutoff of [{}, { beforeDate: '2100-01-01T00:00:00Z' }, originRule, { ...originRule, beforeDate: '2100-01-01T00:00:00Z' }]) {
         const params: unknown[] = [alice];
         const filter = temporalRelationshipFilterSql('l', { ...temporal, ...cutoff }, params);
         const rows = await engine.executeRaw<{ slug: string }>(`SELECT t.slug FROM links l JOIN pages t ON t.id = l.to_page_id WHERE l.from_page_id = $1 AND ${filter} ORDER BY 1`, params);
-        expect([temporal, cutoff, rows.map(r => r.slug)]).toEqual([temporal, cutoff, expected]);
+        expect([temporal, Object.keys(cutoff), rows.map(r => r.slug)]).toEqual([temporal, Object.keys(cutoff), expected]);
       }
     }
     expect(() => temporalRelationshipFilterSql('l', { asOf: "2024-01-01'; DROP TABLE links; --" }, [])).toThrow();
