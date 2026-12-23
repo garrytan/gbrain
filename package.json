@@ -77,7 +77,6 @@
     "verify": "bash scripts/run-verify-parallel.sh",
     "check:source-config-leak": "bash scripts/check-source-config-leak.sh",
     "check:no-pii-agent-voice": "bash scripts/check-no-pii-in-agent-voice.sh",
-    "check:synthetic-corpus-privacy": "bash scripts/check-synthetic-corpus-privacy.sh",
     "check:system-of-record": "bash scripts/check-system-of-record.sh",
     "check:admin-scope-drift": "bash scripts/check-admin-scope-drift.sh",
     "check:cli-exec": "bash scripts/check-cli-executable.sh",
