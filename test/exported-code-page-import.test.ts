@@ -11,7 +11,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -34,6 +34,7 @@ import { readExportPages } from '../src/core/export-snapshot.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { CODE_FILE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { compareInlineExportFile } from '../src/core/persistence/git-gap.ts';
+import { screenSyncImport } from '../src/core/persistence/sync-prepare.ts';
 import { intentCarriesPurgedContent } from '../src/core/persistence/purged-intent.ts';
 import { findCodeDef } from '../src/commands/code-def.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
@@ -608,6 +609,20 @@ for (const backend of testBackends()) {
           commitAll(root);
         } });
       }, 120_000);
+
+      test('a pinned commit older than the page and its file is not imported over a newer privacy label', async () => {
+        const slug = 'src-planner-py';
+        const root = tempDir('pinned');
+        const pinned = asExported(PLANNER);
+        const labelled = pinned.replace('type: code\n', 'type: code\nvisibility: private\n');
+        write(root, `${slug}.md`, labelled);
+        await importFromFile(target, join(root, `${slug}.md`), `${slug}.md`, { noEmbed: true });
+        const base = await target.readPageSnapshot(slug, { sourceId: 'default' });
+        expect(base!.page.frontmatter.visibility).toBe('private');
+        const screened = screenSyncImport({ content: pinned, rawHash: createHash('sha256').update(labelled).digest('hex'), lineEndingOnly: false, slug,
+          sourcePath: `${slug}.md`, path: `${slug}.md`, root, snapshot: base, base, renamed: false });
+        expect({ status: screened.screen.status, newerWorkingTree: screened.newerWorkingTree }).toEqual({ status: 'published', newerWorkingTree: true });
+      }, 60_000);
 
       test('a sync of an older commit does not undo a privacy label the page gained since', async () => {
         const slug = 'src-planner-py';
