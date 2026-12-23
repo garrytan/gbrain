@@ -32598,7 +32598,9 @@ class KeptTurnStore {
     if (!session)
       return messages;
     const digests = historyDigests(messages);
+    session.running = false;
     dropRewritten(session, digests);
+    killPending(session, digests);
     if (session.turns.length || session.core)
       forgetAll(session, digests);
     return placeKept(this, session, messages);
@@ -32663,6 +32665,12 @@ function killThinking(session, from, digests, replace = false) {
     session.deadFrom = Math.min(session.deadFrom ?? from, from);
   const kept = replace ? [] : session.dead.filter((d) => d.from < from);
   session.dead = from < to ? [...kept, { from, to, through: digests[to] }] : kept;
+}
+function killPending(session, digests) {
+  const from = session.deadFrom;
+  session.deadFrom = undefined;
+  if (from !== undefined)
+    killThinking(session, from, digests);
 }
 function forgetAll(session, digests) {
   killThinking(session, 0, digests);
@@ -33205,7 +33213,7 @@ async function assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserM
   };
 }
 var MAX_CORE_UPDATES = 3;
-var keptSessionKey = (p) => [p.workspaceDir, p.sessionKey ?? "", p.sessionId].join("\x00");
+var keptSessionKey = (p) => `${p.workspaceDir}\x00${p.sessionId || p.sessionKey || ""}`;
 function onlyAdds(before, after) {
   const now = new Set(after.split(`
 `));
@@ -33271,13 +33279,11 @@ async function assembleKept(params, handedBack, attempt = 0) {
   const at = inBand ? history.length - 1 : history.length;
   const prompt = promptDigest(resolveCurrentPromptText(params));
   const last = session.turns[session.turns.length - 1];
-  const running = !(params.hasCurrentPrompt || inBand) || handedBack && last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === "toolResult");
+  const running = handedBack && (!(params.hasCurrentPrompt || inBand) || last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === "toolResult"));
   session.running = running;
   dropRewritten(session, digests);
-  if (!running && session.deadFrom !== undefined) {
-    killThinking(session, session.deadFrom, digests);
-    session.deadFrom = undefined;
-  }
+  if (!running)
+    killPending(session, digests);
   if (!running || !session.core || session.withdrawalVersion !== version) {
     const [core, shown] = await Promise.all([
       params.buildCoreParts(history, params.tokenBudget, session.turns.some((t) => t.parts.atRisk)),

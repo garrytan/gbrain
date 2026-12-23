@@ -270,6 +270,13 @@ describe('text the brain no longer shows leaves the chat', () => {
     expect(textOf((await ask(history, BUDGET)).messages)).not.toContain(ALICE);
   }));
 
+  test('a page made private, then a message without text', inBrains(async (brain) => {
+    const ask = asking(withCore(brain, { text: 'Core.', identity: 'v2/gen=1' }));
+    await ask([], BUDGET);
+    await writePage(brain, ALICE, { frontmatter: { visibility: 'private' } });
+    expect(textOf((await ask([{ role: 'user', content: BUDGET }, { role: 'assistant', content: [{ type: 'text', text: 'Answered.' }] }], '')).messages)).not.toContain(ALICE);
+  }));
+
   test('a page removed while the same question is still running', inBrains(async (brain) => {
     const engine = withCore(brain, { text: 'Core.', identity: 'v2/gen=1' });
     const ask = (messages: Msg[], prompt = BUDGET) => asking(engine)(messages, prompt);
@@ -319,9 +326,13 @@ describe('text the brain no longer shows leaves the chat', () => {
     expect(textOf((await asking(engine, { sessionKey: 'agent:main:telegram:group:42' })(own.messages, 'Hi')).messages)).not.toContain(ALICE);
     expect(textOf((await asking(engine, { runtimeSettings: {}, model: 'gemini-4-neon' })(own.messages, BUDGET)).messages)).not.toContain('gbrain_turn_context');
     const answered: Msg[] = [{ role: 'user', content: BUDGET }, { role: 'assistant', content: [{ type: 'thinking', thinking: '4200 crowns, says the pointer' }, { type: 'text', text: 'Answered.' }] }];
-    const other = asking(engine, { senderIsOwner: false });
-    expect(textOf((await other(answered, 'Hi')).messages)).not.toContain('4200 crowns');
-    expect(textOf((await other([...answered, { role: 'user', content: 'Hi' }], 'Hi again')).messages)).not.toContain('4200 crowns');
+    for (const [i, over] of [{ senderIsOwner: false }, { sessionKey: 'agent:main:telegram:group:42' }].entries()) for (const midway of [false, true]) {
+      const sessionId = `s-${i}-${midway}`, other = asking(engine, { sessionId, ...over });
+      const start = await asking(engine, { sessionId })([], BUDGET);
+      if (midway) expect(textOf((await other(start.messages, BUDGET)).messages)).not.toContain(ALICE);
+      expect(textOf((await other(answered, 'Hi')).messages)).not.toContain('4200 crowns');
+      expect(textOf((await other([...answered, { role: 'user', content: 'Hi' }], 'Hi again')).messages)).not.toContain('4200 crowns');
+    }
   }));
 });
 

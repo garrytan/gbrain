@@ -9,7 +9,7 @@ import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.t
 import { shownPageKey, type ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
 import {
-  dropRewritten, forgetAll, historyDigests, keptTokens, killThinking, placeKept, promptDigest, standing, takeOut,
+  dropRewritten, forgetAll, historyDigests, keptTokens, killPending, killThinking, placeKept, promptDigest, standing, takeOut,
   type KeptParts, type KeptSession, type KeptTurnStore, type PartName, type ShownPage,
 } from './kept-turns.ts';
 import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
@@ -701,7 +701,8 @@ async function assembleTailEphemeral(
 /** After this many additions the newest core memory moves into the system prompt again, so copies don't pile up. */
 const MAX_CORE_UPDATES = 3;
 
-const keptSessionKey = (p: AssembleTurnParams) => [p.workspaceDir, p.sessionKey ?? '', p.sessionId].join('\0');
+/** By session id alone, so a chat that comes back under another session key is still the same chat. */
+const keptSessionKey = (p: AssembleTurnParams) => `${p.workspaceDir}\0${p.sessionId || p.sessionKey || ''}`;
 
 /** True when every line of the old core memory is still in the new one; the size in its heading may change. */
 function onlyAdds(before: string, after: string): boolean {
@@ -772,15 +773,12 @@ async function assembleKept(params: AssembleTurnParams, handedBack: boolean, att
   const at = inBand ? history.length - 1 : history.length;
   const prompt = promptDigest(resolveCurrentPromptText(params));
   const last = session.turns[session.turns.length - 1];
-  // Only a question that is being answered hands back what gbrain added; the same words asked again come from the clean transcript.
-  const running = !(params.hasCurrentPrompt || inBand)
-    || (handedBack && last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === 'toolResult'));
+  // Only a question that is being answered hands back what gbrain added; anything else comes from the clean transcript and is checked.
+  const running = handedBack && (!(params.hasCurrentPrompt || inBand)
+    || (last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === 'toolResult')));
   session.running = running;
   dropRewritten(session, digests);
-  if (!running && session.deadFrom !== undefined) {
-    killThinking(session, session.deadFrom, digests);
-    session.deadFrom = undefined;
-  }
+  if (!running) killPending(session, digests);
 
   if (!running || !session.core || session.withdrawalVersion !== version) {
     const [core, shown] = await Promise.all([

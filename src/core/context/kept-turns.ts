@@ -107,7 +107,9 @@ export class KeptTurnStore {
     const session = this.sessions.get(key);
     if (!session) return messages;
     const digests = historyDigests(messages);
+    session.running = false;
     dropRewritten(session, digests);
+    killPending(session, digests);
     if (session.turns.length || session.core) forgetAll(session, digests);
     return placeKept(this, session, messages);
   }
@@ -176,6 +178,13 @@ export function killThinking(session: KeptSession, from: number, digests: readon
   if (session.running || from >= to) session.deadFrom = Math.min(session.deadFrom ?? from, from);
   const kept = replace ? [] : session.dead.filter((d) => d.from < from);
   session.dead = from < to ? [...kept, { from, to, through: digests[to]! }] : kept;
+}
+
+/** At a new question: the thinking of an answer whose text was taken out before it was in the history. */
+export function killPending(session: KeptSession, digests: readonly string[]): void {
+  const from = session.deadFrom;
+  session.deadFrom = undefined;
+  if (from !== undefined) killThinking(session, from, digests);
 }
 
 /** Take out everything gbrain added, with all thinking so far. */
