@@ -457,6 +457,24 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect((await purge()).slugs).toEqual(['people/dan-example']);
   }), TIMEOUT);
 
+  test('the automatic purge keeps what sync deleted under a claim no record explains when another page has the same text', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    await put(engine, 'people/bob-example', page('bob Example', 'Text that was saved but never committed.'));
+    await put(engine, 'people/bob-example', page('bob Example', 'Later text.'));
+    await claimByPerson(engine, dir);
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    const file = (name: string) => join(dir, 'people', `${name}-example.md`);
+    writeFileSync(file('robert'), readFileSync(file('bob'))); commit(b); await sync(b);
+    rmSync(file('bob')); commit(b); await sync(b);
+    const hashes = await engine.executeRaw<{ content_hash: string }>("SELECT DISTINCT content_hash FROM pages WHERE slug IN ('people/bob-example','people/robert-example')");
+    expect(hashes).toHaveLength(1);
+    const kept = await purgeAfter73Hours(engine);
+    expect(kept.slugs).toEqual([]);
+    expect(kept.blocked.map(row => [row.slug, row.code])).toEqual([['people/bob-example', 'sync_delete_unreviewed']]);
+    expect((await engine.getVersions('people/bob-example', { sourceId: 'default' })).some(version => version.compiled_truth.includes('never committed'))).toBe(true);
+  }), TIMEOUT);
+
   test('the automatic purge keeps what sync deleted under a claim no record explains after its folder is gone and the source points elsewhere', () => brain({ git: true }, async b => {
     const { engine, dir, home } = b;
     await sync(b);
