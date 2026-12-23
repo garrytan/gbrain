@@ -1,0 +1,90 @@
+/**
+ * What each collector did, written by the collector itself: a row per run with its result and reason, and a promise of
+ * when it will report next. A collector that dies keeps no promise, so its last "working" runs out by itself.
+ * `messageConnection` turns the record into the row GHome shows (`GET /admin/api/v1/message-connections`).
+ */
+import type { MessageQueue } from './queue.ts';
+import type { MessageApp } from './types.ts';
+
+export type MessageState = 'off' | 'working' | 'failing' | 'needs_you';
+
+export interface MessageConnection {
+  app: MessageApp;
+  state: MessageState;
+  account_label: string | null;
+  last_message_at: string | null;
+  last_ok_at: string | null;
+  report_good_until: string | null;
+  off_since: string | null;
+  unsaved_messages: number;
+  problem: { code: string; message: string; since: string } | null;
+}
+
+/** Problems that only the owner can end; anything else GBrain retries by itself. */
+const OWNER_PROBLEMS: ReadonlySet<string> = new Set(['logged_out', 'full_disk_access', 'mac_locked_out']);
+
+const iso = (ms: number | string | null | undefined): string | null => (ms === null || ms === undefined ? null : new Date(Number(ms)).toISOString());
+
+export type RunResult = { ok: true; received: number } | { ok: false; code: string; message: string; received?: number };
+
+export function turnOn(queue: MessageQueue, account: string | null, now: number = Date.now()): void {
+  queue.tx(() => {
+    queue.set('on', '1');
+    queue.set('off_since', null);
+    queue.set('on_since', String(now));
+    if (account !== null) queue.set('account_label', account);
+    queue.set('good_until', null);
+    queue.set('problem', null);
+  });
+}
+
+export function turnOff(queue: MessageQueue, now: number = Date.now()): void {
+  queue.tx(() => {
+    queue.set('on', null);
+    queue.set('off_since', String(now));
+    queue.set('good_until', null);
+    queue.set('problem', null);
+  });
+}
+
+export const isOn = (queue: MessageQueue): boolean => queue.get('on') === '1';
+
+export function startRun(queue: MessageQueue, now: number = Date.now()): number {
+  return Number(queue.db.query('INSERT INTO runs(started_at) VALUES(?)').run(now).lastInsertRowid);
+}
+
+/** Ends a run with what happened. `goodForMs`: how long until the next report is due at the latest. */
+export function finishRun(queue: MessageQueue, run: number, result: RunResult, goodForMs: number, now: number = Date.now()): void {
+  queue.tx(() => {
+    queue.db.query('UPDATE runs SET finished_at=?, ok=?, code=?, message=?, received=? WHERE id=?')
+      .run(now, result.ok ? 1 : 0, result.ok ? null : result.code, result.ok ? null : result.message, result.received ?? 0, run);
+    queue.set('good_until', String(now + goodForMs));
+    if (result.ok) {
+      queue.set('last_ok_at', String(now));
+      queue.set('problem', null);
+      return;
+    }
+    const before = queue.get('problem');
+    const prior = before ? JSON.parse(before) as { code: string; since: number } : null;
+    queue.set('problem', JSON.stringify({ code: result.code, message: result.message, since: prior?.code === result.code ? prior.since : now }));
+  });
+}
+
+export function messageConnection(queue: MessageQueue): MessageConnection {
+  const on = isOn(queue);
+  const own = queue.get('problem');
+  const collecting = own ? JSON.parse(own) as { code: string; message: string; since: number } : null;
+  const saving = queue.saveProblem();
+  const problem = !on ? null : collecting ?? (saving && { code: 'save_failed', message: saving.message, since: saving.since });
+  return {
+    app: queue.app,
+    state: !on ? 'off' : !problem ? 'working' : OWNER_PROBLEMS.has(problem.code) ? 'needs_you' : 'failing',
+    account_label: queue.get('account_label'),
+    last_message_at: queue.newestSentAt(),
+    last_ok_at: iso(queue.get('last_ok_at')),
+    report_good_until: on ? iso(queue.get('good_until') ?? queue.get('on_since')) : null,
+    off_since: iso(queue.get('off_since')),
+    unsaved_messages: queue.unsavedCount(),
+    problem: problem && { code: problem.code, message: problem.message, since: iso(problem.since)! },
+  };
+}

@@ -12413,10 +12413,14 @@ var init_speaker_owner = __esm(() => {
   SPEAKER_OWNER_CONNECTOR_KINDS = CONNECTOR_AUTHOR_KINDS.filter((kind) => kind !== "meetings");
 });
 
+// src/core/messages/types.ts
+var init_types3 = () => {};
+
 // src/core/content-sanity.ts
 var DEFAULT_BYTES_WARN = 50000, BUILT_IN_JUNK_PATTERNS;
 var init_content_sanity = __esm(() => {
   init_page_size_policy();
+  init_types3();
   BUILT_IN_JUNK_PATTERNS = Object.freeze([
     {
       name: "cloudflare_attention_required",
@@ -13720,7 +13724,7 @@ function utcTimestamp(v) {
   return Number.isNaN(ms) ? v : new Date(ms).toISOString();
 }
 var TRANSCRIPT_JSONL_HARD_CAP, TRANSCRIPT_EXPORT_JSON_HARD_CAP, HARNESS_FORMATS;
-var init_types3 = __esm(() => {
+var init_types4 = __esm(() => {
   init_sync();
   init_session_mark();
   TRANSCRIPT_JSONL_HARD_CAP = 50 * 1024 * 1024;
@@ -13752,7 +13756,7 @@ var init_render = __esm(() => {
   init_harvest_lint();
   init_batch_rows();
   init_outside_content();
-  init_types3();
+  init_types4();
   init_session_mark();
   init_outside_content();
   PART_TARGET_BYTES = Math.floor(DEFAULT_BYTES_WARN * 0.9);
@@ -14545,7 +14549,7 @@ var init_document = __esm(() => {
 
 // src/core/page-state/types.ts
 var PageSnapshotAmbiguousError, REVISION_BACKFILL_PENDING = "backfill_pending";
-var init_types4 = __esm(() => {
+var init_types5 = __esm(() => {
   PageSnapshotAmbiguousError = class PageSnapshotAmbiguousError extends Error {
     constructor() {
       super("Multiple readable pages match this identifier.");
@@ -14730,7 +14734,7 @@ var init_snapshot = __esm(() => {
   init_page_shape();
   init_sql();
   init_utils();
-  init_types4();
+  init_types5();
 });
 
 // src/core/page-snapshot-batch.ts
@@ -14878,7 +14882,7 @@ var PAGE_SNAPSHOT_BATCH_MAX_BYTES, pageSnapshotKey = (sourceId, slug) => `${sour
 var init_page_snapshot_batch = __esm(() => {
   init_withdrawal_overlay();
   init_snapshot();
-  init_types4();
+  init_types5();
   init_page_shape();
   init_sql();
   init_utils();
@@ -18410,7 +18414,7 @@ var types2, Identifier, Parameter, Builder, defaultHandlers, builders, serialize
     str += x[i] === "_" ? x[++i].toUpperCase() : x[i];
   return str;
 }, toKebab = (x) => x.replace(/_/g, "-"), fromCamel = (x) => x.replace(/([A-Z])/g, "_$1").toLowerCase(), fromPascal = (x) => (x.slice(0, 1) + x.slice(1).replace(/([A-Z])/g, "_$1")).toLowerCase(), fromKebab = (x) => x.replace(/-/g, "_"), camel, pascal, kebab;
-var init_types5 = __esm(() => {
+var init_types6 = __esm(() => {
   init_query();
   init_errors3();
   types2 = {
@@ -19816,7 +19820,7 @@ function timer(fn, seconds) {
 }
 var connection_default, uid2 = 1, Sync, Flush, SSLRequest, ExecuteUnnamed, DescribeUnnamed, Unbuildable, noop = () => {}, retryRoutines, planGeneration = 0, errorFields, budgetSyntax;
 var init_connection = __esm(() => {
-  init_types5();
+  init_types6();
   init_errors3();
   init_result();
   init_queue();
@@ -20862,7 +20866,7 @@ function osUsername() {
 }
 var src_default, clientSecurityOptions, unsupportedSecurityOptions;
 var init_src = __esm(() => {
-  init_types5();
+  init_types6();
   init_connection();
   init_query();
   init_queue();
@@ -24927,7 +24931,7 @@ function mapOpenclawLine(entry) {
 }
 var OPENCLAW_SPEC_TARGET;
 var init_openclaw = __esm(() => {
-  init_types3();
+  init_types4();
   init_identity();
   init_session_mark();
   OPENCLAW_SPEC_TARGET = {

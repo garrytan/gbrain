@@ -1,0 +1,28 @@
+/**
+ * Messages from chat apps that hand each message over once (WhatsApp, Signal), and from the owner's Mac (iMessage).
+ * A collector turns what its app sends into `ChatMessage`, puts it in the queue on disk (queue.ts) and records how each
+ * run went; the save step (save.ts) adds the waiting messages to their pages. MESSAGE CONNECTIONS (GST-7281).
+ */
+export type MessageApp = 'whatsapp' | 'signal' | 'imessage';
+export const MESSAGE_APPS: readonly MessageApp[] = ['whatsapp', 'signal', 'imessage'];
+export const isMessageApp = (value: unknown): value is MessageApp => MESSAGE_APPS.includes(value as MessageApp);
+
+export interface ChatMessage {
+  /** Unique within the app: the same message delivered twice has the same key. */
+  key: string;
+  /** The app's own ID of the chat, never shown in a slug, a path or a log line. */
+  chat: string;
+  chatName: string | null;
+  group: boolean;
+  /** ISO 8601 UTC. */
+  sentAt: string;
+  direction: 'in' | 'out';
+  /** The app's own ID of the person who wrote it; null only for the owner's own messages. */
+  sender: string | null;
+  senderName: string | null;
+  text: string | null;
+  /** What came with the text, in a word each: `photo`, `voice note`. */
+  attachments: string[];
+  /** Set when this message changes an earlier one: the earlier text stays on the page. */
+  change?: { kind: 'edited' | 'deleted'; sentAt: string | null };
+}

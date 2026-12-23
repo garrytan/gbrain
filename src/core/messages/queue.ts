@@ -1,0 +1,229 @@
+/**
+ * The messages a chat app handed over, on disk from the moment they arrive until 30 days after they are on a page.
+ *
+ * WhatsApp and Signal deliver each message once, so a collector puts it here BEFORE it lets the app know it arrived
+ * (`receive` returns only after the write is on disk, `synchronous=FULL`), and nothing leaves the queue before its page
+ * write committed. One SQLite file per app under `~/.gbrain/messages/<app>/`, mode 0600. It has no size limit: a full
+ * disk is an error the collector reports and stops on, never a reason to drop a message.
+ *
+ * Saving works in batches (save.ts): a batch's text, page and request ID are fixed here before the first attempt, so a
+ * retry after a crash sends the same request again and `append_page` adds the text once.
+ */
+import { Database } from 'bun:sqlite';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { gbrainPath } from '../config.ts';
+import type { ChatMessage, MessageApp } from './types.ts';
+
+export const KEEP_SAVED_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, chat TEXT NOT NULL, sent_at TEXT NOT NULL,
+  body TEXT NOT NULL, received_at INTEGER NOT NULL, batch TEXT, saved_at INTEGER);
+CREATE INDEX IF NOT EXISTS messages_waiting ON messages(id) WHERE batch IS NULL;
+CREATE INDEX IF NOT EXISTS messages_batch ON messages(batch) WHERE batch IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_saved ON messages(saved_at) WHERE saved_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS batches (
+  id TEXT PRIMARY KEY, ord INTEGER NOT NULL, slug TEXT NOT NULL, mode TEXT NOT NULL, head TEXT NOT NULL, text TEXT NOT NULL,
+  created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT, error_message TEXT, failing_since INTEGER, saved_at INTEGER);
+CREATE INDEX IF NOT EXISTS batches_open ON batches(ord) WHERE saved_at IS NULL;
+CREATE TABLE IF NOT EXISTS people (chat TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (chat, sender));
+CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, page_key TEXT NOT NULL, name TEXT, is_group INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pages (slug TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS aliases (alias TEXT PRIMARY KEY, chat TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, finished_at INTEGER, ok INTEGER, code TEXT, message TEXT, received INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+`;
+
+export interface QueuedMessage { id: number; message: ChatMessage }
+
+export interface Batch {
+  /** The page write's request ID. */
+  id: string;
+  slug: string;
+  /** `create` makes the page with this batch as its first messages; `append` adds to it. */
+  mode: 'create' | 'append';
+  /** The page's frontmatter and heading, used by `create`. */
+  head: string;
+  text: string;
+  createdAt: number;
+  attempts: number;
+}
+
+export function messagesDir(app: MessageApp, root: string = gbrainPath('messages')): string {
+  return join(root, app);
+}
+
+export function openQueue(app: MessageApp, root?: string): MessageQueue {
+  return new MessageQueue(app, join(messagesDir(app, root), 'queue.sqlite'));
+}
+
+export class MessageQueue {
+  readonly db: Database;
+
+  constructor(readonly app: MessageApp, readonly path: string) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new Database(path, { create: true, strict: true });
+    this.db.exec('PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+    this.db.exec(SCHEMA);
+    if (path !== ':memory:') chmodSync(path, 0o600);
+  }
+
+  close(): void { this.db.close(); }
+
+  tx<T>(work: () => T): T { return this.db.transaction(work).immediate(); }
+
+  get(key: string): string | null {
+    return this.db.query<{ v: string }, [string]>('SELECT v FROM state WHERE k=?').get(key)?.v ?? null;
+  }
+
+  set(key: string, value: string | null): void {
+    if (value === null) this.db.query('DELETE FROM state WHERE k=?').run(key);
+    else this.db.query('INSERT INTO state(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(key, value);
+  }
+
+  /**
+   * Records that two IDs are one chat (WhatsApp's `@lid` and the phone number). A chat that already has pages keeps
+   * their address; when both have, new messages go to the phone number's.
+   */
+  link(alias: string, chat: string): void {
+    if (alias === chat) return;
+    this.tx(() => {
+      const target = this.resolve(chat);
+      this.db.query('INSERT INTO aliases(alias,chat) VALUES(?,?) ON CONFLICT(alias) DO UPDATE SET chat=excluded.chat').run(alias, target);
+      this.db.query('UPDATE aliases SET chat=? WHERE chat=?').run(target, alias);
+      const known = this.db.query<{ page_key: string; name: string | null; is_group: number }, [string]>('SELECT page_key,name,is_group FROM chats WHERE id=?');
+      const old = known.get(alias);
+      if (old && !known.get(target)) this.db.query('INSERT INTO chats(id,page_key,name,is_group) VALUES(?,?,?,?)').run(target, old.page_key, old.name, old.is_group);
+      this.db.query('INSERT OR IGNORE INTO people(chat,sender,name) SELECT ?,sender,name FROM people WHERE chat=?').run(target, alias);
+      this.db.query('UPDATE messages SET chat=? WHERE chat=? AND batch IS NULL').run(target, alias);
+    });
+  }
+
+  /** The chat an ID stands for: itself unless it is a known alias. */
+  resolve(id: string): string {
+    return this.db.query<{ chat: string }, [string]>('SELECT chat FROM aliases WHERE alias=?').get(id)?.chat ?? id;
+  }
+
+  /** Puts messages on disk; returns how many were new. A message delivered twice counts once. */
+  receive(messages: readonly ChatMessage[], now: number = Date.now()): number {
+    if (!messages.length) return 0;
+    const insert = this.db.query('INSERT INTO messages(key,chat,sent_at,body,received_at) VALUES(?,?,?,?,?) ON CONFLICT(key) DO NOTHING');
+    const person = this.db.query('INSERT INTO people(chat,sender,name) VALUES(?,?,?) ON CONFLICT(chat,sender) DO UPDATE SET name=excluded.name');
+    return this.tx(() => {
+      let added = 0;
+      for (const message of messages) {
+        if (!Number.isFinite(Date.parse(message.sentAt))) throw new Error(`message without a valid time from ${this.app}`);
+        const chat = this.resolve(message.chat);
+        const fresh = insert.run(message.key, chat, new Date(message.sentAt).toISOString(), JSON.stringify(message), now).changes > 0;
+        if (!fresh) continue;
+        added++;
+        if (message.direction === 'in' && message.sender && message.senderName) person.run(chat, message.sender, message.senderName);
+      }
+      return added;
+    });
+  }
+
+  waiting(limit: number, afterId = 0): QueuedMessage[] {
+    return this.db.query<{ id: number; chat: string; body: string }, [number, number]>('SELECT id,chat,body FROM messages WHERE batch IS NULL AND id>? ORDER BY id LIMIT ?')
+      .all(afterId, limit).map(row => ({ id: row.id, message: { ...JSON.parse(row.body) as ChatMessage, chat: row.chat } }));
+  }
+
+  unsavedCount(): number {
+    return this.db.query<{ n: number }, []>('SELECT count(*) AS n FROM messages WHERE saved_at IS NULL').get()!.n;
+  }
+
+  newestSentAt(): string | null {
+    const kept = this.db.query<{ at: string | null }, []>('SELECT max(sent_at) AS at FROM messages').get()!.at;
+    const before = this.get('newest_sent_at');
+    return kept && before ? (kept > before ? kept : before) : kept ?? before;
+  }
+
+  /** The page key of a chat, fixed at its first message; its newest name. */
+  chat(id: string, first: { key: string; name: string | null; group: boolean }): { key: string; name: string | null; group: boolean } {
+    this.db.query(`INSERT INTO chats(id,page_key,name,is_group) VALUES(?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET name=coalesce(excluded.name,chats.name), is_group=excluded.is_group`).run(id, first.key, first.name, first.group ? 1 : 0);
+    const row = this.db.query<{ page_key: string; name: string | null; is_group: number }, [string]>('SELECT page_key,name,is_group FROM chats WHERE id=?').get(id)!;
+    return { key: row.page_key, name: row.name, group: row.is_group === 1 };
+  }
+
+  peopleOf(chat: string): Array<{ sender: string; name: string }> {
+    return this.db.query<{ sender: string; name: string }, [string]>('SELECT sender,name FROM people WHERE chat=?').all(chat);
+  }
+
+  /** Slugs with a batch that isn't saved yet: later messages of that page wait behind it. */
+  openSlugs(): Set<string> {
+    return new Set(this.db.query<{ slug: string }, []>('SELECT DISTINCT slug FROM batches WHERE saved_at IS NULL').all().map(r => r.slug));
+  }
+
+  /** Bytes this queue has put on a page, or null when it has not started that page. */
+  pageBytes(slug: string): number | null {
+    return this.db.query<{ bytes: number }, [string]>('SELECT bytes FROM pages WHERE slug=?').get(slug)?.bytes ?? null;
+  }
+
+  addBatch(input: { slug: string; mode: Batch['mode']; head: string; text: string; ids: readonly number[] }, now: number): void {
+    const id = randomUUID();
+    this.db.query('INSERT INTO batches(id,ord,slug,mode,head,text,created_at) VALUES(?,(SELECT coalesce(max(ord),0)+1 FROM batches),?,?,?,?,?)')
+      .run(id, input.slug, input.mode, input.head, input.text, now);
+    this.db.query('INSERT INTO pages(slug,bytes) VALUES(?,?) ON CONFLICT(slug) DO UPDATE SET bytes=bytes+excluded.bytes')
+      .run(input.slug, Buffer.byteLength(input.text, 'utf8'));
+    const mark = this.db.query('UPDATE messages SET batch=? WHERE id=? AND batch IS NULL');
+    for (const message of input.ids) if (mark.run(id, message).changes !== 1) throw new Error('a waiting message was taken by another save');
+  }
+
+  /** Batches whose turn it is, oldest first. A batch waits while an earlier one of its page waits, so a page keeps its order. */
+  dueBatches(now: number): Batch[] {
+    return this.db.query<{ id: string; slug: string; mode: Batch['mode']; head: string; text: string; created_at: number; attempts: number }, [number]>(
+      `SELECT id,slug,mode,head,text,created_at,attempts FROM batches b WHERE saved_at IS NULL AND next_try_at<=?1
+         AND NOT EXISTS (SELECT 1 FROM batches e WHERE e.saved_at IS NULL AND e.slug=b.slug AND e.ord<b.ord AND e.next_try_at>?1) ORDER BY ord`).all(now)
+      .map(({ created_at, ...row }) => ({ ...row, createdAt: created_at }));
+  }
+
+  /** The attempt goes on disk before the page write, so a crash in between counts as an attempt. */
+  startAttempt(id: string): void { this.db.query('UPDATE batches SET attempts=attempts+1 WHERE id=?').run(id); }
+
+  batchSaved(id: string, now: number): void {
+    this.tx(() => {
+      this.db.query('UPDATE batches SET saved_at=?, error_code=NULL, error_message=NULL, failing_since=NULL WHERE id=?').run(now, id);
+      this.db.query('UPDATE messages SET saved_at=? WHERE batch=?').run(now, id);
+    });
+  }
+
+  batchFailed(id: string, error: { code: string; message: string }, nextTryAt: number, now: number): void {
+    this.db.query('UPDATE batches SET error_code=?, error_message=?, next_try_at=?, failing_since=coalesce(failing_since,?) WHERE id=?')
+      .run(error.code, error.message, nextTryAt, now, id);
+  }
+
+  /** The same text under a new request ID, for a write that ended without changing anything. */
+  resubmit(id: string, mode: Batch['mode']): void {
+    this.tx(() => {
+      const next = randomUUID();
+      this.db.query('UPDATE batches SET id=?, mode=? WHERE id=?').run(next, mode, id);
+      this.db.query('UPDATE messages SET batch=? WHERE batch=?').run(next, id);
+    });
+  }
+
+  saveProblem(): { code: string; message: string; since: number } | null {
+    const row = this.db.query<{ error_code: string; error_message: string; failing_since: number }, []>(
+      'SELECT error_code,error_message,failing_since FROM batches WHERE saved_at IS NULL AND error_code IS NOT NULL ORDER BY failing_since LIMIT 1').get();
+    return row ? { code: row.error_code, message: row.error_message, since: row.failing_since } : null;
+  }
+
+  /** Forgets messages that have been on their page for KEEP_SAVED_DAYS. Their keys stay, so a late second delivery adds nothing. */
+  forgetSaved(now: number = Date.now()): number {
+    const before = now - KEEP_SAVED_DAYS * DAY_MS;
+    return this.tx(() => {
+      const newest = this.newestSentAt();
+      if (newest) this.set('newest_sent_at', newest);
+      const n = this.db.query(`UPDATE messages SET body='' WHERE saved_at<? AND body<>''`).run(before).changes;
+      this.db.query('DELETE FROM batches WHERE saved_at<?').run(before);
+      this.db.query('DELETE FROM runs WHERE started_at<?').run(before);
+      return n;
+    });
+  }
+}
