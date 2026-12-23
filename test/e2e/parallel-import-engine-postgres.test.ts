@@ -415,6 +415,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
         for (const what of ['SCHEMA public', 'ALL TABLES IN SCHEMA public', 'ALL SEQUENCES IN SCHEMA public']) await engine.executeRaw(`GRANT ALL ON ${what} TO ${role}`);
       }
       for (const what of ['current_database()', 'pg_control_system()']) await other.engine.executeRaw(`REVOKE EXECUTE ON FUNCTION ${what} FROM PUBLIC`);
+      await named.engine.executeRaw('REVOKE SELECT ON pg_locks FROM PUBLIC');
       for (const [query, derived] of [['', false], ['?application_name=CONNECT_TIMEOUT', false], ['', true]] as const) await withEnv({ GBRAIN_DIRECT_DATABASE_URL: withRole(other.url) + query }, async () => {
         const team = new PostgresEngine();
         await team.connect({ database_url: withRole(named.url), poolSize: 2 });
