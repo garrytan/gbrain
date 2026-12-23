@@ -112,6 +112,11 @@ const POSTGRES_SOURCE_CODES: Record<string, string> = {
   '53300': 'database_contention', '57P01': 'database_contention', '08006': 'database_contention', '08003': 'database_contention',
 };
 
+/** #11623: whether one page's file, which is not UTF-8, refused the item before anything was submitted. Unlike other `source_changed` refusals it is that item's failure alone. */
+export function isFileNotUtf8Refusal(error: OperationError): boolean {
+  return error.code === 'source_changed' && error.reason === FILE_NOT_UTF8 && !error.writeRequest;
+}
+
 /**
  * The one classification table: normalizes an error raised while processing a
  * single connector item into a code, a scope and a class. Callers classify
@@ -132,7 +137,7 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return { code: Number.isFinite(status) ? 'http_5xx' : 'network', scope: 'item', class: 'transient', message };
   }
   if (error instanceof OperationError) {
-    if (error.code === 'source_changed' && error.reason === FILE_NOT_UTF8) return { code: FILE_NOT_UTF8, scope: 'item', class: 'content', message };
+    if (isFileNotUtf8Refusal(error)) return { code: FILE_NOT_UTF8, scope: 'item', class: 'content', message };
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };

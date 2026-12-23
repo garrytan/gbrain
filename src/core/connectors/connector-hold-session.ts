@@ -17,17 +17,17 @@ import { LockStolenError } from '../db-lock.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { clearHoldRetryKeys, readHoldRetryKeys, writeHeldRetryPointer } from './item-holds-store.ts';
-import { holdsExhaustedError, ItemHoldsRun, type ClassifiedConnectorError, type ItemHoldMeta, type ItemHoldsFinish, type ItemHoldsState } from './item-holds.ts';
+import { holdsExhaustedError, isFileNotUtf8Refusal, ItemHoldsRun, type ClassifiedConnectorError, type ItemHoldMeta, type ItemHoldsFinish, type ItemHoldsState } from './item-holds.ts';
 
 /**
  * Errors a managed connector must not absorb (the run aborts). Refusals raised before submission are counted instead:
  * invalid connector text, and (#9062) a stored page a read cannot load whole (`page_body_segmented`, a body over the
  * single-string ceiling), which fails that item while the rest of the run imports, and (#10450) a contact whose page
- * path another contact owns (`contact_page_owned`).
+ * path another contact owns (`contact_page_owned`), and (#11623) a page whose file is not UTF-8.
  */
 export function abortsManagedRun(error: unknown): boolean {
   if (error instanceof LockStolenError || (error as { name?: string } | null)?.name === 'ConnectorWaitBudgetStop') return true;
-  if (!(error instanceof OperationError)) return false;
+  if (!(error instanceof OperationError) || isFileNotUtf8Refusal(error)) return false;
   return !((error.code === 'invalid_connector_text' || error.code === 'page_body_segmented' || error.code === 'contact_page_owned') && !error.writeRequest);
 }
 
