@@ -54,6 +54,7 @@ import { listExtractionInputReceipts } from '../../src/core/engine-sql/doctor-de
 import { _resetLlmCacheForTests } from '../../src/core/conversation-parser/llm-base.ts';
 import { BudgetExhausted } from '../../src/core/budget/budget-tracker.ts';
 import { managedBrain } from './managed-brain.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { withEnv } from './with-env.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
@@ -1432,6 +1433,66 @@ export function defineWholePageRetryBoundCases(opts: { getEngine: () => BrainEng
       expect((await factsOf(engine, slug)).sort()).toEqual([1, 2, 3, 4].map(n => option(slug, n)));
     });
   }, 120_000);
+
+  for (const outcome of ['fails', 'completes'] as const) for (const purge of [true, false]) test(`a run that ${outcome} ends cleanly when its page was removed meanwhile (purge: ${purge})`, async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}gone-${outcome}-${purge}`;
+    await seedConversationPage(engine, slug, 'Example', 3);
+    try {
+      await engine.setConfig('facts.default_visibility', 'world');
+      installFakeExtractorTransport((_, n) => n === 3 && outcome === 'fails' ? 'malformed' : 'ok');
+      duringModelCall = async n => {
+        if (n !== 2) return;
+        duringModelCall = null;
+        const deleted = await dispatchToolCall(engine, 'delete_page', { slug, force: true, ...(purge ? { purge: true } : {}) }, { remote: false });
+        expect(deleted.isError).toBeFalsy();
+      };
+      const run = await runCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, noEmbed: true });
+      expect(await engine.getPage(slug, { sourceId: 'default' })).toBeNull();
+      expect(await engine.executeRaw(`SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = $1`, [slug])).toEqual([{ n: 0 }]);
+      expect({ failed: run.pages_failed, disappeared: run.pages_skipped_disappeared }).toEqual(outcome === 'fails' ? { failed: 1, disappeared: 0 } : { failed: 0, disappeared: 1 });
+    } finally {
+      duringModelCall = null;
+      await engine.executeRaw("DELETE FROM config WHERE key = 'facts.default_visibility'");
+    }
+  });
+
+  test('a run whose page was renamed meanwhile leaves the sections a run under the new name saved', async () => {
+    const engine = opts.getEngine();
+    const slug = `${TEST_SLUG_PREFIX}renamed`;
+    const renamed = `${slug}-new`;
+    await seedConversationPage(engine, slug, 'Example', 2);
+    await seedPriorActiveFact(engine, slug, 'An earlier fact');
+    const saved = () => engine.executeRaw(`SELECT occurrence_id::int, state, output FROM page_segment_derivations d JOIN pages p ON p.id = d.page_id WHERE p.slug = $1 ORDER BY 1`, [renamed]);
+    const run = (name: string) => runCore(engine, { sourceId: 'default', slugs: [name], sleepMs: 0, noEmbed: true });
+    let successor: unknown[] = [];
+    let decline = false;
+    let paid = 0;
+    const answer = async (o: ChatOpts, n: number): Promise<ChatResult> => {
+      paid++;
+      if (decline) return { ...makeChatResult(''), stopReason: 'refusal' };
+      return n === 2 ? makeChatResult('not valid json {{{') : makeChatResult(JSON.stringify({ facts: [{ fact: `Alice Example prefers option ${n}`, kind: 'preference', entity: null, confidence: 0.9, notability: 'high' }] }));
+    };
+    let started = false;
+    __setChatTransportForTests(async (o: ChatOpts) => {
+      const n = Number(MARKER_RE.exec(promptTextOf(o))?.[2]);
+      if (!started) {
+        started = true;
+        expect(await engine.updateSlug(slug, renamed, { sourceId: 'default' })).toBe(1);
+        await run(renamed);
+        successor = await saved();
+        decline = true;
+      }
+      return answer(o, n);
+    });
+    await run(slug);
+    expect(successor.length).toBeGreaterThan(0);
+    expect(await saved()).toEqual(successor);
+    decline = false;
+    paid = 0;
+    await run(renamed);
+    expect(paid).toBe(2);
+  });
 
   for (const outcome of ['fails', 'completes'] as const) for (const withPrior of [false, true]) test(`a run that lost its page lock writes nothing over its successor (${outcome}, prior facts: ${withPrior})`, async () => {
     const engine = opts.getEngine();

@@ -2,5 +2,6 @@
 
 ### Fixed
 - When fact extraction fails partway through a conversation page, also on a rate limit, the sections finished before the failure are kept and the next run starts at the one that failed. The page still counts as unfinished. The command's output and `gbrain doctor` say how many sections are saved and how many are left. Contributed by @DaCal90 (#11579).
+- A run that finds its page gone stops cleanly and stores nothing for it. (#11579)
 
 <!-- behavior-change: failed_page_keeps_finished_sections -->
