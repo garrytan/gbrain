@@ -21,7 +21,7 @@ export function registerPersistenceConsumerConfig(read: (engine: BrainEngine) =>
 export async function embeddingsDisabled(engine?: { getConfig(key: string): Promise<string | null> } | null, onReadFailure = false): Promise<boolean> {
   try {
     if (loadConfig()?.embedding_disabled === true) return true;
-  } catch { /* unreadable config: fall through to the DB plane */ }
+  } catch { if (onReadFailure) return true; /* unreadable config: fall through to the DB plane */ }
   if (!engine) return false;
   try {
     return (await engine.getConfig('embedding_disabled')) === 'true';
@@ -32,7 +32,7 @@ export async function embeddingsDisabled(engine?: { getConfig(key: string): Prom
 
 /**
  * The guard for a route that would send brain text to the embedding provider:
- * embeddingsDisabled, except that a DB-plane read that fails answers true, so
+ * embeddingsDisabled, except that a failed read of either plane answers true, so
  * an unknown policy never sends text out.
  */
 export function embeddingSendBlocked(engine?: { getConfig(key: string): Promise<string | null> } | null): Promise<boolean> {

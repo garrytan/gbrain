@@ -43,7 +43,8 @@ import { createHash } from 'crypto';
 import * as fs from 'node:fs';
 import { embedBatch } from './embedding.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
-import { EMBED_SKIP_KEY } from './embed-skip.ts';
+import { isEmbedSkipped } from './embed-skip.ts';
+import { EmbedSkipMarkedError, sendUnmarkedPages, type PageRef } from './embed-skip-guard.ts';
 import { resolveContextualRetrievalMode } from './contextual-retrieval-resolver.ts';
 import {
   buildContextualPrefix,
@@ -319,6 +320,7 @@ export async function reembedPageWithContextualRetrieval(
     return await reembedPage(args);
   } catch (err) {
     if (err instanceof EmbeddingSendBlocked) return err.result;
+    if (err instanceof EmbedSkipMarkedError) return { kind: 'skipped', reason: 'embed_skip' };
     throw err;
   }
 }
@@ -335,9 +337,9 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
     : { kind: 'transient_error', cause: 'db', detail: 'The embedding_disabled setting could not be read, so nothing was sent; the job retries.' });
 }
 
-async function sendEmbeddings(engine: BrainEngine, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
+async function sendEmbeddings(engine: BrainEngine, page: PageRef, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
   await assertEmbeddingSendAllowed(engine);
-  return embedBatch(texts, { abortSignal });
+  return sendUnmarkedPages(engine, [page], () => embedBatch(texts, { abortSignal }));
 }
 
 async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
@@ -421,7 +423,7 @@ async function reembedPage(args: ReembedPageArgs): Promise<ReembedPageResult> {
     return { kind: 'skipped', reason: 'no_chunks' };
   }
   // #13533: a job queued before the page was marked sends neither its chunks nor its synopsis documents.
-  if (Object.hasOwn(page.frontmatter ?? {}, EMBED_SKIP_KEY)) return { kind: 'skipped', reason: 'embed_skip' };
+  if (isEmbedSkipped(page.frontmatter)) return { kind: 'skipped', reason: 'embed_skip' };
   if (page.text_projection_revision !== prepared.snapshot.revision) return superseded;
 
   // ── PHASE 1: in-memory build (no DB writes) ────────────────────────
@@ -557,7 +559,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
     killSwitchDisabled: args.killSwitchDisabled ?? false,
   });
   if (resolution.mode !== 'per_chunk_synopsis') return { kind: 'skipped', reason: 'page_body_segmented' };
-  if (Object.hasOwn(initial.frontmatter ?? {}, EMBED_SKIP_KEY)) return { kind: 'skipped', reason: 'embed_skip' };
+  if (isEmbedSkipped(initial.frontmatter)) return { kind: 'skipped', reason: 'embed_skip' };
   if ((await engine.executeRaw(`SELECT 1 FROM page_embedding_budget WHERE page_id = $1 AND state <> 'open'`, [page.id])).length) {
     return { kind: 'skipped', reason: 'budget_limited' };
   }
@@ -601,12 +603,12 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page): Promi
         + (c.chunk_source === 'fenced_code' ? 0 : estimateSynopsisCallUsd(synopsisModel, window.document, c.chunk_text, synopsisMaxTokens)), 0)
         + estimatePageEmbedUsd(todo.reduce((n, c) => n + wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source).length + SYNOPSIS_WRAPPER_CHARS, 0), embedSignature);
       const metered = await meterPaidCall(engine, page, `synopsis:${synopsisModel}`, estimateUsd, async () => {
-        const synopsized = await synopsisWrappedTexts({ chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
+        const synopsized = await synopsisWrappedTexts({ page, chunks: todo, sourceText: window.document, title: page.title, args, synopsisModel, synopsisMaxTokens });
         if (!Array.isArray(synopsized) && synopsized.kind !== 'page_level_fallback_requested') return synopsized;
         const tier: EmbeddingTier = Array.isArray(synopsized) ? 'per_chunk_synopsis' : 'title';
         const inputTexts = Array.isArray(synopsized) ? synopsized : todo.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
         try {
-          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args.engine, inputTexts, args.abortSignal) };
+          return { kind: 'built' as const, tier, fallback: Array.isArray(synopsized) ? null : synopsized.cause, vectors: await sendEmbeddings(args.engine, page, inputTexts, args.abortSignal) };
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
@@ -708,7 +710,7 @@ async function tryBuildPhase1(opts: {
     );
 
     try {
-      const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+      const embeddings = await sendEmbeddings(args.engine, page, wrappedTexts, args.abortSignal);
       return {
         kind: 'success',
         embeddedChunks: chunks.map((c, i) => ({
@@ -728,12 +730,12 @@ async function tryBuildPhase1(opts: {
   // generate synopsis per chunk through a bounded sliding pool, then
   // batch embed at the end (D27 P2-2).
   const sourceText = readSourceTextWithFallback(page, chunks);
-  const wrappedTexts = await synopsisWrappedTexts({ chunks, sourceText, title, args, synopsisModel, synopsisMaxTokens });
+  const wrappedTexts = await synopsisWrappedTexts({ page, chunks, sourceText, title, args, synopsisModel, synopsisMaxTokens });
   if (!Array.isArray(wrappedTexts)) return wrappedTexts;
 
   // All chunks synthesized successfully. Single batch embed (D27 P2-2).
   try {
-    const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+    const embeddings = await sendEmbeddings(args.engine, page, wrappedTexts, args.abortSignal);
     return {
       kind: 'success',
       embeddedChunks: chunks.map((c, i) => ({
@@ -756,6 +758,7 @@ type SynopsisChunk = Pick<ChunkInput, 'chunk_index' | 'chunk_text' | 'chunk_sour
  * sliding pool (fenced code passes through raw), or the first failing chunk's Phase 1 result.
  */
 async function synopsisWrappedTexts(opts: {
+  page: PageRef;
   chunks: readonly SynopsisChunk[];
   sourceText: string;
   title: string;
@@ -797,6 +800,7 @@ class ChunkSynopsisPhase1Error extends Error {
 }
 
 async function buildWrappedChunkText(opts: {
+  page: PageRef;
   chunk: SynopsisChunk;
   sourceText: string;
   title: string;
@@ -834,7 +838,7 @@ async function buildWrappedChunkText(opts: {
       leaseAcquired = true;
     }
     await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await sendUnmarkedPages(args.engine, [opts.page], () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -844,7 +848,7 @@ async function buildWrappedChunkText(opts: {
       model: synopsisModel,
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
-    });
+    }));
   } finally {
     if (leaseAcquired && args.releaseSynopsisLease) {
       try {
@@ -959,7 +963,7 @@ function sameProjection(prepared: ProjectionSnapshot, current: ProjectionSnapsho
 }
 
 function classifyEmbedError(err: unknown, detail: string): Phase1Transient | Phase1Permanent {
-  if (err instanceof EmbeddingSendBlocked) throw err;
+  if (err instanceof EmbeddingSendBlocked || err instanceof EmbedSkipMarkedError) throw err;
   const e = err as { status?: number; code?: string; name?: string };
   if (e.status === 401 || e.status === 403) {
     return { kind: 'permanent', cause: 'embed', detail };

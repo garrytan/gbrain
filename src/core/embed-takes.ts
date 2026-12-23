@@ -9,6 +9,7 @@
  * it was computed from, so a claim edited mid-flight keeps its NULL vector.
  */
 
+import { EmbedSkipMarkedError, sendIfUnmarked } from './embed-skip-guard.ts';
 import type { BrainEngine, StaleTakeRow, TakeEmbeddingInput } from './engine.ts';
 import { embedBatchWithBackoff } from '../commands/embed.ts';
 import { getEmbeddingDimensions, getEmbeddingModel } from './ai/gateway.ts';
@@ -67,7 +68,9 @@ export async function embedStaleTakes(
   const dims = getEmbeddingDimensions();
   const scope = { model, dims, ...(opts.sourceId ? { sourceId: opts.sourceId } : {}) };
   const total = await engine.countStaleTakes(scope);
-  const stale = total > 0 ? await engine.listStaleTakes(scope) : [];
+  // #13533: only takes the engine cleared (StaleTakeRow.embed_skip) are ever sent.
+  const sendable = async (takeIds?: number[]) => (await engine.listStaleTakes({ ...scope, ...(takeIds ? { takeIds } : {}) })).filter(row => row.embed_skip === false);
+  const stale = total > 0 ? await sendable() : [];
   const result: EmbedTakesResult = {
     total_stale: total,
     embedded: 0,
@@ -97,12 +100,17 @@ export async function embedStaleTakes(
 
   for (let start = 0; start < stale.length; start += batchSize) {
     if (opts.signal?.aborted) break;
-    const batch = stale.slice(start, start + batchSize);
-    try {
-      const embeddings = await embedFn(
+    const planned = stale.slice(start, start + batchSize);
+    let batch: StaleTakeRow[] = planned;
+    for (let done = false; !done;) try {
+      done = true;
+      // Read again right before each request: a mark that came since takes its claims out, and the rest are sent.
+      batch = await sendable(batch.map(row => row.take_id));
+      if (!batch.length) break;
+      const embeddings = await sendIfUnmarked(async () => (await sendable(batch.map(row => row.take_id))).length === batch.length, () => embedFn(
         batch.map((row) => row.claim),
         { abortSignal: opts.signal },
-      );
+      ));
       if (embeddings.length !== batch.length) {
         throw new Error(`embedding provider returned ${embeddings.length} vectors for ${batch.length} takes`);
       }
@@ -118,13 +126,14 @@ export async function embedStaleTakes(
       result.embedded += written;
       result.discarded += batch.length - written;
     } catch (error: unknown) {
+      if (error instanceof EmbedSkipMarkedError) { done = false; continue; }
       if (isAIInvocationPolicyError(error)) throw error;
       result.failures += batch.length;
       if (result.failure_samples.length < 10) {
         result.failure_samples.push(error instanceof Error ? error.message : String(error));
       }
     }
-    opts.onProgress?.(Math.min(start + batch.length, stale.length), stale.length, result.embedded);
+    opts.onProgress?.(Math.min(start + planned.length, stale.length), stale.length, result.embedded);
   }
 
   return result;

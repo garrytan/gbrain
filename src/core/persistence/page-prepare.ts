@@ -11,7 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
-import { classifyImportHold, comparableFrontmatter, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
+import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
@@ -96,6 +96,7 @@ import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
 import { applyPageEdits, applyPageSectionEdit, editDiff, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { assertToolCallsKept } from './read-quote-guard.ts';
 import { carryCoreMarking, prepareCoreGuard } from './core-guard.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -1283,7 +1284,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
-    preserveGateMarkers: !row.authority.remote && row.operation !== 'capture' && (p.kind === 'managed_maintenance_page' || p.kind === 'managed_quarantine_clear'),
+    preserveGateMarkers: !row.authority.remote && row.operation !== 'capture' && (p.kind === 'managed_maintenance_page' || p.kind === 'managed_quarantine_clear'), ...(Array.isArray(p.origin_pages) ? { originPages: p.origin_pages } : {}),
     forceRechunk: row.operation === 'restore_page' || row.operation === 'revert_version',
     allowEmptyOverwrite: p.allow_empty === true || row.operation === 'restore_page' || row.operation === 'revert_version',
     source_kind: typeof p.source_kind === 'string' ? p.source_kind : null,
@@ -1472,9 +1473,12 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
   const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
   const target = parseEditTarget(row.intent);
-  return target.kind === 'edits'
+  const edited = target.kind === 'edits'
     ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows)
     : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows);
+  await assertToolCallsKept(engine, row, snapshot.page, 'edit_page', async function* () { yield edited.after.slice(frontmatterBodyOffset(edited.after)); },
+    async function* () { yield edited.before.slice(frontmatterBodyOffset(edited.before)); });
+  return edited;
 }
 
 /**

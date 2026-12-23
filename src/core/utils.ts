@@ -699,6 +699,7 @@ export function staleTakeRowToRow(row: Record<string, unknown>): StaleTakeRow {
     page_slug: String(row.page_slug ?? ''),
     row_num: Number(row.row_num),
     claim: String(row.claim),
+    ...(typeof row.embed_skip === 'boolean' ? { embed_skip: row.embed_skip } : {}),
   };
 }
 

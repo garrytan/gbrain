@@ -97,7 +97,7 @@ describe('embed stops at a spend refusal on the other paths', () => {
   }, 600_000);
 
   test('stale takes: a refusal is rethrown instead of being counted as a batch failure', async () => {
-    const rows = [1, 2].map(take_id => ({ take_id, claim: `Synthetic claim ${take_id}.` }));
+    const rows = [1, 2].map(take_id => ({ take_id, claim: `Synthetic claim ${take_id}.`, embed_skip: false }));
     const engine = mockEngine({
       countStaleTakes: async () => rows.length,
       listStaleTakes: async () => rows,

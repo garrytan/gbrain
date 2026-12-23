@@ -1,5 +1,6 @@
 import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
+import { EmbedSkipMarkedError, sendUnmarkedPages } from '../embed-skip-guard.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
 import { targetedWithdrawalEffect, upgradeWithdrawalEffect } from './effect-targets.ts';
@@ -653,6 +654,8 @@ export async function readEmbeddingEffectProjection(engine: BrainEngine, effect:
   });
 }
 
+const EMBED_SKIPPED = { embedding: 'skipped', reason: 'embed_skip' };
+
 async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, opts: EffectWorkerOptions, attempt: EffectAttempt): Promise<void> {
   const snapshot = await selectedEffectPage(engine, effect);
   if (!snapshot || snapshot.page.deleted_at) { await finishPage(engine, effect, snapshot); return; }
@@ -665,7 +668,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
   if (!signature) throw opError('embedding_unconfigured', 'Configure an embedding provider before explicitly retrying.',
     `Page ${snapshot.page.slug} in source ${effect.source_id} was saved but cannot be embedded: this brain has no embedding provider. Pages and keyword search keep working; check embedding readiness and ask the user before configuring a paid provider.`,
     { fix: embeddingsFix() });
-  if (isEmbedSkipped(snapshot.page.frontmatter)) { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'embed_skip' }); return; }
+  if (isEmbedSkipped(snapshot.page.frontmatter)) { await finishPage(engine, effect, snapshot, EMBED_SKIPPED); return; }
   const segmented = await readSegmentedEmbedPage(engine, { id: snapshot.page.id });
   if (segmented) { await embedSegmentedEffect(engine, config, effect, snapshot, segmented, signature, opts); return; }
   await faultPoint('effect:embedding:page_read', { effectId: effect.id, requestId: effect.request_id, sourceId: effect.source_id });
@@ -723,10 +726,12 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
         await renew();
         signal.throwIfAborted();
         await assertEmbeddingEffectEnabled(engine, config);
-      }, () => (opts.embedding?.embed ?? embedBatch)(wrapChunkTextsForStoredMode(prepared.snapshot.page, pending), { abortSignal: signal, maxRetries: 0 }));
+      }, () => sendUnmarkedPages(engine, [prepared.snapshot.page],
+        () => (opts.embedding?.embed ?? embedBatch)(wrapChunkTextsForStoredMode(prepared.snapshot.page, pending), { abortSignal: signal, maxRetries: 0 })));
       await grant?.settle({ ok: true });
     } catch (error) {
       await grant?.settle({ ok: isEmbeddingZeroNormError(error) }).catch(() => {});
+      if (error instanceof EmbedSkipMarkedError) { await finishPage(engine, effect, snapshot, EMBED_SKIPPED); return; }
       if (!isEmbeddingZeroNormError(error) || error.vectors.length !== pending.length) throw error;
       refused = error;
       vectors = error.vectors;
@@ -819,7 +824,11 @@ async function embedSegmentedEffect(engine: BrainEngine, config: GBrainConfig, e
       const claim = await tx.lockEffectClaimRow(effect.id);
       if (claim?.state !== 'running' || claim.execution_token !== effect.execution_token) throw claimLost();
       await assertEmbeddingEffectEnabled(tx, config);
-    } });
+    } }).catch(error => {
+    if (!(error instanceof EmbedSkipMarkedError)) throw error;
+    return null;
+  });
+  if (!result) { await finishPage(engine, effect, snapshot, EMBED_SKIPPED); return; }
   if (result.stopped === 'budget') { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'budget_capped' }); return; }
   if (result.stopped === 'page_moved') { await completeEffect(engine, effect, { embedding: 'superseded', reason: 'revision_changed' }); return; }
   if (result.stopped === 'busy') throw pageEmbeddingLeaseUnavailable(page.id, false);

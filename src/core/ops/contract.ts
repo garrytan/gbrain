@@ -687,6 +687,11 @@ export interface OperationContext {
    */
   deferEmbeds?: boolean;
   /**
+   * #13533: the pages a trusted child's put_page writes from. A page written from one marked `embed_skip` takes the marker
+   * over. Set only from trusted job data, never from arguments.
+   */
+  originPages?: readonly { source_id: string; slug: string }[];
+  /**
    * #5232: how long a coordinated write waits for its commit before returning
    * `write_pending` with its receipt. Unset keeps the agent default (5 s);
    * CLI entry points and the resident owner's CLI lane set it

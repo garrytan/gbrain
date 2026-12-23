@@ -37,6 +37,8 @@
  * FactsBackstopCtx (whose `source` union is pipeline-internal).
  */
 
+import { sendIfUnmarked } from '../embed-skip-guard.ts';
+import { factsFromMarkedPages } from '../engine-sql/marked-origin.ts';
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
@@ -153,7 +155,11 @@ export async function writeSingleFact(
   if (!await factEmbeddingDisabled(engine) && isAvailable('embedding')) {
     try {
       embeddingModel = getEmbeddingModel();
-      embedding = await embedOne(factText, { embeddingModel, inputType: 'document' });
+      const send = () => embedOne(factText, { embeddingModel: embeddingModel!, inputType: 'document' });
+      // #13533: not while the page it goes on, or a page it was derived from, is marked `embed_skip`.
+      const origin = { source_markdown_slug: resolvedSlug, source: input.provenance, source_session: input.sessionId,
+        page_ids: input.derivation?.inputs.filter(from => from.table === 'pages').map(from => Number(from.id)) };
+      embedding = await sendIfUnmarked(async () => (await factsFromMarkedPages(engine, sourceId, [origin])).size === 0, send);
     } catch {
       degradedDedup = true;
     }

@@ -117,8 +117,7 @@ import {
   emptyPhantomPassResult,
   type PhantomPassResult,
 } from './phantom-redirect.ts';
-import { embed, getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
-import { embeddingSendBlocked } from '../embedding-disabled.ts';
+import { embedNewFacts, factsNeverSent } from './extract-facts-embed.ts';
 import { isAborted } from '../abort-check.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
@@ -479,6 +478,8 @@ interface FenceReconcilePlan {
   chain: SupersessionChain;
   /** Nothing to write: every row matches and every supersession pointer is in place. */
   inSync: boolean;
+  /** #13533: the `toInsert` rows taken from a page marked `embed_skip`. They never get a vector, so nothing waits for one. */
+  neverSent: Set<FenceExtractedFact>;
 }
 
 /**
@@ -601,7 +602,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     inSync = extracted.every(f => resolveSupersession(f, byRow, links, slug, storedOf(f.row_num)).superseded_by === storedOf(f.row_num));
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
-  return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
+  return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync, neverSent: await factsNeverSent(db, sourceId, toInsert) };
 }
 
 /**
@@ -612,7 +613,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
  */
 /** `embeddingDeferred`: the caller skipped embedding on purpose (the stale-fact drain adds vectors), so a vectorless insert still replaces. */
 function reconcileWrites(plan: FenceReconcilePlan, embeddingDeferred = false) {
-  const deferInserts = !embeddingDeferred && plan.toInsert.some(f => !f.embedding) && plan.stale.some(f => f.has_embedding);
+  const deferInserts = !embeddingDeferred && plan.toInsert.some(f => !f.embedding && !plan.neverSent.has(f)) && plan.stale.some(f => f.has_embedding);
   const activeClaims = new Set(plan.extracted.filter(f => f.expired_at == null).map(f => `${f.fact}\u0000${f.source}`));
   return {
     deferInserts,
@@ -1232,41 +1233,7 @@ export async function runExtractFacts(
     }
     const { toInsert } = plan;
 
-    // v0.35.4 (D-CDX-3) — batch-embed new rows before insert so
-    // consolidate's cosine clustering and find_trajectory's drift_score see
-    // them. Rows updated in place keep their vectors: the claim text is
-    // unchanged. Falls open without an embedding provider, with a warning.
-    if (toInsert.length > 0 && !opts.deferEmbedding) {
-      if (isAvailable('embedding') && !await embeddingSendBlocked(engine)) {
-        try {
-          const texts = toInsert.map(e => e.fact);
-          const embeddingModel = getEmbeddingModel();
-          const dimensions = getEmbeddingDimensions();
-          // #1972: forward the abort signal so a cancelled cycle's in-flight
-          // batch embed (a network call) is itself abortable, not just the loop.
-          const embeddings = await embed(texts, { abortSignal: opts.signal, embeddingModel, dimensions, inputType: 'document' });
-          if (embeddings.length !== toInsert.length || embeddings.some(vector =>
-            vector?.length !== dimensions || !vector.every(Number.isFinite))) {
-            throw new Error('embedding provider returned an incomplete or invalid fact batch');
-          }
-          for (let i = 0; i < toInsert.length; i++) {
-            toInsert[i].embedding = embeddings[i];
-            toInsert[i].embedding_model = embeddingModel;
-          }
-        } catch (err) {
-          // #3044: non-fatal, but never silent — the cycle folds warnings
-          // into a 'warn' phase status.
-          result.warnings.push(
-            `${slug}: extract_facts batch embed failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      } else {
-        // #2821: same fail-open contract, never silently.
-        result.warnings.push(
-          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (NULL embeddings won't cluster in consolidate until re-embedded)`,
-        );
-      }
-    }
+    if (!opts.deferEmbedding) await embedNewFacts(engine, sourceId, slug, plan, result.warnings, opts.signal);
 
     if (isAborted(opts.signal)) {
       result.warnings.push(`${slug}: fact reconciliation deferred after cancellation; existing rows preserved`);

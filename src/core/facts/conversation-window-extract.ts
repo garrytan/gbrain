@@ -91,7 +91,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
   const noiseScrubbed = scrubberMode === 'on' && projected.droppedTurns > 0;
   const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
-  const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
+  const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, pages: [{ source_id: run.sourceId, slug: page.slug }], abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
   if (run.extractor) {
     extracted = await run.extractor(input);

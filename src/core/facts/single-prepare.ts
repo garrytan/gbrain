@@ -1,6 +1,7 @@
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import { verbError, type OperationError } from '../ops/contract.ts';
 import { isAvailable, embedOne, getEmbeddingModel } from '../ai/gateway.ts';
+import { sendUnmarkedPages, type PageRef } from '../embed-skip-guard.ts';
 import { cosineSimilarity } from './classify.ts';
 import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } from './withdrawal.ts';
 import { assertFactNotPurged } from './withdrawal.ts';
@@ -43,8 +44,10 @@ const EMBED_RESERVE_MS = 5_000;
  * `deadlineAt` (#8135): the preparation budget's end. The embed gets its own timeout short of it, and that timeout takes
  * the no-vector fallback like any embed failure; without it a slow embedder let the budget's abort win, the attempt was
  * charged, and the write ended `preparation_stalled` with nothing saved. The caller's own abort still propagates.
+ * `target` (#13533): the page the fact goes on. While it is marked `embed_skip` nothing is sent and the fact has no vector.
  */
-export async function prepareFactEmbedding(fact: string, signal?: AbortSignal, disabled = false, deadlineAt?: number): Promise<{ embedding: Float32Array | null; embedding_model: string | null; degraded: boolean }> {
+export async function prepareFactEmbedding(fact: string, signal?: AbortSignal, disabled = false, deadlineAt?: number,
+  target?: { engine: BrainEngine; page: PageRef }): Promise<{ embedding: Float32Array | null; embedding_model: string | null; degraded: boolean }> {
   signal?.throwIfAborted();
   const remaining = deadlineAt === undefined ? Infinity : deadlineAt - Date.now();
   const embedMs = remaining - Math.min(EMBED_RESERVE_MS, Math.floor(remaining / 4));
@@ -52,7 +55,8 @@ export async function prepareFactEmbedding(fact: string, signal?: AbortSignal, d
     try {
       const model = getEmbeddingModel();
       const abortSignal = Number.isFinite(embedMs) ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(embedMs)]) : signal;
-      return { embedding: await embedOne(fact, { abortSignal, embeddingModel: model, inputType: 'document' }), embedding_model: model, degraded: false };
+      const send = () => embedOne(fact, { abortSignal, embeddingModel: model, inputType: 'document' });
+      return { embedding: target ? await sendUnmarkedPages(target.engine, [target.page], send, { missing: 'allow' }) : await send(), embedding_model: model, degraded: false };
     } catch { signal?.throwIfAborted(); }
   }
   return { embedding: null, embedding_model: null, degraded: true };

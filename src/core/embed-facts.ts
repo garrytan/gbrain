@@ -15,6 +15,7 @@ import { readFix } from './ops/op-fix.ts';
 import { validateEmbedFactsOptions, type EmbedFactsOptions } from './embed-facts-options.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateTokens } from './chunkers/token-estimate.ts';
+import { EmbedSkipMarkedError, sendIfUnmarked } from './embed-skip-guard.ts';
 import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX , AUDIT_ROW_SOURCES } from './facts/embedding-identity.ts';
 import { factFingerprintsLateralSql } from './facts/withdrawal-join-sql.ts';
 
@@ -153,8 +154,14 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       afterId, lastId: initial.lastId, limit: Math.min(batchSize, maxFacts - result.attempted) });
     if (!batch.length) break;
     const lastId = batch[batch.length - 1].id;
-    const fitting = batch.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
+    // #13533: `embed_skip` is unset when the engine can't tell whether the fact is from a marked page; then it's never sent.
+    const fitting = batch.filter(row => row.not_withdrawn && row.embed_skip === false && estimateTokens(row.fact) <= maxTokens);
     if (!fitting.length) { afterId = lastId; continue; }
+    const stillSendable = async () => {
+      const now = await engine.listStaleFactEmbeddingBatch({ sourceId: opts.sourceId, model, dims, afterId, lastId, limit: batch.length });
+      const versions = new Map(now.filter(row => row.not_withdrawn && row.embed_skip === false).map(row => [row.id, row.version]));
+      return fitting.every(row => versions.get(row.id) === row.version);
+    };
     result.attempted += fitting.length;
     try {
       signal.throwIfAborted();
@@ -175,9 +182,9 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
           if (!usage) result.cost_estimated = true;
           tracker.record({ modelId: call.model, reservation, kind: 'embed', inputTokens: usage?.inputTokens ?? inputCeiling, outputTokens: 0 });
         } };
-      }, () => embed(fitting.map(row => row.fact), {
+      }, () => sendIfUnmarked(stillSendable, () => embed(fitting.map(row => row.fact), {
         abortSignal: signal, embeddingModel: model, dimensions: dims, inputType: 'document',
-      }), { inherit: true });
+      })), { inherit: true });
       signal.throwIfAborted();
       if (vectors.length !== fitting.length || vectors.some(vector =>
         vector.length !== dims || !vector.every(Number.isFinite))) {
@@ -212,6 +219,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       }
       afterId = lastId;
     } catch (error) {
+      if (error instanceof EmbedSkipMarkedError) { result.attempted -= fitting.length; continue; }
       if (budgetStop(error)) { result.stopped = 'time_budget'; break; }
       result.failures += fitting.length;
       result.failure_samples.push(redactUrlsInText(redactConnectionInfo(

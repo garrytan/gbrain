@@ -36,6 +36,11 @@ export interface ConversationFactLink {
   context: string;
   from: string | null;
 }
+/**
+ * One stale fact to embed. `embed_skip: false`: the engine checked that the fact is not from a page marked `embed_skip`.
+ * Unset: it can't tell, so the claim is never sent (#13533).
+ */
+export interface StaleFactEmbeddingRow { id: string; fact: string; version: string; not_withdrawn: boolean; embed_skip?: boolean }
 export interface EmbeddingBatchQuery {
   sourceId: string;
   model: string;
@@ -66,7 +71,7 @@ export interface Part7FactsMembers {
   expireFactsByIds(sourceId: string, ids: readonly number[]): Promise<Array<{ id: number }>>;
   factsOrAliasesMayMatch(sourceId: string, slugTokens: readonly string[], aliasNorms: readonly string[]): Promise<boolean>;
   readStaleFactEmbeddingCensus(query: EmbeddingBatchQuery): Promise<{ count: number; lastId: string }>;
-  listStaleFactEmbeddingBatch(query: EmbeddingBatchQuery): Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean }>>;
+  listStaleFactEmbeddingBatch(query: EmbeddingBatchQuery): Promise<StaleFactEmbeddingRow[]>;
   installFactEmbeddings(query: FactEmbeddingInstall): Promise<{ installed: number }>;
   linkConversationFact(sourceId: string, link: ConversationFactLink): Promise<boolean>;
   lockPageById(pageId: number): Promise<void>;

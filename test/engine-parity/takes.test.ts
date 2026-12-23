@@ -22,8 +22,12 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine, Take, TakeBatchInput, TakeHit } from '../../src/core/engine.ts';
 import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { embedStaleTakes } from '../../src/core/embed-takes.ts';
 
 const { parityTest } = parityArms(testBackends());
+
+const EMBED_MODEL = 'openai:text-embedding-3-large';
 
 const TAKE_KEYS = [
   'page_slug', 'row_num', 'claim', 'kind', 'holder', 'weight', 'since_date', 'until_date', 'source',
@@ -539,6 +543,29 @@ describe('engine parity: takes', () => {
       ]));
       expect(dupErr).not.toBeNull();
       return { beforeAll, written, storedView, stale, nearest, nearestOne, allow, sideScoped, noOne, afterEdit, rejectsDuplicateIds: dupErr !== null };
+    },
+  );
+
+  parityTest(
+    'takes on a page marked embed_skip are not stale and never sent; an engine that does not say where a take is from gets none sent (#13533)',
+    { methods: ['putPage', 'addTakesBatch', 'countStaleTakes', 'listStaleTakes'] },
+    async (engine, backend) => {
+      const plain = await page(engine, 'people/charlie-example');
+      const marked = await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Words.', timeline: '', frontmatter: { embed_skip: true } });
+      await engine.addTakesBatch([take(plain.id, 1, 'plain take')]);
+      await engine.addTakesBatch([take(marked.id, 1, 'marked take')]);
+      const sent: string[] = [];
+      configureGateway({ embedding_model: EMBED_MODEL, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'fixture-key' } });
+      const run = await embedStaleTakes(engine, { embedFn: async texts => { sent.push(...texts); return texts.map(() => basisEmbedding(0)); } })
+        .finally(resetGateway);
+      if (backend === 'rust') {
+        expect((await engine.listStaleTakes()).map(row => row.embed_skip)).toEqual([undefined, undefined]);
+        expect({ sent, embedded: run.embedded, failures: run.failures }).toEqual({ sent: [], embedded: 0, failures: 0 });
+      } else {
+        expect(sent).toEqual(['plain take']);
+        expect({ stale: await engine.countStaleTakes({ model: EMBED_MODEL }), listed: await engine.listStaleTakes() }).toEqual({ stale: 0, listed: [] });
+      }
+      return { markedSent: sent.includes('marked take') };
     },
   );
 

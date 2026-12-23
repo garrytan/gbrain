@@ -3,6 +3,7 @@ import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 export { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
+import { FACT_FROM_MARKED_PAGE_SQL } from '../embed-skip.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
 import { ownedMemorySubjectSql, withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
 
@@ -66,15 +67,20 @@ export function notWithdrawnEmbeddingFactSql(
 export const retainedFactEmbedding = `${retainedFactEmbeddingBase}
   AND ${notWithdrawnEmbeddingFactSql()}`;
 
+/** Compared as a number because the planner takes a bare NOT of four sublinks to drop most facts, and then reads the withdrawal ledger once per fact. */
+const NOT_FROM_MARKED_PAGE_SQL = `(CASE WHEN ${FACT_FROM_MARKED_PAGE_SQL} THEN 1 ELSE 0 END) <> 1`;
+
 export const eligibleFactEmbeddingBase = `${retainedFactEmbeddingBase}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)`;
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+  AND ${NOT_FROM_MARKED_PAGE_SQL}`;
 
 export const eligibleFactEmbedding = `${retainedFactEmbedding}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)`;
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+  AND ${NOT_FROM_MARKED_PAGE_SQL}`;
 
 export const staleFactEmbedding = `(f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;

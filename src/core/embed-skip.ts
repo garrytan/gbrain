@@ -50,6 +50,8 @@
  * small (operator surfaces via doctor and either splits or accepts).
  */
 
+import { factDerivationInputPageMatchSql, factProvenanceSlugSql } from './facts/provenance-slug-sql.ts';
+
 /** The frontmatter key name. Treat as a stable contract — renaming
  *  this means rewriting every consumer of the skip semantic. */
 export const EMBED_SKIP_KEY = 'embed_skip';
@@ -73,6 +75,29 @@ export const EMBED_SKIP_KEY = 'embed_skip';
  *  the marker. */
 export const EMBED_SKIP_FILTER_FRAGMENT =
   `NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}')`;
+
+/** Page `op` is marked. */
+export const MARKED_PAGE_SQL = `COALESCE(op.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}'`;
+const derivedFromMarkedPageSql = (table: 'facts' | 'takes', id: string) => `EXISTS (SELECT 1 FROM derivation_inputs od
+    JOIN pages op ON ${factDerivationInputPageMatchSql('od', 'op')}
+    WHERE od.derived_table = '${table}' AND od.derived_id = ${id}::text AND od.input_table = 'pages' AND ${MARKED_PAGE_SQL})`;
+const renamedToMarkedPageSql = (table: 'slug_aliases' | 'slug_rename_history', from: string, to: string) => `EXISTS (SELECT 1 FROM ${table} orn
+    JOIN pages op ON op.source_id = orn.source_id AND op.slug = orn.${to}
+    WHERE orn.source_id = f.source_id AND orn.${from} = ${factProvenanceSlugSql('f')} AND ${MARKED_PAGE_SQL})`;
+
+/**
+ * #13533: fact `f` was taken from a marked page: the page that holds it, the page it records as its origin (also after
+ * a rename), or a page recorded as its derivation input. Its claim is that page's text, so it is never sent either,
+ * whenever the mark came.
+ */
+export const FACT_FROM_MARKED_PAGE_SQL = `(EXISTS (SELECT 1 FROM pages op WHERE op.source_id = f.source_id
+    AND op.slug IN (f.source_markdown_slug, ${factProvenanceSlugSql('f')}) AND ${MARKED_PAGE_SQL})
+  OR ${renamedToMarkedPageSql('slug_aliases', 'alias_slug', 'canonical_slug')}
+  OR ${renamedToMarkedPageSql('slug_rename_history', 'old_slug', 'new_slug')}
+  OR ${derivedFromMarkedPageSql('facts', 'f.id')})`;
+
+/** #13533: take `t` on page `p` was taken from a marked page: `p` itself or a page recorded as its derivation input. */
+export const TAKE_FROM_MARKED_PAGE_SQL = `(COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}' OR ${derivedFromMarkedPageSql('takes', 't.id')})`;
 
 export interface EmbedSkipMarker {
   /** Why the page was skipped. v0.41 ships only `'oversized'`; future
@@ -103,7 +128,8 @@ export function buildEmbedSkipMarker(bytes: number, now: Date = new Date()): Emb
 }
 
 /** JS-side predicate for in-memory page objects. Returns true when the
- *  frontmatter has the embed-skip key set to any non-null value.
+ *  frontmatter has the embed-skip key, whatever its value: an empty
+ *  `embed_skip:` line (YAML null) marks the page, as in the SQL fragment.
  *
  *  Accepts `null`/`undefined` frontmatter (some paths construct page
  *  objects without one) and returns false — no frontmatter means no
@@ -114,8 +140,7 @@ export function buildEmbedSkipMarker(bytes: number, now: Date = new Date()): Emb
  *  shape change doesn't break this predicate. */
 export function isEmbedSkipped(frontmatter: Record<string, unknown> | null | undefined): boolean {
   if (!frontmatter) return false;
-  const value = frontmatter[EMBED_SKIP_KEY];
-  return value !== undefined && value !== null;
+  return frontmatter[EMBED_SKIP_KEY] !== undefined;
 }
 
 /** JS-side filter for arrays of in-memory page objects. Returns a new
