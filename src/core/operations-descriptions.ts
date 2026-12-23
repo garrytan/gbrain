@@ -58,11 +58,11 @@ export function buildQueryDescription(c: CallableToolPredicate = ALL_CALLABLE): 
     ? ' Personal: ' + personal.join(', ') + '; transcripts: `gbrain transcripts recent`.'
     : ' Transcripts: `gbrain transcripts recent`.';
   return (
-    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (synonym expansion). Still top-K; return_unit: sections or chats.' +
+    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call with a chat key (expansion recovers synonyms). Still top-K; return_unit: sections or chats.' +
     (c('list_pages') ? ' Lists: list_pages.' : '') +
     (c('search') ? ' Exact tokens: `search` is cheaper.' : '') +
     personalClause +
-    " Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics."
+    " Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). Needs an embedding key, else keyword-only. fields: \"full\": diagnostics."
   );
 }
 
@@ -75,7 +75,7 @@ export function buildSearchDescription(c: CallableToolPredicate = ALL_CALLABLE):
     'Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: "keyword" pages every keyword match and takes OR across quoted names or codes ("A" OR "B" OR …): one call lists every page matching any.' +
     (c('entity') ? ' Name lists: entity names.' : '') +
     (redirects.length ? ` ${redirects.join('; ')}.` : '') +
-    ' return_unit: sections or chats. fields: "full" adds diagnostics.'
+    ' return_unit: sections or chats. fields: "full": diagnostics.'
   );
 }
 
