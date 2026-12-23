@@ -389,7 +389,7 @@ test/scripts/ci-manifest-diff.test.ts	test.yml dependency-audit scope	2	readFile
 test/scripts/ci-pr-scope.test.ts	pull-request CI scope	15	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	.github/workflows/readme-quickstart.yml contract	1	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	extractReadmeQuickstart	5	readFileSync
-test/scripts/ci-runner-routing.test.ts	CI runner routing	9	readFileSync
+test/scripts/ci-runner-routing.test.ts	CI runner routing	10	readFileSync
 test/scripts/ci-shard-weights.test.ts	workflow shard-weight caching and required check preservation	4	readFileSync
 test/scripts/ci-ubicloud-list.test.ts	ci-ubicloud.ts --list	5	readFileSync
 test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-source-helper,exec-scan,readFileSync,source-surface-helper
@@ -610,7 +610,6 @@ test/v0_37_gap_fill.serial.test.ts	Lane E.4 — loadRecommendationContext is pro
 test/v0_37_gap_fill.serial.test.ts	reinit-pglite — backup + reinit	8	source-surface-helper
 test/valid-time-gbra217.test.ts	valid-time normaliser and verdict (pure)	24	readFileSync
 test/vorflux-notify-workflow.test.ts	vorflux-notify.yml triggers and safety	2	readFileSync
-test/w13-small-hardening.test.ts	P1.14 paid-consent lint wording	1	exec-scan
 test/worker-supervised-db-probe.test.ts	issue #1801 fix #2 — supervised DB self-defense	5	readFileSync
 test/write-attribution-legacy.test.ts	write attribution inventory	1	readFileSync
 test/write-cap-wedge-8368.test.ts	#8368 write-cap wedge (${kind})	4	readFileSync
