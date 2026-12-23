@@ -2,6 +2,7 @@
 
 ### Changed
 - `check:public-surface`, `check:rust-engine-status`, `check:agent-contract`, `check:test-env-opt-ins`, `check:install-ref`, `check:skill-refs`, `check:layering`, `check:bootstrap-templates`, `check:compile-autoload` and `check:guard-self-test` hold findings of both kinds. A run that finds only the undoable kind is shown with its fix; one finding that can't be undone still stops it (docs/ci-guards.md#mixed-checks).
+- The CI health report lists every check that fails on the newest master run without blocking it, with its fix and since when.
 
 ### Fixed
 - `bun run check:privacy` also scans Rust, TOML, HTML, TSV, JSON Lines, SQL, Swift, `.cfg` and `.template` files. No private name was found in them. It stops when git can't list the files, where it used to pass with nothing scanned.
