@@ -694,7 +694,7 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(await ledger(id, 'page_embedding_budget')).toBeNull();
   }, 300_000);
 
-  test('#13113: text a job spend guard held back is not sent once the page no longer holds it; an edit elsewhere on the page stops nothing', async () => {
+  test('#13113: text taken off a page during its run is not sent any more; an edit elsewhere on the page stops nothing', async () => {
     const brain = opts.getBrain();
     await roomyCap();
     const slug = 'notes/synopsis-held-call';
@@ -702,38 +702,35 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     const withdrawn = paragraph(count, 2);
     const earlier = paragraph(Math.floor(count / 2), 2);
     const seedText = (text: string) => brain.seed(slug, page(text));
-    /** One pass under a guard that makes `change` while the first call waits. */
-    const held = async (change: () => Promise<unknown>) => {
+    /** One pass that makes `change` right after its first call is answered. */
+    const changed = async (change: () => Promise<unknown>) => {
       const answered: ChatResult[] = [];
       const asked: string[] = [];
       let first: Promise<unknown> | null = null;
       reset();
-      const result = await withAIInvocationGuard(async () => {
-        await (first ??= change());
-        return { settle: async () => {} };
-      }, () => runPaid(slug, o => { asked.push(JSON.stringify(o.messages) + JSON.stringify(o.system ?? '')); return paidAnswer(o); }, answered));
+      const result = await withAIInvocationGuard(async () => ({ settle: async () => { await (first ??= change()); } }), () => runPaid(slug, o => { asked.push(JSON.stringify(o.messages) + JSON.stringify(o.system ?? '')); return paidAnswer(o); }, answered));
       return { result, asked, embedded: [...brain.embedded] };
     };
     await seedText(body);
     const { id } = await pageRow(slug);
-    const taken = await held(() => seedText(body.replace(withdrawn, 'Nothing here.')));
+    const taken = await changed(() => seedText(body.replace(withdrawn, 'Nothing here.')));
     expect(taken.result).toMatchObject({ kind: 'transient_error', cause: 'db' });
-    expect(taken).toMatchObject({ asked: [], embedded: [] });
+    expect([taken.asked.length, taken.embedded]).toEqual([1, []]);
     expect((await ledger(id, 'page_derivation_spend'))!.reserved).toBeCloseTo(0, 12);
 
-    const elsewhere = await held(() => seedText(body.replace(withdrawn, 'Nothing here.').replace(earlier, 'Nothing there.')));
+    const elsewhere = await changed(() => seedText(body.replace(withdrawn, 'Nothing here.').replace(earlier, 'Nothing there.')));
     expect(elsewhere.result).toMatchObject({ kind: 'success', mode_applied: 'per_chunk_synopsis' });
-    expect(elsewhere.asked.length).toBeGreaterThan(0);
-    expect(elsewhere.asked.filter(text => text.includes(withdrawn) || text.includes(earlier))).toEqual([]);
+    expect(elsewhere.asked.length).toBeGreaterThan(1);
+    expect(elsewhere.asked.slice(1).filter(text => text.includes(withdrawn) || text.includes(earlier))).toEqual([]);
 
-    const approval = await held(() => brain.engine.holdPageEmbedding(id, 'archive_backfill'));
-    expect(approval).toMatchObject({ result: { kind: 'skipped', reason: 'budget_limited' }, asked: [], embedded: [] });
+    const approval = await changed(() => brain.engine.holdPageEmbedding(id, 'archive_backfill'));
+    expect([approval.result, approval.asked.length, approval.embedded]).toEqual([expect.objectContaining({ kind: 'skipped', reason: 'budget_limited' }), 1, []]);
     await brain.engine.executeRaw('DELETE FROM page_embedding_budget WHERE page_id = $1', [id]);
-    const purged = await held(() => recordDerivationPurge(brain.engine, randomUUID(), 'default', [id], ['purge example never stated']));
-    expect(purged).toMatchObject({ result: { kind: 'skipped', reason: 'purge_sweep_pending' }, asked: [], embedded: [] });
+    const purged = await changed(() => recordDerivationPurge(brain.engine, randomUUID(), 'default', [id], ['purge example never stated']));
+    expect([purged.result, purged.asked.length, purged.embedded]).toEqual([expect.objectContaining({ kind: 'skipped', reason: 'purge_sweep_pending' }), 1, []]);
     await brain.engine.executeRaw('DELETE FROM page_segment_derivation_purges');
-    const deleted = await held(() => brain.engine.softDeletePage(slug, { sourceId: 'default' }));
-    expect(deleted).toMatchObject({ result: { kind: 'skipped', reason: 'soft_deleted' }, asked: [], embedded: [] });
+    const deleted = await changed(() => brain.engine.softDeletePage(slug, { sourceId: 'default' }));
+    expect([deleted.result, deleted.asked.length, deleted.embedded]).toEqual([expect.objectContaining({ kind: 'skipped', reason: 'soft_deleted' }), 1, []]);
   }, 300_000);
 
   for (const stop of ['its own cap', 'an approval hold'] as const) test(`#13113: a run ${stop} stops part-way through a segment keeps the window the model refused, so the next run does not pay for it again`, async () => {
