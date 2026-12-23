@@ -54,7 +54,7 @@ export class UploadedClients {
     const nowMs = this.now();
     const expiresAt = nowMs + KEPT_MS;
     this.files.set(credentialId, {
-      record: { provider, client_id, client_secret, created_at: new Date(nowMs).toISOString(), account, mode: 'personal' },
+      record: { provider, client_id, client_secret, created_at: new Date(nowMs).toISOString(), account, mode: 'personal', application: 'web' },
       redirectUris: redirect_uris,
       expiresAt,
     });

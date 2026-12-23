@@ -678,7 +678,7 @@ describe('POST /admin/api/v1/connections/:id/client: the owner\'s own Google cli
     expect(usedClients).toEqual([`${NEW_ID} ${NEW_SECRET}`]);
     expect(urls.filter((u) => u.includes('attacker.example'))).toEqual([]);
     expect(await h.vault.listClients('google')).toEqual([
-      { provider: 'google', client_id: NEW_ID, client_secret: NEW_SECRET, created_at: '2026-12-19T23:00:00.000Z', account: 'alice@example.com', mode: 'personal' },
+      { provider: 'google', client_id: NEW_ID, client_secret: NEW_SECRET, created_at: '2026-12-19T23:00:00.000Z', account: 'alice@example.com', mode: 'personal', application: 'web' },
     ]);
     expect((await h.vault.get(ID))!.meta).toMatchObject({ client_id: NEW_ID, client_mode: 'personal' });
     expect(h.logs.join('\n')).not.toContain(NEW_SECRET);

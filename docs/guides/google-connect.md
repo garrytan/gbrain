@@ -96,6 +96,9 @@ The answer names the `client_id` and never the secret. Then call
   account, leaves the account's earlier connection as it was. You can start
   again without sending the file again.
 - After a server restart, send the file again.
+- The command line can't sign in with a Web application client. For such an
+  account, `gbrain google connect --reauth <email>` says so and shows how to
+  use a Desktop client instead; reconnecting on the page keeps working.
 - Without `redirect_uri`, both calls use the server's own
   `/oauth/callback/google`.
 - `OAUTH_CLIENT_FILE_INVALID` means the file isn't a Web application client.
