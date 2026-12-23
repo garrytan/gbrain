@@ -66,6 +66,7 @@ import {
   embedBatchKeepingUsable,
   isEmbedRetriableError,
   isTransientNetworkEmbedError,
+  isEmbedProviderDown, noteEmbedProviderDown,
   type EmbedBatchWithBackoffOpts,
 } from '../core/embed-retry.ts';
 
@@ -1976,6 +1977,7 @@ async function embedAllStale(
     ? 'updated_desc'
     : 'page_id';
 
+  let providerDown = false; // ends the pass: the pages not sent stay queued, and none counts toward quarantine (#12513)
   const processedPageKeys = new Set<string>(); // #5226: a page spanning listing batches counts once
   const unavailablePages = new Map<string, string>(); // #5804: key -> slug, summarized once after the drain
   let afterPageId = 0;
@@ -2081,6 +2083,7 @@ async function embedAllStale(
       result.total_chunks += batch.length;
 
       async function embedOneKey(key: string) {
+        if (providerDown) return;
         let stale = byKey.get(key)!;
         const census = stale.length;
         const keySourceId = stale[0]?.source_id ?? 'default';
@@ -2179,7 +2182,8 @@ async function embedAllStale(
           if (isAIInvocationPolicyError(e)) throw e;
           recordFailure(result, stale.length, slug, e);
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
-          noteEmbedQuarantineFailure(key, slug); await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
+          if (!(providerDown ||= isEmbedProviderDown(e))) noteEmbedQuarantineFailure(key, slug);
+          await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
         } finally {
           const tally = staleProgress.pageDone(census, stale.length); onProgress?.(tally.done, tally.total, result.embedded);
         }
@@ -2210,6 +2214,7 @@ async function embedAllStale(
         onError: (e) => { if (isAIInvocationPolicyError(e)) throw e; return 'continue'; },
       });
 
+      if (providerDown) { noteEmbedProviderDown(); break; }
       // E-4: extend the work budget by any paced-sleep time accrued this batch.
       rearmBudgetForPacing();
 
@@ -2264,7 +2269,7 @@ async function embedAllStale(
  *   - AITransientError (5xx / network / unknown, per normalizeAIError): the
  *     batch CONTENT isn't the problem, so isolation can't help — during an
  *     outage it would just multiply failing calls per page.
- *   - 401/403 (auth): nothing chunk-specific; every call would fail.
+ *   - 401/403 (auth) or a spent account: nothing chunk-specific; every call would fail.
  * Permanent 4xx fan-out runs once per page; throws on total failure, returns `null` per failed chunk otherwise.
  */
 async function embedPageTexts(
@@ -2279,7 +2284,7 @@ async function embedPageTexts(
     if (isEmbeddingZeroNormError(e) || texts.length <= 1) throw e;
     if (!isSingleInputOverLengthError(e) && (isEmbedRetriableError(e) || isTransientNetworkEmbedError(e) || e instanceof AITransientError)) throw e;
     const status = statusFromCause(e);
-    if (status === 401 || status === 403) throw e;
+    if (status === 401 || status === 403 || isEmbedProviderDown(e)) throw e;
     const embeddings: (Float32Array | null)[] = [];
     let failed = 0;
     let firstError: unknown;

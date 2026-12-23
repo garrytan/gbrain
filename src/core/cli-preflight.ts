@@ -109,7 +109,7 @@
  *     delivery channel there; SIGTERM is what such harnesses send to stop a
  *     child, and it is always forwarded.)
  * Exit status: the re-run's code, or 128+signal when a signal killed it
- * (shell convention).
+ * (shell convention). A re-run ended by SIGINT ends the wrapper by SIGINT.
  *
  * ## Die with the wrapper
  *
@@ -537,6 +537,11 @@ async function reexecSanitized(originalCwd: string, dropped: readonly string[]):
     signalCode = child.signalCode;
   } finally {
     rmSync(neutral, { recursive: true, force: true });
+  }
+  if (signalCode === 'SIGINT') {
+    // #12712: a shell stops its script only when the command it ran died by SIGINT, so the wrapper has to end like the re-run.
+    process.removeAllListeners('SIGINT');
+    process.kill(process.pid, 'SIGINT');
   }
   if (signalCode) {
     const signals = osConstants.signals as Record<string, number | undefined>;

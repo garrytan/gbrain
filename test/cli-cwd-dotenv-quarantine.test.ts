@@ -428,6 +428,17 @@ describe('a cwd .env cannot reach the programs gbrain spawns (sanitized re-run)'
     expect(r.exitCode).toBe(137);
   });
 
+  test.skipIf(!GIT_BIN)('the re-run ended by SIGINT → the wrapper ends by SIGINT too, so a script running it stops (#12712)', async () => {
+    const { dir, entry } = hostileGitRepo({ entryBody: `process.kill(process.pid, 'SIGINT');\nsetInterval(() => {}, 1000);` });
+    const proc = nodeSpawn(process.execPath, [entry, '--preflight'], { cwd: dir, env: hermeticEnv(dir), stdio: 'ignore' });
+    const timer = setTimeout(() => proc.kill('SIGKILL'), CHILD_KILL_AFTER_MS);
+    try {
+      expect(await new Promise<unknown>((resolve) => proc.on('exit', (code, signal) => resolve({ code, signal })))).toEqual({ code: null, signal: 'SIGINT' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   // A3-5(b): with a real terminal attached the wrapper's stdin IS a tty, so it
   // takes the ignore-only SIGINT branch. `script` runs the wrapper under a pty;
   // writing \x03 to script's stdin is the terminal Ctrl-C, delivered by the pty

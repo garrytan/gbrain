@@ -541,8 +541,9 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
   }
 
   // D9: content-hash idempotency key. No time-slot — same intent = same
-  // key. Failed-row replay is the doctor --remediate loop's job, not
-  // the CLI --background path's job.
+  // key while the job is in flight; once it completed, the same command
+  // queues new work (rerun_completed). Failed-row replay is the doctor
+  // --remediate loop's job, not the CLI --background path's job.
   const idempotency_key = `${source}:${opts.jobName}:${sha8(canonicalJson(params))}`;
 
   try {
@@ -551,6 +552,7 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
     const job = await queue.add(opts.jobName, params, {
       queue: 'default',
       idempotency_key,
+      rerun_completed: true,
       max_attempts: 2,
     }, opts.spendAuthorization ? { spendAuthorization: opts.spendAuthorization } : undefined);
     process.stdout.write(`job_id=${job.id}\n`);

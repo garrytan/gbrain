@@ -26,7 +26,7 @@ the exit code first, then reads the JSON document (`--json`) for the details:
 | 69 | `gbrain serve` exited on its own after its persistence consumer reported `restart_required` for `GBRAIN_SERVE_RESTART_REQUIRED_EXIT_SECONDS` (`serve_unhealthy_exit`; opt-in) | `[gbrain serve] error code=serve_unhealthy_exit` line on stderr | nothing: the supervisor (the installed service restarts on failure) starts a fresh serve; if it repeats, follow [the unhealthy exit](../ENGINES.md#serve-unhealthy-exit) |
 | 75 | another runner holds the migration lock, or an engine graduation owns the brain (`graduation_in_progress`) | error envelope | wait for the other runner, then retry |
 | 124 | the command's own deadline elapsed | error envelope | inspect what is still running (the message names the status command) |
-| 130 | interrupted (SIGINT) | error envelope | ask the user whether to re-run |
+| 130 | interrupted (SIGINT). `gbrain sync` stops cleanly, prints its summary, then ends by SIGINT itself (a shell reports 130), so a script running it stops too | error envelope; for `gbrain sync`, its summary | ask the user whether to re-run |
 
 `class` and `retryable` live only in the JSON document; the exit code stays
 coarse so shell scripts can branch on it.

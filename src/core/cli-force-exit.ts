@@ -256,9 +256,33 @@ export function currentExitCode(): number {
   return cliVerdict ?? 0;
 }
 
+/**
+ * #12712: the signal the process ends by once its output is flushed. A shell stops the script it is running only when
+ * the child died by SIGINT; after an ordinary exit, 130 included, `cmd; next` goes on. So a command that handles Ctrl-C
+ * to stop cleanly still has to end by that signal.
+ */
+let cliExitSignal: NodeJS.Signals | null = null;
+
+export function setCliExitSignal(signal: NodeJS.Signals): void {
+  cliExitSignal = signal;
+}
+
+export function currentExitSignal(): NodeJS.Signals | null {
+  return cliExitSignal;
+}
+
+function exitProcess(code: number): void {
+  if (cliExitSignal) {
+    process.removeAllListeners(cliExitSignal);
+    try { process.kill(process.pid, cliExitSignal); } catch { /* no such signal here: the exit code below stands */ }
+  }
+  process.exit(code);
+}
+
 /** Test seam — clears the verdict so each test starts clean. */
 export function _resetCliExitVerdictForTests(): void {
   cliVerdict = null;
+  cliExitSignal = null;
 }
 
 export interface FlushThenExitOpts {
@@ -309,7 +333,7 @@ export function flushThenExit(code: number, opts: FlushThenExitOpts = {}): void 
     if (realExitInitiated) return;
     realExitInitiated = true;
   }
-  const exit = opts.exit ?? ((c: number) => process.exit(c));
+  const exit = opts.exit ?? exitProcess;
   const streams: MinimalWritable[] = [
     opts.stdout ?? process.stdout,
     opts.stderr ?? process.stderr,

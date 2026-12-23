@@ -87,20 +87,20 @@ export interface AdmitJobResult {
 }
 
 const NON_TERMINAL = new Set(['waiting', 'active', 'delayed', 'waiting-children', 'paused']);
-const KEYED_ROW_SQL = 'SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs WHERE idempotency_key = $1';
+const KEYED_ROW_SQL = 'SELECT *, submission_authority IS NULL AS legacy_authority_is_null, finished_at >= now() AS finished_during_submit FROM minion_jobs WHERE idempotency_key = $1';
 const PARENT_FOR_UPDATE_SQL = 'SELECT * FROM minion_jobs WHERE id = $1 FOR UPDATE';
 function defaultAuthorityKind(raw: unknown): string | null {
   const value = typeof raw === 'string' ? JSON.parse(raw) as unknown : raw;
   return value && typeof value === 'object' && typeof (value as { kind?: unknown }).kind === 'string' ? (value as { kind: string }).kind : null;
 }
 
-/** Frees a dead or cancelled row's key, keeping it in the row's data; rechecks key, status and authority NULL-ness. */
+/** Frees the key of a row `decide` released, keeping it in the row's data; rechecks key, status and authority NULL-ness. */
 async function releaseIdempotencyKey(tx: Raw, row: JobRow, key: string): Promise<void> {
   await tx.executeRaw(
     `UPDATE minion_jobs SET idempotency_key = NULL, data = data || $2::text::jsonb
-      WHERE id = $1 AND idempotency_key = $3 AND status IN ('dead','cancelled')
+      WHERE id = $1 AND idempotency_key = $3 AND status = $5
         AND (submission_authority IS NULL) = $4::boolean`,
-    [row.id, JSON.stringify({ __released_idempotency_key: key }), key, row.legacy_authority_is_null === true],
+    [row.id, JSON.stringify({ __released_idempotency_key: key }), key, row.legacy_authority_is_null === true, row.status],
   );
 }
 

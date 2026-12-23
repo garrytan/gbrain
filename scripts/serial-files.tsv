@@ -175,6 +175,8 @@ test/embed-oversize-heal-drain.serial.test.ts	R2	R2: mock.module(../src/core/emb
 test/embed-page-cap.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process; also mutates process.env (GBRAIN_EMBED_CONCURRENCY)
 test/embed-partial-failure-3037.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
 test/embed-quarantine.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process
+test/embed-run-breaker-12514.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests and _setRateLimitFloorsForTests; configureGateway changes the process-wide AI gateway
+test/sync-sigint-through-serve-12712.serial.test.ts	global-state	global-state: emits SIGINT to the process-wide listeners, stubs process.exit and the stdio writers, and binds a local IPC socket
 test/embed-stale-chunkless-pages.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/embed-stale-dry-run-restamp-5289.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/embed-stale-progress-5968.serial.test.ts	R1	R1: mutates process.env (GBRAIN_MAX_CHUNK_TOKENS)

@@ -123,7 +123,7 @@ async function runJobInline(
   const { MinionWorker } = await import('../minions/worker.ts');
   const { registerBuiltinHandlers } = await import('../../commands/jobs.ts');
   const { waitForCompletion } = await import('../minions/wait-for-completion.ts');
-  const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 100, healthCheckInterval: 0 });
+  const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 100, healthCheckInterval: 0, onlyJobTree: jobId });
   await registerBuiltinHandlers(worker, engine);
   const running = worker.start();
   try {

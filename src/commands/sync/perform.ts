@@ -31,12 +31,15 @@ import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
+import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
+import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
+import { isConfirmedCallerAbort } from '../../core/persistence/sync-lanes.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
-  return performSyncWithRecursionFlag(engine, opts, false);
+  return withEmbedRunBreaker(() => performSyncWithRecursionFlag(engine, opts, false));
 }
 
 async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts, fromLockRecursion: boolean): Promise<SyncResult> {
@@ -117,6 +120,10 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync'));
     if (stopped()) return result;
     return notice ? { ...result, privacy_label_notice: notice } : result;
+  } catch (error) {
+    // The sync itself is committed: Ctrl-C during this tail ends the run like the checks above, not as a failure. Any other error still surfaces.
+    if (opts.signal?.reason instanceof SyncInterrupted && (error === opts.signal.reason || isConfirmedCallerAbort(error, opts.signal))) return result;
+    throw error;
   } finally {
     if (tailTimer) clearTimeout(tailTimer);
   }
@@ -207,7 +214,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
       if (err instanceof LockStolenError) throw err;
       const isCallerAbort = err === opts.signal?.reason || (err instanceof Error && err.name === 'AbortError');
       if (opts.signal?.aborted && isCallerAbort && !currentJobSignal()?.aborted) {
-        if (result?.status === 'partial') return finish(result);
+        if (result?.status === 'partial' || (result && opts.signal.reason instanceof SyncInterrupted)) return finish(result);
         if (!entered) return finish(await interruptedBeforeWork());
       }
       if (err instanceof LockUnavailableError) throw new SyncLockBusyError(await formatLockBusyMessage(engine, err.lockId), err.lockId);

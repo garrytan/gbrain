@@ -155,6 +155,8 @@ export interface MinionJobInput {
   max_spawn_depth?: number;
   /** Global dedup key. Same key returns the existing job, no second row created. */
   idempotency_key?: string;
+  /** #12403: a completed row frees `idempotency_key` for this submission, so repeating a finished command queues new work. A live or failed row still holds it. */
+  rerun_completed?: boolean;
   /**
    * Internal: owner metadata for parent-owned `dream-inline-*` queues. Used by
    * startup recovery to distinguish crashed owners from live private queues.
@@ -274,6 +276,8 @@ export interface MinionWorkerOpts {
   /** GST-2529: how long a watchdog-marked job waits before this worker stops claiming to drain and run it alone. Default 60000.
    *  The worker looks for such a job at most every 5 s and otherwise claims in plain priority order. */
   watchdogSuspectWaitMs?: number;
+  /** Claim only this job and its descendants (#12400): an in-process worker started for one job never runs the rest of the queue. */
+  onlyJobTree?: number;
 }
 
 // --- Job Context (passed to handlers) ---

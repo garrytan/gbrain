@@ -13,11 +13,14 @@ import { rowToMinionJob, type MinionJob } from './types.ts';
 
 /**
  * `coalesceDecision`, with a legacy refusal's hint naming the active job ids
- * to cancel first, so the printed recovery runs verbatim.
+ * to cancel first, so the printed recovery runs verbatim. `rerunCompleted`
+ * releases the key a completed row holds, unless it finished after this submission's
+ * transaction began: an identical racing submission queued it, and it did this one's work.
  */
-export async function decideCoalesce(tx: BrainEngine, row: Record<string, unknown>, authority: SubmissionAuthority): Promise<'coalesce' | 'release'> {
+export async function decideCoalesce(tx: BrainEngine, row: Record<string, unknown>, authority: SubmissionAuthority, rerunCompleted = false): Promise<'coalesce' | 'release'> {
   try {
-    return coalesceDecision(row, authority);
+    const decision = coalesceDecision(row, authority);
+    return rerunCompleted && row.status === 'completed' && row.finished_during_submit !== true ? 'release' : decision;
   } catch (error) {
     if (!(error instanceof OperationError) || error.docs !== ERROR_CATALOGUE.legacy_job_authority.docs) throw error;
     const active = await tx.executeRaw<{ id: number }>("SELECT id FROM minion_jobs WHERE status = 'active' ORDER BY id LIMIT 10");

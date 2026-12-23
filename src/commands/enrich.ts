@@ -1004,8 +1004,7 @@ function buildJobParams(args: string[]): Record<string, unknown> {
 /**
  * P1#4 (codex): the multi-source `--background` fan-out must key each per-source
  * Minion job on the FULL run config, not just the source id. `MinionQueue.add()`
- * returns any existing row for a key (including completed ones, since
- * remove_on_complete defaults false), so a bare `enrich:${sid}` key silently
+ * returns the row a key belongs to, so a bare `enrich:${sid}` key silently
  * returned the OLD job when the user re-ran with a different --model / --limit /
  * --force / --dry-run. Content-hashing the full job params (the same scheme the
  * single-source `maybeBackground` path uses) means a different intent enqueues
@@ -1165,7 +1164,7 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
       jobs.push(await queue.add(
         'enrich',
         { ...buildJobParams(args), sourceId: sid },
-        { idempotency_key: backgroundIdempotencyKey(sid, args) },
+        { idempotency_key: backgroundIdempotencyKey(sid, args), rerun_completed: true },
         spend ? { spendAuthorization: spend } : undefined,
       ));
     }

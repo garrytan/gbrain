@@ -3,6 +3,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
+import { withEmbedRunBreaker } from '../../embed-run-breaker.ts';
 
 export function makeImportHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
@@ -15,7 +16,7 @@ export function makeImportHandler(engine: BrainEngine): MinionHandler {
     const importArgs: string[] = [];
     if (job.data.dir) importArgs.push(String(job.data.dir));
     if (job.data.noEmbed) importArgs.push('--no-embed');
-    const result = await runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined });
+    const result = await withEmbedRunBreaker(() => runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined }));
     if (result.errors > 0) {
       throw new Error(`Import failed for ${result.errors} file(s); fix rejected documents and retry the job.`);
     }

@@ -47,7 +47,9 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { currentExitSignal, flushThenExit, setCliExitSignal } from '../core/cli-force-exit.ts';
 import { serr } from '../core/console-prefix.ts';
+import { SyncInterrupted } from '../core/persistence/sync-stop-class.ts';
 import { engineLabel, hookServeOwner, hookServeStillHolds, localBrainEngine, type LocalBrainEngine } from '../core/persistence/resident-owner.ts';
 import {
   IPC_UNAVAILABLE,
@@ -324,6 +326,7 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
     return true;
   }
   await printDelegatedResult(polled.result, options, { args, sourceId: polled.status.sourceId ?? sourceId ?? 'default', json: args.includes('--json') });
+  if (currentExitSignal() === 'SIGINT') await setVerdict(130);
   return true;
 }
 
@@ -385,8 +388,9 @@ type PolledJob =
  * progress, stall and lanes lines) or, for a legacy job, phase changes and
  * banked counts. `signal` (the caller's deadline or interrupt) and Ctrl-C both
  * send sync_abort once and keep polling until the serve settles the typed
- * partial; a second Ctrl-C exits without waiting. `alive` tells a busy serve
- * (transient poll timeouts) from a dead one.
+ * partial; a second Ctrl-C exits without waiting. Either way the CLI ends by
+ * SIGINT (#12712). `alive` tells a busy serve (transient poll timeouts) from a
+ * dead one.
  */
 async function pollDelegatedJob(ctx: {
   sock: string;
@@ -409,15 +413,19 @@ async function pollDelegatedJob(ctx: {
     serr(`[sync] ${why} — aborting the delegated sync (progress is checkpointed; re-run to resume).`);
     void requestSyncAbort(sock, { secret, jobId });
   };
+  const interrupted = () => ctx.signal?.reason instanceof SyncInterrupted;
+  // The caller's own Ctrl-C handler aborts `signal` before this one runs, so an abort under way does not make this the second press.
+  let presses = interrupted() ? 1 : 0;
   const onSigint = () => {
-    if (abortRequested) process.exit(130);
+    if (++presses > 1) return flushThenExit(130);
+    if (!ctx.signal) setCliExitSignal('SIGINT'); // a caller with a signal sets its own (sync/run.ts sigintStop)
     abort('Ctrl-C');
     serr('[sync] Ctrl-C again to exit without waiting.');
-    process.once('SIGINT', onSigint);
   };
-  process.once('SIGINT', onSigint);
-  const onAbort = () => abort('deadline reached');
-  ctx.signal?.addEventListener('abort', onAbort, { once: true });
+  process.on('SIGINT', onSigint);
+  const onAbort = () => abort(interrupted() ? 'Ctrl-C' : 'deadline reached');
+  if (ctx.signal?.aborted) onAbort(); // it fired while the serve was accepting the job
+  else ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
   const crashHint = () =>
     serr(
