@@ -16,6 +16,8 @@ import { shellQuote } from '../shell-quote.ts';
 import { normalizeSlug } from '../utils.ts';
 import { ownRequestAccessible } from './authority.ts';
 import type { WriteRequest } from './model.ts';
+import { isSourceReadableByCaller, resolveAdvisoryReadContext } from './page-advisories.ts';
+import { currentCallerAccess, withCallerAccess } from '../search/private-visibility.ts';
 
 /** Options of the caller's own command that the repair command repeats, so the repair changes the text and nothing else. */
 const REPEATED: Record<string, readonly string[]> = {
@@ -33,10 +35,14 @@ export async function withFirstWriteRevision(ctx: OperationContext, prior: Write
     || prior.operation !== retry.operation || prior.source_id !== retry.sourceId
     || typeof retry.params.slug === 'string' && normalizeSlug(retry.params.slug) !== normalizeSlug(slug)) return conflict;
   try {
-    // get_page itself decides whether this caller may read the page (privacy, member access, trust floor), and at what revision it is now.
-    if (!opAllowedForBoundClient(ctx.auth, { name: 'get_page', scope: 'read', mutating: false }) || !await ownRequestAccessible(ctx, prior)) return conflict;
+    // The gates dispatch puts before a read, then get_page itself: may this caller read the page (privacy, member access, trust floor), and at what revision is it now.
+    // A job's tool list isn't in its context, so a job is never told.
+    if (ctx.viaSubagent || !opAllowedForBoundClient(ctx.auth, { name: 'get_page', scope: 'read', mutating: false }) || !await ownRequestAccessible(ctx, prior)) return conflict;
+    const reader = await resolveAdvisoryReadContext(ctx, currentCallerAccess());
+    if (!reader || !isSourceReadableByCaller(reader.readCtx, prior.source_id)) return conflict;
     const { loadOperation } = await import('../operation-load.ts');
-    const read = await (await loadOperation('get_page'))!.handler({ ...ctx, sourceId: prior.source_id, dryRun: false }, { slug, source_id: prior.source_id, body: 'none' }) as { slug?: string; revision?: string };
+    const getPage = (await loadOperation('get_page'))!;
+    const read = await withCallerAccess(reader.readAccess, () => getPage.handler({ ...reader.readCtx, dryRun: false }, { slug, source_id: prior.source_id, body: 'none' })) as { slug?: string; revision?: string };
     if (read.slug !== slug || read.revision !== revision) return conflict;
   } catch { // silent-read-ok: the extra sentence is advice; the conflict itself is always raised
     return conflict;

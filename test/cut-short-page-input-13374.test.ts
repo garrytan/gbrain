@@ -18,8 +18,10 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
@@ -203,6 +205,7 @@ for (const kind of testBackends()) {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     let auth: AuthInfo;
+    let verify: (token: string) => Promise<AuthInfo>;
     const TODAY = 'A request_id is reused only to retry the same write. Send this write again with a new request_id or without one; the earlier write keeps its receipt.';
     const put = async (slug: string, content: string, request_id: string, who: string, over: Partial<AuthInfo> = {}) => {
       const res = await dispatchToolCall(engine, 'put_page', { slug, content, request_id }, { remote: true, transport: 'http', auth: { ...auth, ...over }, sourceId: 'default', takesHoldersAllowList: ['world'], onBehalfOf: { header: who } });
@@ -218,7 +221,8 @@ for (const kind of testBackends()) {
       const minted = await mintLegacyToken(engine, { name: 'shared-bot', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
       await bindCredential(engine, { kind: 'token', id: minted.id }, { mayActFor: ['member:alice-example', 'member:bob-example'] });
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-      auth = await provider.verifyAccessToken(minted.token) as unknown as AuthInfo;
+      verify = async token => await provider.verifyAccessToken(token) as unknown as AuthInfo;
+      auth = await verify(minted.token);
     }, 240_000);
     afterAll(async () => { resetGateway(); await disposePersistenceConsumer(engine); await close(); }, 60_000);
 
@@ -246,6 +250,37 @@ for (const kind of testBackends()) {
       await proposeRevision(engine, 'default', [{ id: 'locked', prefix: 'locked/', readable_by: ['member:bob-example'] }], { origin: 'cli', store: 'database' });
       expect(await told('alice-example')).not.toContain(first.revision);
     }, 60_000);
+
+    test('a caller whose own get_page is refused is not: an unbound connection, a source now personal to someone else, a job', async () => {
+      type Call = Parameters<typeof dispatchToolCall>[3];
+      const unbound: Call = { remote: true, transport: 'http', auth: await verify((await mintLegacyToken(engine, { name: 'unbound-bot', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] })).token), sourceId: 'default', takesHoldersAllowList: ['world'] };
+      const member: Call = { remote: true, transport: 'stdio', stdioMember: 'alice-example', sourceId: 'side', localFederatedSourceIds: ['side', 'default'] };
+      const call = async (op: string, params: Record<string, unknown>, opts: Call) => (await dispatchToolCall(engine, op, params, opts)).content[0]!.text!;
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('side', 'side')");
+      const nothing = async () => {};
+      const cases: Array<{ slug: string; write: Call; between?: () => Promise<unknown> }> = [
+        { slug: 'notes/unbound', write: unbound },
+        { slug: 'notes/side', write: member, between: () => bindMemberSource(engine, 'bob-example', 'side') },
+      ];
+      for (const { slug, write, between = nothing } of cases) {
+        const request_id = randomUUID();
+        const first = JSON.parse(await call('put_page', { slug, content: page('Part'), request_id }, write));
+        expect({ slug, state: first.state }).toEqual({ slug, state: 'committed' });
+        if (write !== unbound) expect(await call('put_page', { slug, content: page('Part and the rest'), request_id }, write)).toContain(first.revision);
+        await between();
+        const read = JSON.parse(await call('get_page', { slug }, write));
+        expect({ slug, refused: typeof read.error === 'string' }).toEqual({ slug, refused: true });
+        const again = await call('put_page', { slug, content: page('Part and the rest'), request_id }, write);
+        expect(JSON.parse(again).code).toBe('idempotency_conflict');
+        expect(again).not.toContain(first.revision);
+      }
+      const [tool] = buildBrainTools({ subagentId: 9, engine, config: { engine: 'pglite' } as never, sourceId: 'default', allowedNames: new Set(['put_page']) });
+      const run = async (content: string, request_id: string) => tool!.execute({ slug: 'wiki/agents/9/part', content: page(content), request_id }, { engine, jobId: 9, remote: true } as never);
+      const request_id = randomUUID();
+      const first = await run('Part', request_id) as { revision: string };
+      expect(first.revision).toBeTruthy();
+      await expect(run('Part and the rest', request_id)).rejects.toMatchObject({ code: 'idempotency_conflict', suggestion: expect.stringMatching(/^A request_id is reused/) });
+    }, 120_000);
 
     test('a streamed file that changes before the reader starts is refused by put and capture', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-13374-swap-'));
@@ -277,7 +312,7 @@ for (const kind of testBackends()) {
     test('a streamed file replaced by one of the same size and time is refused: the check covers the bytes and the head that are saved', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-13374-same-size-'));
       const file = join(dir, 'big.md');
-      const text = (head: string, line: string) => `# ${head}\n\n` + `${line} of the big page.\n`.repeat(Math.ceil(PAGE_MAX_BYTES / 24) + 10);
+      const text = (head: string, line: string) => `# ${head}\n\n` + Array.from({ length: Math.ceil(PAGE_MAX_BYTES / 40) }, (_, i) => `${line} ${String(i).padStart(7, '0')} of the text of the big page.\n`).join('');
       const whole = text('Big one', 'A line'), other = text('Big two', 'B line');
       const flags = { bytes: Buffer.byteLength(whole), sha256: createHash('sha256').update(whole).digest('hex') };
       expect(Buffer.byteLength(other)).toBe(flags.bytes);
