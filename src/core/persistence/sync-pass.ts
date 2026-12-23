@@ -674,6 +674,16 @@ export async function writesTakenBack(gitRoot: string, writes: ReadonlyArray<{ p
   }).map(({ path }) => path));
 }
 
+/** `SyncPathState.writeTakenBack` for the entries whose file is not the page's last write, and their class with it. */
+async function markWritesTakenBack(gitRoot: string, entries: ShadowPath[]): Promise<void> {
+  const undone = await writesTakenBack(gitRoot, entries.filter(({ state }) => state.levelSha256 !== null && state.levelSha256 !== state.attested!.hash)
+    .map(({ path, state }) => ({ path, commit: state.attested!.commit, hash: state.attested!.hash })));
+  for (const entry of entries) if (undone.has(entry.path)) {
+    const state = { ...entry.state, writeTakenBack: true as const };
+    Object.assign(entry, { state, result: classifySyncPath(state, { strict: true }) });
+  }
+}
+
 /**
  * #6712 PR 4b (design v3.2 §2.2): a working-mode idle tick's check. Every path the cache vouches for, plus `U` (untracked)
  * and the index's paths in scope, is re-stat'd (`workingChanged`); no cache (a cold process) reads as changed.
@@ -1016,13 +1026,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       const state = { ...entry.state, levelSha256: sha256(bytes) };
       Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
     }
-    if (strict) {
-      const undone = await writesTakenBack(gitRoot, needBytes.filter(({ state }) => state.levelSha256 !== null && state.levelSha256 !== state.attested!.hash).map(({ path, state }) => ({ path, commit: state.attested!.commit, hash: state.attested!.hash })));
-      for (const entry of needBytes) if (undone.has(entry.path)) {
-        const state = { ...entry.state, writeTakenBack: true as const };
-        Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
-      }
-    }
+    if (strict) await markWritesTakenBack(gitRoot, needBytes);
     timings.level_bytes = t();
   }
   if (strict && input.pass?.conversion) bindConversion(paths, scope, input.pass.conversion);
