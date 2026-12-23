@@ -7,7 +7,8 @@
  *
  * #13300: so does an uncommitted file whose page still holds its own last write, edited by hand since or not: undoing it
  * (`git restore`) moves neither HEAD nor a request, and the page would keep the undone text. Only the first REMOVAL_PENDING_CAP of these are
- * recorded: where nobody commits, hundreds can stay for good, so the rest wait for the next full round.
+ * recorded: where nobody commits, hundreds can stay for good, so the rest wait for the next full round. #13712: the same goes for a
+ * file that is not yet the version a commit brought back, and for one held beside a private page.
  */
 
 /** At most this many paths are recorded; more and the stamp records null, which is never idle. */
@@ -17,7 +18,7 @@ export type RemovalPending = Array<{ path: string; stat: string }> | null;
 
 interface PendingEntry {
   path: string;
-  state: { removedFile?: true; dirty: string | null; attested?: { hash: string | null } | null };
+  state: { removedFile?: true; dirty: string | null; attested?: { hash: string | null } | null; hold?: { privatePage?: boolean } | null };
   result: { cls: string; settled?: boolean };
 }
 
@@ -43,7 +44,7 @@ function removalPending(mode: 'committed' | 'working', entries: Iterable<Pending
   const pending: Array<{ path: string; stat: string }> = [], written: Array<{ path: string; stat: string }> = [];
   const statOf = (path: string) => { const now = stat(path), seen = observed?.get(path); return seen !== undefined && seen !== now ? 'raced' : now; };
   for (const entry of entries) {
-    if (entry.result.cls === 'dirty' && entry.result.settled === true && entry.state.attested?.hash) {
+    if (entry.result.cls === 'dirty' && entry.result.settled === true && entry.state.attested?.hash || entry.result.cls === 'held' && entry.state.hold?.privatePage) {
       if (written.length < REMOVAL_PENDING_CAP) written.push({ path: entry.path, stat: statOf(entry.path) });
       continue;
     }

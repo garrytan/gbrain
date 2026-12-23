@@ -41,7 +41,7 @@ import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginSc
 import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
-import { classifySyncPath, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
+import { classifySyncPath, lastWriteUndone, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
 import { buildConvergenceReceipt, readOnlySameContentScreen, type ConvergenceReceipt, type ConvergenceScreen } from './sync-convergence.ts';
 import { readManagedMode } from './ownership.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
@@ -653,12 +653,14 @@ async function revParse(gitRoot: string, rev: string): Promise<string | null> {
   return out.ok ? Buffer.concat(chunks).toString('utf8').trim() || null : null;
 }
 
-/** `SyncPathState.undoneInGit` for the entries whose file is not the page's last write, and their class with it. */
-async function markUndoneInGit(gitRoot: string, head: string, entries: ShadowPath[], assertActive?: () => void): Promise<void> {
-  const undone = await writesUndoneInGit(gitRoot, head, entries.filter(({ state }) => state.levelSha256 !== null && state.levelSha256 !== state.attested!.hash)
-    .map(({ path, state }) => ({ path, commit: state.attested!.commit, removed: false, level: state.level })), assertActive);
-  for (const entry of entries) if (undone.has(entry.path)) {
-    const state = { ...entry.state, undoneInGit: true as const };
+/** `SyncPathState.undoneInGit` for the entries whose file is an older version of the page's than its last write, and their class with it. */
+async function markUndoneInGit(gitRoot: string, head: string, entries: ShadowPath[], pass: PassLevelInput | undefined): Promise<void> {
+  const older = entries.filter(({ state }) => lastWriteUndone({ ...state, undoneInGit: 'undone' }));
+  const undone = await writesUndoneInGit(gitRoot, head, older.map(({ path, state }) => ({ path, commit: state.attested!.commit, removed: false, level: state.level })), { assertActive: pass?.assertActive, signal: pass?.signal });
+  for (const entry of older) {
+    const undoneInGit = undone.get(entry.path);
+    if (!undoneInGit) continue;
+    const state = { ...entry.state, undoneInGit };
     Object.assign(entry, { state, result: classifySyncPath(state, { strict: true }) });
   }
 }
@@ -905,7 +907,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       record: record ? { blobOids: recordBlobOids, revision: recordRevision != null ? String(recordRevision) : null, parserSame: sameParser(pages.parserOf(at!), fp(path)) } : null,
       attested, levelSha256: probe?.rawSha256 ?? null,
       published: !!attested?.hash && probe?.rawSha256 === attested.hash,
-      hold: hold ? { atLevel: holdAtLevel(hold, level, probe?.rawSha256 ?? null) && !moved.has(path), rescreenDue: holdRescreenDue(hold, retried), retried, ...(unscreenedDrift(hold) ? { unscreened: true } : {}), ...(hold.code === 'file_drift' && fileDriftSide(hold.meta) === 'deleted' ? { deletionSide: true } : {}), ...(moved.has(path) ? { moved: true } : retried && !holdRescreenDue(hold, false) ? { retryOnly: true } : {}) } : null, ...(retried ? { retried: true as const } : {}),
+      hold: hold ? { atLevel: holdAtLevel(hold, level, probe?.rawSha256 ?? null) && !moved.has(path), rescreenDue: holdRescreenDue(hold, retried) || strict && hold.meta.private_page === true, retried, ...(hold.meta.private_page ? { privatePage: true } : {}), ...(unscreenedDrift(hold) ? { unscreened: true } : {}), ...(hold.code === 'file_drift' && fileDriftSide(hold.meta) === 'deleted' ? { deletionSide: true } : {}), ...(moved.has(path) ? { moved: true } : retried && !holdRescreenDue(hold, false) ? { retryOnly: true } : {}) } : null, ...(retried ? { retried: true as const } : {}),
       marker: marker ?? virtualMarker, baseline: needsBaseline ? baselineOf(path) : null,
       spelling: legacySpelling.has(path) ? 'legacy' : twins.has(path),
       episodeUnsatisfied: input.pass ? !!input.pass.episodeFullId && live && (record ? pages.fullEpisode[at!] : undefined) !== input.pass.episodeFullId
@@ -1005,7 +1007,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       const state = { ...entry.state, levelSha256: sha256(bytes) };
       Object.assign(entry, { state, result: classifySyncPath(state, { strict }) });
     }
-    if (strict) await markUndoneInGit(gitRoot, head, needBytes, input.pass?.assertActive);
+    if (strict) await markUndoneInGit(gitRoot, head, needBytes, input.pass);
     timings.level_bytes = t();
   }
   if (strict && input.pass?.conversion) bindConversion(paths, scope, input.pass.conversion);

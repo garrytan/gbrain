@@ -3,12 +3,15 @@
  * left proves nothing by itself: the checkout can be another branch, an older commit or a new clone, the commit read can be
  * older than the write, and the file can be somebody's new one. So the history has to show the undo, at exactly the write's path:
  *
- * - a commit made after the write, and in the history of the commit sync reads, replaced what the write left there;
- * - the path now holds a version it had before the write;
- * - the file on disk is that version.
+ * - the commit that put the version sync reads there came after the write. It is found from the commit sync reads, along the
+ *   parents that hold the same version, so a change on a line of history whose file a merge dropped doesn't count;
+ * - that version is one the path held before the write.
  *
- * Every other case, and any Git read that fails, answers no, and the page stays as it is. A write dropped with `git reset` is
- * one of those: afterwards the history is the same as on a branch that never had it.
+ * `undone` when the file on disk is that version too, `waiting` when it is another one or gone: somebody works on it, or the
+ * commit was made without looking at it, so the page stays until the disk settles it.
+ *
+ * Every other case, and any Git read that fails, answers neither, and the page stays as it is. A write dropped with
+ * `git reset` is one of those: afterwards the history is the same as on a branch that never had it.
  *
  * The history is read once for all writes, and the commits' parents once more when a path did change back: a read per write
  * took minutes when many were reverted together.
@@ -24,54 +27,70 @@ import { loopYield } from './sync-yield.ts';
 /** A page's last write: its Git path, its commit, whether it removed the file, and the blob the commit sync reads holds there. */
 export interface WriteInGit { path: string; commit: string | null | undefined; removed: boolean; level: string | null }
 /** What a commit changed at a path, a merge against its first parent; null where there was, or is, no file. */
-interface Change { commit: string; before: string | null; after: string | null }
+interface Change { commit: string; after: string | null }
+interface Commits { place: ReadonlyMap<string, number>; parents: ReadonlyArray<readonly number[]> }
+export type UndoneInGit = 'undone' | 'waiting';
 
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, READ_MS = 120_000, FILE_MAX_BYTES = 64 * 1024 * 1024;
 /** Git compares every entry it walks with every pathspec, so past this many paths reading the whole tree's changes is faster (git-gap.ts). */
 const PATHSPECS_MAX = 32;
 
 /** The paths of `writes` that commits up to `head` undid. */
-export async function writesUndoneInGit(gitRoot: string, head: string, writes: readonly WriteInGit[], assertActive?: () => void): Promise<Set<string>> {
-  const undone = new Set<string>(), step = loopYield();
-  const pause = async () => { if (step.over()) { await step.pause(); assertActive?.(); } };
-  const asked: WriteInGit[] = [];
-  for (const write of writes) {
-    await pause();
-    if (OID.test(write.commit ?? '') && OID.test(write.level ?? '') && !/[\r\n]/.test(write.path) && diskHolds(join(gitRoot, write.path), write.level!)) asked.push(write);
-  }
-  if (!asked.length) return undone;
-  const history = await readChanges(gitRoot, head, new Set(asked.map(({ path }) => path)));
-  assertActive?.();
+export async function writesUndoneInGit(gitRoot: string, head: string, writes: readonly WriteInGit[], run: { assertActive?: () => void; signal?: AbortSignal } = {}): Promise<Map<string, UndoneInGit>> {
+  const found = new Map<string, UndoneInGit>(), step = loopYield();
+  const asked = writes.filter(({ path, commit, level }) => OID.test(commit ?? '') && OID.test(level ?? '') && !/[\r\n]/.test(path));
+  if (!asked.length) return found;
+  const history = await readChanges(gitRoot, head, new Set(asked.map(({ path }) => path)), run.signal);
+  run.assertActive?.();
   const candidates = asked.flatMap(({ path, commit, removed, level }) => {
     const changes = history?.get(path) ?? [], write = changes.find(change => change.commit === commit);
-    if (!write || removed !== (write.after === null) || write.after === level) return [];
-    const replaced = changes.filter(change => change.before === write.after && change.after !== write.after);
-    const held = changes.filter(change => change.after === level && change !== write);
-    return replaced.length && (write.before === level || held.length) ? [{ path, write, level, replaced, held }] : [];
+    return write && removed === (write.after === null) && write.after !== level && changes.some(change => change.after === level) ? [{ path, commit: write.commit, level: level!, changes }] : [];
   });
-  const descends = candidates.length ? await readDescent(gitRoot, head) : null;
-  if (!descends) return undone;
-  for (const { path, write, level, replaced, held } of candidates) {
-    await pause();
-    if (replaced.some(change => descends(change.commit, write.commit)) && (write.before === level || held.some(change => descends(write.commit, change.commit)))) undone.add(path);
+  const commits = candidates.length ? await readParents(gitRoot, head, run.signal) : null;
+  run.assertActive?.();
+  if (!commits) return found;
+  for (const { path, commit, level, changes } of candidates) {
+    if (step.over()) { await step.pause(); run.assertActive?.(); }
+    if (broughtBack(commits, commit, level, changes)) found.set(path, diskHolds(join(gitRoot, path), level) ? 'undone' : 'waiting');
   }
-  return undone;
+  return found;
+}
+
+/** What is known of a path at a commit: it held the version there or before, holds it there, comes after the write, and got it back after the write. */
+const HAD = 1, HOLDS = 2, AFTER = 4, BACK = 8;
+
+/** Whether the version `level` the newest commit holds came back after `write`, and was there before it. `changes`: every change of the path. */
+function broughtBack({ place, parents }: Commits, write: string, level: string, changes: readonly Change[]): boolean {
+  const known = new Uint8Array(parents.length), written = place.get(write), after = new Map(changes.map(change => [place.get(change.commit), change.after]));
+  if (written === undefined) return false;
+  for (let at = parents.length - 1; at >= 0; at--) {
+    const from = parents[at]!, changed = after.get(at);
+    const holds = changed !== undefined ? changed === level : from.length > 0 && (known[from[0]!]! & HOLDS) !== 0;
+    let now = holds ? HAD | HOLDS : 0;
+    for (const parent of from) now |= known[parent]! & (HAD | AFTER | (holds ? BACK : 0));
+    if (at === written) {
+      if (!(now & HAD)) return false;
+      now |= AFTER;
+    } else if (holds && changed !== undefined && now & AFTER) now |= BACK;
+    known[at] = now;
+  }
+  return (known[0]! & BACK) !== 0;
 }
 
 /** What the commits in the history of `head` changed at `paths`; null when Git gave no complete answer. */
-async function readChanges(gitRoot: string, head: string, paths: ReadonlySet<string>): Promise<Map<string, Change[]> | null> {
+async function readChanges(gitRoot: string, head: string, paths: ReadonlySet<string>, signal?: AbortSignal): Promise<Map<string, Change[]> | null> {
   const found = new Map<string, Change[]>(), splitter = new NulRecordSplitter();
   const stdin = paths.size > PATHSPECS_MAX ? undefined : ['--', ...[...paths].map(path => `:(literal)${path}`), ''].join('\n');
   const oid = (id: string | undefined) => id && /[^0]/.test(id) ? id : null;
   let commit = '', raw: string | null = null;
-  const read = await hardenedGitStream(gitRoot, ['log', ...HISTORY_LOG_OPTIONS, ...(stdin === undefined ? [] : ['--stdin']), '--end-of-options', head, '--'], { ...(stdin === undefined ? {} : { stdin }), timeoutMs: READ_MS, onChunk: chunk => {
+  const read = await hardenedGitStream(gitRoot, ['log', ...HISTORY_LOG_OPTIONS, ...(stdin === undefined ? [] : ['--stdin']), '--end-of-options', head, '--'], { ...(stdin === undefined ? {} : { stdin }), ...(signal ? { signal } : {}), timeoutMs: READ_MS, onChunk: chunk => {
     for (const record of splitter.push(chunk)) {
       const text = record.toString('utf8');
       if (raw !== null) {
-        const [, , before, after] = raw.split(' ');
+        const after = raw.split(' ')[3];
         raw = null;
         if (!paths.has(text)) continue;
-        const change = { commit, before: oid(before), after: oid(after) }, changes = found.get(text);
+        const change = { commit, after: oid(after) }, changes = found.get(text);
         if (changes) changes.push(change); else found.set(text, [change]);
         continue;
       }
@@ -83,35 +102,24 @@ async function readChanges(gitRoot: string, head: string, paths: ReadonlySet<str
   return hardenedStreamComplete(read) && splitter.atRecordBoundary ? found : null;
 }
 
-/** Whether a commit in the history of `head` descends from another one (or is it); null when Git gave no answer. */
-async function readDescent(gitRoot: string, head: string): Promise<((commit: string, ancestor: string) => boolean) | null> {
+/** The commits in the history of `head`, newest first, so every parent has a higher place than its child; null when Git gave no answer. */
+async function readParents(gitRoot: string, head: string, signal?: AbortSignal): Promise<Commits | null> {
+  let listed: Buffer;
+  try { listed = await gitBytes(gitRoot, ['rev-list', '--topo-order', '--parents', '--end-of-options', head, '--'], signal); }
   // silent-read-ok: without an answer no write counts as undone, and the pages stay as they are
-  const listed = await gitBytes(gitRoot, ['rev-list', '--topo-order', '--parents', '--end-of-options', head, '--'], AbortSignal.timeout(READ_MS)).catch(() => null);
-  if (!listed) return null;
+  catch { return null; }
   const lines = listed.toString('utf8').trimEnd().split('\n').map(line => line.split(' '));
-  // Newest first: a parent always has a higher place than its child, so no search goes past the ancestor's place.
-  const place = new Map(lines.map(([commit], i) => [commit!, i]));
-  const parents = lines.map(([, ...ids]) => ids.flatMap(id => place.get(id) ?? []));
-  const seen = new Uint32Array(lines.length);
-  let search = 0;
-  return (commit, ancestor) => {
-    const from = place.get(commit), to = place.get(ancestor);
-    if (from === undefined || to === undefined) return false;
-    search++;
-    for (const next = [from]; next.length;) {
-      const at = next.pop()!;
-      if (at === to) return true;
-      for (const parent of parents[at]!) if (parent <= to && seen[parent] !== search) { seen[parent] = search; next.push(parent); }
-    }
-    return false;
-  };
+  const place = new Map(lines.map(([commit], at) => [commit!, at]));
+  return { place, parents: lines.map(([, ...ids]) => ids.flatMap(id => place.get(id) ?? [])) };
 }
 
 /** Whether the file at `path` is the blob `oid`, also with the line endings a checkout converts. */
 function diskHolds(path: string, oid: string): boolean {
   try {
-    if (statSync(path).size > FILE_MAX_BYTES) return false;
+    const file = statSync(path);
+    if (!file.isFile() || file.size > FILE_MAX_BYTES) return false;
     const bytes = readFileSync(path), format = oid.length === 64 ? 'sha256' : 'sha1';
     return gitBlobOid(bytes, format) === oid || gitBlobOid(foldCrlf(bytes), format) === oid;
+  // silent-read-ok: a file nobody can read is not the committed version, so the page stays as it is
   } catch { return false; }
 }

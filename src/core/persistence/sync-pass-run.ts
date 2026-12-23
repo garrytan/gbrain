@@ -249,7 +249,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     .map(page => [page.slug, page]));
   // #13712: a strict source's private page keeps no file, so a file at its path imports only when Git undid the page's last edit.
   const withheld = (entry: ShadowPath) => { const page = level.strict ? holders.get(slugOf.get(entry.path) ?? '') : undefined; return page && isPrivacyClass(page.reason) && !page.deleted && page.source_path === null ? page : undefined; };
-  const reopened = await writesUndoneInGit(level.gitRoot, level.head, fresh.flatMap(entry => { const page = withheld(entry); return page ? [{ path: entry.path, commit: page.closed_by, removed: true, level: entry.state.level }] : []; }), assertActive);
+  const reopened = await writesUndoneInGit(level.gitRoot, level.head, fresh.flatMap(entry => { const page = withheld(entry); return page ? [{ path: entry.path, commit: page.closed_by, removed: true, level: entry.state.level }] : []; }), { assertActive, signal });
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
   const bothDrift = imports.filter(entry => entry.result.cls === 'drift' && entry.result.side === 'both' && entry.pageId !== null);
@@ -328,7 +328,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision,
         ...(holder.source_path !== null ? { renameFrom: { sourcePath: holder.source_path, slug, pageId: Number(holder.id), revision: holder.revision } } : {}),
         ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}),
-        ...(withheld(winner) && !reopened.has(winner.path) ? { drift: 'unknown' as const, privatePage: true as const } : {}) });
+        ...(withheld(winner) && reopened.get(winner.path) !== 'undone' ? { drift: 'unknown' as const, privatePage: true as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
       continue;
     }
