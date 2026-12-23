@@ -8,7 +8,7 @@
  * Usage:
  *   node mars-eval.mjs                       # all fixtures
  *   node mars-eval.mjs --limit 3             # first 3 of each
- *   node mars-eval.mjs --model claude-sonnet-4-6
+ *   node mars-eval.mjs --model claude-sonnet-5-6
  *   node mars-eval.mjs --baseline            # writes to baseline-runs/
  */
 

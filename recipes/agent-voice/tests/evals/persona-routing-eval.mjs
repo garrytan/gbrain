@@ -12,14 +12,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MARS } from '../../code/lib/personas/mars.mjs';
 import { VENUS } from '../../code/lib/personas/venus.mjs';
-import { loadFixturesJsonl, parseEvalCliArgs, generatePersonaResponse } from './judge.mjs';
+import { loadFixturesJsonl, parseEvalCliArgs, generatePersonaResponse, askOpenai } from './judge.mjs';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const args = parseEvalCliArgs(process.argv.slice(2));
 const outDir = resolve(__dirname, args.baseline ? 'baseline-runs' : 'baseline-runs/dev');
-
-const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 
 const fixtures = loadFixturesJsonl(resolve(__dirname, 'fixtures/persona-routing.jsonl'));
 console.error(`[persona-routing-eval] running ${fixtures.length} fixtures (limit=${args.limit || 'none'})`);
@@ -39,18 +37,18 @@ for (let i = 0; i < slice.length; i++) {
     marsResponse = await generatePersonaResponse({
       personaPrompt: MARS.prompt,
       userUtterance: fixture.user_utterance,
-      model: args.model || 'claude-sonnet-4-6',
+      model: args.model || undefined,
     });
   } catch (err) { marsErr = err.message; }
   try {
     venusResponse = await generatePersonaResponse({
       personaPrompt: VENUS.prompt,
       userUtterance: fixture.user_utterance,
-      model: args.model || 'claude-sonnet-4-6',
+      model: args.model || undefined,
     });
   } catch (err) { venusErr = err.message; }
 
-  // Single Claude judge — picks which persona handled the utterance better.
+  // One OpenAI judge, because Claude wrote both responses: picks which persona handled the utterance better.
   const judgePrompt = `Two voice personas were asked the same question.
 
 USER: "${fixture.user_utterance}"
@@ -63,38 +61,22 @@ Which persona handled this better? Respond with EXACTLY one JSON object:
 
   let chose = null;
   let reason = '';
-  if (process.env.ANTHROPIC_API_KEY && (marsResponse || venusResponse)) {
-    try {
-      const res = await fetch(ANTHROPIC_URL, {
-        method: 'POST',
-        headers: {
-          'x-api-key': process.env.ANTHROPIC_API_KEY,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: 'claude-sonnet-4-6',
-          max_tokens: 256,
-          messages: [{ role: 'user', content: judgePrompt }],
-        }),
-      });
-      if (res.ok) {
-        const body = await res.json();
-        const raw = body.content?.[0]?.text || '';
-        const match = raw.match(/\{[\s\S]*?\}/);
-        if (match) {
-          try {
-            const parsed = JSON.parse(match[0]);
-            chose = parsed.chose;
-            reason = parsed.reason || '';
-          } catch { /* leave nulls */ }
-        }
+  if (marsResponse || venusResponse) {
+    const judged = await askOpenai(judgePrompt);
+    if (judged.ok) {
+      const match = judged.raw.match(/\{[\s\S]*?\}/);
+      if (match) {
+        try {
+          const parsed = JSON.parse(match[0]);
+          chose = parsed.chose;
+          reason = parsed.reason || '';
+        } catch { /* leave nulls */ }
       }
-    } catch (err) {
-      reason = `judge threw: ${err.message}`;
+    } else {
+      reason = `judge failed: ${judged.reason}`;
     }
   } else {
-    reason = 'no ANTHROPIC_API_KEY OR both persona responses errored';
+    reason = 'both persona responses errored';
   }
 
   results.push({
