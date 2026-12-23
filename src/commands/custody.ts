@@ -219,10 +219,10 @@ type Result = Record<string, unknown> & { ok: boolean; notices?: Notice[] };
 interface Reply { result: Result; text: string[]; exit?: number }
 
 /** Uploads after a change when storage is set up. A failure never undoes the change; it leaves the credential unprotected. */
-async function autoUpload(run: Run): Promise<Notice[]> {
+async function autoUpload(run: Run, tries?: Upkeep['tries']): Promise<Notice[]> {
   const dirs = custodyDirs();
   if (stopAsked() || !readState(dirs).auto_backup) return [];
-  try { const how = await upkeepOf(run); if (!how.target) return []; const done = await uploadIfOn({ ...how, automatic: true }); if (!done) return []; return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
+  try { const how = await upkeepOf(run); if (!how.target) return []; const done = await uploadIfOn({ ...how, automatic: true, tries }); if (!done) return []; return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
   catch (error) { return [{ code: 'custody_backup_failed', message: `The change is saved here, but the backup did not complete (${isCustodyError(error) ? error.custodyCode : 'custody_storage_error'}).` }]; }
 }
 
@@ -525,9 +525,9 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
   },
 
   async reload(run) {
-    const how = { ...await upkeepOf(run, await run.target().catch(() => null)), automatic: true }, storage = countedPlace(how.target);
+    const how = { ...await upkeepOf(run, await run.target().catch(() => null)), automatic: true, tries: { left: 3 } }, storage = countedPlace(how.target);
     const { uploaded: _, ...report } = await sealAll(how, () => true);
-    const uploaded = report.sealed.length > 0 ? await autoUpload(run) : [], notices = [...sealNotices(report, storage), ...uploaded];
+    const uploaded = report.sealed.length > 0 ? await autoUpload(run, how.tries) : [], notices = [...sealNotices(report, storage), ...uploaded];
     const result = { ...report, notices };
     if (report.unusable.length > 0) throw custodyError('custody_descriptor_invalid', `gbrain could not read the native file of ${report.unusable.map(item => item.id).join(', ')}, so what is stored may be older.`, { changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });
     if (report.blocked.length > 0) throw custodyError('custody_unprotected_loss', 'The newest bytes of a file could not be stored yet.', { reason: 'seal_blocked', changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });

@@ -208,6 +208,18 @@ describe('gbrain custody reload', () => {
     expect((await m.run(['backup', '--to-storage'], on)).json.all_protected).toBe(true);
   });
 
+  test('one reload starts three transfers at most, also when an older version has to be backed up first', async () => {
+    const { m, store, on } = await proven('demo', 'value A'), sent = (): number => store.calls.filter(call => call.startsWith('upload')).length;
+    await m.run(['auto-backup', 'off']);
+    for (const value of ['value B', 'value C']) { renew(m, 'demo', value); expect((await m.run(['reload'], on)).json.sealed).toEqual(['demo']); }
+    await m.run(['auto-backup', 'on']); renew(m, 'demo', 'value D');
+    const before = sent(); let others = 0;
+    const another = async (): Promise<void> => { await m.run(['put', `other-${++others}`, '--type', 'secret_file', '--stdin'], { target: null, ...piped('x') }); store.before = another; };
+    store.before = another;
+    const done = await m.run(['reload'], on);
+    expect([done.exit, done.json.sealed, codes(done), sent() - before]).toEqual([0, ['demo'], ['custody_backup_incomplete'], 3]);
+  });
+
   test('a damaged encrypted copy is named, and neither replaced nor called stored', async () => {
     const { m } = await set('demo', 'value A'), sealed = join(m.creds, 'demo.yaml.age');
     await add(m, 'good', 'value A'); renew(m, 'demo', 'value B'); renew(m, 'good', 'value B');
