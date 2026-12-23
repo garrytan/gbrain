@@ -736,7 +736,8 @@ export function buildPgliteInitErrorMessage(
         '    1. gbrain pglite-repair --dry-run   (diagnose, mutates nothing; prints the\n' +
         '       in-place WAL repair command to run once the user agrees, data preserved)\n' +
         '    2. Last resort, only with the user\'s agreement: `gbrain reinit-pglite`\n' +
-        '       (rebuilds from the brain repo; DB-only pages and facts are not carried over).\n' +
+        '       (moves the store aside and starts an empty brain; you add your note\n' +
+        '       folders again, and DB-only pages and facts are not carried over).\n' +
         '    3. Switch engines (docs/ENGINES.md): `gbrain init --supabase` or\n' +
         '       native Postgres.\n' +
         '  Run `gbrain doctor` for a full diagnosis.';
@@ -750,9 +751,9 @@ export function buildPgliteInitErrorMessage(
         '  corruption; `gbrain pglite-repair --dry-run` can still report the\n' +
         '  state of the data dir). Recover:\n' +
         '    1. Restore a backup of the brain.pglite directory if you have one, OR\n' +
-        '    2. Rebuild from your brain repo:\n' +
+        '    2. Start an empty brain and add your note folders again:\n' +
         '       gbrain reinit-pglite --embedding-model <id> --embedding-dimensions <N>\n' +
-        '       (wipes + re-inits + re-syncs; DB-only state is re-derived).\n' +
+        '       (moves the store aside; what was only in the database stays there).\n' +
         '  Deleting .gbrain-lock/ or postmaster.pid does NOT fix this.';
       break;
     case 'unknown':
@@ -770,7 +771,7 @@ export function buildPgliteInitErrorMessage(
           '  (lock contention), or a damaged PGLite data directory.\n' +
           '  Try `gbrain pglite-repair --dry-run` to diagnose the data dir, and\n' +
           '  run `gbrain doctor` for a full diagnosis; if the data dir is\n' +
-          '  damaged, `gbrain reinit-pglite` rebuilds it from your brain repo.';
+          '  damaged, `gbrain reinit-pglite` moves it aside and starts an empty brain.';
       break;
   }
   return `${header}\n${hint}\n  Original error: ${original}`;

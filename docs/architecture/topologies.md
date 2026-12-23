@@ -369,11 +369,12 @@ gbrain init --pglite \
 `voyage-code-3` is Voyage's code-specialized embedding model with
 head-to-head numbers above their general flagships on code retrieval
 ([voyageai.com/blog](https://voyageai.com/blog)). For already-initialized
-brains, switch with the one-command wipe-and-reinit (preserves every
-other config field):
+brains, migrate in place (keeps every page, fact and setting; the first
+command shows the cost):
 
 ```bash
-gbrain reinit-pglite --embedding-model voyage:voyage-code-3 --embedding-dimensions 1024
+gbrain migrate embeddings --to voyage:voyage-code-3 --dim 1024 --dry-run
+gbrain migrate embeddings --to voyage:voyage-code-3 --dim 1024 --yes --max-cost-usd <amount>
 gbrain reindex-code --yes
 ```
 
