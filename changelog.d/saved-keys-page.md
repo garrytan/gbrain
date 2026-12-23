@@ -7,6 +7,7 @@
 
 ### Security
 - Before, a saved key could never be read back through the dashboard. Now anyone signed in to the dashboard as the owner can read every API key and password saved in GBrain. Google and chat sign-ins are not shown, and an MCP login can't use the page.
+- Until encryption is on, GBrain keeps saved keys as readable text in a file on the computer that runs it, which only the user account GBrain runs under can open.
 - Keys are shown only when the server is reached over a private address. `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1` allows it on a public one.
 
 <!-- behavior-change: owner_dashboard_shows_saved_keys_gbra2075 -->
