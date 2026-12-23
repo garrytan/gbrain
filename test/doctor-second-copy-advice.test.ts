@@ -46,7 +46,7 @@ for (const kind of testBackends()) describe(`advice for a page with a second cop
     const local = (await buildChecks(engine, ['--only', 'multi_source_drift'])).find(c => c.name === 'multi_source_drift');
     namesNoDelete(local, 'notes/plan (intended=wiki)', '--source-id default', 'Do not delete', 'ask the user');
     const remote = (await doctorReportRemote(engine)).checks.find(c => c.name === 'multi_source_drift');
-    namesNoDelete(remote, 'notes/plan (intended=wiki)', '--full --dry-run');
+    namesNoDelete(remote, 'notes/plan (intended=wiki)', 'A full sync also deletes the pages of files that are gone');
   }, 60_000);
 
   test('shared_skills_sources says how to copy a note and names no delete command', async () => {

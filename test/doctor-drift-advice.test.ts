@@ -18,7 +18,7 @@ describe('#1123 — multiSourceDriftAdvice references only real surfaces', () =>
   });
 
   test('points at the re-sync path that reconciles drift', () => {
-    expect(advice).toContain("'gbrain sync --source <id> --full --dry-run'");
+    expect(advice).toContain('A full sync also deletes the pages of files that are gone');
     expect(advice).not.toContain('without deleting data');
     expect(advice).toContain("gbrain sources status");
     expect(advice).toContain("gbrain sync --source <id> --full");
@@ -59,8 +59,8 @@ describe('#1123 — multiSourceDriftAdvice references only real surfaces', () =>
       "45 page slug(s) appear at 'default' but NOT at the intended source (e.g., foo (intended=wiki)). " +
       'Three possible causes: (1) pre-v0.30.3 putPage misroutes; (2) the intended source never completed initial sync and the default page is unrelated; ' +
       '(3) the file behind the slug is not git-tracked in the source repo — the sync walker reads through git objects, so a re-sync imports nothing for it. ' +
-      "Verify with 'gbrain sources status', look at what a re-sync would change with 'gbrain sync --source <id> --full --dry-run', then re-sync with 'gbrain sync --source <id> --full' (adds the missing pages; like every full sync, it also deletes pages whose files are gone from the source's folder); " +
-      "for cause (3), commit the file or use 'gbrain sync --source <id> --include-gitignored' (full filesystem walk that also picks up ignored/untracked syncable files). " +
+      "Verify with 'gbrain sources status', then re-sync with 'gbrain sync --source <id> --full' to add the missing pages. A full sync also deletes the pages of files that are gone from the source's folder, so check first that it holds every file you want to keep. " +
+      "For cause (3), commit the file or use 'gbrain sync --source <id> --include-gitignored' (full filesystem walk that also picks up ignored/untracked syncable files). " +
       "The page at 'default' stays, and the re-synced page has only what is in the file. " +
       "Do not delete the 'default' page because of this check: once a deleted page is purged, after 72 hours by default, its text, links, timeline, facts and history are gone for good. " +
       'Compare the two pages, once with --source-id default and once with --source-id <id> ' +
