@@ -464,7 +464,7 @@ export async function resealSafeChunks(engine: BrainEngine, slug: string, source
   return { pendingChunks: pending.chunks, pendingChars: pending.chars };
 }
 
-export async function preparePageProjection(prepared: ProjectionSnapshot) {
+export async function preparePageProjection(prepared: Pick<ProjectionSnapshot, 'pageKind' | 'maxChunkTokens' | 'fenceOverlay'> & { snapshot: Pick<PageSnapshot, 'page'> }) {
   const page = prepared.snapshot.page;
   if (prepared.pageKind === 'code') {
     const path = typeof page.frontmatter.file === 'string' ? page.frontmatter.file : page.source_path;

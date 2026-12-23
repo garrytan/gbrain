@@ -295,6 +295,8 @@ export interface ParamDef {
   cliKeyValue?: boolean;
   /** An object window the CLI also takes as `N-M` (inclusive) or `N`: the [start, length] member names. */
   cliRange?: readonly [string, string];
+  /** A string-item array whose comma list the CLI refuses when an item starts or ends with a space, because trimming it could name something else. */
+  cliExactItems?: boolean;
 }
 
 export interface Logger {

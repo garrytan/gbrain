@@ -156,4 +156,5 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   loops_unmute: false,
   mute_notice: false,
   learned_keep: false,
+  replay_revision_effects: false,
 };

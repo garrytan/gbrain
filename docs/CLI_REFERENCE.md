@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **281 commands**, **811 flags**, **4 `--json` fields**, **604 config keys**, and **1054 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **283 commands**, **831 flags**, **4 `--json` fields**, **604 config keys**, and **1054 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -286,6 +286,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain remote` | — | Run `gbrain remote --help`. |
 | `gbrain repair` | — | Preview/apply residual repairs (timeline, visibility, safe-chunks) |
 | `gbrain repair-jsonb` | — | Run `gbrain repair-jsonb --help`. |
+| `gbrain replay-revision-effects` | `--dry-run`, `--effects`, `--expected-brain-id`, `--expected-min-generation-seq`, `--expected-source-incarnation`, `--expected-write-request-id`, `--paths`, `--revision`, `--source-id`, `--write-request-id` | Plan (dry_run=true default) or idempotently replay missing/stale derived effects for a revision under a monotonic work lease. |
 | `gbrain report` | — | Save timestamped report to brain/reports/ |
 | `gbrain repos` | — | DEPRECATED alias for 'sources' (v0.19.0) |
 | `gbrain resolvers` | — | Run `gbrain resolvers --help`. |
@@ -293,6 +294,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain retain-skill-revision` | `--hours`, `--name`, `--pack-id`, `--revision`, `--source-id`, `--source-incarnation` | Pin an exact shared-skill revision for up to 24 hours under a bounded operator quota. |
 | `gbrain retrieval-upgrade` | — | Run `gbrain retrieval-upgrade --help`. |
 | `gbrain revert` | `--expected-revision`, `--force`, `--reason`, `--request-id`, `--slug`, `--source-id`, `--version-id` | Restore a page to an earlier version from its history (a new revision; history is kept). |
+| `gbrain revision-receipt` | `--cursor`, `--expected-brain-id`, `--expected-min-generation-seq`, `--expected-source-incarnation`, `--expected-write-request-id`, `--limit`, `--paths`, `--revision`, `--source-id`, `--write-request-id` | Return an engine-neutral revision delivery receipt (gbrain.revision_receipt.v1) with per-path applied evidence and a fail-closed verdict. |
 | `gbrain routing-eval` | — | Run `gbrain routing-eval --help`. |
 | `gbrain rules` | — | Subcommands: list, show, approve, check — Standing rules your agents load (also retire) |
 

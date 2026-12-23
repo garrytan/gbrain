@@ -57,6 +57,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   pause_job: 'supported',
   resume_job: 'supported',
   replay_job: 'supported',
+  replay_revision_effects: 'supported',
   send_job_message: 'supported',
   submit_agent: 'supported',
   watch_job: 'supported',
