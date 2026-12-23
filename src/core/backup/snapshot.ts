@@ -16,7 +16,7 @@ import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type Shar
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { confirmRecord, finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { inspectLockHolder } from '../pglite-lock.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
@@ -251,7 +251,7 @@ async function originalPurges(originalRoot: string, stage: string): Promise<Purg
  * `purgeMirror` names a copy of the original brain's purge mirror when its root is gone (default:
  * `<original_root>/.gbrain/purge-events.jsonl`); the restore replays the purges recorded there after the archive.
  */
-export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string; recordConfirmed?: boolean } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
+export async function restorePgliteBackup(options: { archive: string; into: string; purgeMirror?: string; confirmRecord?: () => Promise<boolean> } & SharedSkillRestoreOptions): Promise<{ root: string; quarantined_jobs: number;
   reconnect_required: string[]; shared_skills: SharedSkillRestore | null; purge_replay: PurgeReplayResult }> {
   const mode = validateSharedSkillRestoreMode(options);
   const root = checkedRoot(options.into);
@@ -299,7 +299,8 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let purgeReplay: PurgeReplayResult = { state: 'none', replays: [] };
     let rebuiltDerived: Map<string, ReplayedPurgeSourceRebuild> | undefined;
     let deferredCoverage: DeferredCoverageRestored | undefined;
-    const live = await originalPurges(metadata.original_root, stage);
+    const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE), live = await originalPurges(metadata.original_root, stage);
+    const purges = { lines: readPurgeMirror(mirror), record: readPurgeRecord(mirror), ...(live ? { live } : {}) }, confirmed = await confirmRecord(engine, purges, options.confirmRecord);
     await engine.transaction(async tx => {
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
@@ -307,12 +308,9 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       const jobs = await tx.executeRaw<{ id: number }>(`UPDATE minion_jobs SET status = 'cancelled', lock_token = NULL, lock_until = NULL, finished_at = NOW(), updated_at = NOW(), error_text = 'quarantined by backup restore; inspect and explicitly resubmit', data = data || jsonb_build_object('__restore_previous_status', status, '__restore_id', $1::text) WHERE status NOT IN ('completed', 'failed', 'dead', 'cancelled') RETURNING id`, [restoreId]);
       quarantined = jobs.length;
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
-      const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
       purgeReplay = await replayPurgesInRestore(tx, {
-        lines: readPurgeMirror(mirror),
-        record: readPurgeRecord(mirror),
-        confirmed: options.recordConfirmed,
-        ...(live ? { live } : {}),
+        ...purges,
+        confirmed,
         archivedAt: metadata.created_at,
         restoreId,
         deferCoverageRestored: true,

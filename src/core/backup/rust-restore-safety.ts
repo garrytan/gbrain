@@ -15,7 +15,7 @@ import { rebaseRestorePath, type RestoredSource } from './quarantine.ts';
 
 /** Every reason a Rust restore refuses to publish: the `reason` of `restore_step_unsupported`. */
 export const RESTORE_REFUSAL_REASONS = [
-  'purge_replay', 'purge_mirror_unreadable', 'pending_requests', 'recovery_required', 'archived_authority', 'shared_skill_state', 'unclassified_state', 'recovery_mode', 'restore_addon_too_old',
+  'purge_replay', 'purge_mirror_unreadable', 'purge_record_open', 'pending_requests', 'recovery_required', 'archived_authority', 'shared_skill_state', 'unclassified_state', 'recovery_mode', 'restore_addon_too_old',
 ] as const;
 export type RestoreRefusalReason = (typeof RESTORE_REFUSAL_REASONS)[number];
 
@@ -55,6 +55,12 @@ const TEXT: Record<RestoreRefusalReason, RefusalText> = {
     why: 'Treating an unreadable mirror as empty would hide purges that must not come back.',
     remedy: 'Restore a good copy of the mirror and name it with --purge-mirror <absolute path>, into a new absent --into.',
     argv: RESTORE_WITH_MIRROR,
+  },
+  purge_record_open: {
+    what: () => 'Nothing shows whether the record of purges (.gbrain/purge-events.jsonl) is the newest one, so something purged after the backup may be in it.',
+    why: 'An older copy of the record looks whole and lacks the last purges. Only the owner knows whether there were any.',
+    remedy: 'Run the restore yourself in a terminal, into a new absent --into: it asks once whether a later purge was made. If one was, take a newer backup of the original brain and restore that.',
+    argv: NEW_RESTORE,
   },
   archived_authority: {
     what: (n, detail) => `The archive holds ${n} OAuth client(s) or local writer registration(s) that are still live${detail ? ` (${detail})` : ''}. This restore does not revoke them yet.`,

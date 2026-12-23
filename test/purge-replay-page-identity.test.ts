@@ -206,6 +206,35 @@ describe('replayed purges (pglite restore)', () => {
     expect(out).toEqual({ doctor: 'warn', exit: 19, unmarked: true, closed: true });
   }, 300_000);
 
+  test('a record from an older copy: the restore asks when the original database is gone, and only then', async () => {
+    const out: unknown[] = [];
+    await withFileBeliefBrain(SOURCE, async fb => {
+      await fb.open(async b => { for (const slug of ['notes/one', 'notes/two', 'notes/kept']) await b.put(slug, NOTES.replace('original', slug)); });
+      const archive = join(fb.home, 'a.gbrain-backup'), copy = join(fb.home, 'record-copy');
+      await createPgliteBackup({ root: fb.home, output: archive });
+      const restore = async (name: string, answer: boolean, purgeMirror?: string) => {
+        let asked = 0;
+        const { purge_replay: replay } = await restorePgliteBackup({ archive, into: join(fb.home, name), ...(purgeMirror ? { purgeMirror } : {}), confirmRecord: async () => { asked++; return answer; } });
+        const { pages } = await restored(fb.home, join(fb.home, name));
+        out.push({ name, asked, exit: purgeReplayExitCode(replay), later: replay.record?.later, closed: replay.closed_sources?.includes(SOURCE), pages });
+      };
+      await restore('never-purged', false);
+      await fb.open(async b => { await purgePage(b, 'notes/one'); });
+      mkdirSync(copy);
+      for (const name of [PURGE_MIRROR_FILE, PURGE_LAST_FILE]) copyFileSync(join(fb.home, '.gbrain', name), join(copy, name));
+      await fb.open(async b => { await purgePage(b, 'notes/two'); });
+      const older = join(copy, PURGE_MIRROR_FILE);
+      await restore('compared', false, older);
+      await withoutOriginal(fb.home, async () => { await restore('no-answer', false, older); await restore('confirmed', true, older); });
+    }, { enable: true });
+    expect(out).toEqual([
+      { name: 'never-purged', asked: 0, exit: 0, later: undefined, closed: undefined, pages: ['notes/kept', 'notes/one', 'notes/two'] },
+      { name: 'compared', asked: 0, exit: 0, later: undefined, closed: undefined, pages: ['notes/kept'] },
+      { name: 'no-answer', asked: 1, exit: 19, later: true, closed: true, pages: ['notes/kept', 'notes/two'] },
+      { name: 'confirmed', asked: 1, exit: 0, later: undefined, closed: undefined, pages: ['notes/kept', 'notes/two'] },
+    ]);
+  }, 300_000);
+
   test('an earlier version reads the mark of a withdrawn purge as an ordinary line of that purge', async () => {
     let kinds: string[] = [];
     await withFileBeliefBrain(SOURCE, fb => fb.open(async b => {
@@ -219,7 +248,7 @@ describe('replayed purges (pglite restore)', () => {
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   if (engineCase.name !== 'postgres') continue;
-  interface Restored { target: BrainEngine; archivedAt: string; originalUrl: string; replay: (source: string[], env?: Record<string, string>) => Promise<{ exit: number; state: string; text: string }> }
+  interface Restored { target: BrainEngine; archivedAt: string; originalUrl: string; replay: (source: string[], env?: Record<string, string>, answer?: string) => Promise<{ exit: number; state: string; text: string }> }
   /** Copies the database after `before`, as a backup restored into a new database, runs `after` in the original, then `run` on the copy. */
   const restore = (c: { before: (b: BeliefBrain) => Promise<void>; after: (b: BeliefBrain) => Promise<void>; ledger?: false }, run: (b: BeliefBrain, r: Restored) => Promise<void>) => beliefBrain(async b => {
     await c.before(b);
@@ -236,8 +265,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       original.pathname = `/${db}`;
       url.pathname = `/${clone}`;
       await target.connect({ database_url: url.toString(), poolSize: 2 });
-      await run(b, { target, archivedAt, originalUrl: original.toString(), replay: async (source, env = {}) => {
-        const reply = await withEnv(env, () => replayPurgesCli(target, ['--archived-at', archivedAt, ...source, '--apply'], { interactive: () => false }));
+      await run(b, { target, archivedAt, originalUrl: original.toString(), replay: async (source, env = {}, answer) => {
+        const reply = await withEnv(env, () => replayPurgesCli(target, ['--archived-at', archivedAt, ...source, '--apply'], { interactive: () => answer !== undefined, ask: async () => answer ?? null }));
         return { exit: reply.exitCode, state: reply.value.state, text: reply.text };
       } });
     } finally {
@@ -251,7 +280,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
     for (const c of CASES) for (const from of ['purge record', 'pre-restore database'] as const) test(`${c.name}, from the ${from}`, async () => {
       let out: unknown;
       await restore(c, async (b, r) => {
-        const { exit } = await (from === 'purge record' ? r.replay(['--purge-mirror', purgeMirrorPath()]) : r.replay(['--from-url-env', 'PRE_RESTORE_URL'], { PRE_RESTORE_URL: r.originalUrl }));
+        const { exit } = await (from === 'purge record' ? r.replay(['--purge-mirror', purgeMirrorPath()], {}, 'no later purge') : r.replay(['--from-url-env', 'PRE_RESTORE_URL'], { PRE_RESTORE_URL: r.originalUrl }));
         out = { ...await left(r.target, b.sourceId), exit };
       });
       expect(out).toEqual({ pages: c.pages, facts: c.facts, exit: c.undecided ? 19 : 0 });
@@ -340,14 +369,14 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
 
     test('the original database cannot be read: the replay applies the record and says so', async () => {
       const out = await run('B', r => { const gone = new URL(r.originalUrl); gone.pathname = '/gbrain_test_no_such_database'; return gone.toString(); });
-      expect(out).toMatchObject({ pages: [FACT_PAGE, PAGE], facts: [] });
+      expect(out).toMatchObject({ pages: [FACT_PAGE, PAGE], facts: [], exit: 19 });
       expect(out.text).toContain('could not be read');
     }, 300_000);
 
     test('the config beside the record names the restored database itself: only the record counts', async () => {
       const out = await run('B', r => (r.target as unknown as { connectedDatabaseUrl: string }).connectedDatabaseUrl);
-      expect(out).toMatchObject({ pages: [FACT_PAGE, PAGE], facts: [] });
-      expect(out.text).toContain("purges after that date can't be known from this backup");
+      expect(out).toMatchObject({ pages: [FACT_PAGE, PAGE], facts: [], exit: 19 });
+      expect(out.text).toContain('cannot tell whether that is the newest one');
     }, 300_000);
   });
 }

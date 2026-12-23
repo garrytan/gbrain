@@ -77,7 +77,7 @@ export function backupFailureMessage(error: unknown): string {
 }
 
 export interface BackupCliResult {
-  exitCode: 0 | 1 | 2 | typeof PURGE_UNPROVEN_EXIT_CODE;
+  exitCode: 0 | 1 | 2 | 3 | typeof PURGE_UNPROVEN_EXIT_CODE;
 }
 
 const HELP =
@@ -243,9 +243,8 @@ export async function runBackupCli(
         if (!values['--into'] || values['--output'] || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup restore takes one ARCHIVE and --into <absolute new root>.');
         if (values['--mode'] !== undefined && !['new-brain', 'recovery'].includes(values['--mode'])) throw new Error('Restore --mode must be new-brain or recovery.');
         if (values['--purge-mirror'] !== undefined && !isAbsolute(values['--purge-mirror'])) throw backupUsageError(sub, '--purge-mirror takes an absolute path to a copy of the original brain\'s .gbrain/purge-events.jsonl.');
-        const { ownerConfirmsRecord } = await import('./beliefs-replay-purges.ts'), mirror = values['--purge-mirror'] ?? await originalPurgeMirror(positional[0]);
-        const recordConfirmed = mirror !== undefined && await ownerConfirmsRecord(mirror);
-        const result = await restoreBackup({ recordConfirmed, archive: positional[0], into: values['--into'], mode: values['--mode'] === 'recovery' ? 'recovery' : 'new_brain',
+        const { askAboutRecord } = await import('./beliefs-replay-purges.ts'), mirror = values['--purge-mirror'] ?? await originalPurgeMirror(positional[0]);
+        const result = await restoreBackup({ ...(mirror ? { confirmRecord: askAboutRecord(mirror) } : {}), archive: positional[0], into: values['--into'], mode: values['--mode'] === 'recovery' ? 'recovery' : 'new_brain',
           confirmQuiesced: confirmations.has('--confirm-quiesced'), confirmBackupCompatible: confirmations.has('--confirm-backup-compatible'),
           confirmAuthorityReviewed: confirmations.has('--confirm-authority-reviewed'), ...(values['--purge-mirror'] ? { purgeMirror: values['--purge-mirror'] } : {}) });
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
@@ -262,7 +261,7 @@ export async function runBackupCli(
       if (error instanceof OperationError && PASS_THROUGH_CODES.has(error.code)) {
         const { writeCliError } = await import('../cli/cli-error.ts');
         writeCliError(error, 'backup', { json, legacy: { ok: false, reason: error.code, ...(error.code === 'restore_step_unsupported' && error.reason ? { refusal_reason: error.reason } : {}), message: error.message } });
-        return { exitCode: 1 };
+        return { exitCode: error.reason === 'purge_record_open' ? 3 : 1 };
       }
       if (error instanceof OperationError && error.reason === 'pglite_required') {
         const { writeCliError } = await import('../cli/cli-error.ts');

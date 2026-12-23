@@ -738,6 +738,9 @@ every known purge was applied again. They exit 19 when a person has to look:
 - **The purge may never have finished** (the record holds its start and not its
   end). Nothing is deleted for it. Its fact is hidden, and the source of its fact
   or page is closed until you decide.
+- **The purge record may be an older copy**, and the original database was not there
+  to compare. Every source is closed until you open it, unless you said at a
+  terminal that there was no later purge.
 - **The purge record is incomplete**: a line is damaged or cut short, or it does
   not hold the purges it was given, or the file that counts them is missing. GBrain
   applies every whole line and names what is wrong. Every source is closed until you open it. Restore again with a whole
@@ -800,16 +803,23 @@ the backup closes. Look for what you purged after the backup and delete it, then
 open them. If you purged nothing, open them right away. GBrain doesn't ask again
 unless you restore again with such a record.
 
-**How far a record can speak.** `purge-events.last.json`, next to the record,
-counts its purges and says when the last one was written. With both whole, a
-restore says "complete as of" that time: a purge made later cannot be known from
-the backup. If the original brain's database is still there, the restore
-compares it too, and applies purges the record lost: a PGLite brain at its
-place, a PostgreSQL one named in the `config.json` next to the record. A record without
-that file exits 19, because later purges could be missing. If you know that none
-was made, run the restore at a terminal and confirm it when asked; an agent or
-script cannot. The confirmation is stored in the restored brain and opens its
-sources. `gbrain doctor` warns when a brain's own record lacks that file; `gbrain
+**A record that may be an older copy.** `purge-events.last.json`, next to the
+record, counts its purges and says when the last one was written. An older copy of
+both files looks just as whole and lacks the purges made since. Only the original
+brain's database shows that, so a restore compares it when it is still there, and
+applies purges the record lost: a PGLite brain at its place, a PostgreSQL one named
+in the `config.json` next to the record. When every purge is applied that way, the
+restore asks nothing.
+
+Without that database, a restore stops for you when the record or the backup knows
+of any purge. At a terminal it asks whether you made a later one, and an agent or
+script cannot answer for you. If you know there was none, everything opens and the
+answer is stored in the restored brain. Otherwise the restore exits 19 and every
+source stays closed until you run `gbrain beliefs open`. A Rust brain can't close a
+source, so its restore publishes nothing without your answer and exits 3
+(`purge_record_open`).
+
+`gbrain doctor` warns when a brain's own record lacks the file that counts; `gbrain
 post-upgrade`, a backup or the next purge writes it. When there is no
 record and no sign of a purge, the restore exits 0 and warns, with the backup's
 date, that whatever was purged since may be back.

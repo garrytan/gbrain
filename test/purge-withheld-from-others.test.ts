@@ -22,7 +22,7 @@ import { closeAfterReplay, readClosedSources } from '../src/core/belief/closed-s
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { __setEmbedTransportForTests, __setRerankTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { hiddenCli, hiddenReport, openCli } from '../src/commands/beliefs-hidden.ts';
-import { ownerConfirmsRecord } from '../src/commands/beliefs-replay-purges.ts';
+import { askAboutRecord } from '../src/commands/beliefs-replay-purges.ts';
 import { runExport } from '../src/commands/export.ts';
 import { runMigrateEngine } from '../src/commands/migrate-engine.ts';
 import { runTakesMutation } from '../src/commands/takes-mutation.ts';
@@ -240,7 +240,7 @@ for (const kind of testBackends()) {
         expect(operations.filter(o => /belief/.test(`${o.name} ${o.cliHints?.name ?? ''}`)).map(o => o.name)).toEqual([]);
         const path = join(mkdtempSync(join(root, 'record-')), PURGE_MIRROR_FILE);
         writeFileSync(path, readFileSync(join(env.GBRAIN_HOME, '.gbrain', PURGE_MIRROR_FILE)));
-        expect(await ownerConfirmsRecord(path, { ask })).toBe(false);
+        expect(await askAboutRecord(path, { ask })()).toBe(false);
       } finally {
         for (const [stream, was] of tty) if (was) Object.defineProperty(stream, 'isTTY', was); else delete (stream as { isTTY?: boolean }).isTTY;
       }
