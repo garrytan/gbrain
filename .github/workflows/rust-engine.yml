@@ -257,7 +257,7 @@ jobs:
             scripts/ci-manifest-diff.sh
           sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
-        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.checkout.outcome == 'failure'
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
