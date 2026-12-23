@@ -33,7 +33,7 @@ export async function buildRelayParentCardsCheck(dbPath?: string, nowMs?: number
     const message = `Relay: ${parts.join('; ')}.`;
     const cards = counts.alerts_lost + counts.alerts_waiting + counts.cards_lost > 0;
     const pairAgain = counts.devices_expired + counts.devices_expiring > 0
-      ? ' `gbrain relay token list` shows which device. Mint a new token with the same --device and --child (`gbrain relay token mint`) and put it on the device, or revoke the token of a device no longer in use.' : '';
+      ? ' `gbrain relay token list` shows which device. Mint a new token with the same --device and --child (`gbrain relay token mint`) and put it on the device; this clears once the device has used it. Then revoke the old token, or only that if the device is no longer in use.' : '';
     return {
       name: NAME,
       status: counts.alerts_lost || counts.alerts_waiting || counts.devices_expired ? 'fail' : 'warn',

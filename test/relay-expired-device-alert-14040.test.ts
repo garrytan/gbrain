@@ -110,6 +110,38 @@ describe('a device whose token has expired', () => {
     expect(await alert(tablet.token)).toMatchObject({ status: 200, result: { status: 'queued' } });
   });
 
+  test('it can\'t flood the parent, take room from the child\'s other devices, or write into an earlier thread', async () => {
+    const tablet = pair('tablet-a');
+    const earlier = await chore(tablet.token);
+    nowMs = t0 + 31 * DAY;
+    const other = pair('tablet-b', { ttl_seconds: 300 * 24 * 60 * 60 });
+    const first = await alert(tablet.token, { reply_to: earlier.result.message_id });
+    expect(first.result).toMatchObject({ status: 'queued' });
+    expect(first.result.thread_id).not.toBe(earlier.result.thread_id);
+    for (let i = 1; i < 20; i++) expect((await alert(tablet.token)).result).toMatchObject({ status: 'queued' });
+    expect((await alert(tablet.token)).result).toMatchObject({ error: { code: 'quota_exceeded' } });
+    expect((await alert(other.token)).result).toMatchObject({ status: 'queued' });
+    for (let i = 0; i < 180; i++) {
+      if (i % 50 === 0) nowMs += 61_000;
+      await alert(other.token);
+    }
+    nowMs += 61_000;
+    expect((await chore(other.token)).result).toMatchObject({ status: 'queued' });
+    nowMs += 60 * 60_000;
+    expect((await alert(tablet.token)).result).toMatchObject({ status: 'queued' });
+  });
+
+  test('an expiry date that can\'t be read counts as expired, and a parent\'s expired token opens nothing', async () => {
+    const tablet = pair('tablet-a');
+    const parent = pair('phone-a', { role: 'parent_device' });
+    const db = new Database(dbPath);
+    db.query("UPDATE relay_tokens SET expires_at = 'zz' WHERE token_id = ?").run(tablet.record.token_id);
+    db.close();
+    expect((await call(tablet.token, 'relay_poll')).status).toBe(401);
+    nowMs = t0 + 31 * DAY;
+    expect((await rpc(parent.token, 'ping')).status).toBe(401);
+  });
+
   test('a revoked token sends nothing, not even an alert', async () => {
     const tablet = pair('tablet-a');
     expect(store.revokeToken(tablet.record.token_id, t0)).toBe(true);
@@ -227,7 +259,9 @@ describe('who is told that a pairing ends', () => {
     pair('tablet-never-used');
     for (const device of [old, retired, parent]) await rpc(device.token, 'ping');
     expect((await doctor(t0 + 31 * DAY)).details).toMatchObject({ devices_expired: 2 });
-    pair('tablet-a', { ttl_seconds: 120 * 24 * 60 * 60 });
+    const renewed = pair('tablet-a', { ttl_seconds: 120 * 24 * 60 * 60 });
+    expect((await doctor(t0 + 31 * DAY)).details).toMatchObject({ devices_expired: 2 }); // not on the tablet yet
+    await rpc(renewed.token, 'ping');
     store.revokeToken(retired.record.token_id, t0);
     expect((await doctor(t0 + 31 * DAY)).status).toBe('ok');
   });

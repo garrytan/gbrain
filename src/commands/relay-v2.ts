@@ -290,7 +290,7 @@ Subcommands:
 
 /** What a token or grant is worth now; the lists show it, also with --json. */
 export const credentialState = (row: { expires_at: string; revoked_at?: string | null }): 'active' | 'expired' | 'revoked' =>
-  row.revoked_at ? 'revoked' : Date.parse(row.expires_at) <= Date.now() ? 'expired' : 'active';
+  row.revoked_at ? 'revoked' : Date.parse(row.expires_at) > Date.now() ? 'active' : 'expired';
 
 export async function runRelayV2Grant(args: string[]): Promise<void> {
   const action = args[0];

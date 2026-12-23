@@ -94,7 +94,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-const isExpired = (principal: RelayTokenPrincipal, nowMs: number): boolean => Date.parse(principal.expires_at) <= nowMs;
+const isExpired = (principal: RelayTokenPrincipal, nowMs: number): boolean => !(Date.parse(principal.expires_at) > nowMs);
 
 /** What a paired device may still do after its token expired: send a safety alert, and the calls an MCP client makes before that, which show nothing of the child's. */
 function openToExpiredToken(body: Record<string, unknown>): boolean {

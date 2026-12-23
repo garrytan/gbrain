@@ -45,9 +45,9 @@ gbrain relay catalog-refresh \
 
 **Tokens and the canary run out.** A device token lasts 30 days (`--ttl-days <n>`, up to 366).
 
-- **After that,** the relay still takes a safety alert (`bobochang.crisis.alert.v1`) from the device and hands it to the parent. Everything else gets a `401`, which only the device sees.
+- **After that,** the relay still takes a safety alert (`bobochang.crisis.alert.v1`) from the device, up to 20 an hour, and hands it to the parent. Everything else gets a `401`, which only the device sees.
 - **Where you see it:** `gbrain doctor` (`relay_parent_cards`) warns during the last 7 days and fails once the token has expired. `gbrain relay token list` shows `expired` and the date.
-- **What to do:** mint a new token with the same `--device` and `--child` and put it on the device. Revoke the token of a device you no longer use or have lost: a revoked token can't send anything, not even an alert.
+- **What to do:** mint a new token with the same `--device` and `--child` and put it on the device. The check clears once the device has used it; then revoke the old token (`gbrain relay token revoke <token_id>`). Revoke the token of a device you no longer use or have lost, too: a revoked token can't send anything, not even an alert.
 - **The canary pass** lasts 24 hours, for the relay code and settings it ran on. After that `bobochang.ask_dad.note.v1` is off until `gbrain relay canary` passes again; `gbrain relay status` shows `canary_valid`.
 
 ## GHome `resolved.json` Reconciliation & Undo Window

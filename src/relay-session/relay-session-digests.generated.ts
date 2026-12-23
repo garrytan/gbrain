@@ -9,7 +9,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/commands/relay-v2-mailbox.ts", "9fa476de59a5c37405ac22ba291968a802b03835533ce63d9876d9f280748491"],
   ["src/commands/relay-v2-webhook.ts", "c0991aa4324702b99701a7615180a07f531f186194ef8e538b04f403d6832ca0"],
   ["src/commands/relay-v2-worker.ts", "c7fc57ebf73589bf8c40177b5285174c77ec6fbb7df4b0b38c858d5b94717a8a"],
-  ["src/commands/relay-v2.ts", "4f5bac68a10fe1aad5dd98d7863b13b517e4489dab8d9dc67484102c70809e21"],
+  ["src/commands/relay-v2.ts", "6e350d588f28b316dc9c4fe4567553ba1878b08900cd62b4c146f726c2aaf763"],
   ["src/commands/relay.ts", "fd187a54f5414f71d6ac6def3650ffe29cc9c6428cead430583b4fe27575318d"],
   ["src/core/env-trust.ts", "7d45eece95c8bf11a284e4f6888d8eb1738cc682f38c7cb195744d79b211c5f3"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],

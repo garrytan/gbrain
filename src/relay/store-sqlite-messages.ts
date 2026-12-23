@@ -35,6 +35,8 @@ import type {
 export const RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD = 200;
 export const RELAY_MAX_MESSAGES_PER_CHILD_PER_DAY = 5000;
 export const RELAY_CHANNEL_REQUESTS_PER_DAY = 10;
+/** An expired token works for alerts until someone revokes it, so what it can send is bounded: by then the parent has had this many in an hour. */
+export const RELAY_ALERTS_PER_EXPIRED_TOKEN_PER_HOUR = 20;
 export const RELAY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const RELAY_MAX_RESULT_PARTS = 256;
 
@@ -314,8 +316,9 @@ export class SqliteRelayMessages {
     const child = input.principal.child_id;
     const count = (sql: string, ...params: Array<string | number>): number => (this.stmt(sql).get(...params) as { n: number }).n;
     if (count('SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND created_at >= ?', child, isoAt(nowMs - DAY_MS)) >= RELAY_MAX_MESSAGES_PER_CHILD_PER_DAY) return true;
-    // Cards waiting for a parent program that is down stay active, so they must never crowd out a safety alert.
-    if (input.intent !== CRISIS_ALERT_INTENT && !TERMINAL.has(status) && count(`SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND ${ACTIVE_SQL}`, child) >= RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD) return true;
+    if (input.principal.expires_at <= isoAt(nowMs) && count('SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND token_id = ? AND created_at >= ?', child, input.principal.token_id, isoAt(nowMs - 60 * 60 * 1000)) >= RELAY_ALERTS_PER_EXPIRED_TOKEN_PER_HOUR) return true;
+    // Cards waiting for a parent program that is down stay active, so they must never crowd out a safety alert, nor alerts another request.
+    if (input.intent !== CRISIS_ALERT_INTENT && !TERMINAL.has(status) && count(`SELECT COUNT(*) AS n FROM relay_messages WHERE child_id = ? AND intent IS NOT '${CRISIS_ALERT_INTENT}' AND ${ACTIVE_SQL}`, child) >= RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD) return true;
     if (input.intent !== CHANNEL_REQUEST_INTENT) return false;
     const channel = input.payload?.channel_id;
     if (typeof channel === 'string' && this.hasPendingChannelRequest(child, channel, nowMs)) return true;
@@ -326,7 +329,9 @@ export class SqliteRelayMessages {
     return createHash('sha256').update('gbrain-relay-idem-v1\0').update(child).update('\0').update(key).digest('hex');
   }
 
-  createMessage(input: CreateRelayMessageInput, nowMs: number = Date.now()): CreateRelayMessageOutcome {
+  createMessage(request: CreateRelayMessageInput, nowMs: number = Date.now()): CreateRelayMessageOutcome {
+    // An alert from an expired token always starts its own thread: it must not reach into the child's earlier ones.
+    const input = request.principal.expires_at <= isoAt(nowMs) ? { ...request, thread_id: undefined, reply_to: undefined } : request;
     return this.tx(() => {
       const child = input.principal.child_id;
       const nowIso = isoAt(nowMs);
