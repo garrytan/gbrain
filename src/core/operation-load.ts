@@ -20,6 +20,7 @@ import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
 import { OP_DESTRUCTIVE } from './ops/destructive.ts';
 import { withDryRunGuard } from './ops/dry-run.ts';
+import { withLibraryTextGuard, withOwnQuotesUnmarked } from './libraries/write-guard.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -30,6 +31,20 @@ function withPolicyGuard(op: Operation, handler: Operation['handler']): Operatio
     const remote = isRemoteCaller() || ctx.remote !== false;
     if (remote || ownerWriteAgentMarker()) await (await import('./policy/dispatch-guard.ts')).guardPolicyEffect(ctx, op.name, params, remote);
     return handler(ctx, params);
+  };
+}
+
+/** Every mutating op copies the owner's send rules in force before and after it runs, and asks the owner before it removes one (policy/saved-rules.ts). */
+function withSavedRulesGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (op.mutating !== true) return handler;
+  return async (ctx, params) => {
+    if (ctx.dryRun || params.dry_run === true) return handler(ctx, params);
+    op.refuse?.(ctx, params);
+    const saved = await import('./policy/saved-rules.ts');
+    const enforced = await saved.guardSavedRules(ctx.engine, op.name, params, isRemoteCaller() || ctx.remote !== false);
+    const result = await handler(ctx, params);
+    if (enforced) await saved.holdSavedRules(ctx.engine).catch(() => { /* the write is done; the next process or operation copies it */ });
+    return result;
   };
 }
 
@@ -101,6 +116,7 @@ const OP_AREAS: Record<string, string> = {
   get_usage: 'admin',
   // files (localOnly)
   storage_find: 'storage', storage_get: 'storage', storage_list: 'storage',
+  library_list: 'libraries', library_cite: 'libraries',
   file_list: 'files', file_upload: 'files', file_url: 'files', file_register: 'files', file_verify: 'files',
   // jobs (Minions + agent lane)
   submit_job: 'jobs', get_job: 'jobs', wait_job: 'jobs', list_jobs: 'jobs', cancel_job: 'jobs',
@@ -187,8 +203,8 @@ export function finalizeOperation(op: Operation): void {
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op, withDryRunGuard(op, withPolicyGuard(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))));
+  const handler = withNormalizedSlugParams(op, withLibraryTextGuard(op, withDryRunGuard(op, withPolicyGuard(op, withSavedRulesGuard(op,
+    withOwnQuotesUnmarked(op, withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })))))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }
