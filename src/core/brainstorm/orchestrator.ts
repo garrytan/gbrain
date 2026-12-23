@@ -33,6 +33,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { chat as defaultChat, type ChatResult, type ChatOpts } from '../ai/gateway.ts';
+import { readsHiddenInput } from '../trust/hidden-inputs.ts';
 import { embedQueryWithPrefix } from '../search/query-prefix.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { hybridSearch, hybridSearchCached } from '../search/hybrid.ts';
@@ -265,6 +266,8 @@ export interface BrainstormResult {
   close_set: Array<{ slug: string; title: string | null }>;
   /** Far-set citations for the run header. */
   far_set: Array<{ slug: string; title: string | null; distance_score: number; source: 'prefix-stratified' | 'corpus-sample' }>;
+  /** A page the ideas were made from is hidden from other readers, or holds rows that are; the saved page is then private. */
+  reads_hidden?: boolean;
   /** Calibration context applied during judging; `null` on cold-start. */
   active_bias_tags: string[] | null;
   /** D11 sparse signal — true when domain-bank couldn't fill m_far. */
@@ -800,6 +803,7 @@ async function _runBrainstormInner(
         slug: r.slug,
         title: page?.title ?? null,
         content: page?.compiled_truth ?? '',
+        page_id: page?.id,
       };
     })
   );
@@ -1075,6 +1079,8 @@ async function _runBrainstormInner(
     embedding_model: config.embedding_model ?? null,
     ideas,
     close_set: closeFull.map((c) => ({ slug: c.slug, title: c.title })),
+    reads_hidden: activeBiasTags !== null || await readsHiddenInput(engine, [...closeFull.flatMap(c => c.page_id === undefined ? [] : [c.page_id]), ...farResult.pages.map(f => f.page_id)]
+      .map(id => ({ table: 'pages' as const, id: Number(id) })), 'default', { rawPages: true }),
     far_set: farResult.pages.map((f) => ({
       slug: f.slug,
       title: f.title,
@@ -1222,6 +1228,7 @@ export function buildBrainstormFrontmatterObject(
     far_slugs: result.far_set.map((f) => f.slug),
     short_of_target: result.short_of_target,
     calibration_cold_start: result.active_bias_tags === null,
+    ...(result.reads_hidden ? { visibility: 'private' } : {}),
     cost_usd: Number(result.cost.actual_usd.toFixed(4)),
   };
   if (result.judge_failed) {

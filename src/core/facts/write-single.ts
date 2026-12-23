@@ -138,7 +138,8 @@ export async function writeSingleFact(
   const resolutionSource = resolved?.source ?? null;
 
   const { isFactWithdrawn } = await import('./withdrawal.ts');
-  if (await isFactWithdrawn(engine, sourceId, visibility, factText, resolvedSlug)) {
+  // Its callers are automatic, so a claim forgotten or purged at any visibility stays out.
+  if (await isFactWithdrawn(engine, sourceId, null, factText, resolvedSlug)) {
     const { factWithdrawnRefusal } = await import('./single-prepare.ts');
     throw await factWithdrawnRefusal(engine, sourceId, { fact: factText, kind, visibility, entity_slug: resolvedSlug },
       { excludePrivate: await resolveExcludePrivatePages(engine, input.remote), remote: input.remote !== false });
@@ -218,7 +219,7 @@ export async function writeSingleFact(
   if (fenceable) {
     const result = await writeFactsToFence(
       engine,
-      { sourceId, localPath, slug: resolvedSlug, resolutionSource },
+      { sourceId, localPath, slug: resolvedSlug, resolutionSource, besideText: true },
       [
         {
           fact: factText,

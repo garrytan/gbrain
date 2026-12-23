@@ -14,9 +14,9 @@ import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
-import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
+import { replaceableFile } from '../facts/file-body-guard.ts';
+import { fileWithoutPage, planPageFileRemovals } from '../connectors/page-file-removal.ts';
+import { carryStoredFences, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
@@ -24,6 +24,7 @@ import { isPrivatePage } from '../search/private-visibility.ts';
 import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
+import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { parseMarkdown, type ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
@@ -238,15 +239,6 @@ function writePrivateTemp(tmpPath: string, markdown: string): void {
 }
 
 
-/** GBRA-133 (#7292, #8645): the checkout file with one stored state's `## Facts` fence put back, for `replaceableFile`; null when it has a fence of its own. */
-function withStoredFactsFence(fileBytes: string, state: StoredBody): string | null {
-  const body = state.compiled_truth ?? '';
-  const start = body.indexOf(FACTS_FENCE_BEGIN);
-  const stop = start === -1 ? -1 : body.indexOf(FACTS_FENCE_END, start + FACTS_FENCE_BEGIN.length);
-  const block = stop === -1 ? null : body.slice(start, stop + FACTS_FENCE_END.length);
-  return block === null || hasFence(fileBytes) ? null : replaceOrInsertFactsFence(fileBytes, block);
-}
-
 export async function importRendered(
   deps: GoogleSyncDeps,
   relPath: string,
@@ -310,7 +302,7 @@ export async function importRendered(
     console.warn(`[google] ${fileNotUtf8Token(slug, deps.sourceId, 'the page is private in the database only')}`);
     databaseOnly = true; guard = null;
   }
-  if (guard && !guard.ok) throw drift();
+  if (guard && !guard.ok) throw existing ? drift() : fileWithoutPage(slug, filePath, deps.sourceId);
   const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the
   // previously-good page (github-source pattern).
@@ -365,12 +357,12 @@ export async function deletePageByRelPath(
     for (const row of rows) if (await deps.managed.delete(row.slug, relPath)) summary.deleted++;
     return;
   }
+  const removeFile = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
+    [{ relPath, slugs: rows.length ? rows.map((r) => r.slug) : [slugifyPath(relPath)] }]);
   if (rows.length > 0) {
-    await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
+    const slugs = rows.map((r) => r.slug);
+    if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
     summary.deleted += rows.length;
   }
-  // Same containment guard as the write path: a hostile/corrupt DB path
-  // carrying `../` must never unlink outside the managed dir.
-  const target = join(deps.cfg.dir, relPath);
-  if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
+  removeFile();
 }

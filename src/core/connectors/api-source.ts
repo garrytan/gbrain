@@ -628,11 +628,14 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   }
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {
-    if (opts.soft) {
-      const { maintenanceTransaction } = await import('../persistence/attribution.ts');
-      await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
+    const { keepDeletedPages } = await import('../persistence/sync-delete-tombstones.ts');
+    if (!await keepDeletedPages(engine, sourceId, [slug])) {
+      if (opts.soft) {
+        const { maintenanceTransaction } = await import('../persistence/attribution.ts');
+        await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
+      }
+      else await engine.deletePages([slug], { sourceId });
     }
-    else await engine.deletePages([slug], { sourceId });
     summary.deleted++;
   }
 }
@@ -664,7 +667,7 @@ export async function afterConnectorPublish(ctx: Pick<ConnectorPublishCtx, 'engi
         const page = await engine.getPage(slug, { sourceId });
         if (!page || isSegmentedPage(page)) continue;
         await runFactsBackstop({ slug, type: page.type, compiled_truth: page.compiled_truth ?? '', frontmatter: page.frontmatter ?? {} },
-          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', notabilityFilter: 'high-only', sourceSlug: slug });
+          { engine, sourceId, sessionId: connectorFactsSession(sourceId, slug), source: 'sync:import', mode: 'queue', durable: true, ...(opts.remote === true ? { remote: true } : {}), notabilityFilter: 'high-only', sourceSlug: slug });
       } catch (error) {
         failed++;
         firstError ||= error instanceof Error ? error.message : String(error);
