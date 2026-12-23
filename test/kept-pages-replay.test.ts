@@ -76,7 +76,9 @@ for (const backend of testBackends()) {
     await purgePage(brain.engine, PLAN);
     expect(await copies(brain.engine)).toEqual([]);
 
-    await put(restored, PLAN, 'The new plan.');
+    // Its text is one the purge records, but its timeline is new.
+    await put(restored, PLAN, 'The old plan, once more.');
+    await restored.addTimelineEntry(PLAN, { date: '2026-04-20', summary: 'The new plan was made', source: 'test' }, { sourceId: 'default' });
     await put(restored, LIST, 'A list.');
     await restored.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, context) VALUES ($1, $2, 'mentions', 'See the new plan')", [await pageId(restored, LIST), await pageId(restored, PLAN)]);
     await night(restored, LIST);
@@ -86,7 +88,7 @@ for (const backend of testBackends()) {
     await replay(restored, archivedAt);
     const left = await copies(restored);
     expect(left.map(copy => copy.slug).sort()).toEqual([LIST, PLAN]);
-    expect(String(left.find(copy => copy.slug === PLAN)!.rows.pages![0]!.compiled_truth)).toContain('The new plan.');
+    expect(left.find(copy => copy.slug === PLAN)!.rows.timeline_entries!.map(entry => entry.summary)).toEqual(['The new plan was made']);
     expect(left.find(copy => copy.slug === LIST)!.rows.links!.map(link => link.context)).toEqual(['See the new plan']);
   });
 

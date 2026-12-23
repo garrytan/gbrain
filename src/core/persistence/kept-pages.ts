@@ -119,11 +119,11 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
 
 /**
  * What a page purge removes when it is replayed in a restored brain, where text written since can stand at that name or in a
- * page with that number. It drops the copies of the purged page: those with one of its `lifetimes`, those with its number that
- * were there when the backup was made and have its name or one of its recorded texts, and those with no other text than
- * recorded ones. Another page can have started from the same text, so one recorded text among others proves nothing. As the
- * purge did, it also drops what was at that name then. Of other copies it takes the rows that came from the dropped pages, or
- * from that name then.
+ * page with that number. It drops the copies of the purged page, known as replayedPage knows a live one: by one of its
+ * `lifetimes`, or by its number, when they were there at the time of the backup and have its name or one of its recorded texts
+ * (a record without a number: its name and its recorded text). Another page can have started from the same text. As the purge
+ * did, it also drops what was at that name then. Of other copies it takes the rows that came from the dropped pages, or from
+ * that name then.
  */
 export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slug: string; pageId?: number; purgedAt: string; archivedAt: string; hashes: readonly string[]; lifetimes?: readonly string[]; restoredId?: number }): Promise<void> {
   const then = Date.parse(purge.archivedAt) < Date.parse(purge.purgedAt) ? purge.archivedAt : purge.purgedAt;
@@ -135,9 +135,9 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   [sourceId, purge.slug, purge.pageId ?? null, then, ...purge.lifetimes ? [purge.lifetimes] : []]);
   const gone: typeof near = [];
   for (const copy of near) {
-    if (copy.proven || copy.same_name && (copy.old || copy.same_page && copy.older)) { gone.push(copy); continue; }
-    const recorded = await recordedTexts(tx, Number(copy.id), purge.hashes);
-    if (recorded.length && (copy.same_page && copy.older ? recorded.includes(true) : !recorded.includes(false))) gone.push(copy);
+    const numbered = purge.pageId !== undefined;
+    if (copy.proven || copy.same_name && copy.old || copy.older && (numbered ? copy.same_page && (copy.same_name || await holdsRecorded(tx, Number(copy.id), purge.hashes, true))
+      : copy.same_name && await holdsRecorded(tx, Number(copy.id), purge.hashes, false))) gone.push(copy);
   }
   await dropKeptPages(tx, sourceId, { ids: gone.map(copy => Number(copy.id)) });
   // A page brought back from its copy still has its number, and its rows are its own.
@@ -148,11 +148,11 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
     [...keptFromPagesParams(sourceId, [purge.slug], []), then]);
 }
 
-/** For the copied page and each of its versions, whether the purge recorded its content hash. */
-async function recordedTexts(tx: Sql, keptId: number, hashes: readonly string[]): Promise<boolean[]> {
-  if (!hashes.length) return [];
+/** Whether the copied page, or with `versions` an earlier version of it, has a content hash the purge recorded. */
+async function holdsRecorded(tx: Sql, keptId: number, hashes: readonly string[], versions: boolean): Promise<boolean> {
+  if (!hashes.length) return false;
   const { pages = [], page_versions = [], tags = [] } = await readKeptRows(tx, keptId), known = new Set(hashes);
-  return [...pages.map(page => ({ ...page, tags: tags.map(row => row.tag) }) as Record<string, unknown>), ...page_versions].map(row => known.has(String(row.content_hash))
+  return [...pages.map(page => ({ ...page, tags: tags.map(row => row.tag) }) as Record<string, unknown>), ...(versions ? page_versions : [])].some(row => known.has(String(row.content_hash))
     || row.body_storage !== 'segmented' && known.has(contentHash({ ...row, compiled_truth: String(row.compiled_truth ?? ''), timeline: String(row.timeline ?? ''), frontmatter: row.frontmatter ?? {} } as never)));
 }
 
