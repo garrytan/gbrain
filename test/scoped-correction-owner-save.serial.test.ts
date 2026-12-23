@@ -231,7 +231,7 @@ describe.skipIf(!ptySupported())('an owner corrects something once', () => {
       expect({ disposition: saved.disposition, action: saved.action_class }).toEqual({ disposition: 'allow', action: 'guidance' });
       const wrong = await b.run(['correct', '--scoped', 'Sign as Sam.', '--sends', 'maybe']);
       expect(wrong.code).not.toBe(0);
-      expect(wrong.err + wrong.out).toContain('sends must be one of draft-only, ask-first, never');
+      expect(wrong.err + wrong.out).toContain('one of: draft-only, ask-first, never');
     }, T);
   });
 

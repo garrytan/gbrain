@@ -68,7 +68,7 @@ for (const kind of testBackends()) for (const managed of [false, true]) describe
 
   test('the owner saves it: one private fact, shown in his own session only', async () => {
     const saved = await save(CLAIM);
-    expect(saved).toMatchObject({ state: 'committed', confirmed: true, scoped: { saved: true, disposition: 'allow' } });
+    expect(saved).toMatchObject({ state: 'committed', confirmed: true, effect: { standing: false }, scoped: { saved: true, disposition: 'allow' } });
     ruleId = saved.rule_id; factId = Number(saved.scoped.fact_id);
     expect(await factsWith(SECRET)).toEqual([{ id: factId, visibility: 'private', live: true, superseded_by: null }]);
     expect(await ownTurn(ASK)).toContain(CLAIM);

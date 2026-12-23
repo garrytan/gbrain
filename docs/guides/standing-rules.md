@@ -247,8 +247,8 @@ gbrain correct --scoped "Prepare the weekly update as a draft only, never send i
 - **Replace an earlier one** with `--replaces <fact number>`. Without it every correction stays; before you confirm, gbrain
   lists the saved ones that share words with the new one, with their numbers. Pass `--entity <slug>` when it applies to
   one person, company or project only.
-- **Undo it** with `gbrain rules retire <id>`. Those exact words cannot be saved again; reword the correction to bring it
-  back. Undoing a correction does not bring back one it replaced.
+- **Undo it** with `gbrain rules retire <id>`. To bring it back, save it in other words: gbrain can refuse the exact
+  words you undid. Undoing a correction does not bring back one it replaced.
 - **See what is saved** with `gbrain correct explain`. On a brain other people use, nothing is saved or shown, and it says
   why, for example `because access.serves is set to several`.
 - **With a local PGLite brain,** an open agent session holds the database. Close it, save or approve the correction, then

@@ -190,6 +190,8 @@
     "correct_origin_refused",
     "correct_proposals_capped",
     "correct_receipt_not_found",
+    "correction_brain_not_eligible",
+    "correction_not_saved",
     "cost_cap_exceeded",
     "cost_preview_requires_yes",
     "coverage_from",
