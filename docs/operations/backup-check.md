@@ -230,7 +230,9 @@ quarter, on a scratch machine or empty directory:
    come back from the repo.
 3. Re-add any extra sources: `gbrain sources add <id> --path ../your-wiki`
    (or `--url` for managed clones).
-4. `gbrain sync && gbrain embed` — the brain database rebuilds from the repos.
+4. `gbrain sync && gbrain embed` — the pages that have a file come back from
+   the repos. What [lives only in the database](../guides/where-your-memory-lives.md#only-in-the-database)
+   comes back from a database backup.
 5. `gbrain doctor` — inspect findings; a green Git check alone does not prove
    database facts, configuration or credentials were restored. Test those from
    a separate backup on an isolated destination.

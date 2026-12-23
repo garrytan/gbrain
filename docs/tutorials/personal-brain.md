@@ -224,7 +224,7 @@ Send a test message. If it responds with context-awareness and can search the br
 
 ### Git as system of record
 
-The brain repo IS the brain. Any agent that can read and write to the git repo can participate. This makes the architecture inherently multiplayer: multiple agents can share a brain, work on different parts, and resolve conflicts through git.
+The brain repo IS the brain. Any agent that can read and write to the git repo can participate. This makes the architecture inherently multiplayer: multiple agents can share a brain, work on different parts, and resolve conflicts through git. Git holds the pages, not everything: back up the database as well ([what lives only there](../guides/where-your-memory-lives.md#only-in-the-database)).
 
 ### Thin client vs fat client
 
