@@ -1046,6 +1046,8 @@ class GradeTakesPhase extends BaseCyclePhase {
 
       // Apply to canonical takes if eligible.
       if (shouldApply && resolution) {
+        // A takes table with a note or a row gbrain can't read refuses every write until someone changes it.
+        let refuses = false;
         try {
           if (managed) {
             // Resolve the judged take by page identity, not the cached slug: a
@@ -1057,10 +1059,12 @@ class GradeTakesPhase extends BaseCyclePhase {
             const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
             // The resolution publishes against this exact revision, so the judged
             // claim must be the row this revision's fence holds.
-            const fenced = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '').takes.find(t => t.rowNum === take.row_num) : undefined;
+            const table = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '') : undefined;
+            const fenced = table?.takes.find(t => t.rowNum === take.row_num);
             if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
               throw new Error('the judged page changed during grading; it is graded again next run');
             }
+            refuses = table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0;
             await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
               dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
               slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
@@ -1078,8 +1082,9 @@ class GradeTakesPhase extends BaseCyclePhase {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
           // Managed: drop the cached verdict so the next run grades the take
-          // again instead of skipping it as already applied.
-          if (managed) await engine.executeRaw(`DELETE FROM take_grade_cache
+          // again instead of skipping it as already applied. Where the next run would be refused too, keep the paid
+          // verdict for `gbrain takes grades` instead of buying it again every run (#13031).
+          if (managed) await engine.executeRaw(`${refuses ? 'UPDATE take_grade_cache SET applied=false' : 'DELETE FROM take_grade_cache'}
             WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
           [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }

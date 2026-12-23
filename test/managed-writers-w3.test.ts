@@ -355,6 +355,29 @@ test('#5280: grade_takes never applies a verdict to a fence row replaced before 
   });
 });
 
+test('#13031: grade_takes buys the verdict of a take once when a note in the takes table refuses its resolution', async () => {
+  const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
+  await managedFixture(async (engine, sourceId) => {
+    await putPage(engine, sourceId, 'notes/noted', ['---', 'title: Noted', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|', '| 1 | Sprockets ship in Q3 | take | brain | 0.6 | 2025-01 | notes |', 'Ask Bob before changing this table.', '<!--- gbrain:takes:end -->', ''].join('\n'));
+  }, async (engine, sourceId) => {
+    let bought = 0;
+    const judge = async ({ take }: { take: { claim: string } }) => {
+      if (!take.claim.startsWith('Sprockets')) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+      bought++;
+      return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
+    };
+    const opts = { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: 'w3-note' };
+    for (let run = 0; run < 2; run++) {
+      const { details } = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never, opts);
+      expect([details.auto_applied, bought]).toEqual([0, 1]);
+    }
+    expect(await engine.executeRaw(`SELECT g.verdict, g.applied, t.resolved_quality FROM take_grade_cache g JOIN takes t ON t.id=g.take_id WHERE g.prompt_version='w3-note' AND t.claim LIKE 'Sprockets%'`))
+      .toEqual([{ verdict: 'correct', applied: false, resolved_quality: null }]);
+    expect((await engine.readPageSnapshot('notes/noted', { sourceId }))!.page.compiled_truth).toContain('Ask Bob before changing this table.');
+  });
+});
+
 test('#5280: incremental extract on a managed brain handles only the requested slugs, leaving the backlog to the bounded drain (Codex review)', async () => {
   const { runExtractCore } = await import('../src/commands/extract.ts');
   const { LINK_EXTRACTOR_VERSION_TS } = await import('../src/core/link-extraction.ts');
