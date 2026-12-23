@@ -185,7 +185,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   // #5988: held files re-screen even when Git did not touch them; a run with
   // nothing else to do still re-screens them, and clears holds of gone files.
   const sourceRootMode = scoped && slugRootMode === 'source-root';
-  const workingTreePaths = company ? null : await openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot,
+  const workingTreePaths = company ? null : await openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, sourceRoot: syncScopeRoot,
     manifest: workingTreeRead ? workingTreeManifest : null, pagePath: path => sourceRootMode ? scopeRel(path) : path,
     selected: path => inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) });
   const discarded = !!workingTreePaths && workingTreePaths.present.length + workingTreePaths.gone.length > 0;

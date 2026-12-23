@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { persistSavedIdea } from '../src/commands/brainstorm.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { manageGitignore } from '../src/commands/sync/gitignore.ts';
 import { restoredWorkingTreePaths } from '../src/commands/sync/working-tree-paths.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -221,6 +222,39 @@ for (const backend of testBackends()) {
       expect((await pages())['notes/scratch']).toBe('Untracked.');
       unlinkSync(join(repo, 'notes/scratch.md')); await sync();
       expect(await pages()).toEqual(COMMITTED);
+    }, 120_000);
+
+    /** Files of a storage.db_only folder are a local cache, never in Git: the database holds the only copy of their pages. */
+    const databaseOnly = (dir: string, folder: string, yaml = `storage:\n  db_only:\n    - ${folder}/\n`) => {
+      mkdirSync(join(dir, folder), { recursive: true });
+      writeFileSync(join(dir, 'gbrain.yml'), yaml);
+      git('add', '-A'); git('commit', '-qm', 'storage tiers');
+      writeFileSync(join(dir, folder, 'launch.md'), '# launch\n\nA saved post.\n');
+    };
+    for (const full of [false, true]) test(`the page of a database-only folder stays when its local file is cleared${full ? ' (--full)' : ''}`, async () => {
+      databaseOnly(repo, 'media/posts'); await sync();
+      manageGitignore(repo);
+      expect(git('status', '--porcelain', '--', 'media')).toBe('');
+      unlinkSync(join(repo, 'media/posts/launch.md')); await sync({ full });
+      expect(await pages()).toEqual({ ...COMMITTED, 'media/posts/launch': 'A saved post.' });
+      write('scratch', 'Untracked.'); await sync({ workingTree: true });
+      unlinkSync(join(repo, 'notes/scratch.md')); await sync({ full });
+      expect(await pages()).toEqual({ ...COMMITTED, 'media/posts/launch': 'A saved post.' });
+    }, 120_000);
+
+    test('so does one a subfolder source declares in its own gbrain.yml, and one whose gbrain.yml cannot be read', async () => {
+      const area = join(repo, 'Area');
+      databaseOnly(area, 'posts'); await runSources(engine, ['add', 'area', '--no-federated']);
+      const syncArea = () => sync({ repoPath: area, sourceId: 'area' });
+      const live = async () => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='area' AND deleted_at IS NULL AND slug LIKE '%posts/launch'")).length;
+      await syncArea(); unlinkSync(join(area, 'posts/launch.md')); await syncArea();
+      expect(await live()).toBe(1);
+      databaseOnly(repo, 'media/posts'); await sync();
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only: [media/posts/,\n    other/]\n');
+      unlinkSync(join(repo, 'media/posts/launch.md')); await sync();
+      expect((await pages())['media/posts/launch']).toBe('A saved post.');
+      git('checkout', '--', 'gbrain.yml'); writeFileSync(join(repo, 'gbrain.yml'), ''); git('commit', '-qam', 'no database-only folder'); await sync();
+      expect(await pages()).toEqual(expect.not.objectContaining({ 'media/posts/launch': 'A saved post.' }));
     }, 120_000);
 
     test('a page whose file is behind a symlink that no longer resolves stays', async () => {

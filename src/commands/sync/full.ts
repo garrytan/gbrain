@@ -543,7 +543,7 @@ async function openFullSyncWorkingTreePaths(engine: BrainEngine, opts: SyncOpts,
   const scopeRel = (path: string) => scope && inScope(path) ? path.slice(scope.length + 1) : path;
   const metafilePage = metafilePagePredicate(metafilePages, firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
   const syncable = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) };
-  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, manifest, pagePath: slugRoot ? path => path : scopeRel,
+  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, sourceRoot: syncScopeRoot, manifest, pagePath: slugRoot ? path => path : scopeRel,
     selected: path => inScope(path) && !(opts.exclude?.length && matchesAnyGlob(scopeRel(path), opts.exclude)) && isSyncable(path, syncable) });
 }
 

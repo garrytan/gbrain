@@ -9,11 +9,12 @@
  *
  * A receipt undoes its own write and nothing else. The undo re-checks page and revision in its transaction, so a page
  * anyone changed, deleted or replaced since stays as it is. Receipts are per checkout: another host has other files
- * (#2426), and a killed run leaves none. A staged rename moves a page with its history, which one receipt cannot undo, so it leaves none.
+ * (#2426), and a killed run leaves none. A staged rename moves a page with its history, which one receipt cannot undo, so it
+ * leaves none. The page of a cleared `storage.db_only` file stays: the database holds its only copy.
  */
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
@@ -21,6 +22,7 @@ import { relativeEscapesRoot } from '../../core/path-confine.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { discoverGitRootAsync, gitAsync } from '../../core/sync-git.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
+import { sourceDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip } from '../../core/sync-reconcile.ts';
 import type { ImportResult, OnStored } from '../../core/import-file.ts';
 import type { SyncManifest } from '../../core/sync.ts';
@@ -96,11 +98,21 @@ const pageRows = async (exec: Pick<BrainEngine, 'executeRaw'>, sourceId: string,
 /** A soft delete, a restore and a rename all move the revision, so the page is what the write left while both match. */
 const isLeft = (receipt: Receipt, page: Pick<PageRow, 'id' | 'revision'> | undefined | null): boolean => !!page && Number(page.id) === receipt.page && page.revision === receipt.revision;
 
+/**
+ * Whether a path is in a `storage.db_only` folder of the Git root's or the source's gbrain.yml, `unknown` when one of them
+ * cannot be read. Such a file is a local cache that Git ignores, and the database holds the only copy of its page.
+ */
+function dbOnlyFile(roots: ReadonlySet<string>, gitRoot: string, path: string, slug: string): boolean | 'unknown' {
+  const verdicts = [...roots].flatMap(root => [slug, relative(root, join(gitRoot, path)).split(sep).join('/').toLowerCase()].map(name => sourceDbOnlyVerdict(root, name)));
+  return verdicts.includes(true) || (verdicts.includes('unknown') && 'unknown');
+}
+
 /** `manifest` is the working tree against HEAD, null when it could not be read: then nothing is undone and nothing is recorded. */
 export async function openWorkingTreePaths(engine: BrainEngine, input: {
-  sourceId: string; gitRoot: string; manifest: SyncManifest | null; selected: (path: string) => boolean; pagePath: (path: string) => string;
+  sourceId: string; gitRoot: string; sourceRoot: string; manifest: SyncManifest | null; selected: (path: string) => boolean; pagePath: (path: string) => string;
 }): Promise<WorkingTreePaths> {
-  const { sourceId, gitRoot, manifest, selected, pagePath } = input;
+  const { sourceId, gitRoot, sourceRoot, manifest, selected, pagePath } = input;
+  const roots = new Set([gitRoot, sourceRoot]);
   const checkout = checkoutId(gitRoot), record = await readRecord(engine, sourceId);
   const dirty = new Set(manifest ? manifestPaths(manifest) : []);
   const present: string[] = [], gone: string[] = [], kept: string[] = [];
@@ -113,7 +125,8 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
       if (there && inHead.has(path)) (isLeft(receipt, page) || (receipt.deleted && !page) ? present : kept).push(path);
       else if (there === false && !inHead.has(path)) {
         const ours = receipt.created && isLeft(receipt, page) && page!.source_path === pagePath(path) && (!page!.source_kind || page!.source_kind === 'code');
-        (ours ? gone : kept).push(path);
+        const dbOnly = ours && dbOnlyFile(roots, gitRoot, path, page!.slug);
+        if (dbOnly !== 'unknown') (ours && !dbOnly ? gone : kept).push(path);
       }
     }
   }
