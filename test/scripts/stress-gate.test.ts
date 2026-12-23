@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 import {
   GATE_MAX_SHARDS, RACE_FLOOR_MAX_SHARDS, RACE_MAX_SHARDS, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS, buildReport, loadExemptions, matchExemption, missingWork,
-  parseExemptionBlocks, planGate, planRaceHunt, shardTimings, type GhIssue, type Plan, type StressFailure,
+  parseExemptionBlocks, planGate, planRaceHunt, shardTimings, type GhIssue, type Plan, type StressFailure, shardMatrix,
 } from '../../scripts/stress/gate.ts';
 import type { Weights } from '../../scripts/stress/plan.ts';
 
@@ -56,6 +56,18 @@ describe('gate plan', () => {
     expect(plan.files.map(f => [f.file, f.profile, f.iterations])).toEqual([['test/a.test.ts', 'unit', 10], ['test/c.serial.test.ts', 'serial', 10]]);
     expect(plan.notStressed).toEqual([{ file: 'test/e2e/x.live.test.ts', reason: expect.stringContaining('paid-provider') }]);
     expect(plan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(20);
+  });
+
+  test('a sampled importer of a wide helper carries its replacements to the shard; a changed test file carries none', () => {
+    const imp = (i: number) => `test/imp-${String(i).padStart(2, '0')}.test.ts`;
+    const body = "import { h } from './helpers/wide.ts';\n";
+    const { root, base } = repo({ 'test/helpers/wide.ts': '', ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [imp(i), body])) });
+    const head = commit(root, { 'test/helpers/wide.ts': 'export const h = 1;\n', 'test/changed.test.ts': body });
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit: new Map(Array.from({ length: 40 }, (_, i) => [imp(i), i ? 1000 : 600_000] as [string, number])) }));
+    const work = shardMatrix(plan).flatMap(s => JSON.parse(s.work) as Array<{ file: string; spares?: string[] }>);
+    const { sample, spares } = plan.helpers[0]!;
+    expect(new Set(work.map(w => w.file))).toEqual(new Set([...sample, 'test/changed.test.ts']));
+    for (const w of work) expect([...(w.spares ?? [])].sort()).toEqual(w.file === 'test/changed.test.ts' ? [] : spares.filter(f => f !== imp(0)).sort());
   });
 
   test('a changed file with no measured weight is planned at its lane p95 and split under the 12-minute budget', () => {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 
-const enabled = process.env.GBRAIN_TEST_PACKAGE_SMOKE === '1' && !!process.env.DATABASE_URL;
+const enabled = !!process.env.DATABASE_URL;
 
 test.skipIf(!enabled)('packed, global, upgraded and compiled distributions use vendored cancellation bytes and complete a harmless job', async () => {
   const root = resolve(import.meta.dir, '../..');

@@ -52,6 +52,19 @@ describe.skipIf(!DB)('test:stress with a database', () => {
     expect(readdirSync(join(root, '.context', 'test-stress', 'owned'))).toEqual([]);
   }, 200_000);
 
+  test('a sampled arm that is switched off never connects: the next importer is stressed on the database in its place', () => {
+    const arm = (condition: string) => `${connect}import { test } from 'bun:test';\ntest.skipIf(${condition})('postgres arm', async () => {\n  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });\n  await sql\`SELECT 1\`;\n  await sql.end();\n});\n`;
+    const root = tree({ 'test/off.test.ts': arm("process.env.GBRAIN_TEST_FIXTURE_SWITCH !== '1' || !process.env.DATABASE_URL"), 'test/on.test.ts': arm('!process.env.DATABASE_URL') });
+    const work = JSON.stringify([{ file: 'test/off.test.ts', first: 1, count: 2, spares: ['test/on.test.ts'] }]);
+    const r = spawnSync(process.execPath, [RUNNER, '--work', work, '--postgres', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    const { files } = JSON.parse(readFileSync(join(root, 'out', 'stress-manifest.json'), 'utf8'));
+    expect(files[0]).toMatchObject({ file: 'test/off.test.ts', profile: 'postgres-arm', status: 'not-stressed', reason: expect.stringContaining('nothing ran') });
+    expect(files[1]).toMatchObject({ file: 'test/on.test.ts', profile: 'postgres-arm', status: 'pass' });
+    expect(files[1].iterations).toHaveLength(2);
+    for (const it of files[1].iterations) expect(it.databaseActivity).toBeGreaterThan(0);
+  }, 150_000);
+
   test('a gated arm that never reaches its database fails the iteration', () => {
     const root = tree({ 'test/silent.test.ts': "import { test } from 'bun:test';\ntest.skipIf(!process.env.DATABASE_URL)('claims a postgres arm', () => {});\n" });
     const r = spawnSync(process.execPath, [RUNNER, 'test/silent.test.ts', '--postgres', '--iterations', '1', '--out', join(root, 'out')], { encoding: 'utf8', env: runnerEnv(root), timeout: 120_000 });

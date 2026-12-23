@@ -219,7 +219,7 @@ For post-quantum transport and authentication hardening (GST-5004), the patch al
 With a disposable test-shaped database, run:
 
 ```sh
-GBRAIN_TEST_ALLOW_DATABASE_URL=1 GBRAIN_TEST_PACKAGE_SMOKE=1 \
+GBRAIN_TEST_ALLOW_DATABASE_URL=1 \
   DATABASE_URL="$DISPOSABLE_TEST_DATABASE_URL" \
   bun test test/e2e/postgres-driver-install.test.ts
 ```
