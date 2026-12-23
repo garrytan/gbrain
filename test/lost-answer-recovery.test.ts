@@ -46,10 +46,14 @@ import type { MinionJob, MinionJobContext } from '../src/core/minions/types.ts';
 import { stuckBatches } from '../src/core/ai/batch/ledger.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 
 const databaseUrl = process.env.GBRAIN_TEST_BACKEND === 'postgres' ? requirePostgresTestDatabase() : undefined;
-const brain = (run: (b: ManagedBrain) => Promise<void>) => managedBrain(run, { databaseUrl });
+let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+beforeAll(async () => { if (databaseUrl) template = await persistencePostgresTemplate(databaseUrl); }, 120_000);
+afterAll(async () => { await template?.dispose(); });
+const brain = (run: (b: ManagedBrain) => Promise<void>) => managedBrain(run, { open: template?.clone });
 const onPostgres = databaseUrl ? test : test.skip;
 
 const closed = () => Object.assign(new Error('write CONNECTION_CLOSED 127.0.0.1:5432'), { code: 'CONNECTION_CLOSED' });
