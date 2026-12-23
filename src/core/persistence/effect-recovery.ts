@@ -20,7 +20,8 @@ import { withFilesystemPublication } from './filesystem-guard.ts';
 import { persistenceFileHash, publishPersistenceFile } from './coordinator.ts';
 import type { EffectRecovery, PersistenceEffect } from './effect-model.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
-import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, discardStreamingStage, publishStreamedStage, recoveryStagingFile, upgradeRecoveryStaging } from './staging.ts';
+import { exchangePath, replaceCheckedFile } from './replace-file.ts';
+import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, discardStreamingStage, publishStreamedStage, recoveryStagingFile, reservedStage, undoInterruptedReplacement, upgradeRecoveryStaging } from './staging.ts';
 import { existsAt, stageStreamedContent, streamingStagePath, type StreamedFileContent } from './large-file.ts';
 import { unreadPageFile } from './page-prepare.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
@@ -148,7 +149,7 @@ export async function rebaseStaleEffectRecovery(engine: BrainEngine, effectId: s
         `Page ${record.slug} in source ${current.source_id} changed after its withdrawal mirror stopped, and writing its current version needs ${extra} more bytes of recovery space than other publications leave free, so nothing was written. Run the same apply again once they finish.`,
         { fix: effectStatusFix(current) });
     }
-    await withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record));
+    await withFilesystemPublication([record.root], async () => { undoInterruptedReplacement(record); cleanupRecoveryStaging(record); });
     await tx.executeRaw('UPDATE persistence_effects SET recovery=$2::text::jsonb,recovery_bytes=recovery_bytes+$3,updated_at=now() WHERE id=$1', [current.id, JSON.stringify(rebased), extra]);
     for (const counter of counters) await tx.executeRaw('UPDATE persistence_counters SET recovery_bytes=recovery_bytes+$2 WHERE key=$1', [counter.key, extra]);
     await persist(tx, rebased);
@@ -218,7 +219,7 @@ function stagingReported(error: unknown): boolean {
  */
 async function releaseUnstagedRecord(engine: BrainEngine, effect: PersistenceEffect, hostId: string, record: EffectRecovery): Promise<void> {
   const stage = record.staging?.publication;
-  if (!stage || existsAt(stage.path) || existsAt(streamingStagePath(stage.path)) || persistenceFileHash(record.path) !== record.beforeHash) return;
+  if (!stage || existsAt(stage.path) || existsAt(streamingStagePath(stage.path)) || existsAt(exchangePath(stage.path)) || persistenceFileHash(record.path) !== record.beforeHash) return;
   await engine.transaction(async tx => {
     await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true),set_config('statement_timeout','5s',true)");
     await guardEffectSource(tx, effect, hostId);
@@ -255,6 +256,7 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
       : sha256(Buffer.from(record.after ?? '', 'base64')) !== record.afterHash)) throw opError('recovery_required', 'Mirror recovery no longer belongs to this canonical binding.',
       `The recorded mirror recovery for page ${record.slug} no longer matches source ${current.source_id}'s current canonical binding (owner epoch, root or file path changed), so recovery left the file untouched and the effect stays blocked. Inspect the owner and tell the user; repairing the binding is their decision.`,
       { fix: effectStatusFix(current) });
+    await withFilesystemPublication([record.root], async () => undoInterruptedReplacement(record));
     const actual = persistenceFileHash(record.path);
     const forward = actual === record.beforeHash && actual !== record.afterHash;
     // A streamed record's verified publication stage holds the bytes a forward publication renames into place.
@@ -280,8 +282,9 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
       await withFilesystemPublication([record.root], async () => {
         // Again right before the rename: someone may have saved the file since it was compared.
         const assertUnedited = () => { if (persistenceFileHash(record.path) !== record.beforeHash) throw unexpected(); };
-        if (streamed) publishStreamedStage(record, assertUnedited);
-        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path, assertUnedited);
+        const checked = { hash: record.beforeHash, changed: unexpected, stage: reservedStage(record) };
+        if (streamed) publishStreamedStage(record, assertUnedited, (stage, path) => replaceCheckedFile(stage, record.afterHash, path, checked));
+        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, checked, record.staging?.publication?.path, assertUnedited);
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
       await hooks.boundary?.('after_mirror_file');

@@ -57,6 +57,8 @@ export interface AtomicWriteOpts {
    * still parses (backlinks uses parseMarkdown here).
    */
   verify?: (onDisk: string) => void;
+  /** Puts the staged file in place instead of the plain rename (persistence/replace-file.ts compares what it replaces). If it throws, only a complete stage is removed: it may have been at the target. */
+  replace?: (stagingPath: string) => void;
   /**
    * Exact permission bits for the written file. The stage is opened with this
    * mode and then fchmod-ed on its descriptor past the umask before any byte is
@@ -130,6 +132,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
   const tmpPath = opts?.stagingPath ?? atomicStagingPath(filePath);
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
   let created: ReturnType<typeof fstatSync> | undefined;
+  let whole = false;
 
   // Preserve the target's mode across the rename (a fresh tmp file gets the
   // process umask, which can silently drop e.g. group-write bits). open(2)'s
@@ -166,7 +169,8 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
     if (opts?.verify) {
       opts.verify(readFileSync(tmpPath, 'utf-8'));
     }
-    renameSync(tmpPath, filePath);
+    whole = !!opts?.replace;
+    if (opts?.replace) opts.replace(tmpPath); else renameSync(tmpPath, filePath);
     // Durability of the RENAME itself: fsync the parent directory so a power
     // loss can't silently drop the new directory entry (the target is never
     // corrupt either way — this closes the write-vanished window). Journaled
@@ -178,7 +182,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
       // may also have replaced/changed our stage; never remove those bytes.
       const current = created ? lstatSync(tmpPath) : undefined;
       if (created && current?.isFile() && current.dev === created.dev && current.ino === created.ino
-        && current.birthtimeMs === created.birthtimeMs && current.size <= buf.length) {
+        && current.birthtimeMs === created.birthtimeMs && (whole ? current.size === buf.length : current.size <= buf.length)) {
         const attempted = readFileSync(tmpPath);
         if (attempted.equals(buf.subarray(0, attempted.length))) unlinkSync(tmpPath);
       }

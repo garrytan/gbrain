@@ -19,6 +19,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { reserveEffectRecovery, recoverEffectPublication } from '../src/core/persistence/effect-recovery.ts';
 import type { EffectRecovery, PersistenceEffect } from '../src/core/persistence/effect-model.ts';
 import { publishStreamedStage, recoveryStagingFile } from '../src/core/persistence/staging.ts';
+import { exchangePath, replaceFileSeams } from '../src/core/persistence/replace-file.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -40,7 +41,7 @@ beforeAll(async () => {
     }
     for (const engine of engines) {
       const cases: Fixture[] = [];
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 16; i++) {
         const sourceId = `staging-case-${i}`;
         const root = join(home, `${engine.kind}-${i}`); mkdirSync(root);
         const path = join(root, 'page.md'); writeFileSync(path, 'original');
@@ -305,6 +306,25 @@ test('a file saved while a withdrawal mirror is about to replace it is left alon
         .rejects.toMatchObject({ code: 'unexpected_file_bytes' });
       expect(readFileSync(f.path, 'utf8')).toBe('saved meanwhile'); expect(temporaryFiles(f)).toEqual([]);
     } finally { await lock!.release(); }
+  }
+}));
+
+test('a file saved in the instant a withdrawal mirror replaces it stays, and so does one a crash took from the path (#13494)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  for (const cases of fixtures) for (const crash of [false, true]) {
+    const f = cases[crash ? 14 : 15]; const { effect, record } = await pendingMirror(f);
+    const lock = await acquireWorktree(f.binding); expect(lock).not.toBeNull();
+    try {
+      await reserveEffectRecovery(f.engine, effect, record, 8192, hostId);
+      replaceFileSeams.before = () => writeFileSync(f.path, 'saved meanwhile');
+      if (crash) replaceFileSeams.swapped = () => { throw new Error('stopped'); };
+      await expect(recoverEffectPublication(f.engine, effect, hostId)).rejects.toMatchObject(crash ? { message: 'stopped' } : { code: 'unexpected_file_bytes' });
+      delete replaceFileSeams.before; delete replaceFileSeams.swapped;
+      if (crash) {
+        expect(readFileSync(exchangePath(record.staging!.publication!.path), 'utf8')).toBe('saved meanwhile');
+        await expect(recoverEffectPublication(f.engine, effect, hostId)).rejects.toMatchObject({ code: 'unexpected_file_bytes' });
+      }
+      expect(readFileSync(f.path, 'utf8')).toBe('saved meanwhile'); expect(temporaryFiles(f)).toEqual([]);
+    } finally { delete replaceFileSeams.before; delete replaceFileSeams.swapped; await lock!.release(); }
   }
 }));
 

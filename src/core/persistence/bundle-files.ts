@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { flushDirectory, sameFileMode } from '../fs-durable.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -7,7 +7,8 @@ import type { Action } from '../agent-output.ts';
 import { sha256 } from './digest.ts';
 import type { BundleRecoveryRecord, FileRecoveryRecord, WriteRequest } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
-import { recoveryStagingFile } from './staging.ts';
+import { removeCheckedFile, replaceCheckedFile } from './replace-file.ts';
+import { recoveryStagingFile, reservedStage } from './staging.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
 
 export interface MutationFile {
@@ -194,12 +195,13 @@ export function stageBundleFile(file: MutationFile, record: FileRecoveryRecord):
 }
 
 export function publishStagedBundleFile(record: FileRecoveryRecord, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
-  if (bundleFileHash(record) !== record.beforeHash) throw opError('source_changed', 'The canonical skill file changed before publication.',
+  const changed = () => opError('source_changed', 'The canonical skill file changed before publication.',
     `${record.path} no longer holds the bytes recorded for this skill publication (it was edited outside it), so it was not replaced. Read the skill as it is now and publish again against it with a new request_id; during recovery the owner re-checks it on each pass.`,
     { fix: ownersFix() });
+  if (bundleFileHash(record) !== record.beforeHash) throw changed();
   if (record.afterHash === null) {
     if (record.beforeHash === null) return;
-    unlinkSync(record.path);
+    removeCheckedFile(record.path, reservedStage(record), { hash: record.beforeHash, changed });
   } else {
     const stage = record.staging?.publication;
     if (!stage) throw unsafe();
@@ -207,7 +209,7 @@ export function publishStagedBundleFile(record: FileRecoveryRecord, boundary?: (
     const mode = record.afterMode ?? record.mode;
     if (!staged || staged.bytes.byteLength !== stage.bytes || sha256(staged.bytes) !== stage.hash
       || stage.hash !== record.afterHash || mode === null || !sameFileMode(staged.mode, mode)) throw unsafe();
-    renameSync(stage.path, record.path);
+    replaceCheckedFile(stage.path, stage.hash, record.path, { hash: record.beforeHash, changed });
   }
   boundary?.('file_replaced');
   flushDirectory(dirname(record.path));

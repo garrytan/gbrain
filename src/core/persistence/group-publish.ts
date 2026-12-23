@@ -41,6 +41,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withoutReadDeadline } from '../read-deadline.ts';
 import { authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } from './authority.ts';
 import { hostIdFor } from './identity.ts';
+import { reservedStage } from './staging.ts';
 import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwnership, joinWorktreeLease, MANAGED_MODE_SQL } from './ownership.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
 import { awaitLaneBegin, awaitLaneTurn, isConfirmedCallerAbort, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
@@ -415,12 +416,12 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
             // G7a (git-declared.ts): a strict member never writes or commits a private page's bytes; one refusal rolls the group back.
             await assertNoPrivateCommit(tx, row, member, snapshot, binding);
             if (file) {
-              const assertUnedited = () => {
-                if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
-              };
+              const changed = () => new OperationError('unexpected_file_bytes', 'The canonical file changed during preparation.', 'The members publish one at a time.');
+              const assertUnedited = () => { if (persistenceFileHash(file.record.path) !== file.record.beforeHash) throw changed(); };
               assertUnedited();
               await seam('before_publication', row);
-              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path, assertUnedited));
+              await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!,
+                { hash: file.record.beforeHash, changed, stage: reservedStage(file.record) }, file.record.staging?.publication?.path, assertUnedited));
               await seam('after_publication', row);
               if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
             }

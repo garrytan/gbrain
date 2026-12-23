@@ -8,6 +8,7 @@ import { sha256 } from './digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readJournalLimits } from './limits.ts';
 import { beforeStageCopyPath, hashDescriptor, streamingStagePath, validateBeforeStagePath } from './large-file.ts';
+import { exchangePath, holds, removalPath, renameNew, replaceCheckedFile, replaceFileSeams, swapFiles, type CheckedFile } from './replace-file.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
@@ -39,6 +40,13 @@ function stages(record: StagedRecovery): RecoveryStagingFile[] {
       || !/^[a-f0-9]{64}$/.test(stage.hash)) throw blocked();
   }
   return result;
+}
+/**
+ * A name the record reserves, for a removal that has no stage of its own (replace-file.ts `removalPath`). A record from
+ * before staging that takes a new page away again reserves none; its name follows from the path, so recovery finds it too.
+ */
+export function reservedStage(record: StagedRecovery): string {
+  return stages(record)[0]?.path ?? atomicStagingPath(record.path).replace(/[0-9a-f-]{36}$/, '00000000-0000-4000-8000-000000000000');
 }
 function statIfPresent(path: string) {
   try { return lstatSync(path); }
@@ -113,16 +121,42 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
 }
 
 /**
+ * Before recovery looks at a live request's files: undoes a replacement or removal a crash cut short (replace-file.ts), so
+ * the file that was at the path is there again, a save made in that instant included, and the stage has its own name back.
+ * Recovery then decides as if it had never begun. A file whose place someone has taken since stays where it is.
+ */
+export function undoInterruptedReplacement(record: StagedRecovery): void {
+  const reserved = stages(record);
+  for (const stage of reserved.length ? reserved : [{ path: reservedStage(record), hash: '' }]) {
+    const removed = removalPath(stage.path), exchanged = exchangePath(stage.path);
+    const interrupted = [removed, exchanged].filter(path => statIfPresent(path));
+    if (!interrupted.length) continue;
+    if (interrupted.includes(removed)) renameNew(removed, record.path);
+    if (interrupted.includes(exchanged)) {
+      if (!holds(exchanged, stage.hash) && holds(record.path, stage.hash)) {
+        replaceFileSeams.back?.(record.path);
+        // A save in this instant came out instead of our file: it is the newest, so it goes back.
+        if (swapFiles(exchanged, record.path) && !holds(exchanged, stage.hash)) swapFiles(exchanged, record.path);
+      }
+      // A stage written again since is the same bytes, so this copy of it can go.
+      if (holds(exchanged, stage.hash) && !renameNew(exchanged, stage.path) && holds(stage.path, stage.hash)) unlinkSync(exchanged);
+    }
+    flushParent(stage.path);
+    for (const path of interrupted) if (statIfPresent(path)) console.warn(`[persistence] ${record.path} changed after gbrain stopped while replacing it; the version from before is kept at ${path}`);
+  }
+}
+
+/**
  * Recovery's restoration of a file record whose prior is staged (`staging.before`, a prior over the single-string
  * ceiling): the verified copy of the prior file is renamed over the canonical
- * path with its recorded mode. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
+ * path with its recorded mode, if that still holds the version `checked` names. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
  */
-export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
+export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, checked: CheckedFile, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
   const stage = record.staging?.before;
   if (!stage || !stages(record).includes(stage)) throw blocked();
   const restored = withVerifiedStage(stage, fd => {
     if (record.mode !== null) fchmodSync(fd, record.mode);
-    renameSync(stage.path, record.path);
+    replaceCheckedFile(stage.path, stage.hash, record.path, checked);
   });
   if (!restored) throw blocked();
   boundary?.('file_replaced');
@@ -142,12 +176,13 @@ export function discardStreamingStage(record: StagedRecovery): void {
 /**
  * A version 2 mirror record's forward publication (effect-recovery.ts): its verified publication stage, streamed from
  * the page's segments, is renamed over the canonical path. A missing stage refuses (`unexpected_staging_bytes`).
- * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing.
+ * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing; `replace` puts the
+ * stage at the path.
  */
-export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void): void {
+export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void, replace: (stage: string, path: string) => void = renameSync): void {
   const stage = record.staging?.publication;
   if (!stage || !stages(record).includes(stage)) throw blocked();
-  if (!withVerifiedStage(stage, () => { beforeRename?.(); renameSync(stage.path, record.path); })) throw blocked();
+  if (!withVerifiedStage(stage, () => { beforeRename?.(); replace(stage.path, record.path); })) throw blocked();
   flushDirectory(dirname(record.path));
 }
 
