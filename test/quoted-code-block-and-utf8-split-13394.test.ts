@@ -796,6 +796,51 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseJudgeJson(siblingExcluded)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
   });
 
+  test('Outside Voice T9 & Red Team: spanned sibling excluded prefers named answer, single object and bare malformed wrapper refuse excluded fence', () => {
+    const excludedEvent = {
+      when: '2026-12-10T09:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Excluded hypothetical example that must not be published.',
+      kind: 'decision' as const,
+    };
+    const excludedAtom = {
+      title: 'Excluded draft atom',
+      atom_type: 'insight' as const,
+      body: 'Must not replace the real atom.',
+      source_quote: 'Draft only.',
+      concepts: [],
+    };
+
+    // T9: unfenced wrapper with sibling excluded array before named key whose value quotes a code block
+    const t9Events = JSON.stringify({ excluded: [excludedEvent], events: [EVENT_ORDINARY_CODE] });
+    expect(parseJudgeJson(t9Events)?.map((e) => e.what)).toEqual([EVENT_ORDINARY_CODE.what]);
+
+    const t9Atoms = JSON.stringify({ excluded: [excludedAtom], atoms: [ATOM_ORDINARY_CODE] });
+    const t9AtomsOut = parseAtomsOutcome(t9Atoms);
+    expect(t9AtomsOut.ok).toBe(true);
+    expect(t9AtomsOut.atoms.map((a) => a.title)).toEqual([ATOM_ORDINARY_CODE.title]);
+
+    // Red Team single-object ruling: fenced {"note":"none"} followed by excluded array must refuse
+    const singleObjEvents = `${fence('{"note":"none"}')}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(singleObjEvents)).toBeNull();
+
+    const singleObjAtoms = `${fence('{"note":"none"}')}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedAtom]))}`;
+    expect(parseAtomsOutcome(singleObjAtoms).ok).toBe(false);
+
+    const singleObjMsgs = `${fence('{"note":"none"}')}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(singleObjMsgs, { array: true })).toBeNull();
+
+    // Red Team bare malformed wrapper followed by excluded fence must refuse across all three parsers
+    const bareMalformedEvents = `{"events":[${JSON.stringify(EVENT_ORDINARY_CODE)},]}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedEvent]))}`;
+    expect(parseJudgeJson(bareMalformedEvents)).toBeNull();
+
+    const bareMalformedAtoms = `{"atoms":[${JSON.stringify(ATOM_ORDINARY_CODE)},]}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedAtom]))}`;
+    expect(parseAtomsOutcome(bareMalformedAtoms).ok).toBe(false);
+
+    const bareMalformedMsgs = `{"messages":[{"role":"user","text":"Real"},]}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(bareMalformedMsgs, { array: true })).toBeNull();
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;

@@ -256,12 +256,20 @@ function extractNamedAnswerArray(text: string): NamedAnswerLookup {
   return null;
 }
 
+function namedAnswerText(text: string): string {
+  const named = extractNamedAnswerArray(text);
+  if (named === null) return text;
+  return named.kind === 'found' ? JSON.stringify(named.array) : '';
+}
+
 function leadingNamedAnswerArray(prefix: string): NamedAnswerLookup {
   const trimmed = prefix.trimStart();
   if (!trimmed.startsWith('{')) return null;
   const end = matchingCloseBracket(trimmed, 0);
   if (end === -1) return null;
-  return extractNamedAnswerArray(trimmed.slice(0, end + 1));
+  const candidate = trimmed.slice(0, end + 1);
+  if (/^\{\s*"/.test(candidate) && !parsesAsJson(candidate)) return { kind: 'ambiguous' };
+  return extractNamedAnswerArray(candidate);
 }
 
 function hasLeadingEmptyAnswer(prefix: string): boolean {
@@ -311,7 +319,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   if (!first) return text;
 
   const spannedLeading = valueAcrossTick(text, 0, first.fenceStart);
-  if (spannedLeading !== null) return spannedLeading;
+  if (spannedLeading !== null) return namedAnswerText(spannedLeading);
   const openLeading = unclosedJsonBefore(text, first.fenceStart);
   if (openLeading !== -1) return text.slice(openLeading, /<\/?(?:think|thinking)>/i.test(text) ? undefined : first.fenceStart);
   const leadingPrefix = text.slice(0, first.fenceStart);
@@ -324,7 +332,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   const trimmed = first.body.trim();
   if (/^[[{]/.test(trimmed) || (first.lang.toLowerCase() === 'json' && nextJsonOpener(trimmed, 0) !== -1)) {
     const spannedInner = valueAcrossTick(text, first.bodyStart, first.bodyEnd);
-    if (spannedInner !== null) return spannedInner;
+    if (spannedInner !== null) return namedAnswerText(spannedInner);
     const openInner = unclosedJsonBefore(text, first.bodyEnd, first.bodyStart);
     if (openInner !== -1) return text.slice(openInner, first.bodyEnd);
   }
@@ -345,8 +353,11 @@ export function jsonReplyText(raw: string, depth = 0): string {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest) {
       if (!parsesAsJson(trimmed) && hasNonEmptyStructuredJson(rest, true)) return '';
-      const later = jsonReplyText(rest, depth + 1);
-      if (later && hasNonEmptyStructuredJson(later, true)) return later;
+      if (/\[\s*\]/.test(trimmed)) {
+        if (first.fenceStart === 0 && hasNonEmptyStructuredJson(rest, true)) return '';
+        const later = jsonReplyText(rest, depth + 1);
+        if (later && hasNonEmptyStructuredJson(later, true)) return later;
+      }
     }
     const before = stripReasoningBlocks(text.slice(0, first.fenceStart)).trim();
     if (before && hasNonEmptyStructuredJson(before, true)) return before;
@@ -562,8 +573,11 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
         const rest = raw.slice(first.fenceEnd).trim();
         if (rest) {
           if (!parsesAsJson(bodyTrim) && hasNonEmptyStructuredJson(rest, true)) return null;
-          const later = parseLlmJsonInner<T>(rest, opts, depth + 1);
-          if (later !== null && !isEmptyParsedShape(later, opts)) return later;
+          if (/\[\s*\]/.test(bodyTrim)) {
+            if (first.fenceStart === 0 && hasNonEmptyStructuredJson(rest, true)) return null;
+            const later = parseLlmJsonInner<T>(rest, opts, depth + 1);
+            if (later !== null && !isEmptyParsedShape(later, opts)) return later;
+          }
         }
       }
     }
