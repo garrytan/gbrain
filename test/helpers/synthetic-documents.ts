@@ -198,6 +198,13 @@ export function buildSyntheticXlsx(opts: {
   title?: string;
   sheets: Array<{ name: string; rowsXml: string }>;
   sharedStrings?: readonly string[];
+  /** Raw `xl/styles.xml`; adds the styles relationship when set. */
+  stylesXml?: string;
+  /** Archive path and relationship target of the styles part, when not `xl/styles.xml`. */
+  stylesPath?: string;
+  /** Raw `<workbookPr/>` element. */
+  workbookPrXml?: string;
+  extraEntries?: readonly ZipEntrySpec[];
 }): Buffer {
   const entries: ZipEntrySpec[] = [
     {
@@ -206,11 +213,11 @@ export function buildSyntheticXlsx(opts: {
     },
     {
       name: 'xl/workbook.xml',
-      data: `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${opts.sheets.map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
+      data: `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${opts.workbookPrXml ?? ''}<sheets>${opts.sheets.map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`,
     },
     {
       name: 'xl/_rels/workbook.xml.rels',
-      data: `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${opts.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`,
+      data: `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${opts.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}${opts.stylesXml ? `<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="/${opts.stylesPath ?? 'xl/styles.xml'}"/>` : ''}</Relationships>`,
     },
   ];
   if (opts.title) {
@@ -225,20 +232,31 @@ export function buildSyntheticXlsx(opts: {
       data: `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${opts.sharedStrings.map((s) => `<si><t>${s}</t></si>`).join('')}</sst>`,
     });
   }
+  if (opts.stylesXml) {
+    entries.push({ name: opts.stylesPath ?? 'xl/styles.xml', data: opts.stylesXml });
+  }
   for (let i = 0; i < opts.sheets.length; i++) {
     entries.push({
       name: `xl/worksheets/sheet${i + 1}.xml`,
       data: `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${opts.sheets[i]!.rowsXml}</sheetData></worksheet>`,
     });
   }
+  entries.push(...(opts.extraEntries ?? []));
   return buildSyntheticZip(entries);
 }
 
 export function buildSyntheticPptx(opts: {
   title?: string;
-  slides: Array<{ id: number; slideXml: string; notesXml?: string }>;
+  slides: Array<{
+    id: number;
+    slideXml: string;
+    notesXml?: string;
+    /** SmartArt data parts, each named by the relationship id a `<dgm:relIds r:dm>` points at. */
+    diagrams?: ReadonlyArray<{ relId: string; dataXml?: string }>;
+  }>;
   /** Presentation order (slide numbers 1..N) — lets tests verify presentation.xml ordering over filename sorting! */
   slideOrder?: readonly number[];
+  extraEntries?: readonly ZipEntrySpec[];
 }): Buffer {
   const order = opts.slideOrder ?? opts.slides.map((s) => s.id);
   const entries: ZipEntrySpec[] = [
@@ -266,17 +284,29 @@ export function buildSyntheticPptx(opts: {
       name: `ppt/slides/slide${s.id}.xml`,
       data: s.slideXml,
     });
-    if (s.notesXml) {
+    const relationships = [
+      ...(s.notesXml
+        ? [`<Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${s.id}.xml"/>`]
+        : []),
+      ...(s.diagrams ?? []).map((d) => `<Relationship Id="${d.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/${d.relId}.xml"/>`),
+    ];
+    if (relationships.length > 0) {
       entries.push({
         name: `ppt/slides/_rels/slide${s.id}.xml.rels`,
-        data: `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${s.id}.xml"/></Relationships>`,
+        data: `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationships.join('')}</Relationships>`,
       });
+    }
+    for (const d of s.diagrams ?? []) {
+      if (d.dataXml) entries.push({ name: `ppt/diagrams/${d.relId}.xml`, data: d.dataXml });
+    }
+    if (s.notesXml) {
       entries.push({
         name: `ppt/notesSlides/notesSlide${s.id}.xml`,
         data: s.notesXml,
       });
     }
   }
+  entries.push(...(opts.extraEntries ?? []));
   return buildSyntheticZip(entries);
 }
 

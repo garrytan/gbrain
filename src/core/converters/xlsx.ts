@@ -1,5 +1,5 @@
 import { currentConversionBudget } from './budget.ts';
-import { BoundedMarkdownWriter } from './guards/bounded-writer.ts';
+import { BoundedMarkdownWriter, tableRowCells, tableRowText, type TextEdit } from './guards/bounded-writer.ts';
 import { SafeZipReader } from './guards/zip-guard.ts';
 import {
   collectElementText,
@@ -14,8 +14,12 @@ import {
   getRelIdAttr,
   parseOoxmlRelationships,
   readOoxmlCoreTitle,
+  readOptionalPart,
   resolveOoxmlInternalTarget,
+  resolvePartByType,
+  stylesPartLimits,
 } from './ooxml-common.ts';
+import { readXlsxCellFormats, renderXlsxNumber } from './xlsx-number-format.ts';
 import {
   DocumentConversionError,
   MIME_XLSX,
@@ -114,6 +118,53 @@ function resolveCellValue(
   return '';
 }
 
+/** The numbers in the written rows, three entries each: the position of the row, the column and the style index. */
+type WrittenNumbers = number[];
+
+function formatNumbers(
+  zip: SafeZipReader,
+  path: string,
+  limits: ConversionBudgetLimits,
+  writer: BoundedMarkdownWriter,
+  numbers: WrittenNumbers,
+  date1904: boolean,
+): { edits: TextEdit[]; unread?: string } {
+  if (numbers.length === 0) return { edits: [] };
+  const part = readOptionalPart(zip, path, stylesPartLimits(limits), {
+    stopAfterChild: { parentLocalName: 'styleSheet', childLocalName: 'cellStyles', maxChildren: 0 },
+  });
+  if (!part.root) return { edits: [], ...(part.reason ? { unread: part.reason } : {}) };
+  const formats = readXlsxCellFormats(part.root);
+  const edits: TextEdit[] = [];
+  for (let start = 0, end = 0; start < numbers.length; start = end) {
+    currentConversionBudget()?.check();
+    const at = numbers[start]!;
+    let formatted = false;
+    for (end = start; numbers[end] === at; end += 3) formatted ||= formats[numbers[end + 2]!] !== undefined;
+    if (!formatted) continue;
+    const [first, last] = [start, end];
+    const text = (): string => {
+      const cells = tableRowCells(writer.pieceAt(at));
+      for (let n = first; n < last; n += 3) {
+        const column = numbers[n + 1]!;
+        cells[column] = renderXlsxNumber(cells[column]!, formats[numbers[n + 2]!], date1904);
+      }
+      return tableRowText(cells);
+    };
+    edits.push({ from: at, to: at + 1, text });
+  }
+  return { edits };
+}
+
+/** The style index of a cell that holds a number; undefined for text, errors and ISO dates. */
+function numberStyleOf(cell: XmlElement, value: string): number | undefined {
+  const type = getAttr(cell, 't') ?? 'n';
+  if ((type !== 'n' && type !== '') || !Number.isFinite(Number(value))) return undefined;
+  // A cell without `s` uses style 0.
+  const style = getAttr(cell, 's') ?? '0';
+  return /^\d{1,9}$/.test(style) ? Number(style) : undefined;
+}
+
 export class XlsxConverter implements DocumentConverter {
   readonly id = 'xlsx';
   readonly priority = PRIORITY_SPECIFIC_FORMAT;
@@ -146,6 +197,7 @@ export class XlsxConverter implements DocumentConverter {
     const title = readOoxmlCoreTitle(zip, limits);
     const rels = parseOoxmlRelationships(zip, 'xl/_rels/workbook.xml.rels', limits);
     const sharedStrings = readSharedStrings(zip, limits);
+    const numbers: WrittenNumbers = [];
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
 
     const sheetNodes = findChildren(sheetsEl, 'sheet');
@@ -234,6 +286,7 @@ export class XlsxConverter implements DocumentConverter {
 
         const cells = findChildren(rowNodes[r]!, 'c');
         const rowValues = new Array<string>(activeCols).fill('');
+        const styles = new Map<number, number>();
         let hasAnyValue = false;
         let nextImplicitCol = 0;
         for (const c of cells) {
@@ -248,6 +301,9 @@ export class XlsxConverter implements DocumentConverter {
             const val = resolveCellValue(c, sharedStrings);
             if (val.length > 0) hasAnyValue = true;
             rowValues[colIdx] = val;
+            const style = numberStyleOf(c, val);
+            if (style === undefined) styles.delete(colIdx);
+            else styles.set(colIdx, style);
           }
         }
         if (!hasAnyValue) continue;
@@ -255,6 +311,7 @@ export class XlsxConverter implements DocumentConverter {
         // Pre-append UTF-8 byte budget enforced BEFORE escaping/joining row cells!
         // Defeats XLSX shared-string quadratic expansion bombs deterministically.
         if (!writer.appendTableRow(rowValues)) break;
+        for (const [column, style] of styles) numbers.push(writer.position - 1, column, style);
         if (!wroteHeader) {
           wroteHeader = true;
           if (!writer.appendLine(`| ${Array.from({ length: activeCols }, () => '---').join(' | ')} |`)) break;
@@ -276,7 +333,11 @@ export class XlsxConverter implements DocumentConverter {
       }
     }
 
-    const finished = writer.finish();
+    const workbookPr = findChild(wbRoot, 'workbookPr');
+    const date1904 = /^(?:1|true)$/i.test((workbookPr ? getAttr(workbookPr, 'date1904') : '')?.trim() ?? '');
+    const stylesPath = resolvePartByType(rels, 'xl', '/styles', 'xl/styles.xml');
+    const { edits, unread } = formatNumbers(zip, stylesPath, limits, writer, numbers, date1904);
+    const finished = writer.finishWithEdits(edits, 'number formats', unread);
     return {
       markdown: renderedSheets > 0 && finished.markdown ? finished.markdown : '*(Empty spreadsheet.)*',
       ...(title ? { title } : {}),

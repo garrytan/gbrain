@@ -164,3 +164,15 @@ export async function runWithConversionBudget<T>(
     return result;
   });
 }
+
+/**
+ * Runs `fn` under a budget of its own. A part the content can do without is read this way: running over
+ * a limit or failing there neither uses up nor trips the budget of the conversion around it.
+ */
+export function runWithIsolatedBudget<T>(
+  limits: ConversionBudgetLimits,
+  fn: (budget: ConversionBudget) => T,
+): T {
+  const budget = new ConversionBudget(limits);
+  return budgetStorage.run(budget, () => fn(budget));
+}

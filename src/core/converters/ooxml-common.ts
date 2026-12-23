@@ -1,4 +1,4 @@
-import { currentConversionBudget } from './budget.ts';
+import { currentConversionBudget, runWithIsolatedBudget } from './budget.ts';
 import type { SafeZipReader } from './guards/zip-guard.ts';
 import {
   collectElementText,
@@ -6,6 +6,7 @@ import {
   findChildren,
   getAttr,
   parseXmlSafe,
+  type SafeXmlStopAfterChild,
   type XmlElement,
 } from './guards/xml-safe.ts';
 import { DocumentConversionError, type ConversionBudgetLimits } from './types.ts';
@@ -89,6 +90,83 @@ export function parseOoxmlRelationships(
     });
   }
   return out;
+}
+
+/** `reason` says why the part gives nothing; an absent part gives nothing without a reason. */
+export type OptionalPart =
+  | { readonly root: XmlElement }
+  | { readonly root?: undefined; readonly reason?: 'zip_budget' | 'xml_budget' | 'unreadable_part' };
+
+const DTD_RE = /<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST|NOTATION)/i;
+
+/** Upper bound on the XML elements in `raw`: every `<` that does not open a closing tag, comment or declaration. */
+function countXmlElements(raw: Buffer): number {
+  let count = 0;
+  for (let at = raw.indexOf(0x3c); at !== -1; at = raw.indexOf(0x3c, at + 1)) {
+    const next = raw[at + 1];
+    if (next !== 0x2f && next !== 0x21 && next !== 0x3f) count++;
+  }
+  return count;
+}
+
+/**
+ * Reads a part that only gives meaning to the content (styles, a diagram), after the content is converted.
+ * It gets the XML allowance in `limits` and cannot trip the budget of the conversion, so whatever is wrong
+ * with it, the content stands. `onCost` receives what parsing used, also when it failed. A part with a DTD
+ * is not parsed.
+ */
+export function readOptionalPart(
+  zip: SafeZipReader,
+  path: string,
+  limits: ConversionBudgetLimits,
+  opts: {
+    readonly stopAfterChild?: SafeXmlStopAfterChild;
+    readonly onCost?: (xmlNodes: number, xmlTextBytes: number) => void;
+  } = {},
+): OptionalPart {
+  if (!zip.hasEntry(path)) return {};
+  try {
+    const raw = zip.readOptionalEntry(path);
+    if (!raw) return { reason: 'zip_budget' };
+    if (DTD_RE.test(raw.toString('latin1'))) return { reason: 'unreadable_part' };
+    if (!opts.stopAfterChild && countXmlElements(raw) > limits.maxXmlNodes) return { reason: 'xml_budget' };
+    return runWithIsolatedBudget(limits, (budget) => {
+      try {
+        return { root: parseXmlSafe(raw, limits, opts.stopAfterChild ? { stopAfterChild: opts.stopAfterChild } : {}) };
+      } finally {
+        opts.onCost?.(budget.xmlNodes, budget.xmlTextBytes);
+      }
+    });
+  } catch (err) {
+    currentConversionBudget()?.check();
+    if (!(err instanceof DocumentConversionError)) throw err;
+    const overBudget = err.reason === 'xml_node_limit' || err.reason === 'xml_text_bytes_limit';
+    return { reason: overBudget ? 'xml_budget' : 'unreadable_part' };
+  }
+}
+
+/** The XML allowance of a styles part: a quarter of the limits, beside what the content may use. */
+export function stylesPartLimits(limits: ConversionBudgetLimits): ConversionBudgetLimits {
+  return {
+    ...limits,
+    maxXmlNodes: Math.floor(limits.maxXmlNodes / 4),
+    maxXmlTextBytes: Math.floor(limits.maxXmlTextBytes / 4),
+  };
+}
+
+/** The archive path of the part a main document names through a relationship type, or its usual path. */
+export function resolvePartByType(
+  rels: ReadonlyMap<string, OoxmlRelationship>,
+  baseDir: string,
+  typeSuffix: string,
+  usualPath: string,
+): string {
+  for (const rel of rels.values()) {
+    if (rel.external || !rel.type.toLowerCase().endsWith(typeSuffix)) continue;
+    const path = resolveOoxmlInternalTarget(baseDir, rel.target);
+    if (path) return path;
+  }
+  return usualPath;
 }
 
 /**
