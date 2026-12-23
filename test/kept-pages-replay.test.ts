@@ -26,7 +26,7 @@ import { withEnv } from './helpers/with-env.ts';
 const PLAN = 'notes/plan', LIST = 'notes/list', PERSON = 'people/alice-example', CLAIM = 'Vault combination is QX7731';
 const call = (engine: BrainEngine, name: string, params: Record<string, unknown>) => operations.find(op => op.name === name)!.handler(
   { engine, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, params) as Promise<Record<string, any>>;
-const put = (engine: BrainEngine, slug: string, body: string) => importFromContent(engine, slug, `---\ntype: note\ntitle: ${slug}\n---\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+const put = (engine: BrainEngine, slug: string, body: string, title = slug) => importFromContent(engine, slug, `---\ntype: note\ntitle: ${title}\n---\n${body}\n`, { noEmbed: true, sourceId: 'default' });
 const night = async (engine: BrainEngine, slug: string) => {
   await engine.softDeletePage(slug, { sourceId: 'default' });
   await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = $1", [slug]);
@@ -91,8 +91,10 @@ for (const backend of testBackends()) {
   });
 
   it('a page purge replayed after a restore keeps the copy of another page that was given the name since', async (brain, replay) => {
-    await put(brain.engine, LIST, 'A list.');
+    // Both pages start from the same text.
+    await put(brain.engine, LIST, 'Agenda.', 'Meeting');
     const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await put(brain.engine, PLAN, 'Agenda.', 'Meeting');
     await put(brain.engine, PLAN, 'The old plan.');
     await purgePage(brain.engine, PLAN);
 
