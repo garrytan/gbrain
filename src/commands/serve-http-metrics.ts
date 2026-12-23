@@ -30,6 +30,7 @@ import { consumerRestartRequired, selfExitSuppressed, serveTransport, type Serve
 import { VERSION } from '../version.ts';
 import { serveBuild } from '../core/runtime-build.ts';
 import type { ServeHttpContext } from './serve-http.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export interface MetricsCounters {
   requests: number;
@@ -118,7 +119,7 @@ export function cachedTerminalSummary(engine: BrainEngine, now: number = Date.no
   if (hit && now - hit.at < TERMINAL_METRICS_TTL_MS) return hit.summary;
   const summary = readCheckpointBlockerMap(engine)
     .then(checkpointBlockers => readTerminalFailureSummary(engine, { checkpointBlockers }))
-    .catch((error): TerminalSummary => ({ status: 'unknown', window_days: 0, reason: error instanceof Error ? error.message : String(error) }));
+    .catch((error): TerminalSummary => ({ status: 'unknown', window_days: 0, reason: redactedErrorMessage(error) }));
   terminalSummaries.set(engine, { at: now, summary });
   return summary;
 }

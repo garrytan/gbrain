@@ -14,8 +14,8 @@ import { connectorRender } from '../connectors/connector-text.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { carryStoredFences, hasFence } from '../connectors/fence-carry.ts';
+import { fileWithoutPage, planPageFileRemoval, type PageFileRemoval } from '../connectors/page-file-removal.ts';
+import { carryStoredFences, withStoredFactsFence } from '../connectors/fence-carry.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -266,12 +266,8 @@ function withStoredAdditions(fileBytes: string, state: StoredBody & { tags?: unk
   const tags = Array.isArray(state.tags) && state.tags.length > 0 && fileBytes.startsWith('---\n') && file.tags.length === 0 ? state.tags : null;
   const timeline = state.timeline?.trim() && !file.timeline.trim() ? `\n\n<!-- timeline -->\n\n${state.timeline}` : '';
   const tagged = tags ? `---\ntags: ${JSON.stringify(tags)}\n${fileBytes.slice(4)}` : fileBytes;
-  const body = state.compiled_truth ?? '';
-  const start = body.indexOf(FACTS_FENCE_BEGIN);
-  const stop = start === -1 ? -1 : body.indexOf(FACTS_FENCE_END, start + FACTS_FENCE_BEGIN.length);
-  const block = stop === -1 ? null : body.slice(start, stop + FACTS_FENCE_END.length);
-  if (block === null || hasFence(fileBytes)) return tags || timeline ? tagged + timeline : null;
-  return replaceOrInsertFactsFence(tagged, block) + timeline;
+  const fenced = withStoredFactsFence(tagged, state);
+  return fenced !== null ? fenced + timeline : tags || timeline ? tagged + timeline : null;
 }
 
 /** The dated entries stored on the page, in the text or only as rows, put into a render that has none of them (the managed connector does the same). */
@@ -356,7 +352,7 @@ export async function importRendered(
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
-  if (guard && !guard.ok) throw drift();
+  if (guard && !guard.ok) throw existing && !existing.deleted_at ? drift() : fileWithoutPage(slug, filePath, deps.sourceId);
   const edited = () => guard?.ok === true && (existsSync(filePath) ? readFileSync(filePath, 'utf8') : null) !== guard.expectedFileBytes;
   const before = databaseOnly ? !!existing : existsSync(filePath);
   // Temp-write → import → rename: a failed import never destroys the
@@ -421,7 +417,7 @@ async function hideInTransaction(tx: BrainEngine, sourceId: string, pages: Reado
   return slugs.length;
 }
 
-type HideDeps = Pick<GoogleSyncDeps, 'engine' | 'sourceId' | 'managed' | 'cfg'>;
+type HideDeps = Pick<GoogleSyncDeps, 'engine' | 'sourceId' | 'managed' | 'cfg' | 'log'>;
 type HideSummary = Pick<GoogleSyncSummary, 'deleted' | 'erased' | 'keptForAdditions'>;
 
 /** Takes the pages away (hidden-pages.ts says how) and removes their files, and adds what it did to `summary`. A page that is hidden already is given up when its item is gone. */
@@ -440,16 +436,13 @@ export async function hidePages(deps: HideDeps, pages: readonly HiddenPage[], su
 }
 
 async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: ReadonlySet<string>, summary: HideSummary): Promise<void> {
-  const fileOf = (p: HiddenPage) => {
-    const file = p.source_path ? join(deps.cfg.dir, p.source_path) : null;
-    return file && isWriteTargetContained(file, deps.cfg.dir) ? file : null;
-  };
-  const guards = new Map<string, Awaited<ReturnType<typeof replaceableFile>>>();
+  const plan = async (p: HiddenPage, rowStays: boolean) => p.source_path ? await planPageFileRemoval(fileSource(deps), p.source_path, [p.slug], { rowStays, alsoHeldAs: withStoredAdditions }) : null;
+  const held = new Map<string, PageFileRemoval | null>(), leaving = new Map<string, PageFileRemoval | null>();
   for (const p of batch) {
-    const file = fileOf(p);
-    if (file) guards.set(p.slug, await replaceableFile(deps.engine, deps.sourceId, p.slug, file, withStoredAdditions));
+    if (!p.keep) leaving.set(p.slug, await plan(p, false));
+    held.set(p.slug, await plan(p, true));
   }
-  const gone = batch.filter((p) => !p.keep && guards.get(p.slug)?.ok !== false).map((p) => p.slug);
+  const gone = batch.filter((p) => !p.keep && !held.get(p.slug)?.stays).map((p) => p.slug);
   const [soft, erased] = await maintenanceTransaction(deps.engine, async (tx) => {
     const taken = batch.filter((p) => !p.keep && !hidden.has(p.slug)).map((p) => p.slug);
     let erase: string[] = [], reviewed = false;
@@ -468,21 +461,13 @@ async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: Re
   });
   summary.deleted += soft + erased;
   summary.erased = (summary.erased ?? 0) + erased;
-  for (const p of batch) {
-    const file = fileOf(p);
-    const guard = guards.get(p.slug);
-    if (!file || !guard) continue;
-    if (guard.ok && (guard.expectedFileBytes === null || !existsSync(file) || readFileSync(file, 'utf8') === guard.expectedFileBytes)) removePageFile(deps, p.source_path!);
-    else console.error(`[google] ${p.slug} is ${guard.ok ? 'gone' : 'hidden'}, but ${p.source_path} is kept: it holds an edit the database does not have.`);
-  }
+  // A hidden page keeps what its file holds, except a contact, which is purged with what someone added to it.
+  const kept = new Set((await deps.engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND frontmatter->>'google_contact_id' IS NULL`,
+    [deps.sourceId, [...leaving.keys()]])).map((row) => row.slug));
+  for (const p of batch) (p.keep || kept.has(p.slug) ? held : leaving).get(p.slug)?.settle();
 }
 
-function removePageFile(deps: Pick<GoogleSyncDeps, 'cfg'>, relPath: string): void {
-  // Same containment guard as the write path: a hostile/corrupt DB path
-  // carrying `../` must never unlink outside the managed dir.
-  const target = join(deps.cfg.dir, relPath);
-  if (isWriteTargetContained(target, deps.cfg.dir)) rmSync(target, { force: true });
-}
+const fileSource = (deps: HideDeps) => ({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log });
 
 export async function deletePageByRelPath(
   deps: GoogleSyncDeps,
@@ -494,5 +479,5 @@ export async function deletePageByRelPath(
     [deps.sourceId, relPath],
   );
   await hidePages(deps, rows.map((row) => ({ slug: row.slug, source_path: relPath })), summary);
-  if (!deps.managed && rows.length === 0) removePageFile(deps, relPath);
+  if (!deps.managed && rows.length === 0) (await planPageFileRemoval(fileSource(deps), relPath, [slugifyPath(relPath)])).settle();
 }
