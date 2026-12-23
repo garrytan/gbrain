@@ -314,7 +314,7 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
 export async function coreMembersDigest(engine: BrainEngine, sourceIds: readonly string[]): Promise<string> {
   const [row] = await withEngineScope(engine, () => engine.executeRaw<{ digest: string | null }>(
     `SELECT md5(string_agg(p.id::text, ',' ORDER BY p.id)) AS digest FROM pages p
-      WHERE p.deleted_at IS NULL AND p.frontmatter @> '{"always_load": true}'::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql('p', currentOwnerOnlyForm())}`, [[...sourceIds]]));
+      WHERE p.deleted_at IS NULL AND p.frontmatter @> $2::text::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql('p', currentOwnerOnlyForm())}`, [[...sourceIds], '{"always_load": true}']));
   return row?.digest ?? 'none';
 }
 
