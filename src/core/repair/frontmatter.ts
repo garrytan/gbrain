@@ -48,7 +48,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import { SERVER_STAMPED_KEYS } from '../ledger/action.ts';
-import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId, repairRecoverableFrontmatter } from '../brain-writer.ts';
+import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId, printable, repairRecoverableFrontmatter } from '../brain-writer.ts';
 import { classifyImportHold, comparableFrontmatter, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
 import { dataFrontmatter as matter } from '../data-frontmatter.ts';
 import { MAX_FILE_SIZE, type ContentRefusal } from '../import-screen.ts';
@@ -339,8 +339,8 @@ function spellingTwins(files: string[], pages: FileContext['pages']): Map<string
  * One file's proposal, pending interpretation, or manual fix; null when it needs nothing. A header value of the page that
  * the import would change is named, since the file's own diff can't show it, and such a change is never safe.
  */
-async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
-  const found = await proposeChange(ctx, path, hold);
+async function analyzeWithPage(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
+  const found = await analyzeFile(ctx, path, hold);
   const change = found?.proposal ?? found?.pending;
   if (!found || !change) return found;
   const target = await importTarget(ctx, path, hold, change.rename_from);
@@ -352,7 +352,7 @@ async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord |
   const lost = written.flatMap(entry => entry && !entry.page.deleted_at ? Object.entries(comparableFrontmatter(withoutSafetyAssessments(entry.page.frontmatter))) : [])
     .filter(([key, value]) => !SERVER_STAMPED_KEYS.includes(key) && digest(value ?? null) !== digest(JSON.parse(JSON.stringify(now[key] ?? null))));
   if (!lost.length) return found;
-  const fixes = [...change.fixes, ...new Set(lost.map(([key, value]) => `This changes the page's ${JSON.stringify(key)} from ${show(value)} to ${show(now[key])}, as the file says`))];
+  const fixes = [...change.fixes, ...new Set(lost.map(([key, value]) => printable(`This changes the page's ${JSON.stringify(key)} from ${show(value)} to ${show(now[key])}, as the file says`)))];
   if (!found.proposal || !ctx.includeAmbiguous) return { ...found, proposal: undefined, pending: { ...change, fixes } };
   return { ...found, proposal: { ...found.proposal, fixes, class: 'interpretive' } };
 }
@@ -368,7 +368,7 @@ async function importTarget(ctx: FileContext, path: string, hold: GitHoldRecord 
   return { slug, snapshot, base };
 }
 
-async function proposeChange(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
+async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
   const { src, includeAmbiguous } = ctx;
   const abs = join(src.root, path);
   const review = (code: string, text: string, extra: Partial<NeedsReview> = {}): Analysis => ({ review: { source_id: src.sourceId, path, code, resolution: text, ...extra } });
@@ -521,7 +521,7 @@ async function scan(engine: BrainEngine, scope: RepairScope, selection: Selectio
     for (const path of paths) {
       seen.add(path);
       const hold = holds.get(path);
-      const analysis = await analyzeFile(ctx, path, hold);
+      const analysis = await analyzeWithPage(ctx, path, hold);
       if (!analysis) continue;
       if (analysis.review) out.review.push(analysis.review);
       if (analysis.pending) {
@@ -653,7 +653,7 @@ async function applyRepair(ctx: OperationContext, repair: ApprovedRepair, select
   const holds = (await readGitSourceHolds(ctx.engine, { sourceIds: [repair.source_id] }))[0]?.holds ?? [];
   const hold = holds.find(entry => entry.path === repair.path);
   const fileCtx = await fileContext(ctx.engine, src, selection.include_ambiguous);
-  const analysis = await analyzeFile(fileCtx, repair.path, hold);
+  const analysis = await analyzeWithPage(fileCtx, repair.path, hold);
   if (!analysis?.proposal) return changed('the file no longer needs this change');
   const bound = await bindProposal(fileCtx, repair.path, hold, analysis.proposal, await repairScreenConfig(ctx.engine, repair.source_id));
   if (!('approved' in bound)) return { applied: false, outcome: 'needs_review', reason: bound.resolution, detail: { path: repair.path, code: bound.code } };
