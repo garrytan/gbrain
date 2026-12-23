@@ -577,7 +577,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         r.status = 'completed';
         r.conclusion = 'success';
         const jobs = makeRustEngineJobs('2026-12-17T22:15:51Z');
-        jobs.find(j => j.name === 'Addon and Bun smoke / darwin-arm64')!.conclusion = 'skipped';
+        jobs.find(j => j.name === 'Addon and Bun smoke / linux-x64-glibc')!.conclusion = 'skipped';
         stateBadPost.jobsByRun[`${RUN_JOIN_BAD_POST}:1`] = jobs;
         stateBadPost.artifactsByRun[`${RUN_JOIN_BAD_POST}:rust-engine-tree`] = {
           value: makeRustTreeArtifact(RUN_JOIN_BAD_POST, SHADOW_SHA_E358, TREE_E358),
@@ -787,6 +787,25 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rInput.invalidation_reason).toBe('changed_inputs');
       expect(rInput.dispatched).toBe(true);
 
+      // A release branch also runs the macOS cell, so the same tree's run from another branch is never reused.
+      const onBranch = async (ref: string) => {
+        const state = makePositiveRustState();
+        state.refs[ref] = PR_12200_SHA;
+        return decideAndDispatch(makeDeps(state), {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref,
+          expectedSha: PR_12200_SHA,
+          expectedBase: MASTER_SHA,
+          mode: 'execute',
+          leaseStore: store,
+          dispatchVisibilityWaitMs: 0,
+          nowMs: Date.parse('2026-12-17T22:47:35Z'),
+        });
+      };
+      expect((await onBranch('feature/same-tree')).decision).toBe('reuse');
+      expect(await onBranch('release/0.60.900.0')).toMatchObject({ decision: 'rerun', invalidation_reason: 'changed_inputs', dispatched: true });
+
       // 6c. Candidate artifact records sizing_experiment
       const stateSizing = makePositiveRustState();
       stateSizing.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
@@ -902,10 +921,10 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rStale.decision).toBe('rerun');
       expect(rStale.invalidation_reason).toBe('stale_over_24h');
 
-      // 7e. Missing OS coverage (macOS dropped)
+      // 7e. Missing OS coverage (Linux dropped)
       const stateOs = makePositiveRustState();
       stateOs.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
-        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { os: ['Linux'] }),
+        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { os: ['macOS'] }),
       };
       const rOs = await decideAndDispatch(makeDeps(stateOs), {
         repo: REPO,
@@ -922,7 +941,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rOs.invalidation_reason).toBe('toolchain_env_mismatch');
 
       // 7f. Protected exact-head workflows -> refused
-      for (const wf of ['rust-addon-required.yml', 'rust-master-preserved-base.yml'] as const) {
+      for (const wf of ['rust-addon-required.yml', 'fix-wave-gate.yml'] as const) {
         expect(EXACT_HEAD_PROTECTED_WORKFLOWS).toContain(wf);
         const rProt = await decideAndDispatch(makeDeps(makePositiveRustState()), {
           repo: REPO,
@@ -2436,7 +2455,7 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(killed.invalidation_reason).toBe('kill_switch_disabled');
     expect(killed.reused_linux).toBe(false);
 
-    for (const wf of ['test.yml', 'e2e.yml', 'rust-addon-required.yml', 'rust-master-preserved-base.yml']) {
+    for (const wf of ['test.yml', 'e2e.yml', 'rust-addon-required.yml', 'fix-wave-gate.yml']) {
       const prot = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, workflow: wf });
       expect(prot.refused, wf).toBe(true);
       expect(prot.invalidation_reason, wf).toBe('protected_workflow');

@@ -400,6 +400,9 @@ describe('take embedding writes', () => {
     expect(take).toBeDefined();
     const dims = Number(await engine.getConfig('embedding_dimensions')) || 1536;
 
+    const staleBefore = await engine.countStaleTakes();
+    expect((await engine.listStaleTakes()).map(t => t.take_id)).toContain(take!.id);
+
     const updated = await engine.updateTakeEmbeddings([{
       take_id: take!.id,
       embedding: new Float32Array(dims).fill(0.25),
@@ -408,7 +411,8 @@ describe('take embedding writes', () => {
     }]);
 
     expect(updated).toBe(1);
-    expect(await engine.countStaleTakes()).toBeGreaterThanOrEqual(0);
+    expect(await engine.countStaleTakes()).toBe(staleBefore - 1);
+    expect((await engine.listStaleTakes()).map(t => t.take_id)).not.toContain(take!.id);
     const stored = await engine.getTakeEmbeddings([take!.id]);
     expect(stored.get(take!.id)?.length).toBe(dims);
   });

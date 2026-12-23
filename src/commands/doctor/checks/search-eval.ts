@@ -686,7 +686,7 @@ export async function computeConversationFactsBacklogCheck(
             'cli:extract-conversation-facts:non-extractable:v2'
           )
           AND p.content_hash IS NOT NULL
-          AND f.source_session = f.source || ':' || p.slug || ':page-' ||
+          AND f.source_session LIKE f.source || ':%:page-' ||
             p.content_hash || '-' ||
             COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none')
          WHERE ${conversationFactsEligibleSql('p', '$1', strict)}
