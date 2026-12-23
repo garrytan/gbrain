@@ -234,6 +234,90 @@ describe('retired-feature-warnings', () => {
     expect(httpB?.code).toBe(RETIRED_NOTICE_CODE);
   });
 
+  test('bulk config snapshot & session-level dedupe avoid repeated DB scans on subsequent calls', async () => {
+    let getAllCalls = 0;
+    let getConfigCalls = 0;
+    const store = new Map<string, string>();
+    const countedEngine = {
+      getAllConfig: async () => {
+        getAllCalls++;
+        return Object.fromEntries(store.entries());
+      },
+      getConfig: async (key: string) => {
+        getConfigCalls++;
+        return store.get(key) ?? null;
+      },
+      setConfig: async (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+
+    // Clean brain: first stdio call issues 1 bulk snapshot (0 serial getConfig), second issues 0 DB queries
+    expect(await takeLocalRetiredFeaturesNotice(countedEngine, 'stdio', { cfg: null, brainKey: 'perf-clean', env: {} })).toBeNull();
+    expect(getAllCalls).toBe(1);
+    expect(getConfigCalls).toBe(0);
+    expect(await takeLocalRetiredFeaturesNotice(countedEngine, 'stdio', { cfg: null, brainKey: 'perf-clean', env: {} })).toBeNull();
+    expect(getAllCalls).toBe(1);
+    expect(getConfigCalls).toBe(0);
+
+    // Active HTTP brain: 1 bulk snapshot serves detection + HTTP shown ledger; repeat call issues 0 DB queries
+    store.set('dream.drift.enabled', 'true');
+    const http1 = await takeHttpRetiredFeaturesNotice(countedEngine, 'client-perf', { cfg: null, brainKey: 'perf-http', env: {} });
+    expect(http1?.code).toBe(RETIRED_NOTICE_CODE);
+    expect(getAllCalls).toBe(2);
+    expect(getConfigCalls).toBe(0);
+    expect(await takeHttpRetiredFeaturesNotice(countedEngine, 'client-perf', { cfg: null, brainKey: 'perf-http', env: {} })).toBeNull();
+    expect(getAllCalls).toBe(2);
+    expect(getConfigCalls).toBe(0);
+  });
+
+  test('env/file opt-outs override DB true and clear commands match the active storage plane', async () => {
+    // Explicit env opt-outs suppress DB true (matching memory-moment runtime precedence)
+    const envOptOut = await detectActiveRetiredFeatures(
+      fakeEngine({
+        'memory_moment.pre_action_check': 'true',
+        'memory_moment.rule_resolution': 'true',
+        'memory_moment.bounded_response': 'true',
+        'memory_moment.select_or_silent': 'true',
+        'search.adaptive_return': 'true',
+      }),
+      {
+        cfg: { search: { adaptive_return: false } } as GBrainConfig,
+        env: {
+          GBRAIN_MEMORY_MOMENT_PRE_ACTION_CHECK: 'off',
+          GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION: '0',
+          GBRAIN_MEMORY_MOMENT_BOUNDED_RESPONSE: 'false',
+          GBRAIN_MEMORY_MOMENT_SELECT_OR_SILENT: 'no',
+        },
+        skillLoadingLedgerPath: join(tempRoot, 'missing-ledger.json'),
+      },
+    );
+    expect(envOptOut).toEqual([]);
+
+    // File-only search.adaptive_return & env-only memory_moment / skill-loading report plane-accurate clear commands
+    const nonDb = await detectActiveRetiredFeatures(
+      fakeEngine({ 'memory_moment.pre_action_check': 'true' }),
+      {
+        cfg: { search: { adaptive_return: true } } as GBrainConfig,
+        env: {
+          GBRAIN_MEMORY_MOMENT_SELECT_OR_SILENT: '1',
+          GBRAIN_MEMORY_MOMENT_PRE_ACTION_CHECK: '1',
+          GBRAIN_SKILL_LOADING: 'spring',
+        },
+        skillLoadingLedgerPath: join(tempRoot, 'missing-ledger.json'),
+      },
+    );
+    const byId = new Map(nonDb.map(a => [a.id, a]));
+    expect(byId.get('search_adaptive_return')?.plane).toBe('file');
+    expect(byId.get('search_adaptive_return')?.clearCommand).toBe('remove search.adaptive_return from ~/.gbrain/config.json');
+    expect(byId.get('memory_moment_select_or_silent')?.plane).toBe('env');
+    expect(byId.get('memory_moment_select_or_silent')?.clearCommand).toBe('unset GBRAIN_MEMORY_MOMENT_SELECT_OR_SILENT');
+    expect(byId.get('memory_moment_pre_action_check')?.plane).toBe('env');
+    expect(byId.get('memory_moment_pre_action_check')?.clearCommand).toBe('unset GBRAIN_MEMORY_MOMENT_PRE_ACTION_CHECK && gbrain config unset memory_moment.pre_action_check');
+    expect(byId.get('setup_skill_loading')?.plane).toBe('env');
+    expect(byId.get('setup_skill_loading')?.clearCommand).toBe('unset GBRAIN_SKILL_LOADING');
+  });
+
   test('PGLite end-to-end: doctor warn, post-upgrade banner, and MCP stdio + HTTP dispatch delivery', async () => {
     // Clean brain: doctor ok, no retired notice on MCP
     const cleanDoc = await checkBehaviorChanges(engine, { cfg: null, brainKey: 'pg-clean' });

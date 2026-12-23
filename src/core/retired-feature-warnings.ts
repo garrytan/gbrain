@@ -32,6 +32,8 @@ export interface RetiredFeatureContext {
   skillLoadingLedger: ReadonlyArray<{ mode?: unknown; status?: unknown; harness?: unknown }> | null;
 }
 
+export type RetiredFeatureMatch = boolean | { plane: RetiredFeaturePlane; clearCommand: string };
+
 export interface RetiredFeatureSpec {
   id: string;
   row: number;
@@ -40,7 +42,7 @@ export interface RetiredFeatureSpec {
   state: RetiredFeatureState;
   replacement: string;
   clearCommand: string;
-  detect: (ctx: RetiredFeatureContext) => Promise<boolean>;
+  detect: (ctx: RetiredFeatureContext) => Promise<RetiredFeatureMatch>;
 }
 
 export interface ActiveRetiredFeature {
@@ -59,10 +61,16 @@ export const RETIRED_HTTP_SHOWN_CAP = 500;
 export const CLIENT_ID_MAX = 128;
 const DOCTOR_ARGV = ['gbrain', 'doctor', '--only', 'behavior_changes', '--json'];
 
-function isTruthyFlag(raw: string | null | undefined): boolean {
-  if (raw == null) return false;
+function parseBoolFlag(raw: string | null | undefined): boolean | null {
+  if (raw == null) return null;
   const v = raw.trim().toLowerCase();
-  return v === 'true' || v === '1' || v === 'on' || v === 'yes';
+  if (v === 'true' || v === '1' || v === 'on' || v === 'yes') return true;
+  if (v === 'false' || v === '0' || v === 'off' || v === 'no') return false;
+  return null;
+}
+
+function isTruthyFlag(raw: string | null | undefined): boolean {
+  return parseBoolFlag(raw) === true;
 }
 
 function isDecideModeOnOrShadow(raw: string | null | undefined): boolean {
@@ -104,8 +112,18 @@ function dbExactTrue(key: string) {
 }
 
 function dbOrEnvTruthy(dbKey: string, envKey: string) {
-  return async (ctx: RetiredFeatureContext): Promise<boolean> =>
-    isTruthyFlag(await ctx.getDb(dbKey)) || isTruthyFlag(ctx.env[envKey]);
+  return async (ctx: RetiredFeatureContext): Promise<RetiredFeatureMatch> => {
+    const envParsed = parseBoolFlag(ctx.env[envKey]);
+    if (envParsed === false) return false;
+    const dbActive = isTruthyFlag(await ctx.getDb(dbKey));
+    if (envParsed === true) {
+      return {
+        plane: 'env',
+        clearCommand: dbActive ? `unset ${envKey} && gbrain config unset ${dbKey}` : `unset ${envKey}`,
+      };
+    }
+    return dbActive;
+  };
 }
 
 function decideSlotSpec(slot: string, row: number, replacement: string): RetiredFeatureSpec {
@@ -316,8 +334,17 @@ export const RETIRED_FEATURE_WARNINGS: readonly RetiredFeatureSpec[] = [
     clearCommand: 'gbrain config unset search.adaptive_return',
     detect: async (ctx) => {
       const fromFile = ctx.hostCfg?.search?.adaptive_return;
-      if (typeof fromFile === 'boolean') return fromFile;
-      return isTruthyFlag(await ctx.getDb('search.adaptive_return'));
+      if (fromFile === false) return false;
+      const dbActive = isTruthyFlag(await ctx.getDb('search.adaptive_return'));
+      if (fromFile === true) {
+        return {
+          plane: 'file',
+          clearCommand: dbActive
+            ? 'remove search.adaptive_return from ~/.gbrain/config.json && gbrain config unset search.adaptive_return'
+            : 'remove search.adaptive_return from ~/.gbrain/config.json',
+        };
+      }
+      return dbActive;
     },
   },
   // Row 32 (GBRA-2098)
@@ -386,12 +413,21 @@ export const RETIRED_FEATURE_WARNINGS: readonly RetiredFeatureSpec[] = [
     clearCommand: `gbrain setup <harness> ${'-'}-skill-loading off`,
     detect: async (ctx) => {
       const envVal = ctx.env.GBRAIN_SKILL_LOADING?.trim().toLowerCase();
-      if (envVal === 'spring' || envVal === 'resolve') return true;
-      return (ctx.skillLoadingLedger ?? []).some((entry) => {
+      const envActive = envVal === 'spring' || envVal === 'resolve';
+      const ledgerActive = (ctx.skillLoadingLedger ?? []).some((entry) => {
         const mode = typeof entry.mode === 'string' ? entry.mode.trim().toLowerCase() : '';
         const status = typeof entry.status === 'string' ? entry.status.trim().toLowerCase() : '';
         return mode === 'spring' || mode === 'resolve' || status === 'installed';
       });
+      if (envActive) {
+        return {
+          plane: 'env',
+          clearCommand: ledgerActive
+            ? `unset GBRAIN_SKILL_LOADING && gbrain setup <harness> ${'-'}-skill-loading off`
+            : 'unset GBRAIN_SKILL_LOADING',
+        };
+      }
+      return ledgerActive;
     },
   },
   // Row 38 (GBRA-2087 — NEVER warn for 'off')
@@ -467,15 +503,16 @@ export async function detectActiveRetiredFeaturesFromContext(
   const active: ActiveRetiredFeature[] = [];
   for (const spec of specs) {
     try {
-      if (await spec.detect(ctx)) {
+      const match = await spec.detect(ctx);
+      if (match) {
         active.push({
           id: spec.id,
           row: spec.row,
           setting: spec.setting,
-          plane: spec.plane,
+          plane: typeof match === 'object' ? match.plane : spec.plane,
           state: spec.state,
           replacement: spec.replacement,
-          clearCommand: spec.clearCommand,
+          clearCommand: typeof match === 'object' ? match.clearCommand : spec.clearCommand,
         });
       }
     } catch { // silent-read-ok: one failed advisory probe never hides other retired-feature warnings

@@ -30,6 +30,8 @@ import {
   type RetiredFeatureSpec,
 } from '../core/retired-feature-warnings.ts';
 
+type ConfigReadableEngine = Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'getAllConfig'>>;
+
 function readSkillLoadingLedgerSafe(ledgerPath?: string): ReadonlyArray<{ mode?: unknown; status?: unknown; harness?: unknown }> | null {
   try {
     const file = ledgerPath ?? join(configDir(), 'skill-loading.json');
@@ -52,13 +54,20 @@ export interface DetectRetiredOpts {
   specs?: readonly RetiredFeatureSpec[];
 }
 
-/** Read-only, best-effort detection of every retired/retiring setting currently switched on for this brain. */
-export async function detectActiveRetiredFeatures(
-  engine: Pick<BrainEngine, 'getConfig'> | null,
+async function loadBulkConfigSnapshot(engine: ConfigReadableEngine | null): Promise<Record<string, string> | null> {
+  if (!engine || typeof engine.getAllConfig !== 'function') return null;
+  // silent-read-ok: advisory retired-feature probe degrades to unset when a bulk config read fails
+  return Promise.resolve(engine.getAllConfig()).catch(() => null);
+}
+
+async function detectWithSnapshot(
+  engine: ConfigReadableEngine | null,
   opts: DetectRetiredOpts = {},
-): Promise<ActiveRetiredFeature[]> {
+): Promise<{ active: ActiveRetiredFeature[]; snapshot: Record<string, string> | null }> {
+  const snapshot = await loadBulkConfigSnapshot(engine);
   const dbCache = new Map<string, Promise<string | null>>();
   const getDb = (key: string): Promise<string | null> => {
+    if (snapshot) return Promise.resolve(Object.prototype.hasOwnProperty.call(snapshot, key) ? snapshot[key]! : null);
     if (!engine) return Promise.resolve(null);
     let p = dbCache.get(key);
     if (!p) {
@@ -82,12 +91,21 @@ export async function detectActiveRetiredFeatures(
     env: opts.env ?? process.env,
     skillLoadingLedger: readSkillLoadingLedgerSafe(opts.skillLoadingLedgerPath),
   };
-  return detectActiveRetiredFeaturesFromContext(ctx, opts.specs ?? RETIRED_FEATURE_WARNINGS);
+  const active = await detectActiveRetiredFeaturesFromContext(ctx, opts.specs ?? RETIRED_FEATURE_WARNINGS);
+  return { active, snapshot };
+}
+
+/** Read-only, best-effort detection of every retired/retiring setting currently switched on for this brain. */
+export async function detectActiveRetiredFeatures(
+  engine: ConfigReadableEngine | null,
+  opts: DetectRetiredOpts = {},
+): Promise<ActiveRetiredFeature[]> {
+  return (await detectWithSnapshot(engine, opts)).active;
 }
 
 /** Post-upgrade CLI banner: silent when no retired settings are active. */
 export async function printRetiredFeaturesUpgradeNotice(
-  engine: Pick<BrainEngine, 'getConfig'> | null,
+  engine: ConfigReadableEngine | null,
   cfg?: GBrainConfig | null,
   opts: { json?: boolean; warnings?: string[]; env?: Readonly<Record<string, string | undefined>>; log?: (line: string) => void } = {},
 ): Promise<ActiveRetiredFeature[]> {
@@ -121,6 +139,11 @@ function markHandled(key: string): boolean {
   return true;
 }
 
+function specsCacheKey(specs?: readonly RetiredFeatureSpec[]): string {
+  if (!specs || specs === RETIRED_FEATURE_WARNINGS) return 'default';
+  return retiredFeatureSignature(specs);
+}
+
 /** Test seam: clear this process's delivery cache. */
 export function __resetRetiredFeaturesNoticeForTests(): void {
   handled.clear();
@@ -142,18 +165,18 @@ function claimLocalMarker(brainKey: string, channel: 'cli' | 'stdio', sig: strin
 }
 
 export async function takeLocalRetiredFeaturesNotice(
-  engine: Pick<BrainEngine, 'getConfig'>,
+  engine: ConfigReadableEngine,
   channel: 'cli' | 'stdio',
   opts: { cfg: GBrainConfig | null; brainKey?: string; env?: Readonly<Record<string, string | undefined>>; specs?: readonly RetiredFeatureSpec[] },
 ): Promise<Notice | null> {
   let key = '';
   try {
+    const brainKey = opts.brainKey ?? behaviorBrainKey(opts.cfg, await currentBrainId());
+    key = `${brainKey}|${channel}|${specsCacheKey(opts.specs)}`;
+    if (!markHandled(key)) return null;
     const active = await detectActiveRetiredFeatures(engine, { cfg: opts.cfg, env: opts.env, specs: opts.specs });
     if (active.length === 0) return null;
     const sig = retiredFeatureSignature(active);
-    const brainKey = opts.brainKey ?? behaviorBrainKey(opts.cfg, await currentBrainId());
-    key = `${brainKey}|${channel}|${sig}`;
-    if (!markHandled(key)) return null;
     if (claimLocalMarker(brainKey, channel, sig) === 'shown') return null;
     return retiredFeaturesNotice(active, { remote: false });
   } catch { // silent-read-ok: one-time notice delivery never fails a CLI or MCP call
@@ -163,7 +186,7 @@ export async function takeLocalRetiredFeaturesNotice(
 }
 
 export async function takeHttpRetiredFeaturesNotice(
-  engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>,
+  engine: ConfigReadableEngine & Pick<BrainEngine, 'setConfig'>,
   clientId: string | undefined,
   opts: { cfg: GBrainConfig | null; brainKey?: string; now?: number; env?: Readonly<Record<string, string | undefined>>; specs?: readonly RetiredFeatureSpec[] },
 ): Promise<Notice | null> {
@@ -171,14 +194,16 @@ export async function takeHttpRetiredFeaturesNotice(
   const client = clientId.slice(0, CLIENT_ID_MAX);
   let key = '';
   try {
-    const active = await detectActiveRetiredFeatures(engine, { cfg: opts.cfg, env: opts.env, specs: opts.specs });
+    const brainKey = opts.brainKey ?? behaviorBrainKey(opts.cfg, await currentBrainId());
+    key = `${brainKey}|http|${client}|${specsCacheKey(opts.specs)}`;
+    if (!markHandled(key)) return null;
+    const { active, snapshot } = await detectWithSnapshot(engine, { cfg: opts.cfg, env: opts.env, specs: opts.specs });
     if (active.length === 0) return null;
     const sig = retiredFeatureSignature(active);
-    const brainKey = opts.brainKey ?? behaviorBrainKey(opts.cfg, await currentBrainId());
-    key = `${brainKey}|http|${client}|${sig}`;
-    if (!markHandled(key)) return null;
-    // silent-read-ok: missing/unreadable delivery ledger treats this client as unseen and delivers once
-    const raw = await engine.getConfig(RETIRED_HTTP_SHOWN_KEY).catch(() => null);
+    const raw = snapshot
+      ? (Object.prototype.hasOwnProperty.call(snapshot, RETIRED_HTTP_SHOWN_KEY) ? snapshot[RETIRED_HTTP_SHOWN_KEY]! : null)
+      // silent-read-ok: missing/unreadable delivery ledger treats this client as unseen and delivers once
+      : await engine.getConfig(RETIRED_HTTP_SHOWN_KEY).catch(() => null);
     if (readRetiredHttpShown(raw)[client]?.sig === sig) return null;
     try {
       await engine.setConfig(RETIRED_HTTP_SHOWN_KEY, recordRetiredHttpShown(raw, client, sig, new Date(opts.now ?? Date.now()).toISOString()));
