@@ -36,7 +36,9 @@ export class SavedAdminSessions implements AdminSessions {
   private load(): void {
     let saved: { signed_in_with?: unknown; sessions?: unknown };
     try { saved = JSON.parse(readFileSync(this.path, 'utf8')); } catch { return; } // silent-read-ok: without a readable file the owner signs in again
-    if (saved?.signed_in_with !== this.signedInWith || typeof saved.sessions !== 'object' || saved.sessions === null) return;
+    // Otherwise its sign-ins would work again once the server gets its earlier credential back.
+    if (saved?.signed_in_with !== this.signedInWith) return this.save();
+    if (typeof saved.sessions !== 'object' || saved.sessions === null) return;
     const now = Date.now();
     for (const [hash, ends] of Object.entries(saved.sessions)) {
       if (/^[0-9a-f]{64}$/.test(hash) && typeof ends === 'number' && ends > now && ends <= now + ADMIN_SIGN_IN_MS) this.ends.set(hash, ends);
@@ -64,8 +66,9 @@ export class SavedAdminSessions implements AdminSessions {
   clear(): void { this.ends.clear(); this.save(); }
 
   /** Every reader of the shared name gets this server's own cookie when the browser sent one. */
-  readonly readOwnCookie = (req: Request, _res: Response, next: NextFunction): void => {
+  readonly readOwnCookie = (req: Request, res: Response, next: NextFunction): void => {
     const cookies = req.cookies as Record<string, string> | undefined, own = cookies?.[this.cookieName];
+    res.locals.adminSignIns = [cookies?.[SHARED_COOKIE], own];
     if (cookies && own) cookies[SHARED_COOKIE] = own;
     next();
   };
@@ -74,16 +77,23 @@ export class SavedAdminSessions implements AdminSessions {
 type Ctx = { adminSessions: AdminSessions; adminCookie: (req: Request, maxAge: number) => CookieOptions };
 const ownName = (sessions: AdminSessions): string => sessions instanceof SavedAdminSessions ? sessions.cookieName : SHARED_COOKIE;
 
+/** Ends what this browser is signed in with: a login link leaves the shared cookie of an earlier sign-in as it was. */
+function endSignInsOfThisBrowser(ctx: Ctx, req: Request, res: Response): void {
+  const sent = (res.locals.adminSignIns ?? [(req.cookies as Record<string, string> | undefined)?.[SHARED_COOKIE]]) as unknown[];
+  for (const id of sent) if (typeof id === 'string') ctx.adminSessions.delete(id);
+}
+
 /** Signs this browser in for 24 hours. `alsoShared` keeps the old cookie name working for programs that look for it. */
 export function startAdminSession(ctx: Ctx, req: Request, res: Response, alsoShared: boolean): void {
   const id = randomBytes(32).toString('hex'), own = ownName(ctx.adminSessions);
+  endSignInsOfThisBrowser(ctx, req, res);
   ctx.adminSessions.set(id, Date.now() + ADMIN_SIGN_IN_MS);
   for (const name of alsoShared ? new Set([SHARED_COOKIE, own]) : [own]) res.cookie(name, id, ctx.adminCookie(req, ADMIN_SIGN_IN_MS));
 }
 
 /** Signs this browser out and leaves the others signed in. */
 export function endAdminSession(ctx: Ctx, req: Request, res: Response): void {
-  ctx.adminSessions.delete(String((req.cookies as Record<string, string>)[SHARED_COOKIE]));
+  endSignInsOfThisBrowser(ctx, req, res);
   const { maxAge: _none, ...options } = ctx.adminCookie(req, 0);
   for (const name of new Set([SHARED_COOKIE, ownName(ctx.adminSessions)])) res.clearCookie(name, options);
 }
