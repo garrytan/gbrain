@@ -21,6 +21,7 @@ import {
   effectiveDbOnlyDirs,
   findDbOnlyCollisions,
 } from '../src/core/storage-config.ts';
+import { operations } from '../src/core/operations.ts';
 import { publishesDatabaseOnly } from '../src/core/persistence/page-prepare.ts';
 
 let engine: PGLiteEngine;
@@ -82,53 +83,45 @@ describe('content_hash_duplicates (#2250)', () => {
     expect(c.status).toBe('ok');
   });
 
-  test('bare + path-prefixed twins with same hash → warn with pair + remediation', async () => {
+  test('bare + path-prefixed twins with same hash → warn with pair, no delete command', async () => {
     await addPage('people/alice-example', { hash: 'same' });
     await addPage('alice-example', { hash: 'same' });
     const c = await checkContentHashDuplicates(engine);
     expect(c.status).toBe('warn');
     expect(c.message).toContain('alice-example <-> people/alice-example');
-    expect(c.message).toContain('Fix: GBRAIN_SOURCE=default gbrain delete <bare-slug> --force for each pair.');
-    // No hard-purge step: `purge-deleted --older-than 0` removes EVERY tombstone
-    // in the brain, not just the duplicates this fix soft-deletes.
+    // A page copied into a folder has the same shape as a wrong-root import, and
+    // the purge 72 hours after a delete takes rows the other copy does not hold.
+    expect(c.message).not.toContain('gbrain delete');
+    expect(c.message).toContain('Do not delete either page because of this check');
     expect(c.message).not.toContain('purge-deleted');
     expect((c.details as any).pair_count).toBe(1);
   });
 
-  test('the delete pins the pairs\' source; pairs across sources name each source', async () => {
+  test('pairs across sources name each source; pairs in one source do not', async () => {
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('acme-wiki', 'acme-wiki') ON CONFLICT DO NOTHING`);
     await addPage('people/alice-example', { hash: 'same', sourceId: 'acme-wiki' });
     await addPage('alice-example', { hash: 'same', sourceId: 'acme-wiki' });
     const one = await checkContentHashDuplicates(engine);
-    expect(one.message).toContain('Fix: GBRAIN_SOURCE=acme-wiki gbrain delete <bare-slug> --force for each pair.');
+    expect(one.message).toContain('Sample: alice-example <-> people/alice-example.');
     await addPage('people/bob-example', { hash: 'other' });
     await addPage('bob-example', { hash: 'other' });
     const two = await checkContentHashDuplicates(engine);
-    expect(two.message).toContain("Fix: GBRAIN_SOURCE=<source-id> gbrain delete <bare-slug> --force for each pair (pairs span sources acme-wiki, default; run it once per pair with that pair's source).");
+    expect(two.message).toContain('alice-example <-> people/alice-example (source acme-wiki)');
+    expect(two.message).toContain('bob-example <-> people/bob-example (source default)');
   });
 
-  // IRON-RULE regression: the remediation must name a verb that DISPATCHES.
-  // Pre-fix it read `gbrain pages delete <bare-slug>`, but `pages` is a
-  // CLI_ONLY command with exactly one subcommand (`purge-deleted`), so the
-  // fix exited 2 with `Unknown subcommand: delete` and the warn survived. The
-  // canonical soft-delete verb is `gbrain delete` (delete_page's cliHints
-  // name). Behavioral on the
-  // rendered message, not on source text, so the explanatory comment in
-  // extraction-sync.ts naming the stale form cannot trip it. Same shape as the
-  // graph_coverage stale-verb guard (#376 / #536).
-  test('remediation names a verb that dispatches, not a `pages` subcommand that does not exist', async () => {
+  // IRON-RULE regression (#376 / #536): the advice names verbs that DISPATCH.
+  // It once read `gbrain pages delete <bare-slug>`, which exits 2.
+  test('every gbrain command the advice names is a read that dispatches', async () => {
     await addPage('people/alice-example', { hash: 'same' });
     await addPage('alice-example', { hash: 'same' });
     const c = await checkContentHashDuplicates(engine);
-    expect(c.message).toContain('gbrain delete <bare-slug> --force');
-    expect(String(c.message)).not.toMatch(/gbrain pages delete/);
-    // Page writes are revisioned (v0.51): delete_page refuses a caller that
-    // names neither expected_revision nor force (revision_conflict). Every
-    // `gbrain delete` the message names must carry one of the two, or the
-    // operator hits the same dead end one step later.
-    const deletes = [...String(c.message).matchAll(/gbrain delete <bare-slug>((?: --[a-z-]+)*)/g)].map(m => m[1]);
-    expect(deletes.length).toBeGreaterThan(0);
-    for (const flags of deletes) expect(/--force|--expected-revision/.test(flags)).toBe(true);
+    const verbs = [...String(c.message).matchAll(/gbrain ([a-z-]+) <slug>/g)].map(m => m[1]!);
+    expect(verbs).toEqual(['backlinks', 'timeline']);
+    for (const verb of verbs) {
+      const op = operations.find(o => (o.cliHints?.name ?? o.name) === verb);
+      expect(op?.scope).toBe('read');
+    }
   });
 
   test('multiple wrong-root pairs all counted', async () => {
@@ -167,7 +160,7 @@ describe('content_hash_duplicates (#2250)', () => {
     expect((c.details as any).distinct_slug_group_count).toBe(1);
   });
 
-  test('#3946: mixed brain — wrong-root pair keeps the delete hint, nested group listed beside it', async () => {
+  test('#3946: mixed brain — wrong-root pair and nested group are both listed, neither with a delete command', async () => {
     await addPage('people/alice-example', { hash: 'h1' });
     await addPage('alice-example', { hash: 'h1' });
     await addPage('notes/dup-a', { hash: 'h2' });
@@ -175,7 +168,7 @@ describe('content_hash_duplicates (#2250)', () => {
     const c = await checkContentHashDuplicates(engine);
     expect(c.status).toBe('warn');
     expect(c.message).toContain('alice-example <-> people/alice-example');
-    expect(c.message).toContain('gbrain delete <bare-slug> --force');
+    expect(c.message).not.toContain('gbrain delete');
     expect(c.message).toContain('notes/dup-a == archive/dup-a');
     expect((c.details as any).pair_count).toBe(1);
     expect((c.details as any).distinct_slug_group_count).toBe(1);

@@ -39,7 +39,6 @@ import { readOnlyCatalogPackSourceIds } from '../../../core/shared-skills/adopte
 import { connectorAuthorities } from '../../../core/persistence/connector-authority.ts';
 import { parseSourceConfig } from '../../../core/sources-load.ts';
 import { checkError } from '../check-fix.ts';
-import { duplicatePairAdvice, type DuplicatePagePair } from './duplicate-page-pairs.ts';
 import { checkpointMovedFix, firstSyncRunning, noSuccessfulSync, receiptContentDirectory, stoppedConnectorIssues, type SyncOutcomeEntry } from '../sync-outcome.ts';
 import { activeProviderAuthOutageCheck, haltReasonsWithUnknown, readRecordedHaltReasons7d, topHaltReason } from '../../../core/extract/rollup-writer.ts';
 import { doctorVerify } from '../check-fix.ts';
@@ -217,10 +216,10 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
   try {
     // #3946: no shape predicates — EVERY same-source duplicate-content group
     // surfaces (HAVING count(*) > 1 alone). Classification happens at render:
-    // a bare slug with a nested slug of the same name (`x`, `people/x`) is a
-    // pair, and duplicate-page-pairs.ts names a delete only when the bare page
-    // holds nothing its copy lacks. Every other group is listed with NO delete
-    // hint (#3942 — any copy may be the canonical one that links point at).
+    // a bare slug with a nested slug of the same name (`x`, `people/x`) is the
+    // wrong-root shape. No group gets a delete command (#3942): a copied note
+    // looks the same, and the purge 72 hours after a delete takes the page's
+    // links, timeline, facts and history, which the other copy does not hold.
     const rows = await engine.executeRaw<{ source_id: string; content_hash: string; slugs: string }>(
       `SELECT source_id, content_hash,
               string_agg(slug, '|' ORDER BY length(slug), slug) AS slugs
@@ -234,20 +233,31 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
     if (rows.length === 0) {
       return { name, status: 'ok', message: 'No same-source content-hash duplicate groups' };
     }
-    const pairs: DuplicatePagePair[] = [];
+    const pairs: Array<{ source: string; label: string }> = [];
     let otherGroupCount = 0;
     const otherSamples: string[] = [];
     for (const r of rows.slice(0, 50)) {
       const slugs = String(r.slugs).split('|');
       const bare = slugs.filter(s => !s.includes('/'));
       const twins = bare.map(b => slugs.find(p => p.endsWith('/' + b)));
-      for (const [i, twin] of twins.entries()) if (twin) pairs.push({ source_id: r.source_id, bare: bare[i]!, twin });
+      for (const [i, twin] of twins.entries()) if (twin) pairs.push({ source: r.source_id, label: `${bare[i]} <-> ${twin}` });
       if (bare.length === 0 || twins.includes(undefined)) {
         otherGroupCount++;
         if (otherSamples.length < 5) otherSamples.push(slugs.join(' == '));
       }
     }
-    const { parts, details: pairDetails } = await duplicatePairAdvice(engine, pairs, atLeast);
+    const samples = pairs.slice(0, 5);
+    const parts: string[] = [];
+    if (pairs.length > 0) {
+      const several = new Set(pairs.map(p => p.source)).size > 1;
+      parts.push(
+        `${atLeast}${pairs.length} content-hash duplicate pair(s) detected (same content, differing slug forms: ` +
+        `an import run from the wrong root, which drops the path prefix, or a page copied into a folder). ` +
+        `Sample: ${samples.map(p => several ? `${p.label} (source ${p.source})` : p.label).join('; ')}. ` +
+        `Do not delete either page because of this check: 72 hours after a delete, its links, timeline, facts and history are gone for good, even though the other page has the same text. ` +
+        `Compare what each page holds (gbrain backlinks <slug>, gbrain timeline <slug>) and ask the user which one to keep.`,
+      );
+    }
     if (otherGroupCount > 0) {
       parts.push(
         `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs (no bare/nested wrong-root shape). ` +
@@ -262,7 +272,7 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
       details: {
         pair_count: pairs.length,
         hash_groups: Math.min(rows.length, 50), exact: !capped, ...(capped ? { limit: 50 } : {}),
-        ...pairDetails,
+        sample_pairs: samples.map(p => p.label),
         distinct_slug_group_count: otherGroupCount,
         sample_distinct_slug_groups: otherSamples,
       },
