@@ -6,7 +6,8 @@
  *    every personal source bound to someone else, through get_page (named and unnamed), search, query, find_pages and
  *    source_id __all__; it keeps its own member's personal source. The owner's key, and every key bound to the owner,
  *    loses nothing. A key whose grant names another member's personal source keeps exactly what it names.
- *    A stdio server bound to a member takes the same rule. `access check` reports the same reads_now.
+ *    A stdio server bound to a member takes the same rule. `access check` reports the same reads_now. on_behalf_of reads
+ *    follow the same rule (memberFloorScope).
  * 2. Fails when: a member key reads another member's personal source through any of those reads, the owner's key or a
  *    named grant loses a source, or access check reports a read set dispatch does not apply.
  * 3. Existing coverage: test/qm-personal-sources.test.ts (attested calls), test/enforced-member.serial.test.ts (the
@@ -28,6 +29,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { bindMemberSource, unbindMemberSource } from '../src/core/access/member-sources.ts';
+import { addGroup, bindCredential } from '../src/core/access/members.ts';
 import { accessCheck } from '../src/commands/access.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -44,23 +46,24 @@ for (const kind of testBackends()) {
     const tokens: Record<string, string> = {};
     const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
 
-    async function call(who: string, op: string, params: Record<string, unknown>) {
+    async function call(who: string, op: string, params: Record<string, unknown>, audience?: string) {
       const auth = await provider().verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
       const sourceId = auth.sourceId ?? 'default';
       const localFederated = await noGrantFederatedScope(engine, auth.hasSourceGrant, sourceId);
       const out = await dispatchToolCall(engine, op, { ...params }, {
         remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: auth.takesHoldersAllowList ?? ['world'],
         ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
+        ...(audience ? { onBehalfOf: { header: audience } } : {}),
       });
       return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
     }
 
     /** Per read path, the pages `who` reads. */
-    async function seenBy(who: string): Promise<Record<string, PersonalKey[]>> {
+    async function seenBy(who: string, audience?: string): Promise<Record<string, PersonalKey[]>> {
       const out: Record<string, PersonalKey[]> = {};
       for (const key of PERSONAL_KEYS) {
         for (const [label, op, params] of personalReads(key)) {
-          const { text } = await call(who, op, params);
+          const { text } = await call(who, op, params, audience);
           (out[label] ??= []);
           if (readNames(label, text, key)) out[label]!.push(key);
         }
@@ -139,6 +142,69 @@ for (const kind of testBackends()) {
       expect(own.text).not.toContain(PAGES.quin.canary);
     }, 120_000);
 
+    describe('on_behalf_of reads', () => {
+      const team = PAGES.team.source;
+      beforeAll(async () => {
+        await addGroup(engine, 'pair', ['pat-example', 'quin-example']);
+        const everyone = ['member:owner-example', 'member:pat-example', 'member:quin-example', 'group:pair', 'guest'];
+        const keys: Array<[string, string | undefined, string[] | undefined]> = [
+          ['shared', undefined, undefined], ['shared-named', undefined, [team, PAGES.pat.source]], ['quin-shared', 'quin-example', undefined], ['owner-shared', OWNER_MEMBER, undefined]];
+        for (const [name, member, sourceGrant] of keys) {
+          const minted = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'], ...(sourceGrant ? { sourceGrant } : {}) });
+          tokens[name] = minted.token;
+          await bindCredential(engine, { kind: 'token', id: minted.id }, { ...(member ? { member } : {}), mayActFor: everyone });
+        }
+      }, 60_000);
+
+      test('a key with no source list', async () => {
+        expect(await seenBy('shared', 'quin-example')).toEqual(readingExactly(['quin', 'team']));
+        expect(await seenBy('shared', 'pat-example')).toEqual(readingExactly(['pat', 'team']));
+        expect(await seenBy('shared', OWNER_MEMBER)).toEqual(readingExactly(['owner', 'team']));
+        for (const audience of ['pat-example, quin-example', 'group:pair', 'guest', 'pat-example, guest']) {
+          expect({ audience, seen: await seenBy('shared', audience) }).toEqual({ audience, seen: readingExactly(['team']) });
+        }
+        await bindMemberSource(engine, PAGES.quin.member, PAGES.pat.source);
+        try { expect(await seenBy('shared', 'pat-example, quin-example')).toEqual(readingExactly(['pat', 'team'])); }
+        finally { await unbindMemberSource(engine, PAGES.quin.member, PAGES.pat.source, { apply: true }); }
+      }, 240_000);
+
+      test('a member\'s key and the owner\'s key', async () => {
+        expect(await seenBy('quin-shared', 'quin-example')).toEqual(readingExactly(['quin', 'team']));
+        expect(await seenBy('quin-shared', 'pat-example')).toEqual(readingExactly(['team']));
+        expect(await seenBy('owner-shared', 'pat-example')).toEqual(readingExactly(['pat', 'team']));
+        expect(await seenBy('owner-shared', OWNER_MEMBER)).toEqual(readingExactly(PERSONAL_KEYS));
+      }, 240_000);
+
+      test('a key with a source list', async () => {
+        const named = await call('shared-named', 'get_page', { slug: PAGES.pat.slug, source_id: PAGES.pat.source }, 'quin-example');
+        expect(named.text).toContain(PAGES.pat.canary);
+      }, 120_000);
+
+      test('a stdio server', async () => {
+        await engine.setConfig('mcp.stdio_may_act_for', 'member:pat-example,member:quin-example');
+        const floor = await localFederatedSourceIds(engine, 'default', 'seed_default');
+        const binding = await explicitReadBinding(engine, team, 'env');
+        const via = async (key: PersonalKey, scope: object) => (await dispatchToolCall(engine, 'get_page', { slug: PAGES[key].slug, source_id: PAGES[key].source }, {
+          remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], onBehalfOf: { requestMeta: { on_behalf_of: ['quin-example'] } }, ...scope,
+        })).content.map(x => x.text).join('\n').includes(PAGES[key].canary);
+        for (const scope of [{ sourceId: 'default', localFederatedSourceIds: floor }, { sourceId: team, explicitReadBinding: binding }]) {
+          expect({ pat: await via('pat', scope), quin: await via('quin', scope) }).toEqual({ pat: false, quin: true });
+        }
+        await importFromContent(engine, 'chats/default-notes', '---\ntype: note\ntitle: chats/default-notes\n---\n# Chat\n\nThe plan zebracanarydefault is late.\n', { sourceId: 'default' });
+        await bindMemberSource(engine, PAGES.pat.member, 'default');
+        try {
+          const reads = async (caller: object) => {
+            const search = await dispatchToolCall(engine, 'search', { query: 'zebracanarydefault', match: 'keyword', fields: 'full' }, { remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], sourceId: 'default', ...caller });
+            const page = await dispatchToolCall(engine, 'get_page', { slug: 'chats/default-notes' }, { remote: true, transport: 'stdio', takesHoldersAllowList: ['world'], sourceId: 'default', ...caller });
+            return [search, page].map(out => out.content.map(x => x.text).join('\n').includes('default-notes') && !out.isError);
+          };
+          const speakingFor = (id: string) => ({ onBehalfOf: { requestMeta: { on_behalf_of: [id] } } });
+          expect({ pat: await reads(speakingFor('pat-example')), quin: await reads(speakingFor('quin-example')), quinMember: await reads({ stdioMember: 'quin-example' }), nobody: await reads({}) })
+            .toEqual({ pat: [true, true], quin: [false, false], quinMember: [false, false], nobody: [true, true] });
+        } finally { await unbindMemberSource(engine, PAGES.pat.member, 'default', { apply: true }); }
+      }, 120_000);
+    });
+
     test('a stdio server bound to a member takes the same rule; one bound to the owner loses nothing', async () => {
       const floor = await localFederatedSourceIds(engine, 'default', 'seed_default');
       const viaStdio = async (member: string, key: PersonalKey) => (await dispatchToolCall(engine, 'search', { query: PAGES[key].canary, match: 'keyword', fields: 'full' }, {
@@ -184,6 +250,8 @@ for (const kind of testBackends()) {
       expect(await readsNow('owner')).toEqual(['default', ...Object.values(PAGES).map(p => p.source)].sort());
       expect(await readsNow('quin-named')).toEqual([PAGES.pat.source, PAGES.team.source].sort());
       expect((await accessCheck(engine, { token: 'quin', as: 'quin-example' })).reads_now.slice().sort()).toEqual(['default', PAGES.quin.source, PAGES.team.source].sort());
+      expect((await accessCheck(engine, { token: 'owner-shared', as: `${OWNER_MEMBER},member:${OWNER_MEMBER}` })).reads_now.slice().sort()).toEqual(await readsNow('owner'));
+      expect((await accessCheck(engine, { token: 'shared', as: 'quin-example' })).reads_now.slice().sort()).toEqual(['default', PAGES.quin.source, PAGES.team.source].sort());
     }, 120_000);
   });
 }

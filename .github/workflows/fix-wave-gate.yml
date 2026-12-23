@@ -1,21 +1,32 @@
 name: Fix-wave gate
 
-# Outside contributions land only through an independent internal implementation
-# on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"). This check
-# fails every PR into master unless its head repository is garrytan/gbrain with
-# a matching repository id; no label or override can bypass it.
+# The one small check every PR needs, on one runner. `contributor-gate`
+# runs all three even when one fails, names each failure, and fails with it:
+# - Outside contributions land only through an independent internal implementation
+#   on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"): the head
+#   repository must be garrytan/gbrain with a matching repository id; no label or
+#   override can bypass it.
+# - A Rust PR must not undo master (docs/TESTING.md#rust-master-preservation).
+# - CHANGELOG.md must not move away or lose a large share of its lines unless the
+#   PR carries the `allow-large-doc-deletion` label. Adding or removing it
+#   starts nothing; the job reads the labels when it runs, so re-run it then.
 #
-# pull_request_target runs this file and the checked-out script from the
-# default branch, so a PR that edits either cannot change its own result. It
-# reads only event metadata (and PR comments in the welcome-comment job): it
-# NEVER checks out, builds or runs PR code. Required-check status is a
-# repository setting a maintainer turns on (docs/RELEASING.md#fix-wave-gate);
-# until then the check is advisory.
+# pull_request_target runs this file and the checked-out scripts from the
+# default branch, so a PR that edits either cannot change its own result. The PR's
+# commits are fetched as Git data only: this workflow NEVER checks out, builds or
+# runs PR code. Required-check status is a repository setting a maintainer turns
+# on (docs/RELEASING.md#fix-wave-gate); until then the check is advisory.
 
 on:
   pull_request_target:
-    branches: [master]
-    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+    # No `branches` filter: moving a PR to master from another base branch starts
+    # nothing, so its result has to be there already. Without one, a job the PR
+    # itself names `contributor-gate` would be the only result.
+    #
+    # Never `edited` or `labeled`: GitHub counts a required check only from its
+    # workflow's newest run, so a run that skips `contributor-gate` blocks the
+    # pull request (docs/ci-event-parity.md#description-edits).
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
@@ -26,7 +37,7 @@ concurrency:
 jobs:
   contributor-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 25
     permissions:
       contents: read
       pull-requests: read
@@ -37,7 +48,9 @@ jobs:
         continue-on-error: true
         with:
           persist-credentials: false
-          sparse-checkout: scripts/fix-wave-gate.ts
+          sparse-checkout: |
+            scripts/fix-wave-gate.ts
+            scripts/ci-doc-deletion-guard.ts
           sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
@@ -45,18 +58,101 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
-          sparse-checkout: scripts/fix-wave-gate.ts
+          sparse-checkout: |
+            scripts/fix-wave-gate.ts
+            scripts/ci-doc-deletion-guard.ts
           sparse-checkout-cone-mode: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        timeout-minutes: 2
         with:
           bun-version: 1.4.4
+      # Each step has its own limit, so one that hangs fails by name and the next check still runs.
       - name: Decide
+        id: decide
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/fix-wave-gate.ts
+      # All of master's commits and the PR's, no other branch and no old file
+      # contents; git downloads the contents a check reads.
+      - name: Fetch master and the PR as Git data
+        id: history
+        timeout-minutes: 4
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          cd "$GITHUB_WORKSPACE"
+          fetch() { git fetch --no-tags --no-recurse-submodules "$@" || { sleep 5; git fetch --no-tags --no-recurse-submodules "$@"; }; }
+          fetch --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master
+          fetch origin "refs/pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
+          # Downloads the changed files in one request instead of one each.
+          git diff --no-ext-diff --no-textconv --no-renames --numstat origin/master "$PR_HEAD" > /dev/null
+      - name: Refuse a Rust PR that undoes master
+        id: rust
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.history.outcome == 'success' }}
+        shell: bash
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          checker="$RUNNER_TEMP/master-preserved.ts"
+          # This YAML and checker come from master; candidate objects are data.
+          git -C "$GITHUB_WORKSPACE" show origin/master:scripts/check-master-preserved.ts > "$checker"
+          cd "$RUNNER_TEMP"
+          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --fetch-old-contents --branch "$HEAD_BRANCH"
+      - name: Refuse a large CHANGELOG.md deletion or move
+        id: changelog
+        timeout-minutes: 2
+        if: ${{ !cancelled() && steps.history.outcome == 'success' }}
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The labels as they are now: a re-run still carries the event's old ones.
+          if ! PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]'); then
+            echo "::warning title=contributor-gate::The PR's labels could not be read, so allow-large-doc-deletion does not count in this run."
+            PR_LABELS='[]'
+          fi
+          export PR_LABELS
+          unset GH_TOKEN
+          guard() { bun --no-env-file scripts/ci-doc-deletion-guard.ts --base "$1" --head "$2"; }
+          # Judges what merging would change on master.
+          if tree=$(git merge-tree --write-tree origin/master "$PR_HEAD"); then
+            guard origin/master "$(git -c user.name=contributor-gate -c user.email=contributor-gate@localhost commit-tree "$tree" -p origin/master -p "$PR_HEAD" -m merge)"
+            exit
+          fi
+          # No clean merge result: the PR's changes since every point where it and master last met must each pass.
+          bases=$(git merge-base --all origin/master "$PR_HEAD")
+          failed=0
+          for base in $bases; do guard "$base" "$PR_HEAD" || failed=1; done
+          exit "$failed"
+      - name: Name every failed check
+        if: ${{ failure() }}
+        shell: bash
+        env:
+          DECIDE: ${{ steps.decide.outcome }}
+          HISTORY: ${{ steps.history.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          CHANGELOG: ${{ steps.changelog.outcome }}
+        run: |
+          report() { if [ "$1" != success ]; then echo "::error title=contributor-gate::$2: $1"; fi; }
+          report "$DECIDE" "Outside contribution decision (docs/RELEASING.md#fix-wave-gate)"
+          report "$HISTORY" "Download of the PR's commits; the next two checks need it"
+          report "$RUST" "Rust master preservation (docs/TESTING.md#rust-master-preservation)"
+          report "$CHANGELOG" "CHANGELOG.md deletion or move"
 
   welcome-comment:
-    if: github.event.action == 'opened'
+    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
