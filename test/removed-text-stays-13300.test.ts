@@ -39,13 +39,18 @@ for (const backend of testBackends()) {
     }), 120_000);
     afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
 
-    async function source(files: Record<string, string>, opts: { durable?: boolean } = {}) {
+    async function source(files: Record<string, string>, opts: { durable?: boolean; retired?: Record<string, string> } = {}) {
       const id = `notes-${randomUUID().slice(0, 8)}`, root = join(home, id);
       const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
       mkdirSync(root);
       git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Example'); git('config', 'user.email', 'example@example.invalid');
       if (opts.durable) { writeFileSync(join(root, '.git/hooks/post-commit'), '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\nexit 0\n'); chmodSync(join(root, '.git/hooks/post-commit'), 0o755); }
       const file = (slug: string) => join(root, `${slug}.md`), read = (slug: string) => readFileSync(file(slug), 'utf8');
+      if (opts.retired) {
+        const old = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: 'ignore', env: { ...process.env, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } });
+        for (const [slug, text] of Object.entries(opts.retired)) writeFileSync(file(slug), text);
+        old('add', '-A'); old('commit', '-qm', 'old notes'); old('rm', '-q', '--', '*.md'); old('commit', '-qm', 'retired');
+      }
       for (const [slug, text] of Object.entries(files)) writeFileSync(file(slug), text);
       git('add', '-A'); git('commit', '-qm', 'notes');
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
@@ -186,6 +191,14 @@ for (const backend of testBackends()) {
         expect(await s.tags('topic')).toEqual(['enriched', 'house']);
       }), 120_000);
 
+      test('control: a tag only an older, unrelated note at the same path had stays', () => env(async () => {
+        const s = await source({ reused: note(['house']) }, { retired: { reused: note(['priority'], 'Another note.') } });
+        await s.change('reused', note(['house'], 'Changed.'));
+        await lock(s, 'reused', 'priority');
+        await s.sync(true);
+        expect(await s.tags('reused')).toEqual(['house', 'priority']);
+      }), 120_000);
+
       test('a page an older version locked takes a write before any sync', () => env(async () => {
         const s = await source({ garden: note(['draft', 'house']) });
         await s.change('garden', note(['house']));
@@ -219,6 +232,38 @@ for (const backend of testBackends()) {
       }
       for (const slug of ['edited', 'committed']) expect(s.read(slug)).toContain('Ask for a second quote.');
       expect(s.read('back')).toBe(imported);
+    }), 120_000);
+
+    const REMINDER = 'title: Garden  # Call the contractor before Friday';
+    const addEntry = async (s: Source, slug: string) => (await s.call('add_timeline_entry', { slug, date: '2026-12-18', summary: 'Another call', request_id: randomUUID() })).code;
+
+    test('control: a write does not replace text that Git does not hold, also when sync imported the file', () => env(async () => {
+      const s = await source({ facts: note(['house']), tag: note(['house']) });
+      const workingTree = () => performManagedSync(engine, { sourceId: s.id, noPull: true, noEmbed: true, noExtract: true, workingTree: true, full: true });
+      writeFileSync(s.file('facts'), note(['house'], FACTS).replace('title: Garden', REMINDER));
+      writeFileSync(s.file('tag'), note(['house', 'temporary']));
+      await workingTree();
+      writeFileSync(s.file('tag'), note(['house']).replace('title: Garden', REMINDER));
+      await workingTree();
+      for (const slug of ['facts', 'tag']) {
+        const file = s.read(slug);
+        expect(await addEntry(s, slug), slug).toBe('source_changed');
+        expect(s.read(slug), slug).toBe(file);
+      }
+    }), 120_000);
+
+    test("control: a write does not undo a restore of the note over an agent's committed edit", () => env(async () => {
+      const mine = note(['house'], 'I still need this line.'), s = await source({ local: mine, committed: mine });
+      for (const slug of ['local', 'committed']) {
+        await s.call('edit_page', { slug, expected_revision: await s.revision(slug), edits: [{ old_text: 'I still need this line.', new_text: 'The agent wrote this.' }] });
+      }
+      s.git('commit', '-qam', 'agent edits'); await s.sync();
+      s.git('restore', '--source=HEAD~1', '--', 'local.md', 'committed.md');
+      s.git('commit', '-qm', 'my line again', '--', 'committed.md');
+      for (const slug of ['local', 'committed']) {
+        expect(await addEntry(s, slug), slug).toBe('source_changed');
+        expect(s.read(slug), slug).toBe(mine);
+      }
     }), 120_000);
 
     describe("an agent's edit the user undid in the file", () => {

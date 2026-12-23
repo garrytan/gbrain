@@ -4,18 +4,17 @@
  * a tag the user took out would stay on the page only, until the next write put it back into their note.
  *
  * A stored tag is taken out only on proof that the note had it: the page's own last write rendered it into the file, or a
- * version of the file that sync imported lists it. A tag the note never had (enrichment, an import from another path)
+ * version the file had since the page exists lists it. A tag the note never had (enrichment, an import from another path)
  * stays on the page. `checked` goes into the import record (`tags_checked`): a `--full` reads a tagged page again until it
  * is there, and later imports need no earlier versions of the file.
  */
-import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { sha256 } from './digest.ts';
 import { gitBytes } from './pending-import.ts';
-import { pathBlobHistories, readBlobs } from './sync-git-stream.ts';
+import { readBlobs } from './sync-git-stream.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 import { gbrainWroteHeldBytes } from './unimported-file.ts';
 
@@ -38,17 +37,17 @@ export async function tagsFileLost(engine: BrainEngine, input: {
   };
   await read([record.blob_oid, record.disk_blob_oid]);
   let checked = record.tags_checked === true || missing.every(tag => had.has(tag));
-  // An import by an older version kept the tags the file had lost: only the file's earlier versions can tell.
+  // An import by an older version kept the tags the file had lost: only the versions the file had since then can tell.
   if (!checked && record.revision === base.revision) {
-    const versions = await earlierVersions(root, input.path, input.commit).catch(() => null);
+    const versions = await versionsSince(root, input.path, input.commit, new Date(page.created_at)).catch(() => null);
     if (versions) { await read(versions); checked = true; }
   }
   return { lost: missing.filter(tag => had.has(tag)), checked };
 }
 
-async function earlierVersions(root: string, path: string, commit: string): Promise<string[]> {
-  const [top = '', prefix = ''] = (await gitBytes(root, ['rev-parse', '--show-toplevel', '--show-prefix'])).toString('utf8').split('\n');
-  if (!isAbsolute(top)) return [];
-  const gitPath = prefix + path.split('\\').join('/');
-  return (await pathBlobHistories(top, commit, [gitPath], HISTORY_DEPTH, undefined, { deadline: Date.now() + HISTORY_MS })).get(gitPath) ?? [];
+/** The file's blobs in the commits since the page exists, the one before each included: an older file at the path is no version of this page. */
+async function versionsSince(root: string, path: string, commit: string, created: Date): Promise<string[]> {
+  const log = await gitBytes(root, ['log', '--format=', '--raw', '--no-abbrev', '--no-renames', `--max-count=${HISTORY_DEPTH}`, `--since=${created.toISOString().slice(0, 19)}Z`,
+    '--end-of-options', commit, '--', `:(literal)${path.split('\\').join('/')}`], AbortSignal.timeout(HISTORY_MS));
+  return [...log.toString('utf8').matchAll(/^:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) /gm)].flatMap(([, before, after]) => [after!, before!]).filter(oid => /[^0]/.test(oid));
 }

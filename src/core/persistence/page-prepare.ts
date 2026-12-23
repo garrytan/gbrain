@@ -629,7 +629,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
     const matches = (bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped))
-      || await pageCameFromBytes(engine, snapshot.page as never, snapshot.revision, beforeHash());
+      || await pageCameFromBytes(engine, snapshot.page as never, snapshot.revision, beforeHash(), root, path);
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

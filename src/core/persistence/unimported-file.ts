@@ -22,7 +22,7 @@ import type { ReconcileDecision } from './reconcile-merge.ts';
 import type { AutoDecision } from './reconcile-additive.ts';
 import { ABSENT_FILE_HASH, type ReconcileState } from './reconcile-state.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
-import { headBlob, lastCommitOf } from './pending-import.ts';
+import { committedBlob, headBlob, lastCommitOf } from './pending-import.ts';
 
 /** A canonical file whose bytes gbrain never imported or wrote, and what Git says about them. */
 export interface UnimportedFile {
@@ -81,14 +81,18 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
 }
 
 /**
- * #13300: whether sync stored the page's live revision from a file with exactly these bytes. An import can store another
- * form than the file holds (a normalized fence, a tag the file never had) and leave a foreign checkout as it is, so such
- * a file is the one the page came from, not a local edit. Any later write moves the revision, so a stale file is one.
+ * #13300: whether sync stored the page's live revision from a file with exactly these bytes, and they are what HEAD holds.
+ * An import can store another form than the file holds (a normalized fence, a kept tag) and leave a foreign checkout as it
+ * is, so such a file is the one the page came from, not a local edit. The write replaces it whole, so bytes Git does not
+ * hold are refused: nothing could bring back what the page left out. `disk_sha256` outlives an adopted revision, so the
+ * blob has to be the record's too.
  */
-export async function pageCameFromBytes(engine: BrainEngine, page: { id: number | string; source_id: string }, revision: string, hash: string): Promise<boolean> {
+export async function pageCameFromBytes(engine: BrainEngine, page: { id: number | string; source_id: string }, revision: string, hash: string, root: string, path: string): Promise<boolean> {
   const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [page.source_id]);
   const record = source && await readSyncImportProvenance(engine, page.source_id, source.incarnation, Number(page.id));
-  return !!record && record.revision === revision && record.disk_sha256 === hash;
+  if (!record || record.revision !== revision || record.disk_sha256 !== hash) return false;
+  const head = await committedBlob(root, path);
+  return head !== null && (head === record.blob_oid || head === record.disk_blob_oid);
 }
 
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
