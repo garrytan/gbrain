@@ -1,17 +1,17 @@
 /** `recovery confirm`: whether the saved key is right, and whether a stored backup really restores with it. */
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { writeState, type CustodyDirs } from './change.ts';
 import { countedPlace, listStoredBundles, openBundle, proveRestore, readStoredBundle, notProtected, keptBundles, type StoreTarget } from './bundle.ts';
-import { resolveReal, type DestinationRules } from './destination.ts';
+import type { DestinationRules } from './destination.ts';
 import { heldInStorage } from './cover.ts';
 import { confirmation, keyFileNotices, openAllWithRecoveryKey, recordKeyFile, requireRecoveryKey, type GivenKey, type Notice } from './entries.ts';
 import { sealedDigest } from './envelope.ts';
 import { custodyError, isCustodyError } from './errors.ts';
 import { filesHolding } from './keys.ts';
 import { leftovers, withTemporary, type Leftover } from './output.ts';
-import { requireOwnerOnly } from './owner-only.ts';
+import { requireOwnerOnly, safeFolder } from './owner-only.ts';
 import { readableLeft } from './readable.ts';
 import { whatIsBehind, type Reserved } from './seal.ts';
 import { damagedVersions, keyFilesPresent, oldStores, readState, strayFiles, whyUnprotected, withStore, type OldStore } from './state.ts';
@@ -27,9 +27,8 @@ export interface ConfirmResult {
 export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target: StoreTarget | null, rules: DestinationRules): Promise<ConfirmResult> {
   const before = readState(dirs);
   requireRecoveryKey(before, given.key);
-  if (target) {
-    requireOwnerOnly(join(tmpdir(), 'proof'), 'temporary');
-  }
+  const trial = target ? safeFolder(resolve(tmpdir()), 'temporary') : '';
+  if (target) requireOwnerOnly(join(trial, 'proof'), 'temporary');
   const { opened, damaged } = await openAllWithRecoveryKey(dirs, before, given.key);
   let object: string | null = null, bundleId: string | null = null, proven = false, failed = false;
   if (target) {
@@ -46,7 +45,7 @@ export async function confirmRecovery(dirs: CustodyDirs, given: GivenKey, target
         bundleId = /cb_[0-9a-f]{16}/.exec(newest.object)![0];
         const bundle = await openBundle(bytes, given.key);
         requireTrialFiles(bundle.entries.length);
-        const temporary = join(resolveReal(tmpdir()), `gbrain-custody-proof-${randomBytes(8).toString('hex')}`);
+        const temporary = join(trial, `gbrain-custody-proof-${randomBytes(8).toString('hex')}`);
         const done = await withTemporary(dirs, temporary, () => proveRestore(bundle, given, temporary, rules), () => new Error('The trial folder is still there. Every answer names it.'));
         if (done.complete && done.entries === 0) object = null;
         else proven = done.complete && (!latest || sealedDigest(bytes) === latest.bundle_sha256);

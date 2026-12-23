@@ -482,7 +482,7 @@ export async function replaceMachineKey(dirs: CustodyDirs, input: { given: Given
 }
 
 /** Seals everything to a new recovery key. Needs only the machine key, so it also works after the old key was lost. */
-export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: GivenKey | null; recoveryOut: string; rules: DestinationRules }): Promise<{ recovery_id: string; previous_recovery_id: string; entries: number; damaged: string[] }> {
+export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: GivenKey | null; recoveryOut: string; rules: DestinationRules }): Promise<{ recovery_id: string; recovery_out: string; previous_recovery_id: string; entries: number; damaged: string[] }> {
   return withStore(dirs, async session => {
     const { state } = session;
     if (input.given) requireRecoveryKey(state, input.given.key);
@@ -505,7 +505,7 @@ export async function rotateRecoveryKey(dirs: CustodyDirs, input: { given: Given
       ...list,
       keys_still_needed: resealed.damaged.length ? [...state.keys_still_needed, { key_id: state.recovery.recovery_id, path: null, for: resealed.damaged }] : state.keys_still_needed,
     }, resealed.files, resealed.cover); });
-    return { recovery_id: recovery.id, previous_recovery_id: state.recovery.recovery_id, entries: resealed.files.length, damaged: resealed.damaged };
+    return { recovery_id: recovery.id, recovery_out: out.path, previous_recovery_id: state.recovery.recovery_id, entries: resealed.files.length, damaged: resealed.damaged };
   });
 }
 

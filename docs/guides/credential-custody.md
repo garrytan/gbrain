@@ -70,6 +70,13 @@ Windows folders, network folders, a folder that a host shares into a container, 
 who owns the files. gbrain trusts the disk that the system itself runs from. **On Windows itself gbrain can't check this
 yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of WSL.
 
+**Every folder on the way has to be one that no other user can change.** This holds for keys and for readable copies. So
+gbrain also refuses a path below a folder that belongs to another user or that others can write to, and names that folder.
+It looks at every link on the way too. A new file directly in `/tmp` works. For a new folder there, make it yourself first:
+`mkdir -m 700 /tmp/mine`.
+A volume that a whole group may change, as with `fsGroup` in Kubernetes, is refused, because gbrain can't see who else
+is in that group. Its owner can run `chmod +t` on it. Then make your own folder there with `mkdir -m 700` and use that.
+
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 
 - **An encrypted file, on any drive.** [age](https://github.com/FiloSottile/age/releases) asks for a passphrase, or makes one:
@@ -537,12 +544,18 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`cd40306201f993e48b8fb1162093f3aaea234b83a2346403e5b2156a9d58022e`. **Save the script and this page with
+`9f5b93f8047d7ff5d82901d6b3d8110947d802f3a2ee7c382db6ab46850a70ba`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
-when you made the backup. **Choose a folder on this computer's own disk, never on a network drive.** The script can't see who
-else can open it there.
+when you made the backup. **Choose a folder on this computer's own disk.** The script stops before it writes anything when others could
+read the files there whatever their permissions say, such as on a network disk. When it can't tell, it says so and goes on.
+
+**Run it only in a folder that nobody else can change,** such as one in your home folder, as above. The same goes for each
+folder that yours is in. Otherwise another user of the computer can make the readable files land in a different folder of
+yours. The script looks at each folder and link on the way and stops when it finds one. When it can't tell who is in a folder's
+group, it says so and goes on, so that you still get your credentials. **At the end it says where the files really are.** If
+you don't know that place, or it is kept in Git, delete them there. A new folder directly in `/tmp` or `/dev/shm` is fine.
 
 ```bash
 python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>

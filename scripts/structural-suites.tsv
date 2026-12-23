@@ -64,6 +64,7 @@ test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cann
 test/build-llms.test.ts	CLAUDE.md restructure content contracts	10	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
 test/build-llms.test.ts	build-llms generator	7	readFileSync
+test/bun-start-flags.test.ts	a compiled gbrain	1	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
 test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync
@@ -110,7 +111,7 @@ test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSyn
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
 test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
-test/custody-guide-script.test.ts	(file-level)	16	readFileSync
+test/custody-guide-script.test.ts	(file-level)	20	readFileSync
 test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
