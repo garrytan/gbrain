@@ -1282,8 +1282,15 @@ function sqlFragment(template, ...args) {
   });
   return { [FRAGMENT]: true, strings, values };
 }
-function trustedSql(text) {
-  return { [TRUSTED]: text };
+function trustedSql(text, params) {
+  if (!params)
+    return { [TRUSTED]: text };
+  const pieces = text.split(/\$(\d+)/);
+  return {
+    [FRAGMENT]: true,
+    strings: pieces.filter((_, i) => i % 2 === 0),
+    values: pieces.filter((_, i) => i % 2 === 1).map((n) => params[Number(n) - 1])
+  };
 }
 function renderFragment(fragment) {
   let text = fragment.strings[0];
@@ -9479,7 +9486,6 @@ var init_date_bounds = __esm(() => {
 // src/core/link-validity.ts
 var packSemantics, LIVENESS_EXEMPT_LINK_TYPES, livenessExemptSql, OFF_VALUES;
 var init_link_validity = __esm(() => {
-  init_fragment();
   init_private_visibility();
   packSemantics = new Map;
   LIVENESS_EXEMPT_LINK_TYPES = Object.freeze(["amends"]);
