@@ -15,11 +15,12 @@
  * and supplies relay text; it cannot prove a human agreed. The enforced rails
  * are the spend cap on the Authorization and the plan-hash binding below.
  */
+import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from './budget/cap-flag.ts';
 import { formatUsdAmount } from './budget/format-usd.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { CONTRACT_VERSION, cliRenderContext, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
+import { CONTRACT_VERSION, cliRenderContext, inertText, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
 import { directiveBlock } from './agent-markers.ts';
 import { writeJsonDocument } from './cli-force-exit.ts';
 import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent, type AgentContractEvent } from './agent-contract-log.ts';
@@ -60,6 +61,8 @@ export interface ConsentRequest {
   selection?: unknown;
   /** Raw argv, for --yes/--max-usd/--expect/--apply/--trust/--non-interactive. */
   args: readonly string[];
+  /** The command reads its cap flag itself and gives 0 a meaning (doctor --remediate runs only its free steps). */
+  zero_cap?: boolean;
 }
 
 /** The ambient inputs requireConsent reads; every field defaults to the live process. */
@@ -106,6 +109,8 @@ export interface ConsentFlags {
   yes: boolean;
   /** Finite positive `--max-usd` / `--max-cost`; anything else is not an authorization. */
   maxUsd: number | null;
+  /** Why the typed cap can't be used: not an amount above 0, no value, or two caps that disagree (#13605). */
+  capError: { message: string; zero: boolean } | null;
   expect: string | null;
   apply: boolean;
   nonInteractive: boolean;
@@ -122,13 +127,38 @@ function flagValue(args: readonly string[], names: readonly string[]): string | 
   return null;
 }
 
+const CONSENT_CAP_FLAGS = ['--max-usd', '--max-cost'];
+
+function readCap(args: readonly string[]): Pick<ConsentFlags, 'maxUsd' | 'capError'> {
+  let cap: CapFlag | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const flag = CONSENT_CAP_FLAGS.find(f => args[i] === f || args[i]!.startsWith(`${f}=`));
+    if (!flag) continue;
+    const raw = args[i] === flag ? args[i + 1] : args[i]!.slice(flag.length + 1);
+    let next: CapFlag;
+    try {
+      next = parseCapFlag(flag, raw);
+    } catch (e) {
+      if (!(e instanceof CapFlagError)) throw e;
+      const got = !raw?.trim() || raw.startsWith('--') ? 'nothing' : JSON.stringify(inertText(raw, 40));
+      return { maxUsd: null, capError: { message: `${flag} must be one amount in USD above 0, such as 1.50 (got ${got}).`, zero: got !== 'nothing' && Number(raw) === 0 } };
+    }
+    try {
+      cap = mergeCapFlag(cap, next);
+    } catch (e) {
+      if (!(e instanceof CapFlagError)) throw e;
+      return { maxUsd: null, capError: { message: e.message, zero: false } };
+    }
+  }
+  return { maxUsd: cap?.usd ?? null, capError: null };
+}
+
 export function parseConsentFlags(args: readonly string[]): ConsentFlags {
   const end = args.indexOf('--');
   const opts = end >= 0 ? args.slice(0, end) : args;
-  const usd = Number(flagValue(opts, ['--max-usd', '--max-cost']));
   return {
     yes: opts.includes('--yes'),
-    maxUsd: Number.isFinite(usd) && usd > 0 ? usd : null,
+    ...readCap(opts),
     expect: flagValue(opts, ['--expect']),
     apply: opts.includes('--apply') || opts.includes('--trust'),
     nonInteractive: opts.includes('--non-interactive'),
@@ -264,6 +294,12 @@ export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}):
   const pre = env.preapprovals ?? readConsentPreapprovals();
   const tokenmax = req.effects.includes('paid') && await spendPostureIsTokenmax(env);
   const vias = req.effects.map(e => coverEffect(e, req, { flags, pre, tokenmax }));
+  // #13605: a cap the user typed is used or refused, never replaced by a derived one. An unapproved run still gets the consent payload.
+  if (flags.capError && !(req.zero_cap && flags.capError.zero) && req.effects.includes('paid')
+    && (vias.every(v => v !== null) || (env.interactive ?? isInteractive()))) {
+    throw opError('invalid_params', `${req.command}: ${flags.capError.message} Nothing ran and nothing was spent.`,
+      'Pass the cap as a plain number with a point and no currency sign, for example --max-usd 1.50.');
+  }
   let via: Via;
   if (vias.every((v): v is Via => v !== null)) {
     via = VIA_ORDER.find(v => vias.includes(v))!;

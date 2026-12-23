@@ -29,6 +29,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { intFlagValue, numberFlagValue } from '../cli/flag-values.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { resolveModel, resolveTierDefault } from '../core/model-config.ts';
 import {
@@ -129,8 +130,8 @@ export function parseFlags(args: string[]): ParsedFlags {
     else if (arg === '--from-capture') f.fromCapture = true;
     else if (arg === '--top-k') f.topK = Number.parseInt(next(), 10);
     else if (arg === '--judge') f.judge = next();
-    else if (arg === '--limit') f.limit = Number.parseInt(next(), 10);
-    else if (arg === '--budget-usd') { f.budgetUsd = Number.parseFloat(next()); f.budgetUsdExplicit = true; }
+    else if (arg === '--limit') f.limit = intFlagValue(next(), arg, { min: 1, example: 50 });
+    else if (arg === '--budget-usd') { f.budgetUsd = numberFlagValue(next(), arg, { min: 0, example: 2.5 }); f.budgetUsdExplicit = true; }
     else if (arg === '--output') f.output = next();
     else if (arg === '--max-pair-chars') f.maxPairChars = Number.parseInt(next(), 10);
     else if (arg === '--sampling') {

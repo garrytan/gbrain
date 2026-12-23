@@ -183,7 +183,7 @@ function parseArgs(args: string[]): ParsedArgs {
         i++;
         break;
       case '--max-usd':
-        if (next === undefined) break;
+        if (next === undefined) throw new Error('--max-usd requires a value');
         out.maxUsd = parseFloatStrict(next);
         i++;
         break;
