@@ -76,6 +76,7 @@ const sendChecks = new AsyncLocalStorage<() => Promise<void>>();
  * It takes no hold, so unlike a guard it leaves the SDK's own quick retries on.
  */
 export function withAISendCheck<T>(check: () => Promise<void>, run: () => Promise<T>): Promise<T> { return sendChecks.run(check, run); }
+export function hasAISendCheck(): boolean { return sendChecks.getStore() !== undefined; }
 export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
 
 /**
