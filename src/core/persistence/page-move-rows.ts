@@ -11,35 +11,43 @@
  * test/pages-move.test.ts compares the three lists with the tables of the live schema, so a new table has to be placed.
  */
 import type { BrainEngine } from '../engine.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { privacyPartSql } from '../search/private-visibility.ts';
 import { resealPageOriginals } from '../secret-store/store.ts';
 
-export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number }
+/** `opens`: the page leaves someone's private source and is opened on purpose. */
+export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number; opens: boolean }
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
 /** Binds the `:name` parameters a statement uses, so none is sent unused (Postgres cannot type those). */
 function bind(sql: string, keys: MoveKeys): [string, unknown[]] {
   const params: unknown[] = [], at = new Map<string, number>();
-  const text = sql.replace(/(?<!:):(from_incarnation|to_incarnation|from|to|slug|page_id)\b/g, (_, name: keyof MoveKeys) => {
+  const text = sql.replace(/(?<!:):(from_incarnation|to_incarnation|from|to|slug|page_id)\b/g, (_, name: Exclude<keyof MoveKeys, 'opens'>) => {
     if (!at.has(name)) at.set(name, params.push(keys[name]));
     return `$${at.get(name)}::${name === 'page_id' ? 'bigint' : name.endsWith('incarnation') ? 'uuid' : 'text'}`;
   });
   return [text, params];
 }
 
-/** A fact that lives on the page: written in its facts table, or saved about it with no page of its own. */
-export const ownFactSql = (f: string) => `(${f}.source_id = :from AND (${f}.source_markdown_slug = :slug OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug)))`;
-/** A fact another page holds about this one: it stays with that page. */
-export const foreignFactSql = (f: string) => `(${f}.source_id = :from AND ${f}.entity_slug = :slug AND ${f}.source_markdown_slug IS NOT NULL AND ${f}.source_markdown_slug <> :slug)`;
+/**
+ * A fact that lives on the page: written in its facts table, or saved about it with no page of its own. A page that is
+ * opened on purpose takes only the first kind: opening a page says nothing about what the private source remembers besides it.
+ */
+const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.source_id = ${source} AND (${f}.source_markdown_slug = :slug${opens ? '' : ` OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug)`}))`;
+/** A fact that names the page, by its slug or as the bare name `recall` reads as that page. */
+const aboutSql = (f: string) => `${f}.source_id = :from AND (${f}.entity_slug = :slug OR (:slug IN (${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}) AND strpos(${f}.entity_slug, '/') = 0))`;
+/** What another page, or the private source itself, holds about this page: it stays. */
+const foreignFactSql = (f: string, opens: boolean) => `(${aboutSql(f)} AND NOT COALESCE(${ownFactSql(f, opens)}, false))`;
 const GENERATION_KEYS = "ARRAY['source_slug:' || :slug, 'depth:' || :slug, 'page:' || :slug || ':conversation']";
 
 const bySlug = (table: string, column = 'slug', free = '') => `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND t.${column} = :slug${free}`;
 const byPage = (table: string) => `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND t.page_id = :page_id`;
 
 /** Copied before anything moves: the guards on `facts` read these in the source a fact enters. */
-const COPIES: ReadonlyArray<readonly [table: string, sql: string]> = [
+const copies = (opens: boolean): ReadonlyArray<readonly [table: string, sql: string]> => [
   ['fact_withdrawals', `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at)
     SELECT :to, w.visibility, w.subject, w.fact_hash, w.withdrawn_at FROM fact_withdrawals w WHERE w.source_id = :from AND (w.subject = :slug
-      OR EXISTS (SELECT 1 FROM facts f WHERE ${ownFactSql('f')} AND f.visibility = w.visibility AND w.subject IN ('*', f.entity_slug)
+      OR EXISTS (SELECT 1 FROM facts f WHERE ${ownFactSql('f', opens)} AND f.visibility = w.visibility AND w.subject IN ('*', f.entity_slug)
         AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))))
     ON CONFLICT DO NOTHING`],
   ['fact_purges', `INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at)
@@ -51,8 +59,8 @@ const COPIES: ReadonlyArray<readonly [table: string, sql: string]> = [
 ];
 
 /** Run in this order after the page row changed its source. */
-const MOVES: ReadonlyArray<readonly [table: string, sql: string]> = [
-  ['facts', `UPDATE facts t SET source_id = :to WHERE ${ownFactSql('t')}`],
+const moves = (opens: boolean): ReadonlyArray<readonly [table: string, sql: string]> => [
+  ['facts', `UPDATE facts t SET source_id = :to WHERE ${ownFactSql('t', opens)}`],
   ['derived_generation_attempts', `UPDATE derived_generation_attempts t SET source_id = :to WHERE t.source_id = :from AND t.owner_key = ANY(${GENERATION_KEYS})`],
   ['derived_generation_activations', `UPDATE derived_generation_activations t SET source_id = :to WHERE t.source_id = :from AND t.owner_key = ANY(${GENERATION_KEYS})`],
   ['derived_generations', `UPDATE derived_generations t SET source_id = :to WHERE t.source_id = :from AND t.owner_key = ANY(${GENERATION_KEYS})`],
@@ -76,7 +84,9 @@ const MOVES: ReadonlyArray<readonly [table: string, sql: string]> = [
   ['wanted_links', 'UPDATE wanted_links t SET source_id = :to WHERE t.source_id = :from AND t.origin_page_id = :page_id'],
   ['context_volunteer_events', bySlug('context_volunteer_events')],
   ...(['needs_rederive', 'derivation_inputs'] as const).map(table => [table, `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND ((t.derived_table = 'pages' AND t.derived_id = :page_id::text)
-    OR (t.derived_table = 'facts' AND t.derived_id IN (SELECT f.id::text FROM facts f WHERE f.source_id = :to AND (f.source_markdown_slug = :slug OR (f.source_markdown_slug IS NULL AND f.entity_slug = :slug)))))`] as const),
+    OR (t.derived_table = 'facts' AND t.derived_id IN (SELECT f.id::text FROM facts f WHERE ${ownFactSql('f', opens, ':to')}))
+    OR (t.derived_table IN ('takes', 'timeline_entries') AND t.derived_id IN (SELECT k.id::text FROM takes k WHERE t.derived_table = 'takes' AND k.page_id = :page_id
+      UNION ALL SELECT e.id::text FROM timeline_entries e WHERE t.derived_table = 'timeline_entries' AND e.page_id = :page_id)))`] as const),
 ];
 
 /** Tables that name a source and a page (by slug or id) and whose rows a move leaves where they are. */
@@ -110,7 +120,7 @@ export const STAYS: Readonly<Record<string, string>> = {
   page_segment_derivation_purges: 'only pages stored in segments, which do not move',
 };
 
-export const movedTables = (): string[] => [...new Set([...MOVES, ...COPIES].map(([table]) => table))];
+export const movedTables = (): string[] => [...new Set([...moves(false), ...copies(false)].map(([table]) => table))];
 
 /** Rows left in the target under this page's name (a purged page's, for example) that the move would mix with its own. */
 export async function targetLeftovers(exec: Exec, keys: MoveKeys): Promise<string[]> {
@@ -123,8 +133,8 @@ export async function targetLeftovers(exec: Exec, keys: MoveKeys): Promise<strin
 
 export interface MoveCounts { facts: number; facts_elsewhere: number; loops_kept: number }
 export async function moveCounts(exec: Exec, keys: MoveKeys): Promise<MoveCounts> {
-  const [row] = await exec.executeRaw<{ facts: string; elsewhere: string; loops: string }>(...bind(`SELECT (SELECT count(*) FROM facts f WHERE ${ownFactSql('f')} AND f.expired_at IS NULL) AS facts,
-    (SELECT count(*) FROM facts f WHERE ${foreignFactSql('f')} AND f.expired_at IS NULL) AS elsewhere,
+  const [row] = await exec.executeRaw<{ facts: string; elsewhere: string; loops: string }>(...bind(`SELECT (SELECT count(*) FROM facts f WHERE ${ownFactSql('f', keys.opens)} AND f.expired_at IS NULL) AS facts,
+    (SELECT count(*) FROM facts f WHERE ${foreignFactSql('f', keys.opens)} AND f.expired_at IS NULL) AS elsewhere,
     (SELECT count(*) FROM open_loops l JOIN open_loops o ON o.source_id = :to AND o.dedup_key = l.dedup_key WHERE l.source_id = :from AND l.page_slug = :slug) AS loops`, keys));
   return { facts: Number(row!.facts), facts_elsewhere: Number(row!.elsewhere), loops_kept: Number(row!.loops) };
 }
@@ -135,7 +145,10 @@ export async function moveCounts(exec: Exec, keys: MoveKeys): Promise<MoveCounts
  */
 export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ facts: number[] }> {
   const run = (sql: string) => tx.executeRaw<Record<string, unknown>>(...bind(sql, keys));
-  for (const [, sql] of COPIES) await run(sql);
+  // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it.
+  const [page] = await run(`SELECT NOT ${privacyPartSql('p')} AS hidden FROM pages p WHERE p.id = :page_id`);
+  if (page!.hidden === true) await run(`UPDATE facts t SET visibility = 'private' WHERE ${foreignFactSql('t', keys.opens)} AND t.visibility = 'world'`);
+  for (const [, sql] of copies(keys.opens)) await run(sql);
   // A trigger forgets that the page was already read for atoms when its source changes, and reading it again costs money.
   const scanned = await run('SELECT to_jsonb(s) AS state FROM extract_atoms_page_state s WHERE s.page_id = :page_id');
   await run(`UPDATE pages p SET source_id = :to, source_path = NULL, withheld_source_path = NULL, database_only_reason = NULL,
@@ -145,7 +158,7 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
       [JSON.stringify(scanned.map(row => ({ ...row.state as object, source_incarnation: keys.to_incarnation })))]);
   }
   let facts: number[] = [];
-  for (const [table, sql] of MOVES) {
+  for (const [table, sql] of moves(keys.opens)) {
     const rows = await run(table === 'facts' ? `${sql} RETURNING t.id` : sql);
     if (table === 'facts') facts = rows.map(row => Number(row.id));
   }

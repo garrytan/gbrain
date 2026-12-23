@@ -211,6 +211,102 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     expect(await seen(owner)).toEqual({ 'notes/unmarked': true, 'notes/shared': true, 'notes/origin': true, 'notes/made': true });
   }), 240_000);
 
+  test('a page that is private only through where it is stays hidden, and a page limited to readers or kept by an owner-only source does not move', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
+    await setOwner(engine, 'owner-example');
+    const colleague = await mintMemberToken(engine, 'colleague', 'alice-example', ['default', 'private']);
+    const reads = async (slug: string) => !(await callWithToken(engine, colleague, 'get_page', { slug })).isError;
+    const origin = await put('default', 'notes/origin', page('Origin', 'Open first.'));
+    await put('default', 'atoms/idea', '---\ntype: atom\ntitle: Idea\nsource_slug: notes/origin\nvisibility: world\n---\n\nAn idea from the origin.\n');
+    await settleManagedGitEffects(engine);
+    await op('put_page').handler({ engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as OperationContext,
+      { slug: 'notes/origin', content: page('Origin', 'The saffron plan.', PRIVATE), expected_revision: origin.revision, request_id: randomUUID(), wait_ms: 30_000 });
+    for (const name of ['made', 'together']) await put('default', `notes/${name}`, page(name, 'From the saffron plan.', 'derived_from: notes/origin\n'));
+    await settleManagedGitEffects(engine);
+    const slugs = ['notes/made', 'atoms/idea', 'notes/together', 'notes/origin'];
+    const seen = async () => (await Promise.all(slugs.map(reads))).filter(Boolean).length;
+    expect(await seen()).toBe(0);
+    const { preview } = await move(engine, ['notes/made', 'atoms/idea'], 'default', 'private', '--open');
+    expect(preview.pages).toMatchObject([{ private: true, marks_private: 'origin_stays' }, { private: true, marks_private: 'origin_stays' }]);
+    expect(await seen()).toBe(0);
+    await move(engine, ['notes/origin', 'notes/together'], 'default', 'private');
+    expect([await seen(), (await where(engine, 'notes/together')).map(row => row.source_id)]).toEqual([0, ['private']]);
+
+    await put('default', 'notes/limited', page('Limited', 'For one reader.', 'readable_by: [owner-example]\n'));
+    await put('default', 'notes/from-limited', page('From limited', 'From the limited page.', 'derived_from: notes/limited\n'));
+    await settleManagedGitEffects(engine);
+    const { doc } = await cli(engine, 'notes/limited', 'notes/from-limited', '--from', 'default', '--to', 'private');
+    expect(doc.blocked.map((entry: any) => entry.code)).toEqual(['access_rule', 'access_rule']);
+    await engine.updateSourceConfig('private', { owner_only: true });
+    for (const [from, to] of [['private', 'default'], ['default', 'private']]) expect(await cli(engine, 'notes/made', '--from', from!, '--to', to!)).toMatchObject({ doc: { error: 'invalid_params' }, verdict: 2 });
+  }, { private: { private_to: null } }), 240_000);
+
+  test('facts about the page that stay behind don\'t open, and facts the private source remembered on its own don\'t leave with it', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
+    await setOwner(engine, 'owner-example');
+    const colleague = await mintMemberToken(engine, 'colleague', 'alice-example', ['default']);
+    let rows = 100;
+    const store = (fact: string, sourceId: string, entity: string, on: string | null) => engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () =>
+      tx.insertFacts([{ fact, entity_slug: entity, source: 'test', source_markdown_slug: on, visibility: 'world', row_num: ++rows } as never], { source_id: sourceId }), TEST_WRITE_ATTRIBUTION));
+    const recalled = async (entity: string) => JSON.stringify((await callWithToken(engine, colleague, 'recall', { entity })).body);
+    await put('default', 'people/hush-example', page('Hush Example', 'Hush.', PRIVATE));
+    await put('default', 'notes/weekly', page('Weekly', 'A meeting.'));
+    await store('Hush is worth a marigold.', 'default', 'people/hush-example', 'notes/weekly');
+    await store('Hush likes saffron.', 'default', 'hush-example', 'notes/weekly');
+    await put('default', 'people/bob-example', page('Bob Example', 'Bob.'));
+    await store('Bob likes tea.', 'default', 'people/bob-example', 'people/bob-example');
+    await store('Bob hid a walrus.', 'private', 'people/bob-example', null as never);
+    await settleManagedGitEffects(engine);
+    const hidden = async () => { for (const entity of ['people/hush-example', 'hush-example']) expect(await recalled(entity)).not.toMatch(/marigold|saffron/); };
+    await hidden();
+    await move(engine, ['people/hush-example'], 'default', 'private');
+    await hidden();
+    expect(await recalled('people/bob-example')).toContain('Bob likes tea.');
+
+    const there = await move(engine, ['people/bob-example'], 'default', 'private');
+    // The page was open, so the way back opens it again; the command says so itself.
+    expect(there.applied.undo).toContain('--open');
+    expect(await recalled('people/bob-example')).not.toContain('Bob likes tea.');
+    const { preview } = await move(engine, ['people/bob-example'], 'private', 'default', '--open');
+    expect(preview.pages[0].counts).toMatchObject({ facts: 1, facts_elsewhere: 1 });
+    expect(await recalled('people/bob-example')).toContain('Bob likes tea.');
+    expect(await recalled('people/bob-example')).not.toContain('walrus');
+    expect(await engine.executeRaw("SELECT source_id FROM facts WHERE fact LIKE '%walrus%'")).toEqual([{ source_id: 'private' }]);
+  }), 240_000);
+
+  test('nothing is embedded for the move, records of takes and dated entries come along, and a db_only folder of the target keeps the page without a file', () => twoSources(databaseUrl, async ({ engine, ctx, other, put }) => {
+    await put('default', 'notes/plan', page('Plan', 'The plan.', PRIVATE));
+    await put('default', 'kept/plan', page('Kept plan', 'The other plan.', PRIVATE));
+    await op('takes_add').handler(ctx, { slug: 'notes/plan', claim: 'The plan holds', kind: 'bet', holder: 'brain', request_id: randomUUID() });
+    await op('add_timeline_entry').handler(ctx, { slug: 'notes/plan', date: '2026-10-01', summary: 'Planned.', request_id: randomUUID() });
+    await settleManagedGitEffects(engine);
+    const [{ take, entry }] = await engine.executeRaw<{ take: string; entry: string }>(`SELECT (SELECT t.id::text FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.slug='notes/plan') AS take, (SELECT e.id::text FROM timeline_entries e JOIN pages p ON p.id=e.page_id WHERE p.slug='notes/plan') AS entry`) as [{ take: string; entry: string }];
+    for (const [table, id] of [['takes', take], ['timeline_entries', entry]]) await engine.executeRaw(`INSERT INTO needs_rederive(source_id, derived_table, derived_id, reason) VALUES ('default', $1, $2, 'test')`, [table, id]);
+    writeFileSync(join(other, 'gbrain.yml'), 'storage:\n  db_only:\n    - kept/\n');
+    git(other, 'add', 'gbrain.yml'); git(other, 'commit', '-qm', 'storage');
+    const { preview, applied } = await move(engine, ['notes/plan', 'kept/plan'], 'default', 'private');
+    expect(preview.pages.map((item: any) => item.new_path)).toEqual(['notes/plan.md', null]);
+    expect(existsSync(join(other, 'kept/plan.md'))).toBe(false);
+    expect(await engine.executeRaw("SELECT DISTINCT source_id FROM needs_rederive WHERE reason='test'")).toEqual([{ source_id: 'private' }]);
+    expect(await engine.executeRaw(`SELECT e.kind FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.kind='embedding' AND r.request_id = ANY($1::uuid[])`, [applied.pages.map((item: any) => item.request_id)])).toEqual([]);
+  }), 240_000);
+
+  test('an old file the first run could not remove is removed by the next run', () => twoSources(databaseUrl, async ({ engine, root, put }) => {
+    await put('default', 'notes/plan', page('Plan', 'The plan.', PRIVATE));
+    await settleManagedGitEffects(engine);
+    const preview = async () => (await cli(engine, 'notes/plan', '--from', 'default', '--to', 'private')).doc;
+    const apply = async () => cli(engine, 'notes/plan', '--from', 'default', '--to', 'private', '--apply', '--expect', (await preview()).hash);
+    installFaultHook(async point => { if (point === 'consumer:preparing' && (await where(engine, 'notes/plan')).some(row => row.source_id === 'private')) throw Object.assign(new Error('made-up failure'), { code: 'invalid_params' }); });
+    try { expect(await apply()).toMatchObject({ verdict: 1, doc: { pages: [{ status: 'moved_old_file_kept' }] } }); } finally { installFaultHook(undefined); }
+    expect(existsSync(join(root, 'notes/plan.md'))).toBe(true);
+    expect(await preview()).toMatchObject({ pages: [], old_files: [{ slug: 'notes/plan', path: 'notes/plan.md' }] });
+    expect(await apply()).toMatchObject({ verdict: null, doc: { status: 'moved', pages: [{ slug: 'notes/plan', status: 'moved' }] } });
+    for (const source of SOURCES) await settleManagedGitEffects(engine, source);
+    await sync(engine);
+    expect([existsSync(join(root, 'notes/plan.md')), atHead(root, 'notes/plan.md')]).toEqual([false, null]);
+    expect(await where(engine, 'notes/plan')).toMatchObject([{ source_id: 'private' }]);
+  }), 240_000);
+
   test('a moved page still links to the shared source after its next save', () => twoSources(databaseUrl, async ({ engine, ctx, put }) => {
     await put('default', 'people/bob-example', page('Bob Example', 'Bob.'));
     await put('default', 'notes/plan', page('Plan', 'Ask [[people/bob-example]].', PRIVATE));

@@ -39,6 +39,7 @@ export function parseMoveArgs(args: readonly string[]): MoveArgs {
 
 const command = (a: MoveArgs) => ['gbrain', 'pages', 'move', ...a.slugs, '--from', a.from, '--to', a.to, ...(a.open ? ['--open'] : [])];
 const historyNote = (from: string) => `The commits of ${from} so far still hold these texts, and so does every copy of that repository.`;
+const movable = (plan: MovePlan): boolean => plan.pages.length + plan.old_files.length > 0;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function describePlan(plan: MovePlan, args: MoveArgs): string {
@@ -47,13 +48,15 @@ function describePlan(plan: MovePlan, args: MoveArgs): string {
     const notes = [page.old_file ? (page.new_path === page.old_file.path ? `file ${page.new_path}` : `file ${page.old_file.path} -> ${page.new_path}`) : page.new_path ? `gets the file ${page.new_path}` : 'no file, only in the database',
       ...(page.counts.facts ? [plural(page.counts.facts, 'fact')] : []), ...(page.private ? ['private'] : []), ...(page.made_from ? [`made from ${page.made_from}`] : [])];
     lines.push(`  ${page.slug} (${notes.join(', ')})`);
-    if (page.marks_private) lines.push(`    gets visibility: private first, because ${plan.from} is a private source; --open leaves it without the mark`);
-    if (page.counts.facts_elsewhere) lines.push(`    ${plural(page.counts.facts_elsewhere, 'fact')} about it on other pages of ${plan.from} stay there`);
+    if (page.marks_private === 'leaves_private_source') lines.push(`    gets visibility: private first, because ${plan.from} is a private source; --open leaves it without the mark`);
+    if (page.marks_private === 'origin_stays') lines.push('    gets visibility: private first, because it is private only through the page it was made from');
+    if (page.counts.facts_elsewhere) lines.push(`    ${plural(page.counts.facts_elsewhere, 'fact')} about it that ${page.counts.facts_elsewhere === 1 ? 'isn\'t' : 'aren\'t'} on the page ${page.counts.facts_elsewhere === 1 ? 'stays' : 'stay'} in ${plan.from}`);
     if (page.counts.loops_kept) lines.push(`    ${plural(page.counts.loops_kept, 'open loop')} already in ${plan.to} stay as they are`);
   }
   if (plan.blocked.length) lines.push(`Can't move ${plural(plan.blocked.length, 'page')}:`, ...plan.blocked.map(b => `  ${b.slug}: ${b.why} ${b.fix}`));
   if (plan.already_moved.length) lines.push(`Already in ${plan.to}: ${plan.already_moved.join(', ')}`);
-  if (plan.pages.length) lines.push(historyNote(plan.from), `To move them: ${shellQuote([...command(args), '--apply', '--expect', plan.hash])}`);
+  if (plan.old_files.length) lines.push(`Would remove from ${plan.from} what an earlier run left there: ${plan.old_files.map(file => file.path).join(', ')}`);
+  if (movable(plan)) lines.push(historyNote(plan.from), `To ${plan.pages.length ? 'move them' : 'remove it'}: ${shellQuote([...command(args), '--apply', '--expect', plan.hash])}`);
   return lines.join('\n');
 }
 
@@ -71,17 +74,19 @@ export async function runPagesMove(engine: BrainEngine, args: string[]): Promise
     const parsed = parseMoveArgs(args);
     const plan = await planPageMove(engine, parsed);
     if (!parsed.apply) {
-      console.log(json ? JSON.stringify({ status: 'preview', ...plan, apply: plan.pages.length ? [...command(parsed), '--apply', '--expect', plan.hash] : null, history_kept: plan.from }) : describePlan(plan, parsed));
+      console.log(json ? JSON.stringify({ status: 'preview', ...plan, apply: movable(plan) ? [...command(parsed), '--apply', '--expect', plan.hash] : null, history_kept: plan.from }) : describePlan(plan, parsed));
       if (!plan.pages.length && plan.blocked.length) setCliExitVerdict(1);
       return;
     }
     if (parsed.expect !== plan.hash) throw opError('preview_changed', 'The pages changed since that preview.', `Look at a new one: ${shellQuote(command(parsed))}. Nothing was moved.`);
     const outcomes = await applyPageMove(engine, plan);
-    const undo = ['gbrain', 'pages', 'move', ...outcomes.filter(o => o.status.startsWith('moved')).map(o => o.slug), '--from', plan.to, '--to', plan.from];
+    const undo = ['gbrain', 'pages', 'move', ...outcomes.filter(o => o.status.startsWith('moved')).map(o => o.slug), '--from', plan.to, '--to', plan.from,
+      // A page that was open goes back open; one that was private carries its own mark by now.
+      ...(plan.pages.some(page => !page.private) ? ['--open'] : [])];
     if (json) console.log(JSON.stringify({ status: outcomes.every(o => o.status === 'moved') ? 'moved' : 'partial', from: plan.from, to: plan.to, pages: outcomes, blocked: plan.blocked, history_kept: plan.from, undo }));
     else {
       console.log([...outcomes.map(o => `${o.slug}: ${OUTCOME[o.status](o, plan)}`), ...plan.blocked.map(b => `${b.slug}: not moved: ${b.why} ${b.fix}`), historyNote(plan.from),
-        ...(undo.length > 7 ? [`To undo: ${shellQuote(undo)}`] : [])].join('\n'));
+        ...(outcomes.some(o => o.status.startsWith('moved')) ? [`To undo: ${shellQuote(undo)}`] : [])].join('\n'));
     }
     if (outcomes.some(o => o.status === 'failed' || o.status === 'moved_old_file_kept')) setCliExitVerdict(1);
     else if (outcomes.some(o => o.status === 'pending')) setCliExitVerdict(10);

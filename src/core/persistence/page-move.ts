@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
@@ -53,6 +54,7 @@ import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { moveCounts, rehomeRows, sharedSecret, targetLeftovers, type MoveCounts, type MoveKeys } from './page-move-rows.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { headBlob } from './pending-import.ts';
+import { isSourceDbOnlySlug } from './source-storage.ts';
 import { awaitExistingMaintenanceRequest, maintenancePreflight, submitDatabaseMaintenanceIntent, submitMaintenanceIntent, type MaintenanceAuthority } from './prepared-maintenance.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 
@@ -63,12 +65,14 @@ export const PAGE_MOVE_LIMIT = 200;
 interface MoveSource { id: string; incarnation: string; config: Record<string, unknown>; kind: string | null; binding: WorktreeBinding | null; root: string | null }
 /** The page's file in its old source: `path` below the source's folder, its bytes at plan time. */
 interface OldFile { path: string; hash: string }
-export type MarkReason = 'leaves_private_source';
+export type MarkReason = 'leaves_private_source' | 'origin_stays';
 
 export interface MovePlanPage {
   slug: string;
   page_id: number;
   revision: string;
+  /** The page's text and fields without its private mark, which an earlier page of the same run may set. */
+  text: string;
   /** Null: the page has no file there (a private page of a strict source, or a note GBrain keeps in the database). */
   old_file: OldFile | null;
   /** Null: the page stays without a file. */
@@ -86,6 +90,8 @@ export interface MovePlan {
   blocked: MoveBlock[];
   /** Pages of an earlier run that already are in the target. */
   already_moved: string[];
+  /** Files of pages already moved that an earlier run could not remove, unchanged since. */
+  old_files: Array<{ slug: string } & OldFile>;
   hash: string;
 }
 export interface MoveOutcome { slug: string; status: 'moved' | 'moved_old_file_kept' | 'moved_old_file_pending' | 'pending' | 'failed'; request_id: string | null; new_path: string | null; git_state: string | null; code?: string; why?: string }
@@ -105,6 +111,8 @@ async function readSource(engine: BrainEngine, id: string): Promise<MoveSource> 
 function assertMovable(source: MoveSource, side: 'from' | 'to'): void {
   if (isConnectorSourceKind(source.kind)) throw opError('invalid_params', `Source ${source.id} is filled by a connector, so its pages can't ${side === 'from' ? 'leave' : 'be joined by others'}.`,
     'A connector writes its pages again on its next run. Point the connector at the other source instead. Nothing was moved.');
+  if (isOwnerOnlySourceConfig(source.config)) throw opError('invalid_params', `Everything in source ${source.id} is for the brain's owner alone (owner_only), so its pages don't move.`,
+    'Save what others may read as a page of the other source. Nothing was moved.');
   if (!source.root || !source.binding) throw opError('owner_unavailable', `Source ${source.id} has no claimed checkout, so its files can't be moved.`,
     `Claim it on the host that has the checkout: gbrain sources writer claim ${source.id} --path <folder>. Nothing was moved.`);
 }
@@ -118,16 +126,25 @@ async function madeOnlyFrom(engine: BrainEngine, sourceId: string, slug: string)
   return (await engine.executeRaw<{ slug: string }>(DERIVED_SQL, [sourceId, slug])).map(row => row.slug);
 }
 
-const keysOf = (from: MoveSource, to: MoveSource, page: { slug: string; page_id: number }): MoveKeys =>
-  ({ from: from.id, to: to.id, from_incarnation: from.incarnation, to_incarnation: to.incarnation, slug: page.slug, page_id: page.page_id });
+const keysOf = (from: MoveSource, to: MoveSource, page: { slug: string; page_id: number }, open: boolean): MoveKeys =>
+  ({ opens: open && leavesPrivate(from, to), from: from.id, to: to.id, from_incarnation: from.incarnation, to_incarnation: to.incarnation, slug: page.slug, page_id: page.page_id });
+
+/** Does a page go out of somebody's private source into one that isn't theirs? */
+const leavesPrivate = (from: Pick<MoveSource, 'config'>, to: Pick<MoveSource, 'config'>): boolean =>
+  privateSourceOwner(from.config) !== null && privateSourceOwner(from.config) !== privateSourceOwner(to.config);
+
+const textOf = ({ page, tags }: PageSnapshot): string => {
+  const { visibility: _, ...frontmatter } = page.frontmatter ?? {};
+  return digest(['page-move-text-v1', page.title, page.type, page.compiled_truth, page.timeline ?? '', frontmatter, [...tags].sort()]);
+};
 
 /** Where the page's file goes: the same place it has now when that names the same page there, else its slug. */
 function targetPath(slug: string, old: OldFile | null): string {
   return old && resolveSlugForPath(old.path) === slug ? old.path : `${slug}.md`;
 }
 
-/** Does an access rule of its source, also one still being applied, decide who reads page `p`? */
-const RULED_SQL = '(p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))';
+/** Is page `p` limited to some readers: by its own label, by the label of a page it was made from, or by a rule of its source, also one still being applied? */
+const RULED_SQL = "(p.frontmatter ? 'readable_by' OR gbrain_access_origin_restricted(p.id::int, p.source_id, p.type, p.frontmatter) OR p.folder_rule_ids IS NOT NULL OR gbrain_access_folder_rules(p.source_id, p.slug) IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug))";
 
 async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string, madeFrom: string | null, open: boolean): Promise<MovePlanPage | MoveBlock | 'already_moved'> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: from.id });
@@ -138,13 +155,13 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
   }
   if (there) return block(slug, 'slug_taken', there.page.deleted_at ? `${to.id} still holds a deleted page with this name.` : `${to.id} already has a page with this name.`,
     there.page.deleted_at ? `Restore it (gbrain restore ${slug} --source ${to.id}) or wait until it is gone for good, 72 hours after it was deleted.` : 'Bring the two texts together in one page and delete the other, then try again.');
-  const page = snapshot.page, pageId = Number(page.id), keys = keysOf(from, to, { slug, page_id: pageId });
+  const page = snapshot.page, pageId = Number(page.id), keys = keysOf(from, to, { slug, page_id: pageId }, open);
   if (isSegmentedPage(page)) return block(slug, 'page_too_large', 'The page is stored in pieces because it is over 1 MiB; such a page can\'t move yet.', 'Leave it where it is, or split it.');
   const [state] = await engine.executeRaw<{ rules: boolean; purged: boolean; git: boolean; content_hash: string | null }>(`SELECT ${RULED_SQL} AS rules,
     EXISTS (SELECT 1 FROM page_purges x WHERE x.source_id=$2 AND x.content_hash=p.content_hash) AS purged,
     EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE r.source_id=p.source_id AND r.slug=p.slug AND e.kind='git' AND e.state IN ('queued','running')) AS git
     FROM pages p WHERE p.id=$1`, [pageId, to.id]);
-  if (state!.rules) return block(slug, 'access_rule', `An access rule of ${from.id} decides who reads this page, and rules don't move with it.`, `Remove the rule for it first: gbrain access rule list --source ${from.id}`);
+  if (state!.rules) return block(slug, 'access_rule', `Only some readers may read this page, or the page it was made from, and that limit doesn't move with it.`, `Take the limit off first: readable_by in the page, or a rule (gbrain access rule list --source ${from.id}).`);
   if (state!.purged) return block(slug, 'purged_content', `This text was erased from ${to.id} for good, so it can't be saved there again.`, `gbrain pages unpurge ${slug} --source ${to.id}`);
   if (state!.git) return block(slug, 'git_pending', 'The page\'s last change is still being committed.', 'Try again in a minute.');
   const leftovers = await targetLeftovers(engine, keys);
@@ -160,17 +177,18 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     return block(slug, 'file_uncommitted', 'The page\'s file isn\'t committed yet.', `Commit it in ${from.root}, then try again.`);
   }
   const markedPrivate = await withoutCallerAccess(() => privacyClassOf(engine, from.id, { id: pageId, slug, type: page.type, frontmatter: page.frontmatter }));
-  const leaving = privateSourceOwner(from.config) !== null && privateSourceOwner(from.config) !== privateSourceOwner(to.config);
+  const leaving = leavesPrivate(from, to);
   const willBePrivate = markedPrivate !== null || (leaving && !open);
   // A strict source that is nobody's private source keeps a private page in the database only, so the page has no file there.
   const withheld = willBePrivate && to.binding!.canonical_git === true && privateSourceOwner(to.config) === null;
-  const newPath = !withheld && (old !== null || !isNeverFiledDerivedPage(slug, page)) ? targetPath(slug, old) : null;
+  const newPath = !withheld && !isSourceDbOnlySlug(to.root!, slug, 'refuse') && (old !== null || !isNeverFiledDerivedPage(slug, page)) ? targetPath(slug, old) : null;
   if (newPath) {
     if (existsSync(join(to.root!, newPath))) return block(slug, 'file_exists', `${to.id} already has a file ${newPath}.`, `Import it (gbrain sync --source ${to.id}) or remove it, then try again.`);
     if (await ignoredTarget(to.root!, join(to.root!, newPath))) return block(slug, 'git_ignored', `The .gitignore of ${to.id} leaves ${newPath} out, so it would never be committed.`, 'Change that .gitignore, then try again.');
   }
-  return { slug, page_id: pageId, revision: snapshot.revision, old_file: old, new_path: newPath, made_from: madeFrom, private: willBePrivate,
-    marks_private: leaving && !open && markedPrivate !== 'private' ? 'leaves_private_source' : null, counts: await moveCounts(engine, keys) };
+  return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, private: willBePrivate,
+    // Private only through the page it was made from, which the target doesn't have.
+    marks_private: markedPrivate === 'lineage_private' ? 'origin_stays' : leaving && !open && markedPrivate !== 'private' ? 'leaves_private_source' : null, counts: await moveCounts(engine, keys) };
 }
 
 /** What a move would do, page by page. Read-only. */
@@ -183,10 +201,10 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     'gbrain sources writer activate --dry-run shows what turning them on does. Nothing was moved.');
   assertMovable(from, 'from'); assertMovable(to, 'to');
   for (const source of [from, to]) if (await sourceMirrorReadOnly(engine, source.id)) throw opError('invalid_params', `Source ${source.id} is a read-only copy of another repository.`, 'GBrain writes and removes no files there. Nothing was moved.');
-  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, pages: [], blocked: [], already_moved: [] };
+  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, pages: [], blocked: [], already_moved: [], old_files: [] };
   const add = async (slug: string, madeFrom: string | null) => {
     const entry = await planPage(engine, from, to, slug, madeFrom, plan.open);
-    if (entry === 'already_moved') plan.already_moved.push(slug);
+    if (entry === 'already_moved') { plan.already_moved.push(slug); plan.old_files.push(...await leftFile(engine, from, to, slug)); }
     else if ('code' in entry) plan.blocked.push(entry);
     else plan.pages.push(entry);
     return typeof entry === 'object' && !('code' in entry);
@@ -200,7 +218,7 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
 }
 
 interface MoveIntent extends Record<string, unknown> {
-  kind: typeof PAGE_MOVE_INTENT; expected_revision: null; path: string | null;
+  kind: typeof PAGE_MOVE_INTENT; expected_revision: null; path: string | null; opens: boolean;
   from: { source_id: string; incarnation: string; page_id: number; revision: string; file: OldFile | null };
   cleanup: { request_id: string; authority: WriteAuthority; worktree_id: string; topology_generation: string } | null;
 }
@@ -211,6 +229,14 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
   const outcomes: MoveOutcome[] = [];
   const failed = (page: MovePlanPage, error: unknown, requestId: string | null = null): MoveOutcome => ({ slug: page.slug, status: 'failed', request_id: requestId, new_path: null, git_state: null,
     code: typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'error', why: error instanceof Error ? error.message : String(error) });
+  for (const file of plan.old_files) {
+    const requestId = randomUUID(), done = { slug: file.slug, request_id: requestId, new_path: file.path, git_state: null };
+    try {
+      const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: true });
+      const receipt = source && await ifSettled(submitMaintenanceIntent(engine, source, file.slug, cleanupIntent(file, plan.to), requestId));
+      outcomes.push({ ...done, status: receipt?.state === 'committed' ? 'moved' : 'moved_old_file_pending' });
+    } catch (error) { outcomes.push({ ...done, status: 'moved_old_file_kept', code: (error as OperationError).code, why: (error as Error).message }); }
+  }
   const batch = `page-move:${plan.hash.slice(0, 16)}`;
   const lost = new Set<string>();
   for (const page of plan.pages) {
@@ -220,6 +246,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
     try {
       const held = (await carryPrivate(engine, [{ id: page.page_id, source_id: plan.from, slug: page.slug }], batch)).get(page.page_id);
       if (held) throw opError('visibility_not_applied', `${held.slug ?? 'A page made from it'} is private only through this page and couldn't be marked private: ${held.reason}`, 'Mark that page private yourself, then try again.');
+      if (page.marks_private) await currentPin(engine, plan.from, page);
       if (page.marks_private) await markPagePrivate(engine, { id: page.page_id, source_id: plan.from, slug: page.slug }, batch);
       const now = await currentPin(engine, plan.from, page);
       // A strict source declares why a page has no file there, and only a write bound to its checkout does that.
@@ -228,7 +255,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
       const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: now.file !== null });
       if (!target || !source || (now.file && !source.binding)) throw opError('owner_unavailable', 'One of the two sources has no writer on this host.', `gbrain sources writer status --source ${plan.from} --json`);
       const intent: MoveIntent = { kind: PAGE_MOVE_INTENT, expected_revision: null, path: page.new_path,
-        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file },
+        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, opens: plan.open && leavesPrivate(from, to),
         cleanup: now.file ? { request_id: randomUUID(), authority: source.writer, worktree_id: source.binding!.worktree_id, topology_generation: String(source.binding!.topology_generation) } : null };
       const receipt = await ifSettled(bound ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
       if (receipt?.state !== 'committed') { lost.add(page.slug); outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
@@ -246,10 +273,23 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan): Promis
 async function currentPin(engine: BrainEngine, sourceId: string, page: MovePlanPage): Promise<{ revision: string; file: OldFile | null }> {
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId });
   const changed = () => opError('changed_since_preview', `${page.slug} changed since the preview.`, 'Look at a new preview and apply that one. The page was not moved.');
-  if (!snapshot || Number(snapshot.page.id) !== page.page_id || (!page.marks_private && snapshot.revision !== page.revision)) throw changed();
+  if (!snapshot || Number(snapshot.page.id) !== page.page_id || (page.marks_private ? textOf(snapshot) !== page.text : snapshot.revision !== page.revision)) throw changed();
   const drift = await liveFileDrift(engine, sourceId, page.slug, snapshot);
   if (drift.still_present !== false) throw changed();
   return { revision: snapshot.revision, file: drift.path && drift.file_hash ? { path: drift.path, hash: drift.file_hash } : null };
+}
+
+const cleanupIntent = (file: OldFile, movedTo: string) =>
+  ({ kind: PAGE_MOVE_CLEANUP_INTENT, expected_revision: null, path: file.path, target: { path: file.path, hash: file.hash, moved_to: movedTo } });
+
+/** The file a moved page left in its old source because its removal failed: at the same path and still byte for byte the page's. */
+async function leftFile(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string): Promise<Array<{ slug: string } & OldFile>> {
+  const page = (await engine.readPageSnapshot(slug, { sourceId: to.id }))?.page;
+  if (!page?.source_path) return [];
+  const [old, now] = [join(from.root!, page.source_path), join(to.root!, page.source_path)];
+  if (!existsSync(old) || !existsSync(now)) return [];
+  const hash = sha256(readFileSync(old));
+  return hash === sha256(readFileSync(now)) ? [{ slug, path: page.source_path, hash }] : [];
 }
 
 /** The receipt, or null while the accepted write is still waiting for its writer. */
@@ -300,7 +340,8 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
   const attribution = publicationAttribution(row);
   const old = { sourceId: from.source_id, slug: row.slug };
   return {
-    observedRevision: null, file, additionalPageKeys: [old],
+    // Its vectors move with it, and a page that has none yet is left to the backfill: nobody asked to pay for it here.
+    observedRevision: null, file, embeddingCurrent: true, additionalPageKeys: [old],
     validate: async tx => {
       const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE', [from.source_id]);
       if (!source || source.archived || source.incarnation !== from.incarnation) throw changedSince(row, 'its source was archived or replaced');
@@ -324,7 +365,7 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
     })), attribution),
     afterEffects: async tx => {
       if (!intent.cleanup || !from.file) return;
-      const cleanup = { kind: PAGE_MOVE_CLEANUP_INTENT, expected_revision: null, path: from.file.path, target: { ...from.file, page_id: from.page_id, moved_to: row.source_id } };
+      const cleanup = cleanupIntent(from.file, row.source_id);
       await admitWriteInTransaction(tx, { principal: intent.cleanup.authority.principal, requestId: intent.cleanup.request_id, operation: 'submit_job', sourceId: from.source_id, sourceIncarnation: from.incarnation,
         slug: row.slug, pageId: null, authority: intent.cleanup.authority, callerIntent: cleanup, intent: cleanup, worktreeId: intent.cleanup.worktree_id, topologyGeneration: intent.cleanup.topology_generation });
     },
@@ -333,7 +374,7 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
 }
 
 const moveKeys = (row: WriteRequest, intent: MoveIntent): MoveKeys => ({ from: intent.from.source_id, to: row.source_id, from_incarnation: intent.from.incarnation,
-  to_incarnation: String(row.source_incarnation), slug: row.slug, page_id: intent.from.page_id });
+  to_incarnation: String(row.source_incarnation), slug: row.slug, page_id: intent.from.page_id, opens: intent.opens === true });
 
 /** The old file's own bytes when the page has one, so the move changes nothing in it; else the page as GBrain writes it. */
 async function targetFile(engine: BrainEngine, row: WriteRequest, intent: MoveIntent, snapshot: PageSnapshot): Promise<NonNullable<PreparedMutation['file']>> {
@@ -355,7 +396,7 @@ async function targetFile(engine: BrainEngine, row: WriteRequest, intent: MoveIn
 
 /** The preparer of PAGE_MOVE_CLEANUP_INTENT: the old file goes, unless someone changed it since. */
 export async function preparePageMoveCleanup(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
-  const pin = row.intent?.target as (OldFile & { page_id: number; moved_to: string }) | undefined;
+  const pin = row.intent?.target as (OldFile & { moved_to: string }) | undefined;
   if (row.authority.remote || !pin || typeof pin.path !== 'string' || typeof pin.hash !== 'string' || !row.worktree_id) {
     throw opError('invalid_params', 'The request does not name the file it removes.', `Request ${row.request_id} changed nothing.`);
   }

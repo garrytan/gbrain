@@ -205,14 +205,17 @@ made from this page alone. A fact you withdrew stays withdrawn in both
 sources. The file goes to the other repository byte for byte, and each
 repository gets its commit.
 
-**What stays.** Facts that other pages hold about it stay with those pages.
+**What stays.** Facts that other pages hold about it stay with those pages;
+if the page is private, they are marked private, so its move doesn't open them.
 The old repository's earlier commits still contain the text, and so does
 every copy of that repository: a move tidies up, it doesn't take back what
 somebody already has.
 
-**Who can read it.** A move opens nothing. A page made from the moved one that
-was private only because of it gets `visibility: private` first. A page that
-leaves a private source gets that mark too, unless you pass `--open`.
+**Who can read it.** A move opens nothing. When a page is private only because
+of the page it was made from, and the two get separated, it gets
+`visibility: private` first. A page that leaves a private source gets that mark
+too, unless you pass `--open`. With `--open`, what the private source remembers
+about it besides the page stays there.
 
 **Links.** Pages in a private source link to pages in the default source as
 usual. A link from a page in the default source to a moved page disappears
@@ -222,15 +225,19 @@ from the graph the next time that page is saved, unless
 **What it refuses,** with the reason and the way out: a name that is taken in
 the other source (also by a page deleted less than 72 hours ago), a file with
 changes that aren't imported yet, a path the other repository ignores, a page
-an access rule covers, a text erased there for good with `--purge`, and a page
+that only some readers may read (`readable_by` or an access rule), a source
+that is all the owner's (`owner_only`), a text erased there for good with `--purge`, and a page
 over 1 MiB.
 
-**The way back** is the same command with the two sources swapped. The output
-of `--apply` prints it.
+**The way back** is the same command with the two sources swapped, plus
+`--open` for a page that everyone could read before. The output of `--apply`
+prints it.
 
 If the old file was edited while the page moved, it stays where it is and the
 command says so. If gbrain stops halfway, the page is already complete in its
-new source, and the old file is removed when the writer runs again.
+new source, and the old file is removed when the writer runs again. If that
+fails, the command says so: run it again before the next sync, which would read
+the old file as a new page.
 
 ## Federation flag
 
