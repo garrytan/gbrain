@@ -58,6 +58,7 @@ export async function atomSendDecision(engine: Pick<BrainEngine, 'getConfig'>, i
     console.error(`[extract_atoms] ${err.message} ${err.suggestion ?? ''}`.trimEnd());
     return 'stop';
   }
+  if (patterns.length === 0) return 'send';
   if (item.kind === 'page' && item.identity && (!page || Number(page.id) !== item.identity.pageId || page.knowledge_revision !== item.identity.revision)) return 'excluded';
   const names = item.kind === 'transcript' ? transcriptNames(item.filePath, [item.root?.path]) : [item.slug, page?.title];
   if (page && !isConversationPage(page)) return 'send';

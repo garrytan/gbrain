@@ -36,7 +36,7 @@ function without(value: unknown, excluded: ReadonlySet<string>): unknown {
 
 export function hideExcludedConversations(engine: BrainEngine, tool: ToolDef): ToolDef {
   return { ...tool, async execute(input, ctx) {
-    await loadConversationExclusions(engine);
+    if ((await loadConversationExclusions(engine)).length === 0) return tool.execute(input, ctx);
     const before = await conversationRevisions(engine);
     const raw = await tool.execute(input, ctx);
     const output = raw === undefined ? raw : JSON.parse(JSON.stringify(raw)) as unknown;

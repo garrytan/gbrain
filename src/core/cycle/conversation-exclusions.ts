@@ -102,7 +102,7 @@ type PageText = Pick<Page, 'slug' | 'type' | 'title' | 'compiled_truth' | 'timel
 
 /** Whether an exclusion keeps this page out, by its body, timeline, slug or title. A conversation stored in segments has no text to test here, so it counts as excluded. */
 export function isExcludedPage(page: PageText, patterns: string[]): boolean {
-  if (!isConversationPage(page)) return false;
+  if (patterns.length === 0 || !isConversationPage(page)) return false;
   return isSegmentedPage(page) || isExcludedConversation([page.compiled_truth ?? '', page.timeline ?? ''], patterns, [page.slug, page.title]);
 }
 
@@ -155,7 +155,7 @@ export async function excludedConversationPages(engine: BrainEngine, where: stri
  */
 export async function excludedConversationSlugs(engine: BrainEngine, slugs: string[], sourceId?: string): Promise<Set<string>> {
   const patterns = await loadConversationExclusions(engine);
-  if (slugs.length === 0) return new Set();
+  if (slugs.length === 0 || patterns.length === 0) return new Set();
   return new Set((await excludedConversationPages(engine, `p.slug = ANY($1::text[])${sourceId ? ' AND p.source_id = $2' : ''}`, sourceId ? [slugs, sourceId] : [slugs], patterns)).map(page => page.slug));
 }
 
@@ -179,12 +179,13 @@ export const isSynthesisChild = (data: Partial<SubagentHandlerData>): boolean =>
  * A synthesis child's check before any model call: its prompt was written when
  * it was queued, so it is refused when the exclusions changed since. A child
  * queued by an older build carries no rules and its prompt can't show what the
- * conversation was tested on, so it is refused too. The next dream run queues
- * the conversation again if it is still allowed.
+ * conversation was tested on, so it is refused too when the owner has a list.
+ * The next dream run queues the conversation again if it is still allowed.
  */
 export async function refuseExcludedSynthesis(engine: BrainEngine, data: SubagentHandlerData): Promise<void> {
   if (!isSynthesisChild(data)) return;
   if (data.exclusion_rules === exclusionRulesId(await loadSynthesisExclusions(engine))) return;
+  if (data.exclusion_rules === undefined && (await loadConversationExclusions(engine)).length === 0) return;
   throw new UnrecoverableError('conversation_exclusions_changed: the conversation exclusions changed since this job was queued, or an older gbrain queued it, so nothing more is sent to a model. ' +
     'The next dream run queues the conversation again if it is still allowed.');
 }
