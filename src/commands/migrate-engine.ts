@@ -1172,8 +1172,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let takesResult: MigrateTakesResult | null = null;
   let filesResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let keptCopied = 0;
-  let loopRowsFailed = 0, filesRowsFailed = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
+  let loopRowsFailed = 0, filesRowsFailed = 0, keptCopied = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     await markCopyRun(targetEngine, run);
