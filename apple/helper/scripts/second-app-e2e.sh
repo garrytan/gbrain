@@ -6,11 +6,11 @@
 #     attachment folder and keychain item
 #   - GBrain Helper's files and keychain item stay as they were, also when the second app claims to be GBrain Helper
 #   - an app that forgets to name itself, or does it too late, stops before it writes anything
-# It installs GBrain Helper and replaces the login keychain, so it refuses to run anywhere else.
+# It installs GBrain Helper and changes the default keychain, so it refuses to run anywhere else.
 set -euo pipefail
 
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(id -un)" = runner ] || {
-  echo "second-app-e2e.sh installs GBrain Helper and replaces the login keychain, so it runs only on a throwaway GitHub runner." >&2
+  echo "second-app-e2e.sh installs GBrain Helper and changes the default keychain, so it runs only on a throwaway GitHub runner." >&2
   exit 1
 }
 
@@ -43,18 +43,17 @@ files() {
   find "$support" "$HOME/Library/Caches/io.gbrain.apple-helper.attachments" 2>/dev/null | sort
 }
 
-# A new login keychain with a known password, so the owner's answer to macOS can be given without a dialog. macOS ties items to
-# one build only in the login keychain, so a keychain by another name wouldn't show whether an update can still read them.
+# A keychain with a known password, so the owner's answer to macOS can be given without a dialog. macOS ties items to one build
+# only in keychains inside ~/Library/Keychains.
 password=made-up
-keychain="$HOME/Library/Keychains/login.keychain-db"
-[ -f "$keychain" ] || die "there is no login keychain here"
-new_login() { security default-keychain -d user -s "$keychain" && security list-keychains -d user -s "$keychain"; }
-trap 'mv -f "$work/login.keychain-db" "$keychain" && new_login' EXIT
-mv "$keychain" "$work/login.keychain-db"
+keychain="$HOME/Library/Keychains/second-app-e2e.keychain-db"
+old_default="$(security default-keychain -d user | sed -e 's/^ *"//' -e 's/"$//')"
+trap 'security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"' EXIT
 security create-keychain -p "$password" "$keychain"
-new_login
 security set-keychain-settings "$keychain"
 security unlock-keychain -p "$password" "$keychain"
+security list-keychains -d user -s "$keychain" "$old_default"
+security default-keychain -d user -s "$keychain"
 
 step "GBrain Helper from before ($before), with send keys"
 [ -z "$(item io.gbrain.apple-helper)" ] || die "there is already a send-keys item here; nothing was changed"
