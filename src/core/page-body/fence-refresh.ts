@@ -9,13 +9,15 @@ import { chunkFenceMarker } from '../eligibility/fence-overlay.ts';
 import { reuseSegmentChunkVectors } from '../import-chunk-reuse.ts';
 import { newFenceChunkBudget } from '../markdown-chunks.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
+import { readEntryState } from './entry-state.ts';
 import { stageOccurrenceChunks } from './ingest.ts';
 import { PROJECTION_LOCK_HOLD_BYTES } from './limits.ts';
 import { planBatch, readRechunkPage, reuseTier } from './rechunk.ts';
 import type { StoredRegion } from './segmenter.ts';
 import type { ManifestRowInput, SegmentChunkInput } from './types.ts';
 
-const holdsFacts = (row: ManifestRowInput) => (row.protectedRegions as StoredRegion[]).some(region => region.kind === 'facts');
+/** A row whose entry state another version wrote cannot be chunked again without resegmenting the page; it keeps its chunks. */
+const holdsFacts = (row: ManifestRowInput) => (row.protectedRegions as StoredRegion[]).some(region => region.kind === 'facts') && readEntryState(row.entryState) !== null;
 
 /** The occurrences of `rows` that hold a facts fence, in batches of at most PROJECTION_LOCK_HOLD_BYTES. */
 function* factsBatches<T extends ManifestRowInput>(rows: readonly T[]): Generator<T[]> {
