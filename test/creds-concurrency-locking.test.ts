@@ -372,3 +372,143 @@ for (let i = 0; i < 6; i++) {
     await expect(deleteCredentialAsync('fireflies', { gbrainHome: dir })).rejects.toThrow();
   });
 });
+
+/** Starts a writer in its own process and stops it after it has read the old file, before it writes. */
+async function pausedWriter(body: string): Promise<{ resume: () => Promise<{ code: number; stderr: string }> }> {
+  const at = join(dir, 'paused');
+  const gate = join(dir, 'go');
+  const script = join(dir, 'paused-writer.ts');
+  writeFileSync(script, `import { existsSync, writeFileSync } from 'node:fs';
+import { FileVaultBackend } from ${JSON.stringify(join(REPO, 'src/core/creds/vault.ts'))};
+import { deleteCredentialAsync, saveCredential } from ${JSON.stringify(join(REPO, 'src/core/connectors/credentials.ts'))};
+const pause = () => {
+  writeFileSync(${JSON.stringify(at)}, '');
+  const end = Date.now() + 20_000;
+  while (!existsSync(${JSON.stringify(gate)}) && Date.now() < end) Bun.sleepSync(5);
+};
+try {
+${body}
+} catch (e) { console.error((e as { code?: string }).code ?? String(e)); process.exit(1); }
+`);
+  const proc = Bun.spawn(['bun', script], { stderr: 'pipe' });
+  children.push(proc);
+  const end = Date.now() + 20_000;
+  while (!existsSync(at)) {
+    if (Date.now() > end || proc.exitCode !== null) throw new Error(`the writer never paused: ${await new Response(proc.stderr).text()}`);
+    await Bun.sleep(5);
+  }
+  return {
+    resume: async () => {
+      writeFileSync(gate, '');
+      const stderr = await new Response(proc.stderr).text();
+      return { code: await proc.exited, stderr: stderr.trim() };
+    },
+  };
+}
+
+function ageLock(target: string): void {
+  const old = new Date(Date.now() - 120_000);
+  utimesSync(`${target}.lock`, old, old);
+}
+
+describe('a writer that slept past its lock', () => {
+  test('does not undo keys saved and removed in the meantime', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.put(makeVaultEntry('exa', 'default', 'fixture-old-exa'));
+    await vault.put(makeVaultEntry('voyage', 'default', 'fixture-removed-voyage'));
+
+    const sleeper = await pausedWriter(`  await new FileVaultBackend(${JSON.stringify(vaultPath)}).put({
+    id: 'demo:late', provider: 'demo', kind: 'api_key', client_ref: 'byo', secret: { token: 'fixture-late' },
+    meta: { account: 'late', connected_at: { toJSON() { pause(); return '2026-12-19T00:00:00.000Z'; } } as unknown as string },
+  });`);
+    ageLock(vaultPath);
+    await vault.put(makeVaultEntry('exa', 'default', 'fixture-new-exa'));
+    expect(await vault.delete('voyage:default')).toBe(true);
+    const saved = readFileSync(vaultPath, 'utf8');
+
+    const late = await sleeper.resume();
+    expect({ exa: (await vault.get('exa:default'))?.secret.token, voyage: await vault.get('voyage:default') }).toEqual({ exa: 'fixture-new-exa', voyage: null });
+    expect(readFileSync(vaultPath, 'utf8')).toBe(saved);
+    expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+    expect(readdirSync(dir).sort()).toEqual(['credentials.json', 'go', 'paused', 'paused-writer.ts']);
+    await vault.put(makeVaultEntry('demo', 'late', 'fixture-late'));
+    expect(await vault.list()).toHaveLength(2);
+  }, 60_000);
+
+  test('saves a refreshed token on top of what was saved in the meantime', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.upsertGrant({ entry: makeVaultEntry('google', 'alice@example.com', 'fixture-google') });
+
+    const sleeper = await pausedWriter(`  let first = true;
+  await new FileVaultBackend(${JSON.stringify(vaultPath)}).casUpdateTokens('google:alice@example.com', 1, {
+    secret: { refresh_token: 'fixture-rotated' },
+    meta: { last_refresh_ok_at: { toJSON() { if (first) pause(); first = false; return '2026-12-19T00:00:00.000Z'; } } as unknown as string },
+  });`);
+    ageLock(vaultPath);
+    await vault.put(makeVaultEntry('exa', 'default', 'fixture-new-exa'));
+
+    expect(await sleeper.resume()).toEqual({ code: 0, stderr: '' });
+    expect((await vault.get('google:alice@example.com'))?.secret.refresh_token).toBe('fixture-rotated');
+    expect((await vault.get('exa:default'))?.secret.token).toBe('fixture-new-exa');
+  }, 60_000);
+
+  test('keeps a newer refresh of the same account', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.upsertGrant({ entry: makeVaultEntry('google', 'alice@example.com', 'fixture-google') });
+
+    const sleeper = await pausedWriter(`  let first = true;
+  await new FileVaultBackend(${JSON.stringify(vaultPath)}).casUpdateTokens('google:alice@example.com', 1, {
+    secret: { refresh_token: 'fixture-older-refresh' },
+    meta: { last_refresh_ok_at: { toJSON() { if (first) pause(); first = false; return '2026-12-19T00:00:00.000Z'; } } as unknown as string },
+  });`);
+    ageLock(vaultPath);
+    await vault.casUpdateTokens('google:alice@example.com', 1, { secret: { refresh_token: 'fixture-newer-refresh' }, meta: {} });
+
+    expect(await sleeper.resume()).toEqual({ code: 0, stderr: '' });
+    expect((await vault.get('google:alice@example.com'))?.secret.refresh_token).toBe('fixture-newer-refresh');
+  }, 60_000);
+
+  test('does not replace a newer connector login', async () => {
+    const target = credentialPath('slack', dir);
+    const sleeper = await pausedWriter(`  saveCredential({ provider: 'slack', strategy: 'api-token', accessToken: 'fixture-late', savedAt: { toJSON() { pause(); return '2026-12-19T00:00:00.000Z'; } } as unknown as string }, ${JSON.stringify(dir)});`);
+    ageLock(target);
+    await saveCredentialAsync({ provider: 'slack', strategy: 'api-token', accessToken: 'fixture-new', savedAt: '2026-12-19T00:01:00.000Z' }, { gbrainHome: dir });
+
+    const late = await sleeper.resume();
+    expect(loadCredential('slack', dir)?.accessToken).toBe('fixture-new');
+    expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+  }, 60_000);
+
+  test('does not delete a newer connector login', async () => {
+    const target = credentialPath('slack', dir);
+    const old = { provider: 'slack' as const, strategy: 'api-token' as const, accessToken: 'fixture-old', savedAt: '2026-12-19T00:00:00.000Z' };
+    await saveCredentialAsync(old, { gbrainHome: dir });
+    const sleeper = await pausedWriter(`  await deleteCredentialAsync('slack', { gbrainHome: ${JSON.stringify(dir)}, get expectedGeneration() { pause(); return 1; } });`);
+    ageLock(target);
+    await saveCredentialAsync({ ...old, accessToken: 'fixture-new' }, { gbrainHome: dir });
+
+    const late = await sleeper.resume();
+    expect(loadCredential('slack', dir)?.accessToken).toBe('fixture-new');
+    expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+  }, 60_000);
+
+  test('a login saved during a paused delete gets a new generation and stays', async () => {
+    const target = credentialPath('slack', dir);
+    const login = { provider: 'slack' as const, strategy: 'api-token' as const, accessToken: 'fixture-one', savedAt: '2026-12-19T00:00:00.000Z' };
+    await saveCredentialAsync(login, { gbrainHome: dir });
+    const sleeper = await pausedWriter(`  let reads = 0;
+  await deleteCredentialAsync('slack', { get gbrainHome() { if (++reads === 5) pause(); return ${JSON.stringify(dir)}; } });`);
+    ageLock(target);
+    await saveCredentialAsync({ ...login, accessToken: 'fixture-two' }, { gbrainHome: dir });
+
+    const late = await sleeper.resume();
+    expect(loadCredential('slack', dir)).toMatchObject({ accessToken: 'fixture-two', grantGeneration: 2 });
+    expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+    expect(await deleteCredentialAsync('slack', { gbrainHome: dir })).toBe(true);
+    await saveCredentialAsync(login, { gbrainHome: dir });
+    expect(loadCredential('slack', dir)?.grantGeneration).toBe(3);
+  }, 60_000);
+});
