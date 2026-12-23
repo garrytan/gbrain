@@ -123,14 +123,15 @@ export async function dispatchAutopilotTick(
     // Track time since last full cycle for the 60-min floor.
     const minutesSinceLastFull = (Date.now() - state.lastFullCycleAt) / 60000;
 
-    const shouldFullCycle = shouldRunAutopilotFullCycle({
+    const cyclePolicy = {
       score,
       planLength: plan.length,
       estimatedSeconds: estTotal,
       minutesSinceLastFull,
-    });
-
+    };
+    const shouldFullCycle = shouldRunAutopilotFullCycle(cyclePolicy);
     const shouldSleep = shouldSleepHealthyAutopilot(score, plan.length, minutesSinceLastFull);
+    let submitTargeted = !shouldSleep && !shouldFullCycle;
 
     if (shouldSleep) {
       if (jsonMode) {
@@ -218,7 +219,12 @@ export async function dispatchAutopilotTick(
       // starve the targeted-plan path for the whole in-flight window.
       // (all_sources_handled subsumes all_sources_fresh: fresh + locally
       // skipped === every source.)
-      if (
+      if (result.skipped_cap.length > 0) {
+        // Keep the next tick due, even if a low score triggered this fan-out early.
+        state.lastFullCycleAt = 0;
+        // A sustained backlog must still leave room for the ordinary short repairs.
+        submitTargeted = !shouldRunAutopilotFullCycle({ ...cyclePolicy, minutesSinceLastFull: 0 });
+      } else if (
         result.dispatched.length > 0 ||
         result.coalesced.length > 0 ||
         result.legacy_fallback ||
@@ -249,7 +255,8 @@ export async function dispatchAutopilotTick(
           `(score=${score}, max=${fanoutMax})`,
         );
       }
-    } else {
+    }
+    if (submitTargeted) {
       // Small targeted plan — submit individual handlers per step.
       // Recommendation keys stay stable for doctor/remediate checkpoints;
       // Autopilot adds the dispatch interval so completed rows cannot hold
