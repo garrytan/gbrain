@@ -15972,6 +15972,7 @@ function roundTrip(socketPath, requestLine, timeoutMs) {
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket;
     sock.setTimeout(ms);
+    sock.setEncoding("utf8");
     sock.once("connect", () => {
       if (settled)
         return;
@@ -15983,7 +15984,7 @@ function roundTrip(socketPath, requestLine, timeoutMs) {
       }
     });
     sock.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      buf += chunk;
       if (buf.length > MAX_MSG_BYTES)
         return finish(IPC_UNAVAILABLE);
       const nl = buf.indexOf(`

@@ -1113,7 +1113,7 @@ async function runSingleSourceSync(
     // Monthly backup-coverage: the sync CLI legitimately holds the engine
     // (trusted local), so the stale-only compute piggybacks here — covering
     // active CLI users without any serve involvement. Dry-run stays pure.
-    if (terminated === null && !autopilotContended && result.status !== 'dry_run') await maybeBackupCoverageRefresh(engine);
+    if (terminated === null && !autopilotContended && !dryRun && result.status !== 'dry_run') await maybeBackupCoverageRefresh(engine);
     // Issue #2 + eng-review pass-2 finding #1 + Codex P1: manage .gitignore ONLY
     // on successful sync. Skip on dry-run (don't mutate disk in preview mode)
     // and blocked_by_failures (sync state is inconsistent — defer .gitignore
