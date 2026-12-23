@@ -531,7 +531,7 @@ describe.skipIf(!NODE)('OpenClaw' + "'" + 's current skill list for the agent', 
     expect(named(out[7])).toEqual([]);
   });
 
-  test('OpenClaw never applies the list to workshop skills, so neither does the plugin; a skill indexed after the last refresh is checked too', async () => {
+  test('OpenClaw never applies the list to workshop skills, so neither does the plugin; a skill indexed after the last refresh is checked too, and the allowed ones still come through', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
     const a = readState(b).agents.main;
@@ -539,11 +539,14 @@ describe.skipIf(!NODE)('OpenClaw' + "'" + 's current skill list for the agent', 
     const ask = (session: string) => turn('triage the email inbox', session, OWNER);
     const out = drive(b, [
       ['state', { skill_files: known }], ask('n1'), config({ defaults: { skills: [] } }), ask('n2'),
+      config({ defaults: { skills: ['deploy-service'] } }), turn(TEXT, 'n4', OWNER), ['sleep', { ms: 500 }], config({}), turn(TEXT + ' now', 'n4', OWNER), config({ defaults: { skills: [] } }),
       ['state', { skill_files: a.skill_files, skill_roots: a.skill_roots.map((r: any) => ({ ...r, source: 'openclaw-workshop' })) }], ask('n3'),
     ]);
     expect(named(out[1])).toEqual(['email-triage']);
     expect(named(out[3])).toEqual([]);
-    expect(named(out[5])).toEqual(['email-triage']);
+    expect(named(out[5])).toEqual(['deploy-service']);
+    expect(named(out[8])).toEqual(['email-triage', 'calendar-sync']);
+    expect(named(out[11])).toEqual(['email-triage']);
   });
 });
 

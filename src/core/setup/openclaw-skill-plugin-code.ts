@@ -11,6 +11,7 @@ import { DEFAULT_TOOL_MAP, prefilterLines } from '../policy/tool-map.ts';
 import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver/config.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
+import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
 export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 21; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=21 applies OpenClaw's current agents.entries / agents.defaults skill list on every turn
 export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
@@ -376,7 +377,6 @@ let briefed = null;
 let briefAppends = 0;
 let refreshedAt = 0;
 let refreshTimer = null;
-let hostConfig = () => null;
 
 function readState() {
   let st;
@@ -889,6 +889,7 @@ function markBriefed(key, drop, digest) {
   } catch { /* a lost line only repeats one brief */ }
 }
 
+${SKILL_LIST_LOADER_JS}
 const PATH_INDEX = new WeakMap();
 
 // The agent's SKILL.md paths, path -> id (built once per state the plugin reads).
@@ -897,34 +898,6 @@ function pathIndex(a) {
   if (!m) { m = new Map(Object.entries(a.skill_files || {}).map(([id, p]) => [p, id])); PATH_INDEX.set(a, m); }
   return m;
 }
-
-function sourceOf(a, path) {
-  if (typeof path !== 'string' || !path) return null;
-  for (const r of Array.isArray(a.skill_roots) ? a.skill_roots : []) {
-    if (r && typeof r.dir === 'string' && (path === r.dir || path.startsWith(r.dir.endsWith('/') ? r.dir : r.dir + '/'))) return r.source;
-  }
-  return null;
-}
-
-const agentKey = (v) => String(v ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-
-// The agent's skill list in OpenClaw's current config, resolved the way OpenClaw does (src/skills/discovery/agent-filter.ts):
-// the agent's own list, else agents.defaults.skills; agents.list counts only without agents.entries; null is no limit.
-function hostSkillList(agentId) {
-  let agents;
-  try { agents = hostConfig()?.agents; } catch { return null; }
-  const roster = agents?.entries !== undefined ? Object.entries(agents.entries ?? {}) : (Array.isArray(agents?.list) ? agents.list : []).map((e) => [e?.id, e]);
-  const own = roster.find(([id]) => agentKey(id) === agentKey(agentId))?.[1];
-  const list = own && Object.hasOwn(own, 'skills') ? own.skills : agents?.defaults?.skills;
-  return Array.isArray(list) ? new Set(list.map((n) => String(n).trim())) : null;
-}
-
-const withoutPins = (block, ids) => {
-  if (typeof block !== 'string' || !ids.length) return block;
-  const lines = block.split('\n');
-  const kept = lines.filter((l) => !ids.some((id) => l.startsWith('- id: ' + JSON.stringify(id))));
-  return kept.some((l) => l.startsWith('- id: ')) ? kept.join('\n') : '';
-};
 
 function readRootOf(a) {
   if (a.path_reads === 'none') return '';
@@ -1161,9 +1134,7 @@ async function resolveTurn(event, ctx, opts) {
   const suggestIn = Array.isArray(a.suggest_classes) ? a.suggest_classes : ['owner', 'conversation'];
   const automated = tier === 'silent' && automatedEligible(cls, event, ctx, sessionKey, suggestIn);
   const resolverSession = groupOwner ? ownerSessionOf(sessionKey) : sessionKey;
-  const allowed = hostSkillList(agentId);
-  const offList = (id, path) => allowed !== null && !allowed.has(id) && sourceOf(a, path) !== 'openclaw-workshop';
-  const unlisted = allowed === null ? [] : Object.entries(a.skill_files || {}).filter(([id, path]) => offList(id, path)).map(([id]) => id);
+  const { offList, unlisted } = skillLimitOf(a, agentId);
   const result = {};
   const stalePins = tier === 'conversation' && !!a.conversation_pinned_block && !pinsCurrent(a);
   if (stalePins) refreshSoon('stale_pins');
@@ -1225,9 +1196,9 @@ async function resolveTurn(event, ctx, opts) {
   const deadline = deadlineOf(a, routerCfg);
   const askStart = performance.now();
   const staleSlot = slot.fp !== workerFingerprint(s);
-  const reply = await ask(slot, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+  const reply = await askListed(slot, { type: 'resolve', input, catalog: a.catalog, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
     ...(staleSlot ? { skipRebuild: true } : {}), ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
-    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden, preloaded }, deadline);
+    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden, preloaded }, deadline, offList);
   const askMs = Math.max(0, performance.now() - askStart);
   if (reply.late) {
     if (reset) resetSoon(resolverSession);
@@ -1246,10 +1217,7 @@ async function resolveTurn(event, ctx, opts) {
   if (!reply.code && workerSlot === slot) resolvedInWorker.add(a.catalog);
   const timing = { worker_wait_ms: workerWaitMs, rank_ms: rankMs, cold };
   if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code, ...(reply.code === 'skill_resolve_timeout' ? { deadline_ms: deadline } : {}), ...timing });
-  // A skill the worker indexed after the state was written is in no list above, so its suggestion is checked here.
-  const late = Array.isArray(reply.names) && reply.names.some((n, i) => offList(n, (reply.paths && reply.paths[i]) || (a.skill_files && a.skill_files[n])));
-  if (late) reply.block = '';
-  const names = Array.isArray(reply.names) && !late ? reply.names : [];
+  const names = Array.isArray(reply.names) ? reply.names : [];
   const sources = names.map((n, i) => sourceOf(a, (Array.isArray(reply.paths) && reply.paths[i]) || (a.skill_files && a.skill_files[n])));
   remember(recent, agentId + '\0' + sessionKey, { names: new Set(names), arm, cls, audience }, SESSIONS_MAX);
   const outcome = names.length ? 'suggested' : reply.no_skill_reason || (reply.budget_exhausted ? 'budget' : reply.deduped ? 'deduped' : 'no_match');
