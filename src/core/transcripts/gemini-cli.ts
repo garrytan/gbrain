@@ -399,11 +399,11 @@ function saidBy(msg: GeminiMessage | undefined): string {
   return text && `${msg!.type}:${text}`;
 }
 
-/** The ids of the tool calls a message makes or answers. */
+/** The tool calls a message makes or answers, each by its id and tool. */
 function toolCallIds(msg: GeminiMessage | undefined): string[] {
-  const parts = Array.isArray(msg?.content) ? (msg.content as Array<Record<string, { id?: unknown } | undefined> | null>) : [];
-  const calls = Array.isArray(msg?.toolCalls) ? (msg.toolCalls as Array<{ id?: unknown } | null>) : [];
-  return [...calls.map((call) => call?.id), ...parts.map((part) => part?.functionCall?.id ?? part?.functionResponse?.id)].filter((id): id is string => typeof id === 'string' && id !== '');
+  const parts = Array.isArray(msg?.content) ? (msg.content as Array<Record<string, { id?: unknown; name?: unknown } | undefined> | null>) : [];
+  const calls = Array.isArray(msg?.toolCalls) ? (msg.toolCalls as Array<{ id?: unknown; name?: unknown } | null>) : [];
+  return [...calls, ...parts.map((part) => part?.functionCall ?? part?.functionResponse)].flatMap((call) => (typeof call?.id === 'string' && call.id ? [JSON.stringify([call.id, call.name])] : []));
 }
 
 /** A list or a patch carries what the model is sent for a turn, which can say less than was said: then the turn stays as it is. */
@@ -469,6 +469,7 @@ class GeminiLog {
       const turn = this.messages.get(original ?? '');
       const completes = !!turn && !!saidBy(turn) && saidBy(msg).startsWith(saidBy(turn));
       if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && saidBy(before) && !this.silentCopies.has(id) && !saysMore(msg, turn))) {
+        if (completes) this.silentCopies.delete(id);
         if (completes && saysMore(msg, turn)) this.keep(original!, { ...msg, id: turn.id, timestamp: turn.timestamp });
         if (original !== null) this.sentAs(original, msg);
         return id;
@@ -585,13 +586,16 @@ class GeminiLog {
         const call = copied.findLast((one) => freeCalls.has(one) && one.type === news[i]!.type) ?? copied.at(-1);
         if (call) {
           freeCalls.delete(call);
-          for (const turn of free) if (turn.id === call.id) free.delete(turn);
+          // The answer to a call is no copy of it: the call's own copy, before it, can still say what the call said.
+          if (call.type === news[i]!.type) for (const turn of free) if (turn.id === call.id) free.delete(turn);
           this.silentCopies.add(added[i]!);
           found.set(added[i]!, call.id);
         }
         continue;
       }
-      const turn = turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what));
+      const ofCall = new Set(calls.filter((one) => one.calls.some((call) => toolCallIds(news[i]).includes(call))).map((one) => one.id));
+      const same = turns.filter((one) => free.has(one) && (one.what === what || one.whole === what));
+      const turn = same.findLast((one) => ofCall.has(one.id)) ?? same.at(-1);
       if (!turn) continue;
       free.delete(turn);
       found.set(added[i]!, this.standIns.has(turn.id) ? null : turn.id);
@@ -671,11 +675,12 @@ class GeminiLog {
       read.observe(msg);
       const turn = this.turnOf(id) ?? id;
       add(versions, turn, msg);
-      const live = this.messages.get(turn);
-      for (const call of live ? toolCallIds(msg) : []) {
+      for (const call of toolCallIds(msg)) {
         const by = caller.get(call);
-        if (by === undefined) caller.set(call, turn);
-        else if (by !== turn) add(this.messages.get(by)!.type === msg.type ? versions : results, by, msg);
+        if (by === undefined) {
+          // A call the user took back read nothing for the turns that are left; a copy they took back can still hold what a call read.
+          if (this.messages.has(turn)) caller.set(call, turn);
+        } else if (by !== turn) add(this.messages.get(by)!.type === msg.type ? versions : results, by, msg);
       }
     }
     if (!read.marked) return null;

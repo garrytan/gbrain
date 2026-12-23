@@ -460,6 +460,24 @@ describe('Gemini CLI: a chat that compressed itself', () => {
       expect(spoken([await read([...log, { $rewindTo: 'cm4' }, ...next])])).toEqual([...KEPT, 'user: Thanks.', `assistant: ${next[1]!.content}`]);
   });
 
+  test('withholds the answer when the user takes back the copy that held the result, and the call stays', async () => {
+    for (const [said, copied] of [['', 'Checked.'], ['In 1906, people slept in tents.', 'In 1906 …']] as const) {
+      const told = [...early.slice(0, 3), cite({ ...early[3]!, content: said }), early[5]!];
+      const history = [...copies.slice(0, 2), cite({ ...copies[2]!, content: copied }, EXCERPT), copies.at(-1)!];
+      for (const log of [[...told, ...compress(history)], [...told, { $set: { messages: history } }]])
+        for (const to of ['s1', 'cm4']) expect(spoken([await read([...log, { $rewindTo: to }, ...next])]).join()).not.toMatch(/1906|tents/);
+    }
+  });
+
+  test('a call that shares only its id with a library call says nothing about the library', async () => {
+    const other = { ...early[1]!, toolCalls: [{ id: 't1', name: 'read_file', args: {} }] };
+    const told = [early[0]!, other, early[2]!, early[3]!];
+    const history = [...copies.slice(0, 2), { ...early[2]!, id: 'c3', timestamp: ts(20) }, { ...early[3]!, id: 'c4', timestamp: ts(20) }];
+    const later = [early[4]!, cite(early[5]!, EXCERPT)].map((m) => ({ ...m, id: `x${m.id}`, timestamp: ts(25) }));
+    for (const log of [[...told, ...compress(history)], [...told, { $set: { messages: history } }]])
+      expect(spoken([await read([...log, ...later])])).toEqual([...KEPT, 'assistant: Let me look.', 'user: And the year?', OMITTED]);
+  });
+
   test('withholds the answer when a call the user took back had the same id as the library call', async () => {
     const taken = { ...early[3]!, toolCalls: [{ id: 't1', name: 'read_file', args: {} }] };
     const told = [...early.slice(0, 3), taken, { $rewindTo: 'm4' }, cite({ ...say('n4', 5, 'gemini', '') }), say('n6', 6, 'gemini', 'It was 1906.')];
