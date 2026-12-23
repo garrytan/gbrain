@@ -14,6 +14,7 @@ import { hostFix, opTransport, readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
 import { offRulePage } from '../rules/admission.ts';
+import { withCaptureDrops } from '../facts/capture-dedup.ts';
 import { appendContextNote, type InferredVia } from '../facts/subject-infer.ts';
 import { inferenceNote } from '../facts/subject-infer-write.ts';
 import { resolveDefaultVisibility } from '../facts/visibility.ts';
@@ -26,6 +27,7 @@ import { initializeLocalPersistence } from './page-mutations.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { readRefreshHoldingSource } from '../engine-sql/persistence-admission.ts';
+import { confirmRepeatedFacts } from './confirm-facts.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { admitWriteInTransaction, getWriteRequest, getWriteRequestById, receiptFor } from './journal.ts';
@@ -1153,6 +1155,16 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
   }
   const admitted = await admitManagedFactsBatch(engine, session, inputs, embedded, ctx.abortSignal);
   return collectManagedFacts(engine, session, session.entityMoveRetry ? await followEntityMoves(engine, session, admitted) : admitted);
+}
+
+/** publishManagedFacts for an extraction run: adds the duplicates its capture lane dropped and, once that save went through, records the ones the user said again. */
+export async function publishCapturedFacts(session: ManagedFactsSession, ctx: FactsBackstopCtx, run: {
+  facts: ExtractedFact[]; dropped: number[]; saidAgain: number[]; visibility: 'private' | 'world'; pageSlug?: string; originalSubjects: ReadonlyMap<ExtractedFact, string>;
+}) {
+  const published = withCaptureDrops(run.dropped, run.facts.length || !run.dropped.length ? await publishManagedFacts(ctx.engine, session, ctx, run.facts,
+    run.visibility, run.pageSlug, { withdrawn: 'skip', originalSubjects: run.originalSubjects }) : null);
+  await confirmRepeatedFacts(ctx.engine, ctx.sourceId, run.saidAgain, ctx.validFrom ?? ctx.turnAt);
+  return published;
 }
 
 interface ManagedFactsEntityInput { slug: string; pageId: number | null; intent: ManagedFactIntent }
