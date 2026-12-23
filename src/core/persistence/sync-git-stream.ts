@@ -214,6 +214,25 @@ export async function readIndexDelta(gitRoot: string, tree: Map<string, GitTreeE
   return whole;
 }
 
+/** Git's rename pairs from `commit` to the index (never the worktree, so no clean filter runs), the new path to the old one. */
+export async function readStagedRenames(gitRoot: string, commit: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, string>> {
+  const renames = new Map<string, string>();
+  let status: string | null = null, from: string | null = null;
+  await readRecords(gitRoot, ['diff-index', '--cached', '-M', '-z', commit], 'diff-index', bytes => {
+    const record = bytes.toString('utf8');
+    if (status === null) {
+      if (!record.startsWith(':')) throw malformed('diff-index', record);
+      status = record.split(' ')[4] ?? '';
+      return;
+    }
+    if (status.startsWith('R') && from === null) { from = record; return; }
+    if (from !== null) renames.set(record, from);
+    status = null; from = null;
+  }, shared, signal);
+  if (status !== null) throw new SyncTreeReadIncomplete('diff-index', 'a status record had no path');
+  return renames;
+}
+
 /**
  * Exact-OID rename hints from `from` to `to`: a deleted and an added regular
  * file with the same blob, only when that OID has exactly one of each. Hints

@@ -195,7 +195,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['hash-object', new Set(['--no-filters', '--stdin-paths'])],
   ['check-attr', new Set(['-z', '--stdin'])],
   ['check-ignore', new Set(['-z', '--stdin'])],
-  ['diff-index', new Set(['--cached', '--quiet'])],
+  ['diff-index', new Set(['--cached', '--quiet', '-z', '-M'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
   ['rev-list', new Set(['-1', '--stdin'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
@@ -215,7 +215,8 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
  * Refuses (throws) any Git invocation that could run a repository-configured
  * clean/process filter or textconv: only the allow-listed plumbing with its
  * exact options before `--`/`--end-of-options`, `hash-object` only under
- * `--no-filters`, `diff-index` only `--cached` and `diff-tree` only as
+ * `--no-filters`, `diff-index` only `--cached` (tree against index, so no worktree
+ * file is read or converted; `-M` scores the raw blobs) and `diff-tree` only as
  * `-r -z --no-renames` (a raw listing: no patch, textconv or rename scoring).
  */
 export function assertHardenedGitArgs(args: readonly string[]): void {

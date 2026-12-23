@@ -19,6 +19,7 @@ import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/s
 import { hashWorkingLevel, parseWorkingStatCache, readIndexLevel, readTreeLevel, workingChanged } from '../src/core/persistence/sync-git-stream.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { readShadowLevel } from '../src/core/persistence/sync-pass.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -155,6 +156,24 @@ for (const backend of testBackends()) describe(`[${backend}] a working-tree sync
     expect(await live(engine)).toEqual(['far/c', 'far/d', 'notes/b', slug].sort());
     expect(await idOf(engine, slug)).toBe(id!);
     expect(((await readGitSourceHolds(engine, { sourceIds: ['default'] }))[0]?.holds ?? []).map(hold => [hold.path, hold.code])).toEqual(synced ? [] : [['notes/moved.md', 'worktree_dirty']]);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('looking for the rename runs no clean filter the repository configures', () => managedBrain(async ({ engine, root }) => {
+    write(root, 'notes/a.md', LONG);
+    commit(root, 'long note');
+    await performManagedSync(engine, OPTS);
+    const ran = join(root, '.git/filter-ran');
+    write(root, 'notes/a.md', `${LONG}\nOne more line.`);
+    git(root, 'add', 'notes/a.md');
+    git(root, 'mv', 'notes/a.md', 'notes/moved.md');
+    git(root, 'update-index', '--skip-worktree', 'notes/moved.md');
+    rmSync(join(root, 'notes/moved.md'));
+    writeFileSync(join(root, '.git/info/attributes'), '*.md filter=trap diff=trap\n');
+    for (const driver of ['filter.trap.clean', 'diff.trap.textconv']) git(root, 'config', driver, `sh -c 'touch "${ran}"; cat'`);
+    write(root, 'notes/b.md', 'Edited on disk.');
+    const level = await readShadowLevel(engine, { sourceId: 'default', workingTree: true });
+    expect(level!.paths.find(entry => entry.path === 'notes/a.md')!.result.cls).toBe('kept');
+    expect(existsSync(ran)).toBe(false);
   }, { databaseUrl, setup }), 240_000);
 
   test('of two files with the same bytes, one moved off the disk and one removed, only the removed one loses its page', () => managedBrain(async ({ engine, root }) => {
