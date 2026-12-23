@@ -3376,7 +3376,8 @@ table is struck in that page as `superseded by #N` through a revision-bound
 page write when the kept row is in the same table; otherwise it is reported as
 `fence_kept_elsewhere` and kept. A copy in the Facts table of a segmented page
 is reported as `segmented_page` and kept, in the preview and in an apply that
-finds the page segmented since. Near duplicates (different wording) are never
+finds the page segmented since; a copy whose page has an unreadable or lossy
+facts fence is reported as `fence_unreadable` and kept. Near duplicates (different wording) are never
 touched. A row that changed since the preview reports `changed_since_preview`
 and is kept. To keep the backfill from extracting one source at all, set
 `gbrain config set cycle.conversation_facts_backfill.exclude_sources '["source-a"]'`.
@@ -5653,10 +5654,20 @@ the install check found:
   (Codex: no matching trust entry, trust it in `/hooks`; OpenClaw:
   `hooks.allowConversationAccess` is off; Hermes: the command is not in
   `shell-hooks-allowlist.json`).
-- `hook_failed`: the Claude Code or Codex hook command exited non-zero.
+- `hook_failed`: the Claude Code or Codex hook command exited non-zero, or the
+  Hermes one did with the PATH of Hermes's gateway service. A Hermes hook written
+  by 0.60.877.0 to 0.60.881.0 looks for `bun` on that PATH, which has no
+  `~/.bun/bin`. Upgrading gbrain does not change an installed hook; run `fix.argv`
+  once. If you had pasted that hook under your own `hooks:` section, setup prints
+  the new entry instead; put it in place of the old one.
+- `outdated` (Hermes): one of those hooks that still runs, because `bun` is on that
+  PATH too. The current hook needs no `bun`; run `fix.argv` once.
 - `no_rule`: the hook ran but added no rule, usually because the
   brain-first block for that harness was opted out.
 - `not_loaded`: the harness's own check does not show the hook loaded.
+
+For Hermes, `gbrain doctor` can also show `unverified`, without a warning: the
+hook was edited, so gbrain did not run it.
 
 Run `fix.argv` (it re-runs the install that writes the hook), then check
 with the harness's own command:
@@ -5666,7 +5677,7 @@ with the harness's own command:
 | Claude Code | `/hooks` in a session lists the UserPromptSubmit hook |
 | Codex | `/hooks` in a session; trust the hook there if it asks |
 | OpenClaw | `openclaw plugins inspect gbrain-turn-rule --runtime --json` shows it loaded with `before_prompt_build` |
-| Hermes | `hermes hooks doctor` shows the `pre_llm_call` hook healthy |
+| Hermes | `gbrain doctor --only harness_wiring` runs the `pre_llm_call` hook with the gateway service's PATH and reports it `wired`; `hermes hooks doctor` shows it allowlisted, but passes one that exits 127 |
 
 `gbrain doctor --only harness_wiring --json` reports the same state per
 harness. opencode and Cursor have no per-turn hook gbrain can install; the

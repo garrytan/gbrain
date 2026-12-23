@@ -13,6 +13,7 @@
  * with DATABASE_URL (test/postgres-unit-arms.txt).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,11 +21,15 @@ import { join } from 'node:path';
 import postgres from '#postgres';
 import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-writeback.ts';
 import { runSweep } from '../src/commands/sweep.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { ensureCorpusSpoolDir, gcCorpusTurnFiles, sessionCorpusFileName, wbFileName } from '../src/core/context/corpus-segments.ts';
 import { parseCorpusTurns } from '../src/core/context/corpus-turns.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
@@ -32,7 +37,8 @@ import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '.
 import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import { parseTranscript, toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
-import { testBackends } from './helpers/test-backends.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { archivedPages } from './helpers/transcript-archive.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -116,15 +122,22 @@ for (const kind of testBackends()) {
     const gc = () => gcCorpusTurnFiles(dir, RETENTION);
 
     async function cli(...args: string[]): Promise<{ json: any }> {
+      return inHome(() => cliOn(engine, ...args));
+    }
+
+    /** `cli` on another brain, in the caller's environment. */
+    async function cliOn(target: BrainEngine, ...args: string[]): Promise<{ json: any }> {
       const out: string[] = [];
       err = [];
-      const [log, error] = [console.log, console.error];
+      const [log, error, write] = [console.log, console.error, process.stderr.write];
+      process.stderr.write = ((line: string) => { err.push(line); return true; }) as typeof process.stderr.write;
       console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
       console.error = (...a: unknown[]) => { err.push(a.join(' ')); };
       try {
-        await inHome(() => runSweep(engine, [...args, '--json']));
+        await runSweep(target, [...args, '--json']);
       } finally {
         [console.log, console.error] = [log, error];
+        process.stderr.write = write;
         process.exitCode = 0;
       }
       return { json: JSON.parse(out.join('\n')) };
@@ -176,13 +189,14 @@ for (const kind of testBackends()) {
       expect(deleted.map(existsSync)).toEqual(deleted.map(() => false));
     });
 
-    test('a resumed file past the longer limit is kept only for text the old build already passed over', async () => {
+    test('a resumed file is kept past the longer limit once reading started, and listed only for text the old build already passed over', async () => {
       const passedOver = oldBuild('resumed.txt', session(slash('note', SAID), 'A later question.'), { days: 95, recorded: 2, finished: false, sidecar: null });
       const cutMidway = oldBuild('midway.txt', session(slash('note', `${'long detail words '.repeat(600)}${SAID}`)), { days: 95, recorded: 0, finished: false, sidecar: null, continuation: { turn: 0, offset: 7900 } });
       const stillWaiting = oldBuild('waiting.txt', session('A first question.', slash('note', SAID)), { days: 95, recorded: 2, finished: false, sidecar: null });
       const neverRead = oldBuild('never.txt', session(slash('note', SAID)), { days: 95, progress: false, sidecar: null });
       gc();
-      expect([passedOver, cutMidway, stillWaiting, neverRead].map(existsSync)).toEqual([true, true, false, false]);
+      expect([passedOver, cutMidway, stillWaiting, neverRead].map(existsSync)).toEqual([true, true, true, false]);
+      expect((await cli('--read-dropped-commands')).json.files.map((f: { file: string }) => f.file)).toEqual(['midway.txt', 'resumed.txt']);
     });
 
     test.skipIf(process.getuid?.() === 0)('a finished file that cannot be read is kept, counted by doctor and named by the command', async () => {
@@ -265,6 +279,30 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
+    test('on a managed brain a refused fact is paid for once, and holds the message only while its page is there', async () => {
+      entity = 'people/alice-example';
+      const page = `---\ntitle: Alice\ntype: person\n---\n# Alice\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Alice likes tea | fact | 1.0 | world | medium | 2026-01-02 |\n${FACTS_FENCE_END}\n`;
+      await managedBrain(async (brain) => {
+        await performSync(brain.engine, { sourceId: 'default', noPull: true, noEmbed: true });
+        await brain.engine.setConfig('dream.synthesize.session_corpus_dir', dir);
+        const file = oldBuild('a.txt', session(slash('note', SAID)));
+        const refused = { turns: 0, facts_inserted: 0, left: [{ file: 'a.txt', reason: 'facts_refused' }] };
+        for (const _ of [1, 2]) expect((await cliOn(brain.engine, '--read-dropped-commands', '--apply')).json.outcome).toMatchObject(refused);
+        expect(err.join('\n')).toContain('repair people/alice-example');
+        gc();
+        expect([existsSync(file), sent.length]).toEqual([true, 1]);
+        const { revision } = (await brain.engine.readPageSnapshot(entity!, { sourceId: 'default' }))!;
+        await operationsByName.delete_page!.handler(brain.ctx, { slug: entity!, expected_revision: revision, request_id: randomUUID() });
+        expect((await cliOn(brain.engine, '--read-dropped-commands', '--apply')).json.outcome).toMatchObject({ turns: 1, left: [] });
+        expect(sent).toHaveLength(1);
+      }, { databaseUrl: kind === 'postgres' ? requirePostgresTestDatabase() : undefined, setup: async ({ engine: fresh, root }) => {
+        mkdirSync(join(root, 'people'));
+        writeFileSync(join(root, `${entity}.md`), page);
+        await importFromContent(fresh, entity!, page, { noEmbed: true, sourceId: 'default', sourcePath: `${entity}.md` });
+        for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-qm', 'content']]) execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { stdio: 'pipe' });
+      } });
+    }, 180_000);
+
     test('a file resumed after it was listed is left to the sweep, which reads the new messages', async () => {
       oldBuild('a.txt', session(slash('note', 'Bob Example prefers mornings.')));
       const resumed = oldBuild('b.txt', session(slash('note', SAID)), { progress: false });
@@ -324,6 +362,31 @@ for (const kind of testBackends()) {
       gc();
       expect([existsSync(file), sent.length]).toEqual([true, 0]);
     });
+
+    test('with extraction off the sweep deletes started files at the longer limit, but not one with dropped text until it is let go', async () => {
+      const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'") as [{ incarnation: string }];
+      const file = (name: string, text: string, o = {}) => {
+        const full = oldBuild(name, text, { days: 100, ...o });
+        const p = JSON.parse(readFileSync(full + '.progress', 'utf8'));
+        writeFileSync(full + '.progress', JSON.stringify({ ...p, source: { id: 'default', incarnation } }));
+        return full;
+      };
+      const plain = file('plain.txt', session('A plain question.'));
+      const held = [file('finished.txt', session(slash('note', SAID))), file('resumed.txt', session(slash('note', SAID), 'A later question.'), { recorded: 2, finished: false, sidecar: null })];
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: kind, dream: { synthesize: { session_corpus_dir: dir } } }));
+      await engine.setConfig('facts.extraction_enabled', 'false');
+      try {
+        await sweep();
+        expect([plain, ...held].map(existsSync)).toEqual([false, true, true]);
+        expect((await cli('--discard-dropped-commands', '--apply')).json.outcome).toEqual({ turns: 2, left: [] });
+        await sweep();
+        expect(held.map(existsSync)).toEqual([false, false]);
+        expect(sent).toEqual([]);
+      } finally {
+        await engine.unsetConfig('facts.extraction_enabled');
+      }
+    }, 60_000);
 
     test('text this build reads is never listed, also when one message spans two windows; a message the old build began is', async () => {
       const long = slash('note', `${'long detail words '.repeat(600)}${SAID}`);

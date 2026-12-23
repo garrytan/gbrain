@@ -130,6 +130,7 @@ const failureReason = (e: unknown): string => {
 /** Paid: extract the dropped turns of `files`. A turn counts as read only after its last window succeeded. */
 export async function readDroppedCommands(engine: BrainEngine, corpusDir: string, files: DroppedCommandFile[], log: (line: string) => void): Promise<DroppedCommandOutcome> {
   const { runFactsPipeline } = await import('../facts/backstop.ts');
+  const { storedFactRefusals } = await import('../persistence/facts-maintenance.ts');
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./capture-consent.ts');
   const { resolveCorpusFileSource } = await import('./corpus-source.ts');
   const gate = await resolveCaptureGate(engine);
@@ -163,15 +164,22 @@ export async function readDroppedCommands(engine: BrainEngine, corpusDir: string
           const r = await runFactsPipeline(win.text, {
             engine, sourceId: source.sourceId, sessionId: `sweep:corpus:${f.name}`, source: 'sweep:corpus',
             ...speakerOf(f.full), mode: 'inline', remote: false, turnAt, reAdmitFileRefusals: true,
+          }).catch((e: unknown): Partial<Awaited<ReturnType<typeof runFactsPipeline>>> => {
+            const stored = storedFactRefusals(e);
+            if (!stored) throw e;
+            return stored;
           });
-          const unsaved = r.skipped_reason ?? (r.fence_refused || r.refused?.length ? 'facts_refused' : null);
+          // The facts of a page deleted since have nowhere to go, so they hold nothing (as in the sweep, #13277).
+          const refused = r.fence_refused || r.refused?.some(({ slug }) => !r.refused_gone?.includes(slug));
+          for (const p of r.refused_fences ?? []) log(`[sweep] ${f.file}: repair ${p.slug}: ${p.where}`);
+          const unsaved = r.skipped_reason ?? (refused ? 'facts_refused' : null);
           if (unsaved) {
             if (unsaved === 'chat_unavailable') return (stopped = unsaved);
             declined = unsaved;
             for (const t of turns.slice(next, win.endTurn + 1)) unread.add(t.sha256);
           }
-          out.facts_inserted += r.inserted;
-          out.facts_duplicate += r.duplicate;
+          out.facts_inserted += r.inserted ?? 0;
+          out.facts_duplicate += r.duplicate ?? 0;
         }
         const read = turns.slice(next, end).map((t) => t.sha256).filter((h) => !unread.has(h));
         if (read.length && !(await held.mark(read))) return 'corpus_in_progress';
