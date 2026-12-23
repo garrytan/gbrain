@@ -44,7 +44,7 @@ export interface SavedWindow {
 export async function readSavedWindow(ctx: OperationContext, sources: string[], start: SavedPoint, limit: number, entity: string | null, opts: RecallFactReadOpts): Promise<SavedWindow> {
   const read_at = new Date().toISOString();
   const perSource = await Promise.all(sources.map(async src => {
-    const slug = entity ? (await resolveEntitySlug(ctx.engine, src, entity)) ?? entity : undefined;
+    const slug = entity ? (await resolveEntitySlug(ctx.engine, src, entity, { excludePrivate: opts.excludePrivate })) ?? entity : undefined;
     const slugs = slug ? await factEntitySlugs(ctx.engine, src, slug, { excludePrivate: appliesRemoteReadPolicy(ctx.remote) }).catch(() => [slug]) : [undefined];
     const rows = (await Promise.all(slugs.map(entitySlug => ctx.engine.listFactsKeyset(src, start, { ...opts, limit, entitySlug })))).flat();
     return { slug, rows };

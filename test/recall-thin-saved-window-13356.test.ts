@@ -18,6 +18,7 @@ import { askWithoutRefusedParams } from '../src/commands/recall-window.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { RemoteMcpError } from '../src/core/remote-mcp-error.ts';
 import { unquoteFactText } from '../src/core/search/transcript-quote.ts';
@@ -26,6 +27,7 @@ import { allowedOpNames, type McpSurface } from '../src/mcp/surface.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const DAY = 86_400_000;
 const ALICE = 'people/alice-example';
@@ -85,7 +87,7 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     const base = `http://127.0.0.1:${server.port}`;
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres',
       remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: 'fixture', oauth_client_secret: 'fixture' } }));
-    if (backend === 'postgres') await engine.executeRaw('DELETE FROM facts');
+    if (backend === 'postgres') { await engine.executeRaw('DELETE FROM facts'); await engine.executeRaw('DELETE FROM pages'); }
     else await resetPgliteState(engine as PGLiteEngine);
   });
   afterEach(() => {
@@ -200,6 +202,28 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
       await expect(askWithoutRefusedParams(params, refuse(['since', 'since_by', 'after_fact_id', 'include_undated']))).rejects.toThrow('refused');
     }
   });
+
+  test('a page a remote caller cannot read never changes what the save-time window returns for a name', async () => {
+    const page = (slug: string, title: string, type: string) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
+      () => tx.putPage(slug, { type, title, compiled_truth: `# ${title}`, frontmatter: { visibility: 'private' } }, { sourceId: 'default' }), TEST_WRITE_ATTRIBUTION));
+    await save('handbook-md', 'handbook.md is printed yearly');
+    await save('field-guide-md', 'field-guide.md is printed monthly');
+    const read = async () => {
+      const found: unknown[] = [];
+      for (const entity of ['handbook.md', 'field-guide.md']) {
+        const { content } = await dispatchToolCall(engine, 'recall', { entity, since: new Date(Date.now() - DAY).toISOString(), since_by: 'saved' },
+          { remote: true, transport: 'http', surface: 'full', auth, sourceId: 'default', config: { engine: backend } });
+        const reply = JSON.parse(content[0]!.text) as { facts: Array<{ fact: string }> };
+        found.push(reply.facts.map(f => unquoteFactText(f.fact)));
+      }
+      return found;
+    };
+    const before = await read();
+    expect(before).toEqual([['handbook.md is printed yearly'], ['field-guide.md is printed monthly']]);
+    await page('handbook', 'Handbook', 'note');
+    await page('projects/field-guide', 'Field Guide', 'project');
+    expect(await read()).toEqual(before);
+  }, 60_000);
 
   test('the host refuses a save-time window it cannot apply', async () => {
     const host = async (args: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, 'recall', args,
