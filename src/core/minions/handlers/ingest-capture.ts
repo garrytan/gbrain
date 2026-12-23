@@ -23,8 +23,9 @@
  * Slug resolution (in order):
  *   1. `job.data.slug` if caller provided one
  *   2. `job.data.metadata.slug` if event metadata carried one
- *   3. Generated default: `inbox/YYYY-MM-DD-<hash6>` using the event's
- *      content_hash prefix. Stable for the same content.
+ *   3. Generated default: `inbox/YYYY-MM-DD-<hash16>` using the event's
+ *      content_hash prefix. Stable for the same content; 16 digits, so two
+ *      captures of one day don't share a page.
  *
  * The default slug deliberately lives under `inbox/` — that's the
  * triage convention the user will discover when reviewing recent
@@ -74,7 +75,7 @@ export function defaultSlugForEvent(event: IngestionEvent, now: Date = new Date(
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, '0');
   const d = String(now.getUTCDate()).padStart(2, '0');
-  const hashPrefix = event.content_hash.slice(0, 6);
+  const hashPrefix = event.content_hash.slice(0, 16);
   return `inbox/${y}-${m}-${d}-${hashPrefix}`;
 }
 
