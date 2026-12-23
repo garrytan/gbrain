@@ -2003,6 +2003,7 @@
       {
         "kind": "interface",
         "members": [
+          "deletedSince?: Date | undefined",
           "effective_after?: string | undefined",
           "effective_before?: string | undefined",
           "excludePrivate?: boolean | undefined",
@@ -14847,6 +14848,7 @@
       {
         "kind": "interface",
         "members": [
+          "deletedSince?: Date | undefined",
           "effective_after?: string | undefined",
           "effective_before?: string | undefined",
           "excludePrivate?: boolean | undefined",
