@@ -70,6 +70,10 @@ Windows folders, network folders, a folder that a host shares into a container, 
 who owns the files. gbrain trusts the disk that the system itself runs from. **On Windows itself gbrain can't check this
 yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of WSL.
 
+**Every folder on the way has to be one that no other user can change.** This holds for keys and for readable copies. So
+gbrain also refuses a path below a folder that belongs to another user or that others can write to, and names that folder.
+A new file directly in `/tmp` works. For a new folder there, make it yourself first: `mkdir -m 700 /tmp/mine`.
+
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 
 - **An encrypted file, on any drive.** [age](https://github.com/FiloSottile/age/releases) asks for a passphrase, or makes one:

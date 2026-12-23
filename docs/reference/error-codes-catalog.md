@@ -1781,7 +1781,7 @@ More: [docs/guides/repair.md#managed-sync-orphans](../../docs/guides/repair.md#m
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The output path is not a safe place for a secret or a key; nothing was written. | Secrets and keys must stay out of gbrain's own folders, brain sources and Git checkouts, and a readable secret needs a disk where a stopped command leaves no part of it. | Choose a new private path outside the place that the message names. | agent | `repeat the read that failed` | 2 | no |
+| The output path is not a safe place for a secret or a key; nothing was written. | Secrets and keys must stay out of gbrain's own folders, brain sources and Git checkouts, a readable secret needs a disk where a stopped command leaves no part of it, and no other user may be able to change a folder on the way. | Choose a new private path outside the place that the message names. | agent | `repeat the read that failed` | 2 | no |
 
 <a id="custody_entry_damaged"></a>
 ### custody_entry_damaged
