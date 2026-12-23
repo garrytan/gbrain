@@ -318,7 +318,7 @@ describe('Bug 2: the git file listing never returns a path below a symlinked fol
   });
 });
 
-describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrency', () => {
+describe('Bug 3: embed --stale --yes goes to the end under concurrency', () => {
   const DIMS = 1536;
   let engine: PGLiteEngine;
   let home: string;
@@ -335,7 +335,7 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
     await engine.connect({});
     await engine.initSchema();
 
-    // Seed 24 real pages (~4.9 MB across ~1,800 chunks, ~205 KB per page) so openai:text-embedding-3-large ($0.13/MTok) estimates ~$0.18 -> $0.27-$0.29 derived cap
+    // Seed 24 real pages (~4.9 MB across ~1,800 chunks, ~205 KB per page) so openai:text-embedding-3-large ($0.13/MTok) estimates ~$0.18
     const para = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega. '.repeat(14);
     for (let p = 0; p < 24; p++) {
       const slug = `docs/module-${String(p).padStart(2, '0')}`;
@@ -380,7 +380,7 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
     return { stats: () => ({ calls, totalBilledTokens }) };
   }
 
-  test('embed --stale --yes completes all ~1,800 chunks under auto-derived 1.5x cap with 20 concurrent workers', async () => {
+  test('embed --stale --yes completes all ~1,800 chunks, without a cap, with 20 concurrent workers', async () => {
     await engine.executeRaw('UPDATE content_chunks SET embedding = NULL, embedded_at = NULL');
     const transport = installRealisticTransport(200);
 
@@ -398,7 +398,7 @@ describe('Bug 3: embed --stale --yes auto-derived 1.5x cost_cap under concurrenc
       }),
     );
     expect(authorization).not.toBeNull();
-    expect(authorization!.cap_source).toBe('derived');
+    expect(authorization).toMatchObject({ cap_usd: null, cap_source: null });
 
     const result = await withEnv(
       { GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: home, OPENAI_API_KEY: 'sk-test-fake', GBRAIN_EMBED_CONCURRENCY: '20' },
