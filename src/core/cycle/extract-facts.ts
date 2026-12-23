@@ -99,7 +99,6 @@ import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
 import { pendingLegacyRows } from '../facts/pending-legacy-rows.ts';
-import { rehomePagelessFacts } from '../facts/pageless-rehome.ts';
 import { listReusedSlugPages } from '../engine-sql/old-slug-facts.ts';
 import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { factsFenceView } from '../facts-fence.ts';
@@ -926,8 +925,6 @@ export interface ExtractFactsResult {
   unfencedRowsFenced: number;
   /** GST-2492: held facts this run moved into their new entity page or their folder's holding page (present only when it moved any). */
   heldFactsMoved?: number;
-  /** #13121: database-only facts re-keyed from an old slug or a bare name to the page it names. Absent when none were. */
-  factsRehomed?: number;
   /** Active fence-owned rows expired because their page was soft-deleted. */
   factsExpiredForDeletedPages: number;
   guardTriggered: boolean;
@@ -1006,18 +1003,6 @@ export async function runExtractFacts(
   let unboundRefused = new Set<string>();
   let fenceStepFailed = false;
   if (!opts.dryRun) {
-    // #13121: a fact saved under a renamed page's old slug, or by name before its page existed, is keyed to its page
-    // first, so the fence step below writes it there in this run.
-    try {
-      const rehomed = await rehomePagelessFacts(engine, sourceId);
-      const moved = rehomed.moved.reduce((n, m) => n + m.ids.length, 0);
-      if (moved) result.factsRehomed = moved;
-      result.warnings.push(...rehomed.undecided.map(u => `FACT_NOT_FILED: ${u.key} facts ${u.ids.join(',')} (old_slug_reused: they may be about the page that had this name before ${u.page})`),
-        ...rehomed.failed.map(f => `FACT_NOT_FILED: ${f.key} (${(f.error instanceof Error ? f.error.message : String(f.error)).slice(0, 300)})`));
-      result.pagesFailed += rehomed.failed.filter(f => !isFenceHold(f.error)).length;
-    } catch (e) {
-      result.warnings.push(`FACT_NOT_FILED: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
-    }
     try {
       const fence = await fenceUnfencedFacts(engine, await planUnfencedFacts(engine, { sourceId }), { pageLockRoot: opts.pageLockRoot });
       result.unfencedRowsFenced = fence.fenced;

@@ -3261,13 +3261,13 @@ gained a page, lost its target or whose facts changed since the preview reports
 the target is merged rather than copied. It writes the database only; no page is
 rewritten.
 
-`old_slug_reused` lists facts saved before their page took a slug another page
-used to have (`people/robert-example` was renamed, then someone else's page
-took that slug). Nothing records which of the two such a fact is about, so
-gbrain writes it to neither page, keeps it active and never moves it. The line
-gives the fact ids, and says how many an older version already wrote into the
-page's Facts table. The same happens to a fact under a slug whose page was purged after
-another page had left that slug. Ask the user which page each fact is about:
+`old_slug_reused` lists facts of a slug that two pages have had
+(`people/robert-example` was renamed, then someone else's page took that slug),
+and facts under an old slug whose page was deleted and written again. Nothing
+records which page such a fact is about, so gbrain writes it to neither, keeps it
+active and never moves it. The line gives the fact ids and a page they may be
+about, and says how many an older version already wrote into that page's Facts
+table. Ask the user which page each fact is about:
 
 - **The page it is listed under:** save it there again with
   `remember --replaces <fact id>`, reworded to name who it is about. The new fact
@@ -3277,9 +3277,10 @@ another page had left that slug. Ask the user which page each fact is about:
 - **Another page:** save it under that page, check that the reply gives another
   fact id, then `forget` the old id.
 
-The maintenance cycle moves the plain cases itself, before it fills Facts
-tables: a database-only fact under a slug a page was renamed away from, or
-under a bare name that exactly one page now answers (#13121).
+gbrain never moves a fact by its name on its own (#13121): a page that appears
+later may be about someone else of that name. `gbrain doctor` (`fence_integrity`)
+counts the facts a page answers to now and names this repair. After the apply, the
+next maintenance cycle writes the moved facts into the pages' files.
 
 <a id="facts-home"></a>
 ### Facts of a strict source with no Git home

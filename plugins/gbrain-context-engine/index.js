@@ -9490,6 +9490,7 @@ var init_link_validity = __esm(() => {
 var RENAME_RECORDS, SAVED_BEFORE_PAGE_TOOK_SLUG;
 var init_old_slug_facts = __esm(() => {
   init_basename_dirs();
+  init_private_visibility();
   init_utils();
   init_fragment();
   RENAME_RECORDS = sqlFragment`(SELECT source_id, alias_slug AS old_slug, canonical_slug AS new_slug, created_at AS at FROM slug_aliases

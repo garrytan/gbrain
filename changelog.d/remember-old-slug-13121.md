@@ -1,12 +1,12 @@
-**A remembered fact is filed on the page its name means, never on someone else's.**
+**A remembered fact goes to the page its name means, and never to someone else's.**
 
 ### Fixed
-- `remember` and every other fact writer follow a renamed page's old slug to the renamed page, so the fact lands in that page's Facts table and file instead of staying in the database under a slug no page has (#13121).
-- A fact is never written to a page that took another page's old slug after the fact was saved, also when that page is renamed or purged later. It stays active and recallable, and `gbrain doctor` and `gbrain repair facts-rehome` list it as `old_slug_reused`.
-- The maintenance cycle moves facts already saved under an old slug, or under a bare name that exactly one page now answers, onto that page and into its file. Ambiguous names stay where they are.
-- `recall` with a question also finds a page's facts still saved under its old slugs.
-- A remote caller that may not read a renamed page is not told its new slug, by `remember` or by `recall`.
+- `remember` under a renamed page's old name files the fact on that page and in its file, as long as no other page ever had the name. Before, it stayed in the database under a name no page has (#13121).
+- A fact is no longer written into the page of someone else who later took the old name. It stays active and recallable, and `gbrain repair facts-rehome` lists it as `old_slug_reused`.
+- `gbrain doctor` now says how many saved facts are on no page although a page has their name now. This covers facts saved by name before the page existed. `gbrain repair facts-rehome` lists them with the page and moves them once you agree.
+- `recall` also finds a page's facts saved under its old names, also when you ask a question.
+- Someone who may not read a renamed page isn't told its new name.
 
-Contributed by @DaCal90.
+Contributed by @DaCal90 and @Masashi-Ono0611.
 
 <!-- behavior-change: remember_follows_renamed_slug_13121 -->

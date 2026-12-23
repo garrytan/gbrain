@@ -1,10 +1,11 @@
 /**
- * #13121: the reads and the one re-key behind facts saved under a slug a page no longer has, or under a name whose page
- * came later. `slug_aliases` and `slug_rename_history` are the only evidence of who an old slug named; nothing here
- * infers a page from resemblance.
+ * #13121: the reads behind facts saved under a slug a page no longer has, or under a name whose page came later.
+ * `slug_aliases` and `slug_rename_history` are the only evidence of who an old slug named; nothing here infers a page
+ * from resemblance, and nothing here writes.
  */
 import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { renderFragment, sqlFragment } from './fragment.ts';
 
@@ -47,11 +48,27 @@ export async function readSlugRedirect(raw: Raw, sourceId: string, slugs: readon
     'SELECT DISTINCT canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = ANY($2::text[]) ORDER BY canonical_slug', [sourceId, [...slugs]]))).map(r => r.canonical_slug);
 }
 
-/** The old slugs that redirect to `slug` and that no page, live or deleted, holds now. */
-export async function readUnheldOldSlugs(raw: Raw, sourceId: string, slug: string): Promise<string[]> {
+/**
+ * Alias `a` names one page: no other page ever left that slug or was purged from it, none holds it (a row deleted when the
+ * page left it is that page's own), and the page it leads to was not deleted and written again since.
+ */
+const ONLY_ONE_PAGE_HAD_SLUG = `NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
+  AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
+  AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
+  AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
+
+/** The one page that ever had `slug`, under the slug it has now; null when no page left it, or when it may name another page too. */
+export async function readRenamedPage(raw: Raw, sourceId: string, slug: string): Promise<string | null> {
+  const [row] = await withRenameTables(() => raw.executeRaw<{ canonical_slug: string }>(
+    `SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = $1 AND a.alias_slug = $2 AND ${ONLY_ONE_PAGE_HAD_SLUG}`, [sourceId, slug]));
+  return row?.canonical_slug ?? null;
+}
+
+/** The old slugs that only the page at `slug` ever had. With `excludePrivate`, none for a page the caller may not read. */
+export async function readOldSlugs(raw: Raw, sourceId: string, slug: string, excludePrivate: boolean): Promise<string[]> {
   return (await withRenameTables(() => raw.executeRaw<{ alias_slug: string }>(
-    `SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = $1 AND a.canonical_slug = $2 AND a.alias_slug <> $2
-       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = a.source_id AND p.slug = a.alias_slug) ORDER BY a.alias_slug`, [sourceId, slug]))).map(r => r.alias_slug);
+    `SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = $1 AND a.canonical_slug = $2 AND a.alias_slug <> $2 AND ${ONLY_ONE_PAGE_HAD_SLUG}${
+      excludePrivate ? ` AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = a.source_id AND p.slug = a.canonical_slug AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')})` : ''} ORDER BY a.alias_slug`, [sourceId, slug]))).map(r => r.alias_slug);
 }
 
 /**
@@ -82,38 +99,22 @@ export async function listReusedSlugPages(raw: Raw, sourceIds: readonly string[]
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, ids: r.ids.map(Number), fenced: Number(r.fenced) }));
 }
 
-export interface PagelessKey { key: string; pages: string[]; ids: number[] }
-
 /**
- * The keys of active database-only facts that no page holds, live or deleted, with the live pages each may name: the page
- * an old slug redirects to, or, for a bare name, the pages at that name, titled it or listing it as an alias. The
- * resolver, not this read, decides which one of them the key means, if any.
+ * The keys of active database-only facts that no page holds, live or deleted, and that a live page may answer to now: the
+ * page an old slug redirects to, or, for a bare name, a page at that name or listing it as an alias. A cheap first
+ * selection for doctor; the resolver decides which page a key means, if any.
  */
-export async function listPagelessKeys(raw: Raw, sourceId: string): Promise<PagelessKey[]> {
-  const rows = await withRenameTables(() => raw.executeRaw<{ key: string; pages: string[]; ids: Array<number | string> }>(
+export async function listPagelessKeys(raw: Raw, sourceId: string, limit: number): Promise<string[]> {
+  const rows = await withRenameTables(() => raw.executeRaw<{ key: string }>(
     `WITH keys AS (
-       SELECT f.entity_slug AS key, array_agg(f.id ORDER BY f.id) AS ids FROM facts f
+       SELECT DISTINCT f.entity_slug AS key FROM facts f
         WHERE f.source_id = $1 AND f.row_num IS NULL AND f.dimension IS NULL AND f.expired_at IS NULL AND f.entity_slug IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug)
-        GROUP BY f.entity_slug),
-     bare AS (SELECT key, replace(key, '-', ' ') AS name FROM keys WHERE strpos(key, '/') = 0),
+          AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug)),
      hits AS (
-       SELECT k.key, a.canonical_slug AS slug FROM keys k JOIN slug_aliases a ON a.source_id = $1 AND a.alias_slug = k.key WHERE strpos(k.key, '/') > 0
-       UNION SELECT b.key, d || '/' || b.key FROM bare b CROSS JOIN unnest($2::text[]) d
-       UNION SELECT b.key, t.slug FROM bare b JOIN pages t ON t.source_id = $1 AND t.deleted_at IS NULL AND lower(t.title) = b.name
-       UNION SELECT b.key, pa.slug FROM bare b JOIN page_aliases pa ON pa.source_id = $1 AND pa.alias_norm IN (b.key, b.name))
-     SELECT k.key, array_agg(DISTINCT p.slug) AS pages, k.ids FROM keys k JOIN hits h ON h.key = k.key
-       JOIN pages p ON p.source_id = $1 AND p.slug = h.slug AND p.deleted_at IS NULL
-      GROUP BY k.key, k.ids ORDER BY k.key`, [sourceId, [...NAME_KEY_PAGE_DIRS]]));
-  return rows.map(r => ({ key: r.key, pages: r.pages, ids: r.ids.map(Number) }));
-}
-
-/** Re-keys these database-only facts from `key` to `target`, only while no page holds `key` and `target` is live. Returns the ids moved. */
-export async function rekeyPagelessFacts(raw: Raw, sourceId: string, key: string, target: string, ids: readonly number[]): Promise<number[]> {
-  const rows = await raw.executeRaw<{ id: number | string }>(
-    `UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2 AND id = ANY($4::bigint[])
-        AND row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-        AND NOT EXISTS (SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2)
-        AND EXISTS (SELECT 1 FROM pages WHERE source_id = $1 AND slug = $3 AND deleted_at IS NULL) RETURNING id`, [sourceId, key, target, [...ids]]);
-  return rows.map(r => Number(r.id));
+       SELECT k.key, a.canonical_slug AS slug FROM keys k JOIN slug_aliases a ON a.source_id = $1 AND a.alias_slug = k.key
+       UNION SELECT k.key, d || '/' || k.key FROM keys k CROSS JOIN unnest($2::text[]) d WHERE strpos(k.key, '/') = 0
+       UNION SELECT k.key, pa.slug FROM keys k JOIN page_aliases pa ON pa.source_id = $1 AND pa.alias_norm IN (k.key, replace(k.key, '-', ' ')) WHERE strpos(k.key, '/') = 0)
+     SELECT DISTINCT h.key FROM hits h JOIN pages p ON p.source_id = $1 AND p.slug = h.slug AND p.deleted_at IS NULL ORDER BY h.key LIMIT $3`,
+    [sourceId, [...NAME_KEY_PAGE_DIRS], limit]));
+  return rows.map(r => r.key);
 }

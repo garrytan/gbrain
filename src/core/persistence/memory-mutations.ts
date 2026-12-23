@@ -450,7 +450,7 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
 
 /** #13121: the one page this caller may read that had the bare name `key` before it was renamed, for the notice; the name is never resolved to it. */
 async function pageRenamedFromName(ctx: OperationContext, sourceId: string, key: string): Promise<string | null> {
-  if (!ctx.emitNotice || key.includes('/')) return null;
+  if (!ctx.emitNotice || key.includes('/') || !callerCanReadWriteSource(ctx, sourceId)) return null;
   const [page, ...others] = await readSlugRedirect(ctx.engine, sourceId, NAME_KEY_PAGE_DIRS.map(dir => `${dir}/${key}`));
   if (!page || others.length || slugOutsideCallerFence(ctx, page)) return null;
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');

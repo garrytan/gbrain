@@ -112,14 +112,15 @@ notice whose step is `ask_user`: tell the user the fact is saved in the
 database only and ask whether to create a page for the entity (its
 `user_message` says this); if they agree, its fix is the `put_page` call that
 creates the page. Once the page exists,
-the next maintenance cycle (`gbrain dream`) moves the facts saved for that
-entity, by its slug or by its bare name, into the page's Facts table and its
-file. A name two pages answer stays where it is, and recall by that name still
-finds the fact. An old slug of a renamed page names the renamed page, so a fact
-saved under it is filed there. If another page has taken the slug since, the
-slug names that page, and a fact saved before it did is written to neither, also
-after that page is renamed or purged in turn:
-`gbrain doctor` and `gbrain repair facts-rehome` list it as `old_slug_reused`
+the next maintenance cycle (`gbrain dream`) writes the facts saved under its
+slug into the page's Facts table and its file. Facts saved under a bare name
+stay where they are, because the page may be about someone else of that name:
+recall still finds them, `gbrain doctor` counts them, and
+`gbrain repair facts-rehome` lists them with the page each may be about and
+moves them once the user agrees. An old slug that only one page ever had names
+that page, so a fact saved under it is filed there. If another page has had the
+slug too, the slug names the page that holds it now, if any, and a fact that may
+be about either is written to neither; the repair lists it as `old_slug_reused`
 ([repair runbook](../reference/repair-runbook.md#facts-rehome)). When a bare
 name was a page's name before a rename, the notice names that page and asks
 whether the fact is about it. On a source whose pages are
