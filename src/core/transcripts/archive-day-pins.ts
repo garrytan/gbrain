@@ -62,43 +62,51 @@ export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived
 /**
  * The time of each message on a day an earlier release archived, by message index. That release hashed the session
  * time into the id, and a day held at most two of those: its first and its last, which its page records. `ids` names a
- * reply given twice at one time once, so the page tells which messages were the day's: the run of them, in the page's
- * order, that comes first in the log. What follows it is newer, also when it repeats an earlier message. When the page
- * shows none of them, they are the day's only if the log still holds every archived id. Null: a log that was reset.
+ * reply given twice at one time once, so the page tells which messages were the day's: the ones the log begins with, as
+ * long as the page shows them one after another. A tool that shortened its log can put a summary first, so the page's last
+ * turns, two or more, count further down too. What follows is newer, also when it repeats an earlier message. Otherwise
+ * they are the day's only if the log still holds every archived id. Null: a log that was reset.
  */
 async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug: string; ids: string[] }, session: ParsedSession, taken: (index: number) => boolean): Promise<Map<number, string> | null> {
   const { messages } = session;
   const page = await engine.getPage(row.slug, { sourceId });
   const day = page?.frontmatter.transcript_archive as { first_ts?: string; last_ts?: string } | undefined;
   const stamps = [day?.first_ts, day?.last_ts].filter((time): time is string => !!time);
+  const [began, latest, dayEnd] = [messages[0]!.timestamp, messages[messages.length - 1]!.timestamp, stamps[stamps.length - 1]!];
+  // A session that began after that day; one whose tool records only its last activity has one time for all.
+  if (!page || !stamps.length || (began !== latest && began > dayEnd)) return null;
   const idAt = (i: number, timestamp: string) => archiveMessageId({ role: messages[i]!.role, timestamp, text: messages[i]!.text });
   const free = [...messages.keys()].filter(i => !taken(i));
   const named = new Set(row.ids);
-  const starts = [...free.keys()].filter(n => stamps.some(time => named.has(idAt(free[n]!, time))));
-  const turns = page && starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1)))?.turns ?? [] : [];
-  const runFrom = (n: number, at: number) => {
+  const stampsOf = (i: number) => stamps.filter(time => named.has(idAt(i, time)));
+  // The session was active after that day, so its last message is newer unless nothing else is.
+  const newLast = (times: Map<number, string>) => latest > dayEnd && times.has(messages.length - 1);
+  const starts = [...free.keys()].filter(n => stampsOf(free[n]!).length);
+  const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1)))?.turns ?? [] : [];
+  const runFrom = (start: number, at: number) => {
     const run = new Map<number, string>();
-    for (; n < free.length && at < turns.length; n++) {
-      const [first, last] = [stamps.find(time => named.has(idAt(free[n]!, time))), stamps.findLast(time => named.has(idAt(free[n]!, time)))];
-      const next = first ? shownUntil(turns, at, messages[free[n]!]!.text) : 0;
+    for (let n = start; n < free.length && at < turns.length; n++) {
+      const times = stampsOf(free[n]!);
+      const next = times.length ? shownUntil(turns, at, messages[free[n]!]!.text) : 0;
       if (!next) break;
-      const time = next === turns.length ? last! : first!;
-      run.set(free[n]!, time);
+      run.set(free[n]!, times[next === turns.length ? times.length - 1 : 0]!);
       at = next;
     }
-    return run;
+    // The log's first message, or one the session still dates to that day.
+    const first = !start || stampsOf(free[start]!).includes(messages[free[start]!]!.timestamp);
+    if ((start || at < turns.length) && newLast(run)) run.delete(messages.length - 1);
+    return first || (at === turns.length && run.size > 1) ? run : new Map<number, string>();
   };
-  const own = (i: number) => stamps.includes(messages[i]!.timestamp) && named.has(idAt(i, messages[i]!.timestamp));
-  // One the session still dates to that day comes before any other with the same text.
-  for (const n of starts.sort((a, b) => Number(own(free[b]!)) - Number(own(free[a]!)) || a - b)) {
+  for (const n of starts) {
     const best = turns.map((_, at) => runFrom(n, at)).reduce((a, b) => (b.size > a.size ? b : a), new Map<number, string>());
     if (best.size) return best;
   }
   const missing = new Set(row.ids);
   const times = new Map<number, string>();
+  // One the session still dates to that day comes before any other with the same text.
   for (const dated of [true, false]) for (const i of free) {
     const time = times.has(i) ? undefined : stamps.find(timestamp => (!dated || timestamp === messages[i]!.timestamp) && missing.delete(idAt(i, timestamp)));
     if (time) times.set(i, time);
   }
-  return missing.size === 0 ? new Map([...times].sort(([a], [b]) => a - b)) : null;
+  return missing.size === 0 && !(times.size < free.length && newLast(times)) ? new Map([...times].sort(([a], [b]) => a - b)) : null;
 }

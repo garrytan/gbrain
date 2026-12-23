@@ -303,6 +303,19 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(count(await page('2026-11-12'))).toEqual([...today]);
   }, 120_000);
 
+  for (const [created, saved] of [['2026-11-12T12:00:00Z', 2], ['2026-11-10T10:00:00Z', 1]] as const) test(`an answer given again in a chat that started over is archived on its own day, session created ${created.slice(0, 10)}`, async () => {
+    writeFileSync(log, SYSTEM + user('Should I deploy application one now?') + assistant('Permission granted.'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T10:05:00Z');
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'Should I deploy application one now?'], ['assistant', '2026-11-10T10:05:00.000Z', 'Permission granted.']]);
+    writeFileSync(log, SYSTEM + user('Should I deploy application two now?') + assistant('Permission granted.'));
+    summary(created, '2026-11-12T13:00:00Z');
+    for (const at of ['2026-11-12T14:00:00Z', '2026-11-12T15:00:00Z']) await run(at);
+    expect((await turns()).filter(t => t === 'Permission granted.')).toHaveLength(2);
+    expect(await page('2026-11-12')).toContain('Permission granted.');
+    expect((await page('2026-11-12')).split('**User**').length - 1).toBe(saved - 1);
+  }, 120_000);
+
   test('new turns of a session whose summary has no activity time are dated by the log', async () => {
     const createdOnly = (writtenAt: string) => {
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, created_at: '2026-11-10T10:00:00Z' }));
