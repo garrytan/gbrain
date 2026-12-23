@@ -106,16 +106,22 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
-  for (const unmanaged of [true, false]) for (const job of ['alone', 'after a purge job', 'during a purge job']) test(`${backend}, managed writing ${unmanaged ? 'off' : 'on'}: the rebuild of a hidden concept keeps the old page, ${job}`, () => managedBrain(async ({ engine, ctx, root }) => {
+  for (const unmanaged of [true, false]) for (const job of ['alone', 'after a purge job', 'during a purge job', 'while a purge job chooses']) test(`${backend}, managed writing ${unmanaged ? 'off' : 'on'}: the rebuild of a hidden concept keeps the old page, ${job}`, () => managedBrain(async ({ engine, ctx, root }) => {
     const id = await heldConcept(engine, ctx, root), wait = "interval '100 hours'";
     await unmanagedWhile(engine, true, () => engine.executeRaw(`WITH mark AS (UPDATE needs_rederive SET marked_at = marked_at - ${wait} WHERE derived_table = 'pages' AND derived_id = $1::text) UPDATE pages SET deleted_at = deleted_at - ${wait} WHERE id = $1::int`, [id]));
     let rebuilt: unknown;
     const rebuild = async () => { rebuilt = (await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged })).rebuilt; };
     if (job === 'during a purge job') installFaultHook(async point => { if (point === 'purge:after_carry' && !rebuilt) { rebuilt = []; await rebuild(); } });
+    const read = engine.executeRaw;
+    if (job === 'while a purge job chooses') engine.executeRaw = (async function (this: typeof engine, sql: string, ...rest: never[]) {
+      const rows = await read.call(this, sql, ...rest);
+      if (!rebuilt && /AS deleted_us[^]*FROM pages\b/.test(sql)) { rebuilt = []; await rebuild(); }
+      return rows;
+    }) as typeof read;
     try {
       if (job !== 'alone') await unmanagedWhile(engine, unmanaged, () => makePurgeHandler(engine)({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72 }, signal: new AbortController().signal } as never));
-    } finally { installFaultHook(undefined); }
-    if (job !== 'during a purge job') await rebuild();
+    } finally { installFaultHook(undefined); engine.executeRaw = read; }
+    if (!rebuilt) await rebuild();
     expect(rebuilt).toEqual([CONCEPT]);
     expect((await state(engine)).body).toContain(NEW);
     const [copy] = await listKeptPages(engine, { slug: CONCEPT });
@@ -188,7 +194,7 @@ for (const backend of testBackends()) test(`the page-by-page engine copy carries
       expect(plan).toMatchObject({ page_id: 0, closed: false, limited: false });
       expect(made).toMatchObject({ page_id: 0, closed: true, limited: true });
       const [there, here] = [await readKeptRows(target.engine, plan!.id), await readKeptRows(at.engine, plan!.id)];
-      expect(Object.keys(there)).toEqual(Object.keys(here).filter(table => table !== 'derivation_inputs'));
+      expect(Object.keys(there)).toEqual(Object.keys(here).filter(table => table !== 'derivation_inputs' && table !== 'erased_refs'));
       for (const table of ['pages', 'page_versions', 'facts', 'takes', 'raw_data']) expect(there[table]).toEqual(here[table]);
       expect(there.links![0]).toEqual({ ...here.links![0], from_page_id: null, to_page_id: null, origin_page_id: null });
       expect(there.timeline_entries!.map(row => [row.summary, row.event_page_id, row.kept_hidden])).toEqual([['The plan was made', null, undefined], ['Canary launch', null, true]]);

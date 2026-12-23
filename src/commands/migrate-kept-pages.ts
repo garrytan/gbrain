@@ -16,14 +16,14 @@ export async function copyMigrationKeptPages(source: BrainEngine, target: BrainE
     FROM kept_pages k CROSS JOIN LATERAL (SELECT ${made("d.kept_id = k.id AND d.data->>'derived_table' = 'pages'")} AS made) made ORDER BY k.id`);
   // A row made only from its own page is as open as that page.
   const data = `r.data || CASE r.tbl WHEN 'links' THEN '{"from_page_id": null, "to_page_id": null, "origin_page_id": null}'::jsonb WHEN 'link_transitions' THEN '{"from_page_id": null, "to_page_id": null, "origin_page_id": null}'::jsonb
-      WHEN 'timeline_entries' THEN '{"event_page_id": null}'::jsonb ELSE '{}'::jsonb END
+      WHEN 'timeline_entries' THEN '{"event_page_id": null}'::jsonb WHEN 'erased_claims' THEN '{"page": null}'::jsonb ELSE '{}'::jsonb END
     || CASE WHEN r.data->>'event_page_id' IS NOT NULL AND r.tbl = 'timeline_entries' OR r.tbl IN ('takes', 'timeline_entries')
       AND ${made("d.kept_id = r.kept_id AND d.data->>'derived_table' = r.tbl AND d.data->>'derived_id' = r.data->>'id' AND NOT (d.data->>'input_table' = 'pages' AND d.data->>'input_id' = r.data->>'page_id')")}
       THEN '{"kept_hidden": true}'::jsonb ELSE '{}'::jsonb END`;
   await target.transaction(async tx => {
     for (const { row } of kept) await tx.executeRaw('INSERT INTO kept_pages SELECT r.* FROM jsonb_populate_record(NULL::kept_pages, $1::text::jsonb) r', [row]);
     for (let after = 0; ;) {
-      const rows = await source.executeRaw<{ id: number; row: string }>(`SELECT r.id, (to_jsonb(r) || jsonb_build_object('data', ${data}))::text AS row FROM kept_page_rows r WHERE r.id > $1 AND r.tbl <> 'derivation_inputs' ORDER BY r.id LIMIT ${BATCH}`, [after]);
+      const rows = await source.executeRaw<{ id: number; row: string }>(`SELECT r.id, (to_jsonb(r) || jsonb_build_object('data', ${data}))::text AS row FROM kept_page_rows r WHERE r.id > $1 AND r.tbl NOT IN ('derivation_inputs', 'erased_refs') ORDER BY r.id LIMIT ${BATCH}`, [after]);
       for (const { row } of rows) await tx.executeRaw('INSERT INTO kept_page_rows SELECT r.* FROM jsonb_populate_record(NULL::kept_page_rows, $1::text::jsonb) r', [row]);
       if (rows.length < BATCH) break;
       after = Number(rows.at(-1)!.id);

@@ -14,7 +14,7 @@ import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { redactKeptClaims } from './kept-claims.ts';
 import { closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
-import { noteErased, readDuePages, settleDuePages } from './kept-orders.ts';
+import { noteErased, settleChosenPages } from './kept-orders.ts';
 import { linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
@@ -546,6 +546,8 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
       writers: {}, rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   }
   const hours = Math.max(0, Math.floor(olderThanHours));
+  // Read first: a concept rebuilt between the two reads is no longer held, and isn't this run's page either.
+  const rederive = new Set(opts.automatic ? await readRederiveHeldConcepts(engine) : []);
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }>(
     `SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
       floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
@@ -559,7 +561,6 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
   const phantomResidue = new Set(rows.length ? (await readPhantomResidueTombstones(engine, hours)).map(row => row.id) : []);
   const phantomDerivedMap = phantomResidue.size ? await readPhantomUnrepointableDerivedTargets(engine, [...phantomResidue]) : new Map<number, string[]>();
   const managedDerivedTargets = new Set<string>();
-  const rederive = new Set(rows.length && opts.automatic ? await readRederiveHeldConcepts(engine) : []);
   const rawStorePages = rows[0]?.store_pages;
   const managedStorePages = rawStorePages !== undefined && rawStorePages !== null && Number.isFinite(Number(rawStorePages)) ? Number(rawStorePages) : undefined;
   const selection: PurgeSelection = { managed: true, count: 0, slugs: [], ...(managedStorePages !== undefined ? { store_pages: managedStorePages } : {}), candidates: [], blocked: [], parked: [], inactive: 0, held: 0, sync_unreviewed: 0, writers: {}, released_origins: [],
@@ -686,20 +687,10 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // any other step runs: a negative or NaN age used to clamp to 0 there and hard-delete every recorded tombstone even
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
-  const due = opts.byOrder ? await readDuePages(engine, olderThanHours, opts.only) : [];
-  // Concepts an automatic run leaves for a rebuild are no part of the order.
-  const spared = new Set(due.length && opts.automatic ? await readRederiveHeldConcepts(engine) : []);
-  const result = await runPurge(engine, olderThanHours, opts);
-  const left = new Set(result.blocked.map(page => `${page.source_id}/${page.slug}`));
-  await settleDuePages(engine, due.filter(page => !spared.has(Number(page.id)) && !left.has(`${page.source_id}/${page.slug}`)));
-  return result;
-}
-
-async function runPurge(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean; byOrder?: boolean }): Promise<DeletedPagePurge> {
   await repointLegacyPhantomTombstones(engine, olderThanHours);
   const { release = [], allowBulkPurge = false, ...purge } = opts;
-  let breakerAllowed: ReadonlySet<string> | undefined;
-  if (!allowBulkPurge) {
+  let breakerAllowed: ReadonlySet<string> | undefined, chosen: PurgePage[] = [];
+  if (!allowBulkPurge || opts.byOrder) {
     const releaseForecast = release.length
       ? ({ release: release.map((id) => ({ id })), hold: [] } as unknown as CarryForecast)
       : undefined;
@@ -711,6 +702,7 @@ async function runPurge(engine: BrainEngine, olderThanHours: number, opts: { ret
     });
     const list = preview.managed ? preview.candidates : (preview.pages ?? []);
     const counted = purge.only ? list.filter((p) => purge.only!(p)) : list;
+    chosen = counted;
     const deleteCount = counted.length;
     if (deleteCount > 0) {
       const totalCount = preview.store_pages ?? ((await engine.getStats()).page_count + preview.count);
@@ -724,7 +716,7 @@ async function runPurge(engine: BrainEngine, olderThanHours: number, opts: { ret
     }
     // Always bind deletions to the exact previewed set (even when empty) so concurrent expiries cannot bypass the breaker,
     // while keeping caller-scope parked tombstone reporting intact.
-    breakerAllowed = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
+    if (!allowBulkPurge) breakerAllowed = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
   }
   // GST-2766: an owner purge a park held is recorded apart from the park, so the carry clearing the park never drops it.
   await releaseStaleHolds(engine);
@@ -739,6 +731,10 @@ async function runPurge(engine: BrainEngine, olderThanHours: number, opts: { ret
   const result = await purgeExpired(engine, olderThanHours, { ...purge, ...(breakerAllowed ? { breakerAllowed } : {}), owed });
   const reparked = new Set(result.blocked.filter(b => b.code === DERIVED_ORIGIN_PARKED_CODE).map(b => `${b.source_id}/${b.slug}`));
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => !reparked.has(`${origin.source_id}/${origin.slug}`)).map(origin => origin.id));
+  if (opts.byOrder) {
+    const left = new Set(result.blocked.map(b => `${b.source_id}/${b.slug}`));
+    await settleChosenPages(engine, chosen.filter(p => !left.has(`${p.source_id}/${p.slug}`)));
+  }
   const parked = origins.length + (result.origin_parked ?? 0);
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
 }

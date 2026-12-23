@@ -102,17 +102,18 @@ export const keptFromPagesParams = (sourceId: string, slugs: readonly string[], 
 
 /**
  * What an ordered purge of pages removes: the copies at those names and of those pages, and rows from those pages in
- * other copies. Returns how many of each, and the stored files only the copies still needed.
+ * other copies. `upTo` spares copies made after that one; `rowsOf` are the names to
+ * clean out of other copies when they aren't all of `slugs`. Returns how many of each, and the stored files only the copies still needed.
  */
-export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[] }): Promise<{ copies: number; rows: number; blobs: string[] }> {
+export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: readonly string[]; pageIds?: readonly number[]; ids?: readonly number[]; upTo?: number; rowsOf?: readonly string[] }): Promise<{ copies: number; rows: number; blobs: string[] }> {
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
-  const gone = (await tx.executeRaw<{ id: number }>(`SELECT id FROM kept_pages WHERE source_id = $1 AND (slug = ANY($2::text[]) OR page_id = ANY($3::bigint[]) OR id = ANY($4::bigint[])) FOR UPDATE`,
-    [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]])).map(row => Number(row.id));
+  const gone = (await tx.executeRaw<{ id: number }>(`SELECT id FROM kept_pages WHERE source_id = $1 AND (slug = ANY($2::text[]) OR page_id = ANY($3::bigint[]) OR id = ANY($4::bigint[])) AND ($5::bigint IS NULL OR id <= $5) FOR UPDATE`,
+    [sourceId, [...slugs], [...pageIds], [...which.ids ?? []], which.upTo ?? null])).map(row => Number(row.id));
   const blobs = !gone.length ? [] : (await tx.executeRaw<{ path: string }>(`SELECT DISTINCT r.data->>'storage_path' AS path FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
     AND r.data->>'storage_path' <> '' AND NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
     AND NOT EXISTS (SELECT 1 FROM kept_page_rows o WHERE o.tbl = 'files' AND o.kept_id <> ALL($1::bigint[]) AND o.data->>'storage_path' = r.data->>'storage_path')`, [gone])).map(row => row.path);
   if (gone.length) await tx.executeRaw('DELETE FROM kept_pages WHERE id = ANY($1::bigint[])', [gone]);
-  const rows = slugs.length || pageIds.length ? (await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL} RETURNING 1`, keptFromPagesParams(sourceId, slugs, pageIds))).length : 0;
+  const rows = slugs.length || pageIds.length ? (await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL} RETURNING 1`, keptFromPagesParams(sourceId, which.rowsOf ?? slugs, pageIds))).length : 0;
   return { copies: gone.length, rows, blobs };
 }
 

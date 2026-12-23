@@ -11,6 +11,8 @@
  */
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { existsSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
 import { recordDerivationInputs, type DerivationRef } from '../src/core/facts/derivation-inputs.ts';
 import { SEGMENT_MAX_BYTES } from '../src/core/page-body/limits.ts';
 import { keepPages } from '../src/core/persistence/kept-pages.ts';
@@ -196,7 +198,45 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(await at.copies(PAGE)).toHaveLength(1);
   });
 
-  for (const [name, order] of Object.entries(orders)) it(`${name} takes a claim out of the copy that notes it was withdrawn with its page`, async at => {
+  it('a refused purge that names a page erased long ago leaves every copy at that name', async at => {
+    const erase = async (text: string) => {
+      await at.put(PAGE, note(text));
+      await at.remove(PAGE);
+      const { revision } = (await at.engine.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true }))!;
+      await at.night();
+      return revision;
+    };
+    const first = await erase('The first plan.');
+    await erase('The second plan.');
+    await at.put(PAGE, note('The third plan.'));
+    const id = await at.id(PAGE);
+    await at.put(OTHER, note('Another page.'));
+    await at.raw(async () => at.engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context) VALUES ($1, $2, 'mentions', 'See the third plan')`, [await at.id(OTHER), id]));
+    await at.remove(OTHER);
+    await at.night();
+    await expect(at.call('delete_page', { slug: PAGE, purge: true, expected_revision: first })).rejects.toMatchObject({ code: 'revision_conflict' });
+    const copies = JSON.stringify(await at.copies());
+    for (const text of ['The first plan.', 'The second plan.', 'See the third plan']) expect(copies).toContain(text);
+  });
+
+  it('a bulk purge drops no copy of a page the breaker did not count', async at => {
+    const { engine } = at;
+    await at.raw(() => engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, deleted_at) SELECT 'default', 'notes/draft-' || n, 'note', 'Draft', 'Draft.',
+      CASE WHEN n <= 4 THEN now() - interval '100 hours' WHEN n <= 9 THEN now() - interval '2 hours' END FROM generate_series(1, 16) n`));
+    const read = engine.executeRaw;
+    let nightly = false;
+    engine.executeRaw = (async function (this: typeof engine, sql: string, ...rest: never[]) {
+      const rows = await read.call(this, sql, ...rest);
+      if (!nightly && /FROM pages\b[^]*deleted_at/.test(sql)) { nightly = true; await at.night(); }
+      return rows;
+    }) as typeof read;
+    const order = () => purgeDeletedPagesCoordinated(engine, 1, { byOrder: true }).catch((error: { code?: string }) => { expect(error.code).toBe('bulk_purge_aborted'); });
+    try { await (managed ? order() : at.raw(order)); } finally { engine.executeRaw = read; }
+    expect(nightly).toBe(true);
+    expect(await at.copies()).toHaveLength(4);
+  });
+
+  for (const [name, order, renamed] of [...Object.entries(orders), ['gbrain delete --purge of a renamed page', orders['gbrain delete --purge']!, 'people/alice-renamed'] as const]) it(`${name} takes a claim out of the copy that notes it was withdrawn with its page`, async at => {
     await at.put(PAGE, note('The plan.'));
     await at.put(PERSON, beliefPage({ title: 'Alice', type: 'person', facts: [CLAIM] }));
     const [fact] = await at.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact = $1', [CLAIM]);
@@ -204,7 +244,12 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await at.remove(PAGE);
     await at.night();
     expect(JSON.stringify(await at.copies(PAGE))).toContain('7731');
-    await order(at, PERSON);
+    if (renamed) {
+      await at.raw(() => at.engine.updateSlug(PERSON, renamed, { sourceId: 'default' }));
+      const file = (slug: string) => join(at.root, `${slug}.md`);
+      if (existsSync(file(PERSON))) renameSync(file(PERSON), file(renamed));
+    }
+    await order(at, renamed ?? PERSON);
     const copies = await at.copies();
     expect(copies).toMatchObject([{ slug: PAGE }]);
     expect(JSON.stringify(copies)).not.toContain('7731');

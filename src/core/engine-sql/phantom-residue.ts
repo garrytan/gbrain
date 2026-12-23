@@ -129,6 +129,7 @@ export const PHANTOM_PAGE_REF_TABLES: Readonly<Record<string, PhantomPageRefDisp
   slug_aliases: 'migrated',
 
   // Derived / recomputable / bookkeeping tables
+  kept_pages: 'derived', // copies of pages that are already erased; the live page's own rows are what a redirect could lose
   content_chunks: 'derived',
   chunk_fts: 'derived',
   page_versions: 'derived',

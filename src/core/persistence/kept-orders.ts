@@ -6,24 +6,21 @@
 import { loadConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DerivationRef } from '../facts/derivation-inputs.ts';
-import type { PurgeFilter } from './purge-deleted.ts';
 import type { WriteRequest } from './model.ts';
 import { redactKeptClaims } from './kept-claims.ts';
 import { closeKeptDerived, dropKeptPages } from './kept-pages.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
-export interface DuePage { id: number; source_id: string; slug: string; deleted_us: string }
 interface Walked { id: number; inputs: readonly DerivationRef[]; derived: readonly DerivationRef[] }
-
-const US = (column: string) => `floor(extract(epoch FROM ${column})*1000000)::bigint::text`;
 
 /**
  * Call it before the derived facts of the copied pages are scrubbed; the result notes, once the scrub has said which
- * claims it withdrew, what each page took with it. A withdrawn claim names the page it was filed on, so it goes with that page.
+ * claims it withdrew, what each page took with it. A withdrawn claim names the page it was filed on, by id too in case it's renamed, so it goes with that page.
  */
 export async function noteErased(tx: Sql, sourceId: string, pages: readonly Walked[]): Promise<(withdrawn: readonly string[]) => Promise<void>> {
   const facts = [...new Set(pages.flatMap(page => page.derived.filter(row => row.table === 'facts').map(row => Number(row.id))))];
-  const stated = new Map((facts.length ? await tx.executeRaw<{ id: number; fact: string; page: string | null }>('SELECT id, fact, COALESCE(source_markdown_slug, entity_slug) AS page FROM facts WHERE id = ANY($1::int[]) AND source_id = $2', [facts, sourceId]) : [])
+  const stated = new Map((facts.length ? await tx.executeRaw<{ id: number; fact: string; page: string | null; page_id: number | null }>(`SELECT f.id, f.fact, n.page, p.id AS page_id FROM facts f CROSS JOIN LATERAL (SELECT COALESCE(f.source_markdown_slug, f.entity_slug) AS page) n
+      LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = n.page WHERE f.id = ANY($1::int[]) AND f.source_id = $2`, [facts, sourceId]) : [])
     .map(row => [Number(row.id), row]));
   return async withdrawn => {
     const claims = new Set(withdrawn), rows: unknown[] = [];
@@ -31,7 +28,7 @@ export async function noteErased(tx: Sql, sourceId: string, pages: readonly Walk
       rows.push({ page: page.id, tbl: 'erased_refs', data: { refs: [...page.inputs, ...page.derived].map(ref => `${ref.table}:${ref.id}`) } });
       for (const row of page.derived) {
         const fact = row.table === 'facts' ? stated.get(Number(row.id)) : undefined;
-        if (fact && claims.has(fact.fact)) rows.push({ page: page.id, tbl: 'erased_claims', data: { claim: fact.fact, named: { page: fact.page && `${sourceId}/${fact.page}` } } });
+        if (fact && claims.has(fact.fact)) rows.push({ page: page.id, tbl: 'erased_claims', data: { claim: fact.fact, page: fact.page_id, named: { page: fact.page && `${sourceId}/${fact.page}` } } });
       }
     }
     if (rows.length) await tx.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT k.id, r.tbl, r.data FROM jsonb_to_recordset($1::text::jsonb) AS r(page bigint, tbl text, data jsonb)
@@ -44,7 +41,9 @@ async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ i
   const rows = await tx.executeRaw<{ tbl: string; data: { refs?: string[]; claim?: string } }>(`SELECT tbl, data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[]) AND tbl IN ('erased_refs', 'erased_claims')`, [kept.map(copy => Number(copy.id))]);
   await closeKeptDerived(tx, rows.flatMap(row => row.data.refs ?? []).map(ref => { const at = ref.indexOf(':'); return { table: ref.slice(0, at), id: ref.slice(at + 1) } as unknown as DerivationRef; }));
   await redactKeptClaims(tx, sourceId, rows.flatMap(row => row.data.claim ?? []));
-  return (await dropKeptPages(tx, sourceId, { slugs: kept.map(copy => copy.slug), pageIds: kept.map(copy => Number(copy.page_id)) })).blobs;
+  // A page written at the name since isn't part of the order, so other copies keep what they say about it.
+  const live = new Set((await tx.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, kept.map(copy => copy.slug)])).map(page => page.slug));
+  return (await dropKeptPages(tx, sourceId, { slugs: kept.map(copy => copy.slug), pageIds: kept.map(copy => Number(copy.page_id)), upTo: Math.max(...kept.map(copy => Number(copy.id))), rowsOf: kept.map(copy => copy.slug).filter(slug => !live.has(slug)) })).blobs;
 }
 
 /** The stored files only those copies still needed. Call it after the transaction that dropped them. */
@@ -57,27 +56,21 @@ export async function deleteSettledFiles(engine: BrainEngine, blobs: readonly st
 
 const GONE = 'k.restored_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = k.page_id)';
 
-/** An ordered purge's request that ends because its page is gone: it named the revision that was erased and copied. Returns stored files to delete. */
+/** An ordered purge's request that ends because its page is gone: it named the page and revision that was erased and copied. Returns stored files to delete. */
 export async function settleOrderedRequest(tx: BrainEngine, row: WriteRequest, code: string): Promise<string[]> {
   const intent = row.intent as { purge?: unknown; retention?: unknown; by_order?: unknown; expected_revision?: unknown } | null;
-  if (row.operation !== 'delete_page' || intent?.purge !== true || (intent.retention === true && intent.by_order !== true) || row.authority.remote !== false
+  if (row.operation !== 'delete_page' || row.page_id === null || intent?.purge !== true || (intent.retention === true && intent.by_order !== true) || row.authority.remote !== false
     || typeof intent.expected_revision !== 'string' || !['page_not_found', 'revision_conflict', 'page_identity_changed'].includes(code)
     || !(await tx.executeRaw<{ there: boolean }>("SELECT to_regclass('kept_pages') IS NOT NULL AS there"))[0]?.there) return [];
-  return settle(tx, row.source_id, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND ${GONE}
-    AND EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND r.data->>'knowledge_revision' = $3) FOR UPDATE`, [row.source_id, row.slug, intent.expected_revision]));
+  return settle(tx, row.source_id, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k WHERE k.source_id = $1 AND k.slug = $2 AND k.page_id = $4 AND ${GONE}
+    AND EXISTS (SELECT 1 FROM kept_page_rows r WHERE r.kept_id = k.id AND r.tbl = 'pages' AND r.data->>'knowledge_revision' = $3) FOR UPDATE`, [row.source_id, row.slug, intent.expected_revision, row.page_id]));
 }
 
-/** The deleted pages a bulk purge is asked to take, read before it chooses. */
-export async function readDuePages(engine: Sql, olderThanHours: number, only?: PurgeFilter): Promise<DuePage[]> {
-  const pages = await engine.executeRaw<DuePage>(`SELECT id, source_id, slug, ${US('deleted_at')} AS deleted_us FROM pages WHERE deleted_at < now() - ($1 || ' hours')::interval ORDER BY id`, [String(Math.floor(olderThanHours))]);
-  return only ? pages.filter(only) : pages;
-}
-
-/** After a bulk ordered purge: the copies of those of its pages that a cleanup erased first, by page and by the delete it saw. */
-export async function settleDuePages(engine: BrainEngine, due: readonly DuePage[]): Promise<void> {
-  for (const sourceId of new Set(due.map(page => page.source_id))) {
-    const mine = due.filter(page => page.source_id === sourceId);
-    await deleteSettledFiles(engine, await engine.transaction(async tx => settle(tx, sourceId, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k JOIN unnest($2::bigint[], $3::text[]) AS d(id, us) ON k.page_id = d.id AND ${US('k.deleted_at')} = d.us
-      WHERE k.source_id = $1 AND ${GONE} FOR UPDATE OF k`, [sourceId, mine.map(page => Number(page.id)), mine.map(page => page.deleted_us)]))));
+/** After a bulk ordered purge: the copies of those of the pages it chose that a cleanup erased first, by name and by the delete it saw. */
+export async function settleChosenPages(engine: BrainEngine, chosen: ReadonlyArray<{ source_id: string; slug: string; deleted_us?: string }>): Promise<void> {
+  for (const sourceId of new Set(chosen.map(page => page.source_id))) {
+    const mine = chosen.filter(page => page.source_id === sourceId && page.deleted_us);
+    await deleteSettledFiles(engine, await engine.transaction(async tx => settle(tx, sourceId, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k JOIN unnest($2::text[], $3::text[]) AS d(slug, us) ON k.slug = d.slug
+      AND floor(extract(epoch FROM k.deleted_at)*1000000)::bigint::text = d.us WHERE k.source_id = $1 AND ${GONE} FOR UPDATE OF k`, [sourceId, mine.map(page => page.slug), mine.map(page => page.deleted_us!)]))));
   }
 }
