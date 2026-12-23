@@ -12,6 +12,7 @@ import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-sta
 import { unboundReadRule } from '../access/unbound-read-rule.ts';
 import { readServesPolicy } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { renderFragment, sqlFragment, type SqlFragment } from './fragment.ts';
 
 export type LibrarySqlExec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -517,13 +518,14 @@ export async function readLibraryCredentialLive(
   return rows.length > 0;
 }
 
-const wholeBrainSources = (member: string) => `FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+const wholeBrainSources = (member: SqlFragment) => sqlFragment`FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
        AND (NOT EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id)
          OR EXISTS (SELECT 1 FROM access_member_sources m WHERE m.source_id = s.id AND m.member_id = ${member}))`;
 
 /** The sources a connection of `member` would have to read to see the whole brain: every live source except other members' personal ones. */
 export async function readWholeBrainSourceIds(exec: Pick<BrainEngine, 'executeRaw'>, member: string): Promise<string[]> {
-  const rows = await exec.executeRaw<{ id: string }>(`SELECT s.id ${wholeBrainSources('$1')}`, [member]);
+  const { text, params } = renderFragment(sqlFragment`SELECT s.id ${wholeBrainSources(sqlFragment`${member}`)}`);
+  const rows = await exec.executeRaw<{ id: string }>(text, params);
   return rows.map((r) => r.id);
 }
 
@@ -563,8 +565,7 @@ export async function mayHaveLibrary(engine: BrainEngine): Promise<boolean> {
  */
 export async function readLibraryAccessDigests(exec: LibrarySqlExec): Promise<Record<string, string[]>> {
   const { any, madeBefore } = unboundReadRule(await readServesPolicy(exec));
-  const rows = await exec.executeRaw<{ scope: string; digests: string[] }>(
-    `WITH facts(scope, fact) AS (
+  const { text, params } = renderFragment(sqlFragment`WITH facts(scope, fact) AS (
        SELECT library_slug, 'library:' || library_id || ':' || COALESCE(metadata_json->>'visibility_scope', '') FROM libraries WHERE status = 'attached'
        UNION ALL SELECT l.library_slug, 'grant:' || g.principal FROM library_grants g JOIN libraries l ON l.library_id = g.library_id
                   WHERE l.status = 'attached' AND g.revoked_at IS NULL
@@ -573,21 +574,22 @@ export async function readLibraryAccessDigests(exec: LibrarySqlExec): Promise<Re
        UNION ALL SELECT '', 'member:' || m.id || ':' || m.labelled_only FROM access_members m WHERE m.disabled_at IS NULL AND m.tombstoned_at IS NULL
        UNION ALL SELECT '', 'group:' || group_id || ':' || member_id FROM access_group_members
        UNION ALL SELECT '', 'link:' || system || ':' || external_id || ':' || member_id FROM access_member_links
-       UNION ALL SELECT '', 'sources:' || (SELECT string_agg(s.id, ' ' ORDER BY s.id) ${wholeBrainSources('o.value')}) FROM config o
+       UNION ALL SELECT '', 'sources:' || (SELECT string_agg(s.id, ' ' ORDER BY s.id) ${wholeBrainSources(sqlFragment`o.value`)}) FROM config o
                   WHERE o.key = 'access.owner_member' AND EXISTS (SELECT 1 FROM (
                     SELECT member_id, source_grant, source_id, federated_read FROM access_tokens WHERE revoked_at IS NULL
                     UNION ALL SELECT member_id, COALESCE(source_grant, 'unset'), source_id, federated_read FROM oauth_clients WHERE deleted_at IS NULL) c
                     WHERE c.member_id = o.value AND (c.source_grant <> 'default' OR c.source_id IS NOT NULL OR cardinality(c.federated_read) > 0))
        UNION ALL SELECT '', 'unbound:' || c.id FROM (
-                    SELECT id::text AS id, extract(epoch FROM date_trunc('milliseconds', created_at)) < $2::float8 AS early, created_at IS NULL AS undated, member_id, reads_unscoped
+                    SELECT id::text AS id, extract(epoch FROM date_trunc('milliseconds', created_at)) < ${madeBefore}::float8 AS early, created_at IS NULL AS undated, member_id, reads_unscoped
                       FROM access_tokens WHERE revoked_at IS NULL
-                    UNION ALL SELECT client_id, client_id_issued_at < floor($2::float8), client_id_issued_at IS NULL, member_id, reads_unscoped
+                    UNION ALL SELECT client_id, client_id_issued_at < floor(${madeBefore}::float8), client_id_issued_at IS NULL, member_id, reads_unscoped
                       FROM oauth_clients WHERE deleted_at IS NULL) c
                   WHERE c.member_id IS NULL AND c.reads_unscoped IS NULL
-                    AND ($1::boolean OR c.early OR (c.undated AND $2::float8 IS NOT NULL))
+                    AND (${any}::boolean OR c.early OR (c.undated AND ${madeBefore}::float8 IS NOT NULL))
        UNION ALL SELECT '', 'setting:' || k || ':' || COALESCE((SELECT value FROM config WHERE key = k), '')
                   FROM unnest(ARRAY['access.owner_member', 'mcp.stdio_member', 'mcp.stdio_may_act_for', 'trust.read_policy']) AS k
      )
-     SELECT scope, array_agg(left(md5(fact), 12)) AS digests FROM facts WHERE fact IS NOT NULL GROUP BY scope`, [any, madeBefore]);
+     SELECT scope, array_agg(left(md5(fact), 12)) AS digests FROM facts WHERE fact IS NOT NULL GROUP BY scope`);
+  const rows = await exec.executeRaw<{ scope: string; digests: string[] }>(text, params);
   return Object.fromEntries(rows.map((r) => [r.scope, r.digests]));
 }
