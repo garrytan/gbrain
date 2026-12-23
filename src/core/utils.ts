@@ -145,15 +145,17 @@ export const HASH_EPHEMERAL_FRONTMATTER_KEYS: readonly string[] = [
  * #11933: the first line's indentation of the text and of the timeline is not hashed. Before that fix gbrain stored a
  * page without it, so the page keeps the hash its purge (`page_purges`, the purge mirror) and an older gbrain on the
  * same brain hold. A check for "unchanged" compares the indentation beside the hash (`sameIndentation`).
+ * `indented`: the hash with it (facts/purged-indentation.ts).
  */
-export function contentHash(page: PageInput): string {
+export function contentHash(page: PageInput, indented = false): string {
   const { frontmatter, tags } = contentHashFrontmatterAndTags(page);
+  const region = indented ? (text: string) => text : withoutIndentation;
   return createHash('sha256')
     .update(JSON.stringify({
       title: page.title,
       type: page.type,
-      compiled_truth: withoutIndentation(page.compiled_truth),
-      timeline: withoutIndentation(page.timeline || ''),
+      compiled_truth: region(page.compiled_truth),
+      timeline: region(page.timeline || ''),
       frontmatter,
       tags,
     }))

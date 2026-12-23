@@ -249,14 +249,16 @@ export async function rewriteSegmentedGeneration(tx: BrainEngine, pageId: number
 /**
  * `content_hash` of a segmented page's body at `generation` with its fences
  * rewritten (as an import through the purge overlay would hash it), streamed;
- * null when no fence changes, so the stored hash stands.
+ * null when no fence changes, so the stored hash stands. A body that starts indented is hashed all the same: before
+ * #11933 an edit stored it under another hash (facts/purged-indentation.ts).
  */
 export async function rewrittenContentHash(engine: BrainEngine, pageId: number, sourceId: string, generation: number, transform: FenceTransform,
   meta: { title: unknown; type: unknown; frontmatter: Record<string, unknown>; tags: string[] }): Promise<string | null> {
   const rows = await engine.readManifest(pageId, { generation });
   await assertGenerationTiles(engine, pageId, generation, rows);
   const units = await changedUnits(engine, sourceId, rows, transform);
-  if (!units.length) return null;
+  const firsts = (['truth', 'timeline'] as const).flatMap(region => rows.find(row => row.region === region) ?? []);
+  if (!units.length && ![...(await engine.readSegmentTexts(sourceId, firsts.map(row => row.sha256))).values()].some(bytes => bytes[0] === 0x20 || bytes[0] === 0x09)) return null;
   const hash = ContentHashStream.begin(meta);
   for await (const bytes of rewrittenRegion(engine, sourceId, rows, units, 'truth')) hash.pushTruth(utf8.decode(bytes));
   for await (const bytes of rewrittenRegion(engine, sourceId, rows, units, 'timeline')) hash.pushTimeline(utf8.decode(bytes));

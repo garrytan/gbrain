@@ -42,11 +42,11 @@ function member(name: string, value: unknown): string {
 }
 
 export class ContentHashStream {
-  private constructor(private readonly sha: ResumableSha256, private phase: Phase, private indent: boolean) {}
+  private constructor(private readonly sha: ResumableSha256, private phase: Phase, private indent: boolean, private readonly indented = false) {}
 
-  /** Start a page: feeds the envelope through the opening quote of `compiled_truth`. */
-  static begin(page: { title: unknown; type: unknown }): ContentHashStream {
-    const stream = new ContentHashStream(new ResumableSha256(), 'truth', true);
+  /** Start a page: feeds the envelope through the opening quote of `compiled_truth`. `indented`: hash the indentation too, as `contentHash(page, true)`; only `finish` such a stream, never export it. */
+  static begin(page: { title: unknown; type: unknown }, indented = false): ContentHashStream {
+    const stream = new ContentHashStream(new ResumableSha256(), 'truth', true, indented);
     const head = [member('title', page.title), member('type', page.type)].filter(Boolean);
     head.push('"compiled_truth":"');
     stream.feed(`{${head.join(',')}`);
@@ -101,7 +101,7 @@ export class ContentHashStream {
   }
 
   private pushText(text: string): void {
-    const kept = this.indent ? withoutIndentation(text) : text;
+    const kept = this.indent && !this.indented ? withoutIndentation(text) : text;
     if (kept) this.indent = false;
     this.feed(JSON.stringify(kept).slice(1, -1));
   }

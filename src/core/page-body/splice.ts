@@ -406,7 +406,7 @@ export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedS
     retireChunkOccurrences.push(...chunkable.filter(row => kept.has(row.occurrenceId)).map(row => row.occurrenceId));
     await engine.setBodyStagingState(stagingId, 'prepared');
     return { rescanned: false, prepared: { stagingId, expectedGeneration: page.generation, newGeneration: generation, createRows: null, createChunks: null,
-      closeOccurrences, retireChunkOccurrences, unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale: !page.sealed, body,
+      closeOccurrences, retireChunkOccurrences, unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale: !page.sealed, body, tags: input.tags,
       bodyUnchanged: changed.length === 0 && retireChunkOccurrences.length === 0, textUnchanged: changed.length === 0 && closeOccurrences.length === 0, rows: { texts: fresh.length, manifest: changed.length, chunks: chunks.rows },
       stagedChunkIndexes: chunks.indexes } };
   } catch (error) {

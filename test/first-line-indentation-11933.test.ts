@@ -74,6 +74,13 @@ describe('the content hash leaves the indentation out', () => {
     }
   });
 
+  test('unless it is asked for it', () => {
+    const page = { ...meta, compiled_truth: CODE, timeline: TIMELINE };
+    expect(ContentHashStream.begin(page, true).pushTruth(CODE).pushTimeline(TIMELINE).finish(page)).toBe(contentHash(page, true));
+    expect(contentHash(page, true)).not.toBe(contentHash(page));
+    expect(contentHash({ ...page, compiled_truth: 'plain', timeline: '' }, true)).toBe(contentHash({ ...page, compiled_truth: 'plain', timeline: '' }));
+  });
+
   test('and keeps every later indentation', () => {
     expect(contentHash({ ...meta, compiled_truth: 'a\n    b' })).not.toBe(contentHash({ ...meta, compiled_truth: 'a\nb' }));
     expect(contentHash({ ...meta, compiled_truth: '\n    b' })).not.toBe(contentHash({ ...meta, compiled_truth: 'b' }));

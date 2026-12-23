@@ -33,8 +33,8 @@ export const bodyDigestWork = { fileBytes: 0, segmentBytes: 0, largestPiece: 0, 
 /** SHA-256 (hex) of each region's UTF-8 bytes. */
 export type RegionDigests = Record<BodyRegion, string>;
 
-/** A file's region digests; `flush` holds, for a region whose first line is indented, the digest without that indentation. */
-export type FileRegionDigests = RegionDigests & { flush?: Partial<RegionDigests> };
+/** The region digests of a file or a stored body; `flush` holds, for a region whose first line is indented, the digest without that indentation. */
+export type BodyRegionDigests = RegionDigests & { flush?: Partial<RegionDigests> };
 
 /** The SHA-256 of a file region, and of the region without its first line's indentation when it has any. */
 export class RegionHash {
@@ -58,15 +58,16 @@ export class RegionHash {
   }
 }
 
-const setDigest = (digests: FileRegionDigests, region: BodyRegion, hash: RegionHash): void => {
+const setDigest = (digests: BodyRegionDigests, region: BodyRegion, hash: RegionHash): void => {
   const { exact, flush } = hash.digest();
   digests[region] = exact;
   if (flush !== null) (digests.flush ??= {})[region] = flush;
 };
 
-/** A file's digests as they compare with `stored`: a page stored before #11933 lost its first line's indentation, so the file still holds it (align-stored.ts `keepStoredFlushStart`). */
-export function digestsAsStored(file: FileRegionDigests, stored: RegionDigests): RegionDigests {
-  const as = (region: BodyRegion) => file.flush?.[region] === stored[region] ? stored[region] : file[region];
+/** A file's digests as they compare with `stored`: a page stored before #11933 lost its first line's indentation, so the file still holds it (align-stored.ts `keepStoredFlushStart`, with its `either`). */
+export function digestsAsStored(file: BodyRegionDigests, stored: BodyRegionDigests, either: boolean): RegionDigests {
+  const flush = (digests: BodyRegionDigests, region: BodyRegion) => digests.flush?.[region] ?? digests[region];
+  const as = (region: BodyRegion) => flush(file, region) === (either ? flush(stored, region) : stored[region]) ? stored[region] : file[region];
   return { truth: as('truth'), timeline: as('timeline') };
 }
 
@@ -77,7 +78,7 @@ export type ByteSource = Pick<Uint8Array, 'length' | 'subarray'>;
 export interface FileReading { prefix: Uint8Array; skip: number }
 
 export type FileDigests =
-  | { kind: 'ok'; parsed: BodyScan['parsed']; digests: FileRegionDigests; factsFence: boolean; regions: Record<BodyRegion, readonly BodyPiece[]> }
+  | { kind: 'ok'; parsed: BodyScan['parsed']; digests: BodyRegionDigests; factsFence: boolean; regions: Record<BodyRegion, readonly BodyPiece[]> }
   | { kind: 'unreadable'; reason: 'invalid_utf8' | 'frontmatter_head_unbounded' };
 
 function count(piece: Uint8Array, field: 'fileBytes' | 'segmentBytes'): Uint8Array {
@@ -102,7 +103,7 @@ export function fileBodyDigests(bytes: ByteSource, reading: FileReading, filePat
   const scan = scanner.finish();
   if (scan.kind !== 'ok') return { kind: 'unreadable', reason: scan.kind };
   let factsFence = false;
-  const digests = {} as FileRegionDigests;
+  const digests = {} as BodyRegionDigests;
   for (const region of REGIONS) {
     const hash = new RegionHash();
     let tail = Buffer.alloc(0);
@@ -124,8 +125,8 @@ export function fileBodyDigests(bytes: ByteSource, reading: FileReading, filePat
 
 /** The digest of each file region as written, one segment at a time; `between` runs after each piece (an effect's claim renewal). */
 export async function rawFileBodyDigests(bytes: ByteSource, reading: FileReading, regions: Record<BodyRegion, readonly BodyPiece[]>,
-  between?: () => Promise<void>): Promise<FileRegionDigests> {
-  const digests = {} as FileRegionDigests;
+  between?: () => Promise<void>): Promise<BodyRegionDigests> {
+  const digests = {} as BodyRegionDigests;
   for (const region of REGIONS) {
     const hash = new RegionHash();
     for (const piece of regions[region]) {
@@ -156,8 +157,8 @@ export const FENCE_READ_LOOKAHEAD = 4;
  * piece (an effect's claim renewal).
  */
 export async function overlaidFileBodyDigests(bytes: ByteSource, reading: FileReading, regions: Record<BodyRegion, readonly BodyPiece[]>,
-  overlay: (text: string) => Promise<string>, refuse: (bytes: number) => Error, between?: () => Promise<void>): Promise<FileRegionDigests> {
-  const digests = {} as FileRegionDigests;
+  overlay: (text: string) => Promise<string>, refuse: (bytes: number) => Error, between?: () => Promise<void>): Promise<BodyRegionDigests> {
+  const digests = {} as BodyRegionDigests;
   for (const region of REGIONS) {
     const hash = new RegionHash();
     const update = (text: string) => {
@@ -214,18 +215,18 @@ export async function overlaidFileBodyDigests(bytes: ByteSource, reading: FileRe
  * The digest of each region of a segmented page's trusted stored body under `ledger` (the snapshot's withdrawals), one
  * segment (or one joined fence) at a time; `between` runs after each piece (an effect's claim renewal).
  */
-export async function storedBodyDigests(engine: BrainEngine, pageId: number, ledger: BodyLedger, between?: () => Promise<void>): Promise<RegionDigests> {
+export async function storedBodyDigests(engine: BrainEngine, pageId: number, ledger: BodyLedger, between?: () => Promise<void>): Promise<BodyRegionDigests> {
   const body = await openSegmentedBody(engine, { pageId, ledger });
   const collect = readGarbageCollector();
-  const digests = {} as RegionDigests;
+  const digests = {} as BodyRegionDigests;
   for (const region of REGIONS) {
-    const hash = createHash('sha256');
+    const hash = new RegionHash();
     for await (const piece of readBodyRange(engine, { pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region, body })) {
       hash.update(count(piece.bytes, 'segmentBytes'));
       collect(piece.bytes.length);
       await between?.();
     }
-    digests[region] = hash.digest('hex');
+    setDigest(digests, region, hash);
   }
   return digests;
 }

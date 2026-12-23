@@ -100,7 +100,7 @@ for (const backend of testBackends()) {
 
   describe(`[${backend}] a fact that goes with the purge of the page it came from`, () => {
     const SECRET = 'The vault code is 4471';
-    test.each([['small', 'committed'], ['small', 'not committed'], ['large', 'committed'], ['large', 'not committed']])('leaves the file of a %s page an older gbrain stored without its indentation, %s', async (size, state) => {
+    test.each(['', '    '].flatMap(stored => ['small', 'large'].flatMap(size => ['committed', 'not committed'].map(state => [stored, size, state] as const))))('leaves a file whose first line is indented differently than the stored page (%j, %s page, file %s)', async (stored, size, state) => {
       const repo = mkdtempSync(join(tmpdir(), 'gbrain-purge-11933-')), git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
       let engine: BrainEngine, close: () => Promise<void>;
       if (databaseUrl) ({ engine, close } = await isolatedPersistencePostgres(databaseUrl));
@@ -111,11 +111,11 @@ for (const backend of testBackends()) {
         await engine.setConfig('pages.segmented_storage', 'on');
         for (const slug of ['meetings/a', 'meetings/b']) await engine.putPage(slug, { type: 'meeting', title: slug, compiled_truth: `Notes of ${slug}.`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
         const slug = 'companies/acme-example', path = join(repo, `${slug}.md`);
-        const body = `code line\n\n${'A line of prose about widgets. '.repeat(size === 'large' ? 40_000 : 3)}\n\n## Facts\n\n${renderFactsTable([factRow(1, SECRET, 'meetings/a'), factRow(2, 'Acme was founded in 2019', 'owner note')])}`;
+        const body = `${stored}code line\n\n${'A line of prose about widgets. '.repeat(size === 'large' ? 40_000 : 3)}\n\n## Facts\n\n${renderFactsTable([factRow(1, SECRET, 'meetings/a'), factRow(2, 'Acme was founded in 2019', 'owner note')])}`;
         await importFromContent(engine, slug, `---\ntype: company\ntitle: Acme\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
         await runExtractFacts(engine, { sourceId: 'default', slugs: [slug], deferEmbedding: true });
         await writePageThrough(engine, slug, { sourceId: 'default' });
-        writeFileSync(path, readFileSync(path, 'utf8').replace('\ncode line\n', '\n    code line\n'));
+        writeFileSync(path, readFileSync(path, 'utf8').replace(`\n${stored}code line\n`, '\n  code line\n'));
         if (state === 'committed') { git('add', '-A'); git('commit', '-qm', 'pages'); }
         const id = async (sql: string, value: string) => Number((await engine.executeRaw<{ id: number }>(sql, [value]))[0]!.id);
         const page = (of: string) => id('SELECT id FROM pages WHERE slug=$1', of).then(id => ({ table: 'pages' as const, id }));
@@ -133,15 +133,15 @@ for (const backend of testBackends()) {
     }, 120_000);
   });
 
-  test.each(['committed', 'not committed'])(`[${backend}] forgetting a fact takes it out of a file whose page an older gbrain stored without its indentation, %s`, async state => {
+  test.each(['', '    '].flatMap(stored => ['committed', 'not committed'].map(state => [stored, state] as const)))(`[${backend}] forgetting a fact takes it out of a file whose first line is indented differently than the stored page (%j, file %s)`, async (stored, state) => {
     const brain = await openAppendBrain(backend, { repo: true }), root = brain.root!, git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
     try {
       const slug = `companies/acme-${state.replace(' ', '-')}`, fact = 'The vault code is 4471', path = join(root, `${slug}.md`);
       const body = `code line\n\nProse.\n\n## Facts\n\n${renderFactsTable([factRow(1, fact, 'owner note'), factRow(2, 'Acme was founded in 2019', 'owner note')])}`;
-      await brain.seed(slug, `---\ntype: company\ntitle: Acme\n---\n\n${body}\n`);
+      await brain.seed(slug, `---\ntype: company\ntitle: Acme\n---\n\n${stored}${body}\n`);
       await runExtractFacts(brain.engine, { sourceId: 'default', slugs: [slug], deferEmbedding: true });
       mkdirSync(join(root, 'companies'), { recursive: true });
-      writeFileSync(path, `---\ntype: company\ntitle: Acme\n---\n\n    ${body}\n`);
+      writeFileSync(path, `---\ntype: company\ntitle: Acme\n---\n\n  ${body}\n`);
       git('init', '-q');
       if (state === 'committed') { git('add', '-A'); git('commit', '-qm', 'page'); }
       const [{ id }] = await brain.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND source_markdown_slug=$2', [fact, slug]) as [{ id: number }];
@@ -172,6 +172,40 @@ for (const backend of testBackends()) {
       expect([refused.isError, JSON.stringify(refused.body)]).toEqual([true, expect.stringContaining('purged')]);
       expect(await brain.body(slug)).toEqual(before);
       expect((await edit('Another line of')).isError).toBe(false);
+    }, 120_000);
+
+    test('an edit of a large page cannot rebuild a page an older gbrain hashed and purged with its indentation', async () => {
+      const slug = 'notes/purged-exact', text = `${BODIES.text}\n\n${long}`, tagged = doc(text).replace('type: note', 'type: note\ntrust_tier: agent_written');
+      const exact = contentHash(parseMarkdown(tagged, `${slug}.md`), true);
+      expect(exact).not.toBe(flushHash(tagged));
+      await brain.engine.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ('default',$1,'notes/purged')", [exact]);
+      await brain.seed(slug, tagged.replace('    vault code 4471', 'PLACEHOLDER'));
+      const edit = async (new_text: string) => brain.call('edit_page', { slug, expected_revision: await revision(slug), edits: [{ old_text: 'PLACEHOLDER', new_text }], request_id: randomUUID() });
+      const before = await brain.body(slug);
+      expect(before.storage).toBe('segmented');
+      const refused = await edit('    vault code 4471');
+      expect([refused.isError, JSON.stringify(refused.body)]).toEqual([true, expect.stringContaining('purged')]);
+      expect(await brain.body(slug)).toEqual(before);
+      await expect(brain.seed('notes/purged-exact-import', tagged)).rejects.toThrow('purged_content');
+      expect((await edit('    vault code 9982')).isError).toBe(false);
+    }, 120_000);
+
+    test('a small page an older gbrain hashed and purged with its indentation stays out', async () => {
+      const page = { type: 'note' as const, title: 'Exact', compiled_truth: BODIES.text, timeline: '', frontmatter: {} };
+      await brain.engine.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ('default',$1,'notes/purged-small')", [contentHash(page, true)]);
+      await expect(brain.engine.putPage('notes/purged-small', page, { sourceId: 'default' })).rejects.toThrow('purged_content');
+      await expect(brain.seed('notes/purged-small', '---\ntype: note\ntitle: Exact\n---\n\n' + BODIES.text)).rejects.toThrow('purged_content');
+      await brain.engine.putPage('notes/purged-small', { ...page, compiled_truth: page.compiled_truth.trim() }, { sourceId: 'default' });
+    }, 60_000);
+
+    test('purging a large page an older gbrain hashed with its indentation keeps its file out', async () => {
+      const slug = 'notes/live-exact', content = doc(`${BODIES.text}\n\n${long}\n\nLive.`);
+      await brain.seed(slug, content);
+      const exact = contentHash(parseMarkdown(content, `${slug}.md`), true);
+      await brain.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("UPDATE pages SET content_hash=$2 WHERE slug=$1", [slug, exact]), TEST_WRITE_ATTRIBUTION));
+      expect((await brain.call('delete_page', { slug, purge: true, expected_revision: await revision(slug), request_id: randomUUID() })).isError).toBe(false);
+      expect(await tombstones(brain.engine)).toEqual(expect.arrayContaining([exact, flushHash(content)]));
+      await expect(brain.seed(slug, content)).rejects.toThrow('purged_content');
     }, 120_000);
 
     test('a page that is indented differently from a purged one is refused, and clearing the purge lets both in', async () => {
