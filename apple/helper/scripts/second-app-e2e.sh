@@ -48,7 +48,7 @@ files() {
 password=made-up
 keychain="$HOME/Library/Keychains/second-app-e2e.keychain-db"
 old_default="$(security default-keychain -d user | sed -e 's/^ *"//' -e 's/"$//')"
-trap 'pkill -f "send-key allow"; security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"; rm -rf "$second"' EXIT
+trap 'pkill -f "send-key allow" || true; security default-keychain -d user -s "$old_default"; security list-keychains -d user -s "$old_default"; security delete-keychain "$keychain"; rm -rf "$second"' EXIT
 security create-keychain -p "$password" "$keychain"
 security set-keychain-settings "$keychain"
 security unlock-keychain -p "$password" "$keychain"
