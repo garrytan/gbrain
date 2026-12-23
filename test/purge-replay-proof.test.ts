@@ -267,6 +267,39 @@ for (const kind of testBackends()) {
       expect(JSON.stringify((await dispatchToolCall(restored, 'get_page', { slug }, { remote: true, sourceId: 'default' })).content)).toContain('Body.');
     });
 
+    // An earlier version moved the fact from the short page to its full one and left the record of where it came from behind.
+    run('the purge of a page a redirect emptied: the fact it moved stays on its page, also in a source that is closed already', async () => {
+      const { engine } = brain, stub = 'movedstub', home = 'people/movedstub-example', fact = 'Acme Example keeps the MOVEDLEDGER.';
+      const table = `## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|${'---|'.repeat(10)}\n| 1 | ${fact} | fact | 1.0 | world | medium | 2025-03-14 |  | manual |  |\n<!--- gbrain:facts:end -->`;
+      await put(engine, stub);
+      await put(engine, home, page(home, table));
+      const idOf = async (slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [slug]))[0]!.id);
+      const [{ id }] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts (source_id,entity_slug,fact,source_markdown_slug,row_num,confidence,visibility,source) VALUES ('default',$1,$2,$1,1,1,'world','manual') RETURNING id`, [home, fact]) as [{ id: number }];
+      await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table,derived_id,input_table,input_id,source_id) VALUES ('facts',$1::text,'pages',$2::text,'default')`, [id, await idOf(stub)]);
+      await engine.executeRaw(`INSERT INTO slug_aliases (source_id,alias_slug,canonical_slug,notes) VALUES ('default',$1,$2,'rename')`, [stub, home]);
+      await engine.executeRaw('UPDATE pages SET deleted_at=now() WHERE slug=$1', [stub]);
+      const { at, ...restored } = await backups(), older = await brain.copy(), live = brain.engine;
+      const { revision } = await call(live, 'get_page', { slug: stub, include_deleted: true });
+      const lines = await linesOf(live, await call(live, 'delete_page', { slug: stub, purge: true, expected_revision: revision, request_id: randomUUID() }));
+      const kept = async (of: BrainEngine) => ({ pages: await slugsWith(of, 'MOVEDLEDGER'), stub: (await of.executeRaw('SELECT 1 FROM pages WHERE slug=$1', [stub])).length,
+        fact: await of.executeRaw('SELECT row_num, expired_at IS NULL AS live FROM facts WHERE id=$1', [id]), purges: (await of.executeRaw('SELECT 1 FROM fact_purges WHERE fact_hash=gbrain_fact_fingerprint($1)', [fact])).length });
+      const whole = { pages: [home], stub: 0, fact: [{ row_num: 1, live: true }], purges: 0 };
+      expect(await kept(live)).toEqual(whole);
+      await restored.file.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.open_closed_source','on',true)");
+        await tx.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING`);
+        await tx.executeRaw(`INSERT INTO access_pending_coverage (source_id,prefix,reason,detail) VALUES ('default','','invalid','{"purge_replay":{"earlier":{"at":"2026-01-01","purges":{}}}}'::jsonb)`);
+      });
+      for (const from of ['database', 'file'] as const) {
+        const replay = await replayPurges(restored[from], { lines: lines[from], archivedAt: at, apply: true });
+        expect({ from, ...await kept(restored[from]), outcomes: replay.replays.map(r => r.outcome) }).toEqual({ from, ...whole, outcomes: ['complete'] });
+      }
+      // A backup from before the database could tell such facts apart: they stay, and the replay does not call itself complete.
+      await older.executeRaw('ALTER FUNCTION gbrain_owner_only_marks_denied(text) RENAME TO not_there_yet');
+      const replay = await replayPurges(older, { lines: lines.file, archivedAt: at, apply: true });
+      expect({ ...await kept(older), ...report(replay) }).toEqual({ ...whole, state: 'partial', exit: 19 });
+    });
+
     run('a preview does not name a page whose name spells the fact', async () => {
       const { engine } = brain, id = await remember(engine, 'Acme Example chose vendor ten.', 'people/alice-example'), slug = 'notes/acme-example-chose-vendor-ten';
       await put(engine, slug);

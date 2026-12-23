@@ -29,6 +29,7 @@ import { runTakesMutation } from '../src/commands/takes-mutation.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { parseAllFactsFencesFor } from '../src/core/facts-fence.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { runMigrations } from '../src/core/migrate.ts';
@@ -336,6 +337,53 @@ for (const kind of testBackends()) {
       const shown = await read(restored, DEVON);
       expect({ refused: shown.refused, tea: shown.text.includes('Likes tea.'), fact: shown.text.includes('QUARTZTOKEN'), notice: shown.text.includes(NOTICE) }).toEqual({ refused: false, tea: true, fact: false, notice: false });
     }), 240_000);
+  });
+
+  describe(`files imported into a closed source (${kind})`, () => {
+    let brain: CopyableBrain, restored: BrainEngine;
+    const header = `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|${'---|'.repeat(10)}`;
+    const table = (rows: Array<[number, string, string?]>, note = '') => `<!--- gbrain:facts:begin -->\n${note}${header}\n${rows.map(([n, claim, source = 'manual']) => `| ${n} | ${claim} | fact | 1.0 | world | medium | ${DATE} |  | ${source} |  |`).join('\n')}\n<!--- gbrain:facts:end -->`;
+    const file = (body: string, timeline = '') => `---\ntype: person\ntitle: Devon Example\n---\n# Devon Example\n\n${body}\n${timeline && `\n<!-- timeline -->\n\n${timeline}\n`}`;
+    const load = (content: string) => importFromContent(restored, DEVON, content, { noEmbed: true, sourcePath: `${DEVON}.md` });
+    const now = async () => (await restored.executeRaw<{ body: string; tail: string }>('SELECT compiled_truth AS body, timeline AS tail FROM pages WHERE slug=$1', [DEVON]))[0]!;
+    const rows = async () => Object.values(await now()).flatMap(text => parseAllFactsFencesFor(text ?? '').facts).map(f => ({ n: f.rowNum, claim: f.claim, source: f.source }));
+    beforeAll(() => withEnv(env, async () => {
+      brain = await openCopyableBrain(kind, root);
+      await registerLocalWriter(brain.engine, 'cli');
+      await importFromContent(brain.engine, DEVON, file(table([[1, FACT, 'phone call']])), { noEmbed: true });
+      await runExtractFacts(brain.engine, { slugs: [DEVON] });
+      const archivedAt = new Date().toISOString(), id = await idOf(brain.engine, FACT);
+      restored = await brain.copy();
+      await registerLocalWriter(restored, 'cli');
+      await purge(brain.engine, id);
+      await replayPurges(restored, { lines: (await purgeLinesFromDatabase(brain.engine)).filter(l => l.kind === 'intent'), archivedAt, apply: true });
+    }), 240_000);
+    afterAll(() => withEnv(env, () => brain?.close()), 120_000);
+
+    for (const note of ['', 'My own note.\n']) test(`the withheld row keeps its source beside a row with the same words, and no number is used twice${note ? ', in a table with a note' : ''}`, () => withEnv(env, async () => {
+      expect(await rows()).toContainEqual({ n: 1, claim: FACT, source: 'phone call' });
+      await load(file(table([[7, FACT, 'letter']], note)));
+      expect((await rows()).filter(r => r.claim === FACT).map(r => r.source).sort()).toEqual(['letter', 'phone call']);
+      await load(file(table([[1, 'Owns a kite.']], note), table([[2, 'Met Ellis.'], [8, 'Met Robin.']])));
+      const after = await rows();
+      expect(after.map(r => r.claim)).toEqual(expect.arrayContaining(['Owns a kite.', 'Met Ellis.', 'Met Robin.']));
+      expect(after.filter(r => r.source === 'phone call')).toHaveLength(1);
+      expect(new Set(after.map(r => r.n)).size).toBe(after.length);
+      if (note) expect((await now()).body).toContain(note.trim());
+      // A later import of the same file changes nothing.
+      const before = await now();
+      await load(file(table([[1, 'Owns a kite.']], note), table([[2, 'Met Ellis.'], [8, 'Met Robin.']])));
+      expect(await now()).toEqual(before);
+      await load(file(table([[1, FACT, 'phone call']])));
+    }), 120_000);
+
+    test('a facts table that no row can go into refuses the file instead of losing the withheld row', () => withEnv(env, async () => {
+      const before = await now();
+      for (const body of [`${table([[1, 'Owns a kite.']], 'My own note.\n')}\n\n${table([[2, 'Owns a bike.']])}`, table([[1, 'Owns a kite.']]).replace('| # | claim |', '| # | remark |')]) {
+        await expect(load(file(body))).rejects.toThrow(/^Fence (repeated_marker|no_header): /);
+        expect(await now()).toEqual(before);
+      }
+    }), 120_000);
   });
 
   describe(`what closes and opens a source (${kind})`, () => {

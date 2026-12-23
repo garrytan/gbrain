@@ -892,7 +892,8 @@ export const attachedFilesTried = async (engine: BrainEngine, request: string): 
  * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. So does each file this
  * machine can't read, because another machine owns the checkout or the file isn't where its page says.
  */
-async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHash: string): Promise<PageFile[]> {
+async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHashes: string[]): Promise<PageFile[]> {
+  if (!factHashes.length) return [];
   // An effect records at most SKIPPED_TARGET_LIMIT pages it left alone; at that limit every target is checked.
   const left = await engine.executeRaw<{ slug: string; source_path: string | null; deleted: boolean }>(`SELECT DISTINCT p.slug, NULLIF(p.source_path,'') AS source_path, p.deleted_at IS NOT NULL AS deleted FROM persistence_effects e
       CROSS JOIN LATERAL (SELECT COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb) AS alone, jsonb_array_length(COALESCE(e.data->'skipped','[]'::jsonb))>=$2 AS cut) l
@@ -916,7 +917,7 @@ async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id
       .map(cell => stripStrikethrough(cell.trim()).text);
     const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts), ...takes.takes].map(entry => entry.claim);
     for (const batch of withdrawalMatchBatches([...new Set([...cells, ...claims])].filter(Boolean))) {
-      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [batch, factHash])).length) continue;
+      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=ANY($2::text[]) LIMIT 1', [batch, factHashes])).length) continue;
       holding.push(name(page));
       break;
     }
@@ -964,14 +965,15 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   if (queued && RESIDENT_CONSUMER_KINDS.includes(claimOwnerKind()) && persistenceConsumerConfig(engine)) queued.worker = true;
   // The page's own files, and those of the pages this purge rewrote.
   const own = pagePurge ? await readFolderCopies(engine, row.source_id, (purge?.files?.length ? purge.files : [`${row.outcome?.slug}.md`]).map(path => ({ slug: String(row.outcome?.slug), path }))) : null;
-  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes: pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [], visibility: factPurge?.visibility }) : null;
+  const hashes = pagePurge ? await listPurgedFactHashes(engine.executeRaw.bind(engine), row.id) : factPurge?.fact_hash ? [factPurge.fact_hash] : [];
+  const rewritten = factPurge || pagePurge ? await rewrittenFileCopies(engine, row.id, row.source_id, { hashes, visibility: factPurge?.visibility }) : null;
   const both = [own, rewritten].filter(c => c !== null), attached = pagePurge ? await attachedFilesLeft(engine, row.id, purge?.blobs ?? []) : [];
   const present = own?.present ?? [], staged = both.flatMap(c => c.staged), committed = both.flatMap(c => c.committed), unread = [...new Set(both.flatMap(c => c.unread).map(u => `${shownName(u.path, withheld)} (${u.said})`))];
   const names = (list: string[]) => `${list.slice(0, 20).map(name => shownName(name, withheld)).join(', ')}${list.length > 20 ? ` and ${list.length - 20} more` : ''}`, paths = (list: PageFile[]) => names(list.map(f => f.path));
-  const held = factPurge?.fact_hash ? await filesLeftHolding(engine, row, factPurge.fact_hash) : [], differs = new Set(held.map(f => f.slug));
+  const held = await filesLeftHolding(engine, row, hashes), differs = new Set(held.map(f => f.slug));
   const failures = effects.filter(e => e.state === 'failed' || e.parked), gitBlocked = both.some(c => !c.gitReadable) && failures.every(e => e.error_code === 'git_unavailable');
   // The purge command and --status do not have the text, so repeating them cannot finish its search; --match can.
-  const temporary = failed && !gitBlocked || sweptResidual || cutShort && given !== undefined;
+  const temporary = failed && !gitBlocked || sweptResidual || cutShort && given !== undefined || pending && !failed && held.length > 0;
   const reason: PurgeIncompleteReason = temporary ? 'temporary' : present.length || held.length ? 'page_file_present' : attached.length ? 'attached_file_present' : staged.length || committed.length ? 'last_commit_not_updated' : unread.length ? 'page_folder_not_checked'
     : cutShort ? 'search_cut_short' : 'text_removal_not_supported';
   const completion: PurgeCompletion = !factPurge && !pagePurge && !failed && !sweptResidual && !pending ? 'complete' : pending && !failed && !sweptResidual && !held.length ? 'committed' : 'incomplete';
@@ -981,7 +983,7 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   const left = [...(present.length ? [`Its file is still at ${paths(present)} in the page folder, and gbrain has no page for it.`] : []),
     ...(attached.length ? [`When the page was purged, GBrain could not confirm that its attached files are deleted from the file storage: ${names(attached)}. It has not looked again.`] : []),
     ...(waiting?.pages.length ? [`Until queued work has run, ${factPurge ? 'it' : 'what it stated'} can still be read in the file of ${names(queued!.pages)}.`] : []),
-    ...(held.length ? [`It is still in ${paths(held)}, or this machine can't check: the file differs from its page, so GBrain left it alone.`] : []),
+    ...(held.length ? [`${factPurge ? 'It' : 'What the page stated'} is still in ${paths(held)}, or this machine can't check: the file differs from its page, so GBrain left it alone.`] : []),
     ...(staged.length ? [`Git still has ${it} staged in ${paths(staged)}, so your next commit would hold it.`] : []),
     ...(committed.length ? [`The last commit of the page folder still has ${it} in ${paths(committed)}, until the change is committed.`] : []),
     ...(unread.length ? [`GBrain could not check ${unread.join('; ')}.`] : [])].join(' ');
