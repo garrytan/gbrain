@@ -6,10 +6,11 @@
  * bytes of its trimmed Markdown body (boundBody). Rewriting that prefix shifts
  * corpus avgdl/IDF and regresses calibrated routing gates.
  *
- * voice-note-ingest, conversation-archive and webhook-transforms carry newer
- * body pins: their consent rule moved into the prefix on purpose
- * (test/skills-ask-first.test.ts), after the routing-eval intents of every
- * skill ranked no worse than before.
+ * voice-note-ingest, conversation-archive, webhook-transforms,
+ * two-tier-extraction and perplexity-research carry newer pins: what they ask
+ * the user, and what they no longer hold back from the user's own models, sits
+ * in the prefix on purpose (test/skills-ask-first.test.ts), after the
+ * routing-eval intents of every skill ranked no worse than before.
  *
  * Pins:
  * 1. All 20 locked GBrain-origin skills touched by #11257 keep their exact
@@ -100,7 +101,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'conversation-archive': {
     bm25FmSha256: '34bd4c978a03f0c7993e92e0766b29096fdc5d437e0489ac535c3d029137a273',
-    boundBodySha256: '4fc367d085c6734f755b898e84fd78f21f5d9c9131807bf49bdeac75a3c47437',
+    boundBodySha256: '289ca256b45d8d46c51ee33393f8dcc2bc72cb27fbd6fea75dfd6e7e20540a10',
   },
   'daily-task-manager': {
     bm25FmSha256: '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0',
@@ -120,23 +121,23 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'perplexity-research': {
     bm25FmSha256: '2375b3a77c99f80d17cf19c1ebf811ff8990b9aa7216a0c980754f7c05209a7e',
-    boundBodySha256: '462abea6700d4223935cea707e6ac46984fa99eaef8dcf59954aa2653b2db32a',
+    boundBodySha256: '4b159734f4787cf094b85461c0f6acf64263246da33eb526711cbaf71b527b67',
   },
   'research-compendium': {
     bm25FmSha256: '53023670e3e2e0cebcfb4947268887522a0de2b2cb40c628f74351375bad8e04',
     boundBodySha256: '57252503445b49afdd35e8c227e23ef79a263bb3b9a44b13fbb44dae5819e5ef',
   },
   'two-tier-extraction': {
-    bm25FmSha256: 'b119d05f8c66d00e165f35972f15ab7161bf5d57aa55a546aebd69861d943b80',
-    boundBodySha256: 'c11488213e341a31faf6e0e48926b3ced0f7669063c4c94f3ddeaf20c6f7dfb5',
+    bm25FmSha256: '565d908258075c3dcedef36e49d21ca349fca1ac93041432aa85628676845b8a',
+    boundBodySha256: '7f6f294999336ce43d16d4c5d78120e8a78f1b664d104654a41e5bb1e3346fad',
   },
   'voice-note-ingest': {
     bm25FmSha256: '564914a083097437b596bbca5fdbb3688bc57b3c57b5ac7715ef06dc3eecbe95',
-    boundBodySha256: '39591ff22679bbcbb8ba0b495d5a70457677d6af233d2cc1854fb4238af9c762',
+    boundBodySha256: 'fb63f903ea3bff774e8118388eb3e7836ce71006b41d26d409b6586f6f5d0034',
   },
   'webhook-transforms': {
     bm25FmSha256: '22146cb25d2e1f8103496b899e062b6678bef955f79e59b7d0edcfadfcab7938',
-    boundBodySha256: 'bb1976bedb24bf66ab746f608905081ed286802c34bdaa5c2d458e6411bcf7bb',
+    boundBodySha256: '54211e333b0cb9e86b9844d90a2ae3cb85cf58d09bb14e1ae544c2842c5a203d',
   },
 };
 
