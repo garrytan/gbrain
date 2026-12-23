@@ -1975,7 +1975,7 @@ export function saveConfig(config: GBrainConfig): void {
  */
 export function ensureGitignore(dir: string = configDir()): void {
   try {
-    const file = join(dir, '.gitignore');
+    const file = join(dir, '.gitignore'); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is GBrain's own .gbrain folder (configDir, or the one around a saved-key file), never request input, and '.gitignore' is a constant name
     mkdirSync(dir, { recursive: true });
     if (existsSync(file)) {
       // Don't clobber user customization. Only write when the file is missing
