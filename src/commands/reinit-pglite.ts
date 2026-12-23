@@ -110,9 +110,11 @@ export async function runReinitPglite(args: string[]): Promise<void> {
   const restoreFirst = backups.length
     ? `You have a gbrain backup from ${backups[0]!.date}. Restoring it keeps everything up to that day: ${restoreCommand(backups[0]!.path)}. `
     : 'If you have an archive from gbrain backup create, restore that instead: gbrain backup restore <archive> --into <new folder>. ';
-  const configFile = configPath(), configCopy = existsSync(configFile) ? `.gbrain-config-${Date.now()}` : null;
+  const configFile = configPath();
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dbPath is the operator's own brain folder and the file name is minted here
+  const configCopy = existsSync(configFile) ? join(dbPath, `.gbrain-config-${Date.now()}`) : null;
   const [db, aside, bak, conf] = [dbPath, `${dbPath}.new-${Date.now()}`, bakPath, configFile].map(shellQuote);
-  const rollback = `[ -e ${bak} ] && { [ ! -e ${db} ] || mv ${db} ${aside}; } && mv ${bak} ${db}${configCopy ? ` && mv ${shellQuote(join(dbPath, configCopy))} ${conf}` : ''}`;
+  const rollback = `[ -e ${bak} ] && { [ ! -e ${db} ] || mv ${db} ${aside}; } && mv ${bak} ${db}${configCopy ? ` && mv ${shellQuote(configCopy)} ${conf}` : ''}`;
 
   // Consent (A4): destructive, bound to the plan (this brain path and the new
   // model/width): the approved command is `--yes --expect <plan_hash>`, so a
@@ -144,9 +146,8 @@ export async function runReinitPglite(args: string[]): Promise<void> {
   // Step 1: the brain moves aside (the .bak collision was refused above) with a copy of the config file its width
   // belongs to. The copy can hold provider keys: it is private to its owner, and its name has no ending any import reads.
   await withUnmanagedPglite(dbPath, async held => {
-    const copy = configCopy && join(dbPath, configCopy);
-    if (copy) writeFileSync(copy, readFileSync(configFile), { mode: 0o600, flag: 'wx' });
-    try { held.moveTo(bakPath); } catch (e: unknown) { if (copy) rmSync(copy, { force: true }); throw e; }
+    if (configCopy) writeFileSync(configCopy, readFileSync(configFile), { mode: 0o600, flag: 'wx' });
+    try { held.moveTo(bakPath); } catch (e: unknown) { if (configCopy) rmSync(configCopy, { force: true }); throw e; }
   }).catch((e: unknown) => fail(opts.jsonOutput, 'backup_failed',
     `Failed to move the brain to ${bakPath}: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`));
 
