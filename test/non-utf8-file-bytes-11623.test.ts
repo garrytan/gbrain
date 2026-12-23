@@ -438,13 +438,13 @@ each('a deleted item takes its fact from a page whose file is not UTF-8, and an 
 });
 
 each('two items that are deleted or turn private do not keep their shared claim active, a statement saved meanwhile stays', async engine => {
-  const run = async (managed: boolean, ends: 'deleted' | 'private', visibility: 'world' | 'private', claims = ['The terrace opens in May', 'the terrace opens in May!']) => {
-    const f = await fixture(engine, false, { menu: note('Menu'), one: note('One'), two: note('Two') });
+  const run = async (managed: boolean, ends: 'deleted' | 'purged' | 'private', visibility: 'world' | 'private', claims = ['The terrace opens in May', 'the terrace opens in May!'], origin: 'session' | 'context' = 'session') => {
+    const f = await fixture(engine, false, { menu: note('Menu'), 'items/one': note('One'), 'items/two': note('Two') });
     const { ids } = await writeFactsToFence(engine, target(f, 'menu'), claims.map(claim => ({ ...FACT(claim), visibility })));
     expect(ids).toHaveLength(claims.length);
     const original = cp1252(f.bytes('menu').toString('utf8')); writeFileSync(f.path('menu'), original); commit(f.root); await f.sync();
-    const items = ids.map((id, at) => ({ slug: ['one', 'two'][at]!, id }));
-    for (const { slug, id } of items) await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [id, connectorFactsSession(f.id, slug)]);
+    const items = ids.map((id, at) => ({ slug: ['items/one', 'items/two'][at]!, id }));
+    for (const { slug, id } of items) await engine.executeRaw(`UPDATE facts SET ${origin === 'session' ? 'source_session' : 'context'}=$2 WHERE id=$1`, [id, origin === 'session' ? connectorFactsSession(f.id, slug) : slug]);
     if (managed) await enableManaged(f);
     const active = async () => (await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [f.id])).map(row => Number(row.id));
     // Prepares a state the brain is in, past the coordinator of a managed one.
@@ -454,33 +454,33 @@ each('two items that are deleted or turn private do not keep their shared claim 
       if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       return rows;
     };
-    const page = (slug: string) => seed(ends === 'deleted' ? 'UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug=$2'
+    const page = (slug: string) => seed(ends === 'purged' ? 'DELETE FROM pages WHERE source_id=$1 AND slug=$2' : ends === 'deleted' ? 'UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug=$2'
         : `UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug=$2`, [f.id, slug]);
     const end = async (slug: string, over: BrainEngine = engine) => {
       if (ends === 'private') await page(slug);
       await retireFactsFromPage(over, { sourceId: f.id, slug, reason: 'gone upstream', managed, gone: true });
-      if (ends === 'deleted') await page(slug);
+      if (ends !== 'private') await page(slug);
       expect(f.bytes('menu').equals(original)).toBe(true);
     };
     return { f, items, active, seed, page, end };
   };
   for (const managed of [false, true]) {
-    for (const ends of ['deleted', 'private'] as const) {
-      const { f, items, active, end } = await run(managed, ends, 'world');
-      await end('one');
-      expect({ managed, ends, two: (await active()).includes(items[1]!.id) }).toEqual({ managed, ends, two: true });
-      await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });   // the unreadable file still states both rows
-      await end('two');
-      expect({ managed, ends, active: await active() }).toEqual({ managed, ends, active: [] });
+    for (const [ends, origin] of [['deleted', 'session'], ['private', 'session'], ['deleted', 'context'], ['purged', 'context'], ['private', 'context']] as const) {
+      const { f, items, active, end } = await run(managed, ends, 'world', undefined, origin);
+      await end('items/one');
+      expect({ managed, ends, origin, two: (await active()).includes(items[1]!.id) }).toEqual({ managed, ends, origin, two: true });
+      if (origin === 'session') await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });   // the unreadable file still states both rows
+      await end('items/two');
+      expect({ managed, ends, origin, active: await active() }).toEqual({ managed, ends, origin, active: [] });
     }
     // A private claim of an item that is private itself is a statement like any other.
     const own = await run(managed, 'private', 'private');
-    await own.page('two'); await own.end('one');
+    await own.page('items/two'); await own.end('items/one');
     expect({ managed, two: (await own.active()).includes(own.items[1]!.id) }).toEqual({ managed, two: true });
     // Somebody states the claim after the item's rows were read and before the withdrawal starts.
     const late = await run(managed, 'deleted', 'world', ['The terrace opens in May']);
     let stated = 0, transactions = 0;
-    await late.end('one', savedDuring(engine, (sql, method) => managed ? /config->>'role' AS role FROM sources/.test(sql ?? '') : method === 'transaction' && ++transactions === 2, async () => {
+    await late.end('items/one', savedDuring(engine, (sql, method) => managed ? /config->>'role' AS role FROM sources/.test(sql ?? '') : method === 'transaction' && ++transactions === 2, async () => {
       const [row] = await late.seed<{ id: number }>(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source) SELECT source_id,entity_slug,fact,kind,visibility,'stated' FROM facts WHERE id=$1 RETURNING id`, [late.items[0]!.id]);
       stated = Number(row!.id);
     }));
@@ -689,7 +689,7 @@ each('unmanaged: a page saved while a connector writes the pages before it in on
 
 each('unmanaged: a save that stops a staged commit leaves the removal of the pages that turned private to the next run', async engine => {
   const f = await fixture(engine, false, { first: note('First'), second: note('Second'), secret: note('Secret'), shy: note('Shy') });
-  const run = async (late?: Buffer, lateRemoval?: Buffer) => {
+  const run = async (late?: Buffer, lateRemoval?: Buffer, lateRead?: Buffer) => {
     const batch = createStagedConnectorGitBatch();
     const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root, stagedGit: batch,
       summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
@@ -697,7 +697,9 @@ each('unmanaged: a save that stops a staged commit leaves the removal of the pag
       markdown: slug === 'secret' ? note('Secret') : slug === 'shy' ? note('Shy') : note('Upstream', 'Rewritten.') });
     if (late) { const text = batch.writes[0]!.markdown; Object.defineProperty(batch.writes[0]!, 'markdown', { get: () => { writeFileSync(f.path('second'), late); return text; } }); }
     const real = fs.rmSync, removing = lateRemoval && spyOn(fs, 'rmSync').mockImplementation((path, options) => { real(path, options); if (path === f.path('secret')) writeFileSync(f.path('shy'), lateRemoval); });
-    try { await flushStagedConnectorGit(ctx, 'example: update'); } finally { removing?.mockRestore(); }
+    let reads = 0; const read = fs.readFileSync as (...args: unknown[]) => unknown;
+    const reading = lateRead && spyOn(fs, 'readFileSync').mockImplementation(((...args: unknown[]) => { if (args[0] === f.path('shy') && ++reads === 3) writeFileSync(f.path('shy'), lateRead); return read(...args); }) as never);
+    try { await flushStagedConnectorGit(ctx, 'example: update'); } finally { removing?.mockRestore(); reading?.mockRestore(); }
   };
   const committed = f.bytes('second'), shy = f.bytes('shy');
   git(f.root, 'commit', '-q', '--amend', '-m', `example(${f.id}): update`);   // the connector committed these pages
@@ -707,6 +709,10 @@ each('unmanaged: a save that stops a staged commit leaves the removal of the pag
   // The second page to remove is saved while the first one is removed.
   const late = cp1252(note('Shy', `${PROSE} Closed on Sunday.`));
   await expect(run(undefined, late)).rejects.toMatchObject({ code: 'revision_conflict' });
+  expect(f.bytes('shy').equals(late)).toBe(true);
+  writeFileSync(f.path('shy'), shy);
+  // It is saved between the last two reads before it would be removed.
+  await expect(run(undefined, undefined, late)).rejects.toMatchObject({ code: 'revision_conflict' });
   expect(f.bytes('shy').equals(late)).toBe(true);
   writeFileSync(f.path('shy'), shy);
   await run();

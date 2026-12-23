@@ -564,7 +564,7 @@ export async function flushStagedConnectorGit(
         // A removal the run cannot commit is put back: the next run would no longer see the file, and Git would keep its page.
         const removed = fileUndo();
         try {
-          for (const r of removals) { stillRemovable(r); removed.changing(r.filePath, null); rmSync(r.filePath, { force: true }); }
+          for (const r of removals) { removed.changing(r.filePath, null); stillRemovable(r); rmSync(r.filePath, { force: true }); }
         } catch (error) { removed.undo(); throw error; }
       },
     });

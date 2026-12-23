@@ -233,10 +233,10 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
       try {
         for (const f of files) {
           const abs = join(root, f.path);
+          written.changing(abs, f.text);
           if (f.was !== undefined && !fileStillHolds(abs, f.was)) {
             throw opError('revision_conflict', `gbrain dedupe: ${f.path} in ${root} was saved while its edit was prepared, so nothing was changed.`, 'Run the command again: it starts from the file as it is now.');
           }
-          written.changing(abs, f.text);
           if (f.text === null) { rmSync(abs, { force: true }); continue; }
           const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | (f.create ? constants.O_EXCL : constants.O_TRUNC) | constants.O_NOFOLLOW, 0o644);
           try { writeSync(fd, f.text); } finally { closeSync(fd); }

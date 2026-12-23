@@ -1279,8 +1279,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
       const written = [...w.parts, ...w.staleSlugs.map(slug => ({ slug, content: null }))].every(({ slug, content }) => {
         const file = join(root, slug + '.md');
         if (content === null && !existsSync(file)) return true;
-        if (!rewritableDays(root, sourceId, [w], slug).length) return false;
         undo.changing(file, content);
+        if (!rewritableDays(root, sourceId, [w], slug).length) return false;
         mkdirSync(dirname(file), { recursive: true });
         if (content === null) rmSync(file); else writeFileSync(file, content);
         changed.push(relative(root, file).split(sep).join('/'));

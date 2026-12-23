@@ -43,7 +43,7 @@ afterAll(async () => { await engine.disconnect(); rmSync(dir, { recursive: true,
 const spies: Array<{ mockRestore(): void }> = [];
 afterEach(() => { while (spies.length) spies.pop()!.mockRestore(); });
 /** Runs `save` once, right before the first call of `fs[name]` on a path `at` accepts. */
-function saveBefore(name: 'openSync' | 'writeFileSync', at: (path: string) => boolean, save: () => void): void {
+function saveBefore(name: 'openSync' | 'readFileSync' | 'writeFileSync', at: (path: string) => boolean, save: () => void): void {
   const real = fs[name] as (...args: unknown[]) => unknown; let done = false;
   spies.push(spyOn(fs, name).mockImplementation(((...args: unknown[]) => { if (!done && at(String(args[0]))) { done = true; save(); } return real(...args); }) as never));
 }
@@ -193,11 +193,13 @@ test('a refused folder-rule commit puts the file back, unless the owner saved it
 });
 
 test('gbrain dedupe changes no file when one of them is saved while the edit is prepared, written or refused', async () => {
-  for (const saved of ['prepared', 'written', 'refused'] as const) {
+  for (const saved of ['prepared', 'written', 'read', 'refused'] as const) {
     const root = folder({ 'late.bin': `${LINE}\n` }), late = bytes(root, 'late.bin'), save = () => writeFileSync(join(root, 'b.md'), late);
     git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid');
     writeFileSync(join(root, 'a.md'), 'one\n'); writeFileSync(join(root, 'b.md'), 'two\n'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'seed');
     if (saved === 'written') saveBefore('openSync', at => at === join(root, 'a.md'), save);
+    let reads = 0;
+    if (saved === 'read') saveBefore('readFileSync', at => at === join(root, 'b.md') && ++reads === 2, save);   // between the last two reads before it would be replaced
     if (saved === 'refused') writeFileSync(join(root, '.git/hooks/pre-commit'), '#!/bin/sh\ncp late.bin b.md\nexit 1\n', { mode: 0o755 });
     const merge = commitBrainFiles(root, [], 'merge', async () => { if (saved === 'prepared') save(); return [{ path: 'a.md', text: 'merged\n', was: 'one\n' }, { path: 'b.md', text: 'gone\n', was: 'two\n' }]; });
     const code = await merge.then(() => 'committed', error => error.code as string);
@@ -254,11 +256,13 @@ test('the conversation archive keeps a later page of a long day saved while the 
     expect(pages.length).toBeGreaterThan(1);
     const before = pages.map(path => readFileSync(path)), late = Buffer.concat([before[1]!, latin1(`\n${LINE}\n`)]);
     turns.unshift(['user', '2026-10-08T07:00:00.000Z', 'plan the garden']);
-    saveBefore('writeFileSync', at => at === pages[0], () => fs.appendFileSync(pages[1]!, latin1(`\n${LINE}\n`)));
-    expect(JSON.stringify(await archive())).toContain('file_not_utf8');
-    expect(readFileSync(pages[1]!).equals(late)).toBe(true);
-    expect(readFileSync(pages[0]!).equals(before[0]!)).toBe(true);
-    writeFileSync(pages[1]!, before[1]!);
+    for (const [at, path] of [['writeFileSync', pages[0]], ['readFileSync', pages[1]]] as const) {   // while the first page is written, and right before the second one is
+      saveBefore(at, p => p === path, () => fs.appendFileSync(pages[1]!, latin1(`\n${LINE}\n`)));
+      expect(JSON.stringify(await archive())).toContain('file_not_utf8');
+      while (spies.length) spies.pop()!.mockRestore();
+      expect({ at, kept: readFileSync(pages[1]!).equals(late), first: readFileSync(pages[0]!).equals(before[0]!) }).toEqual({ at, kept: true, first: true });
+      writeFileSync(pages[1]!, before[1]!);
+    }
     expect(JSON.stringify(await archive())).not.toContain('file_not_utf8');
     expect(readFileSync(pages[0]!).includes('plan the garden')).toBe(true);
   } finally { await engine.unsetConfig('pages.max_bytes'); }

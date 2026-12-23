@@ -62,7 +62,8 @@ export function fileStillHolds(path: string, text: string | null): boolean {
 
 /**
  * For a writer that changes several files one after the other: `changing` notes a file right before it is replaced with `after`
- * or removed (null), and `undo` puts the noted files back when a later one is refused. A file somebody saved since stays.
+ * or removed (null), and `undo` puts the noted files back when a later one is refused. A file somebody saved since stays. The
+ * caller checks the file after `changing`, so a save its copy already holds is refused, not replaced.
  */
 export function fileUndo(): { changing(path: string, after: string | null): void; undo(): void } {
   const noted: Array<{ path: string; before: { bytes: Buffer; mode: number } | null; after: string | null }> = [];
