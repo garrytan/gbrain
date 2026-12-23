@@ -32,9 +32,16 @@ export function warmRoundTripTimeout(command: string, ms: number, side: 'serve' 
       why: `The warm CLI socket caps one call at ${ms} ms so a caller never waits on a request without a bound; the call returned this error instead of starting over on the slower cold path.` });
 }
 
-/** The part a serve names when its models or provider settings no longer match the brain's (`gatewayIsCurrent`); it finds out after accepting, so the refusal is a fallback frame. */
+/** The parts a serve names when settings it took from the brain's database no longer match it (`settingsRefusal`); it finds out after accepting, so the refusal is a fallback frame. */
 export const MODEL_SETTINGS_PART = 'model settings';
-export const MODEL_SETTINGS_REFUSAL = `refused (identity_mismatch): ${MODEL_SETTINGS_PART}`;
+export const SEARCH_SETTINGS_PART = 'search settings';
+const REFUSED = 'refused (identity_mismatch): ';
+export const MODEL_SETTINGS_REFUSAL = REFUSED + MODEL_SETTINGS_PART;
+export const SEARCH_SETTINGS_REFUSAL = REFUSED + SEARCH_SETTINGS_PART;
+/** The brain's settings could not be read, so nothing shows the serve still has them: the CLI runs cold. Nothing to restart or align, so it is not counted. */
+export const SETTINGS_UNREADABLE = 'settings_unreadable';
+/** The part a fallback frame's reason refused, or null when the fallback is no refusal. */
+export function refusedPart(reason: string): string | null { return reason.startsWith(REFUSED) ? reason.slice(REFUSED.length) : null; }
 
 /** The read operations a serve answers over the socket. Everything else keeps the cold path. */
 export const CLI_SOCKET_OPS = ['search', 'query', 'get_page', 'episode_query'] as const;

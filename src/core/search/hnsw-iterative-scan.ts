@@ -58,6 +58,12 @@ export function resolveHnswIterativeScan(engine: object, cfg: Pick<GBrainConfig,
   return setting.mode;
 }
 
+/** True when `cfg` no longer says what this engine's latch holds: a new process would search differently. */
+export function hnswIterativeScanChanged(engine: object, cfg: Pick<GBrainConfig, 'search'> | null | undefined): boolean {
+  const known = resolved.get(engineKey(engine));
+  return known !== undefined && known !== readHnswIterativeScan(cfg).mode;
+}
+
 /** `config set search.hnsw_iterative_scan <value>` refusal text, or null when the value is valid. */
 export function hnswIterativeScanValueProblem(value: string): string | null {
   return parseHnswIterativeScan(value) ? null : `${HNSW_ITERATIVE_SCAN_KEY} must be one of ${HNSW_ITERATIVE_SCAN_MODES.join(' | ')} (got '${value}'). Nothing was written.`;

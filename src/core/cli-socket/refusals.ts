@@ -9,17 +9,19 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isPidAlive } from '../autopilot-lock.ts';
+import { processStartTime } from '../pglite-lock.ts';
 
 export const REFUSALS_FILE = 'cli-socket-refusals.json';
 const FLUSH_MS = 5_000;
 
 export interface RefusalPart { count: number; first_at: string; last_at: string }
-export interface RefusalRecord { v: 1; pid: number; started_at: string; parts: Record<string, RefusalPart> }
+/** `pid_start`: the kernel's start time of `pid` (null where the platform does not say), so another process that got the same pid is told apart. */
+export interface RefusalRecord { v: 1; pid: number; pid_start?: string | null; started_at: string; parts: Record<string, RefusalPart> }
 
 export interface RefusalCounter { record(part: string): void; flush(): void; /** Replaces an earlier serve's file with this serve's empty count. */ reset(): void }
 
 export function refusalCounter(dir: string, now: () => Date = () => new Date()): RefusalCounter {
-  const state: RefusalRecord = { v: 1, pid: process.pid, started_at: now().toISOString(), parts: {} };
+  const state: RefusalRecord = { v: 1, pid: process.pid, pid_start: processStartTime(process.pid), started_at: now().toISOString(), parts: {} };
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
@@ -51,6 +53,7 @@ export function readRefusals(dir: string): RefusalRecord | null {
   try {
     const value = JSON.parse(readFileSync(join(dir, REFUSALS_FILE), 'utf8')) as RefusalRecord;
     if (value?.v !== 1 || typeof value.parts !== 'object' || value.parts === null || !isPidAlive(value.pid)) return null;
+    if (value.pid_start && value.pid_start !== (processStartTime(value.pid) ?? value.pid_start)) return null;
     return value;
   } catch {
     return null;

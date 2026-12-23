@@ -63,7 +63,7 @@ import { resolveModelDetailed, resolveEffectiveChatModel, resolveEffectiveExpans
 import { readLegacyModelPin } from './legacy-model-pin.ts';
 import { repairToolPairing, recordToolLoopResult, type ToolLoopDoomDecision, type ToolLoopDoomController } from './gateway-tool-pairing.ts';
 export { repairToolPairing, type ToolLoopDoomDecision, type ToolLoopDoomController };
-import { snapshotConfigReader } from '../config-snapshot.ts';
+import { snapshotConfigReader, withLiveConfigReads } from '../config-snapshot.ts';
 import { clearGatewayModelSources, gatewayModelSource, setGatewayModelSource } from './gateway-model-sources.ts';
 import { parseLlmJson } from '../llm-json.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -603,7 +603,7 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
       const { refreshLatestOpenAIModels, latestOpenAITiers } = await import('./openai-latest.ts');
       const before = JSON.stringify(latestOpenAITiers());
       await refreshLatestOpenAIModels({ env: cfg.env ?? process.env, baseUrl: resolveNativeBaseUrl('openai', cfg) });
-      if (_discoveryEngine && JSON.stringify(latestOpenAITiers()) !== before) await resolveGatewayModels(_discoveryEngine);
+      if (_discoveryEngine && JSON.stringify(latestOpenAITiers()) !== before) await withLiveConfigReads(() => resolveGatewayModels(_discoveryEngine!)); // live: this result is the process's, not the asking request's
     } catch {
       // Fail-open: the call proceeds on the models already resolved.
     }
@@ -666,7 +666,7 @@ async function resolveGatewayModels(engine: BrainEngine, cfg = requireConfig(), 
   const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatDetailed.source === 'env' || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
 
   const resolved = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
-  if (!install) return resolved;
+  if (!install) { if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error); return resolved; }
   processState.config = resolved;
   setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
   setGatewayModelSource('chat', chat.full, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));

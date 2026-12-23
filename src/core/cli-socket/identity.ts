@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import type { GBrainConfig } from '../config.ts';
 import { listRecipes } from '../ai/recipes/index.ts';
 import { mergedProviderEnv } from '../ai/provider-env.ts';
@@ -42,18 +43,23 @@ export const READ_BEHAVIOR_ENV: readonly string[] = [
   'GBRAIN_EMBEDDING_IMAGE_OCR', 'GBRAIN_EMBEDDING_IMAGE_OCR_MODEL', 'GBRAIN_MAX_CHUNK_TOKENS',
   'GBRAIN_QUERY_EMBED_TIMEOUT_MS', 'GBRAIN_AI_EMBED_TIMEOUT_MS', 'GBRAIN_AI_CHAT_TIMEOUT_MS', 'GBRAIN_AI_MULTIMODAL_TIMEOUT_MS',
   'GBRAIN_RECIPES_DIR', 'GBRAIN_PLUGIN_PATH', 'GBRAIN_GUARDRAILS_MODULE', 'GBRAIN_AI_CALL_LOG', 'GBRAIN_CONTRIBUTOR_MODE',
+  'GBRAIN_CLAUDE_CLI_BIN', 'GBRAIN_CLAUDE_CLI_HERMETIC_CONFIG', 'GBRAIN_CLAUDE_CLI_USER_SETTINGS',
 ];
-/** Provider credentials: only whether each is set enters the identity. Every other provider variable (endpoints, deployments, versions, org/project/group ids) enters with its value. */
+/** Provider credentials: `BehaviorEnv` names the ones that are set; the socket identity also compares each as a SHA-256 (`provider_keys`), so a rotated key is refused. Every other provider variable (endpoints, deployments, versions, org/project/group ids) enters with its value. */
 const SECRET_PROVIDER_ENV = /(_API_KEY|_TOKEN|_SECRET)$/;
 /** Provider env names read outside the recipe registry: the Google alias and the compatibility endpoints. */
 const EXTRA_PROVIDER_ENV = ['GEMINI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'GOOGLE_GENERATIVE_AI_BASE_URL'];
 /**
- * Connection-string parameters that can change what a statement sees
- * (`options` carries `-c search_path=...`, roles and the like). Every other
- * parameter (prepare, sslmode, application_name, timeouts, pooler flags) only
- * tunes the driver or the transport.
+ * Connection-string parameters that only tune the driver or the transport.
+ * Postgres receives every other one as a session setting (`search_path`,
+ * `options`, `role`, ...), which can change what a statement sees, so it is
+ * compared.
  */
-const BEHAVIOR_URL_PARAMS = new Set(['options']);
+const DRIVER_URL_PARAMS = new Set([
+  'prepare', 'application_name', 'connect_timeout', 'idle_timeout', 'max_lifetime', 'max', 'max_pipeline', 'transaction_pipeline', 'inflight_timeout', 'inflight_max', 'inflight_grace',
+  'backoff', 'keep_alive', 'debug', 'fetch_types', 'publications', 'sslnegotiation', 'target_session_attrs', 'pgbouncer', 'connection_limit', 'pool_timeout',
+  'ssl', 'sslmode', 'sslrootcert', 'ssl_min_protocol_version', 'channel_binding', 'allow_md5_auth', 'statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout',
+]);
 /**
  * Supavisor pooler hosts (the same patterns as connection-manager.ts). One
  * pooler host serves the session lane (5432) and the transaction lane (6543)
@@ -72,7 +78,7 @@ const POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
 export const HARMLESS_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'skills', // skill resolver, pins and follow settings: hook lanes, setup, skill commands
   'self_upgrade', 'autopilot', 'minions', 'backup', 'doctor', 'migrate', 'google', // upgrade state, daemons, checks and the token socket
-  'push', 'hooks', 'secrets', 'persistence', // publishing, session hooks, write screening and the write wait
+  'push', 'hooks', 'secrets', // publishing, session hooks and write screening
   'protocol_installed_at',
 ]);
 
@@ -81,12 +87,12 @@ function readSettings(config: object, ignore: ReadonlySet<string> = HARMLESS_CON
   return JSON.stringify(Object.entries(config).filter(([key, value]) => value !== undefined && !ignore.has(key)));
 }
 
-/** Set from the merged config into the serve's environment at connect (db-plane-config.ts), so a later loadConfig() reads them back; the identity compares them as env. */
-const ENV_STASHED_CONFIG_KEYS = ['embedding_multimodal', 'embedding_image_ocr', 'embedding_image_ocr_model'];
+/** Set from the merged config into the serve's environment at connect (db-plane-config.ts), so a later loadConfig() reads them back; while set, the identity compares them as env. */
+const ENV_STASHED_CONFIG_KEYS = { embedding_multimodal: 'GBRAIN_EMBEDDING_MULTIMODAL', embedding_image_ocr: 'GBRAIN_EMBEDDING_IMAGE_OCR', embedding_image_ocr_model: 'GBRAIN_EMBEDDING_IMAGE_OCR_MODEL' };
 
 /** True when `now` (loadConfig() as the socket opens) no longer holds the read settings `connected` had when the serve connected with it. */
-export function readSettingsChanged(connected: GBrainConfig, now: GBrainConfig | null): boolean {
-  const ignore = new Set([...HARMLESS_CONFIG_KEYS, ...ENV_STASHED_CONFIG_KEYS]);
+export function readSettingsChanged(connected: GBrainConfig, now: GBrainConfig | null, env: Record<string, string | undefined>): boolean {
+  const ignore = new Set([...HARMLESS_CONFIG_KEYS, ...Object.entries(ENV_STASHED_CONFIG_KEYS).filter(([, name]) => env[name] !== undefined).map(([key]) => key)]);
   return readSettings(connected, ignore) !== readSettings(now ?? {}, ignore);
 }
 
@@ -100,6 +106,11 @@ export function providerEnv(): string[] {
 }
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** A guardrail module receives query text, so replacing the file at the same path counts as a change. */
+function guardrailModule(spec: string): string {
+  try { return `${spec}\0${readFileSync(spec.startsWith('~') ? homedir() + spec.slice(1) : spec, 'utf8')}`; } catch { return spec; }
+}
 
 /**
  * Provider variables that cannot reach any answer from this side: every name belongs only to providers that cannot
@@ -134,7 +145,7 @@ export interface BehaviorEnv {
 /** `fileConfig`: the config file's contents, whose provider fields (keys, the Azure endpoint and deployment) can make a provider callable. */
 export function behaviorEnv(env: Record<string, string | undefined>, fileConfig: GBrainConfig | null = null): BehaviorEnv {
   const values: Record<string, string> = {};
-  for (const name of READ_BEHAVIOR_ENV) if (env[name] !== undefined) values[name] = sha256(env[name]!);
+  for (const name of READ_BEHAVIOR_ENV) if (env[name] !== undefined) values[name] = sha256(name === 'GBRAIN_GUARDRAILS_MODULE' ? guardrailModule(env[name]!) : env[name]!);
   const set = providerEnv().filter(name => env[name] !== undefined && env[name] !== '');
   const inert = inertProviderEnv(mergedProviderEnv(fileConfig, env));
   for (const name of set) if (!SECRET_PROVIDER_ENV.test(name) && !inert.has(name)) values[name] = sha256(env[name]!);
@@ -151,19 +162,21 @@ export interface DatabaseTarget {
   params: string;
 }
 
-export function databaseTarget(databaseUrl: string): DatabaseTarget {
+/** `env`: libpq variables fill what the URL leaves out, as the driver does (vendor/postgres parseOptions). */
+export function databaseTarget(databaseUrl: string, env: Record<string, string | undefined> = {}): DatabaseTarget {
   let url: URL;
   try { url = new URL(databaseUrl); }
   catch { return { protocol: 'unparsed', host: sha256(databaseUrl), port: '', database: '', user: '', params: '' }; }
   const params = [...url.searchParams.entries()]
-    .filter(([key]) => BEHAVIOR_URL_PARAMS.has(key))
+    .filter(([key]) => !DRIVER_URL_PARAMS.has(key))
     .sort(([a, av], [b, bv]) => a === b ? av.localeCompare(bv) : a.localeCompare(b));
+  const user = decodeURIComponent(url.username) || env.PGUSERNAME || env.PGUSER || '';
   return {
     protocol: url.protocol === 'postgres:' ? 'postgresql:' : url.protocol,
-    host: url.hostname.toLowerCase(),
-    port: url.port || '5432',
-    database: decodeURIComponent(url.pathname) || '/',
-    user: decodeURIComponent(url.username),
+    host: (url.hostname || env.PGHOST || '').toLowerCase(),
+    port: url.port || env.PGPORT || '5432',
+    database: url.pathname.length > 1 ? decodeURIComponent(url.pathname) : `/${env.PGDATABASE || user}`,
+    user,
     params: new URLSearchParams(params).toString(),
   };
 }
@@ -190,6 +203,8 @@ export interface CliSocketIdentityInput {
   configFile: string;
   version: string;
   env: Record<string, string | undefined>;
+  /** The serve's: the config merged with the brain's database, where a provider key can live that the file and the environment do not show. */
+  mergedConfig?: GBrainConfig;
 }
 
 export interface CliSocketIdentity {
@@ -202,20 +217,34 @@ export interface CliSocketIdentity {
   /** SHA-256 of the config file's read settings (every key but HARMLESS_CONFIG_KEYS). */
   config_sha256: string;
   env: BehaviorEnv;
+  /** Each provider credential that is set, as a SHA-256: a serve holding another key would bill and send text to another account. */
+  provider_keys: Record<string, string>;
+  /** Routing variables (as SHA-256) of providers this side's environment and file cannot call; compared only for `database_callable`. */
+  idle_env: Record<string, string>;
+  /** The serve's: routing variables of providers it can call only because their key is in the brain's database. */
+  database_callable: string[];
 }
 
 /** The brain id, the database target, the config home and file (realpath and read settings), the read-behavior env and the gbrain version. */
 export function cliSocketIdentity(input: CliSocketIdentityInput): CliSocketIdentity {
   const file = readConfigFile(input.configFile);
+  const { env } = input;
+  const read = behaviorEnv(env, file.config);
+  const inert = inertProviderEnv(mergedProviderEnv(file.config, env));
+  const stillInert = input.mergedConfig ? inertProviderEnv(mergedProviderEnv(input.mergedConfig, env)) : inert;
+  const routing = [...inert].filter(name => !SECRET_PROVIDER_ENV.test(name));
   return {
     version: input.version,
     brain: input.brainId,
     engine: input.config.engine,
-    database: input.config.database_url ? databaseTarget(input.config.database_url) : null,
+    database: input.config.database_url ? databaseTarget(input.config.database_url, env) : null,
     config_dir: realpathOr(input.configDir),
     config_file: realpathOr(input.configFile),
     config_sha256: file.digest,
-    env: behaviorEnv(input.env, file.config),
+    env: read,
+    provider_keys: Object.fromEntries(read.credentials.map(name => [name, sha256(env[name]!)])),
+    idle_env: Object.fromEntries(routing.filter(name => env[name]).map(name => [name, sha256(env[name]!)])),
+    database_callable: routing.filter(name => !stillInert.has(name)),
   };
 }
 
@@ -239,7 +268,12 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
   if (serve.config_dir !== cli.config_dir) return 'config home';
   if (serve.config_file !== cli.config_file) return 'config file';
   if (serve.config_sha256 !== cli.config_sha256) return 'config contents';
-  return behaviorEnvMismatch(serve.env, cli.env);
+  const env = behaviorEnvMismatch(serve.env, cli.env);
+  if (env) return env;
+  for (const name of Object.keys(serve.provider_keys)) if (serve.provider_keys[name] !== cli.provider_keys[name]) return `provider key ${name}`;
+  const routed = (side: CliSocketIdentity, name: string) => side.idle_env[name] ?? side.env.values[name];
+  for (const name of serve.database_callable) if (routed(serve, name) !== routed(cli, name)) return `env ${name}`;
+  return null;
 }
 
 /** Null when two read-behavior environments answer a read alike; otherwise the first variable or provider key that differs, named without its value. */
@@ -256,6 +290,7 @@ export function isCliSocketIdentity(value: unknown): value is CliSocketIdentity 
   const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   if (!record(value) || !record(value.env) || !record(value.env.values) || !Array.isArray(value.env.credentials)) return false;
   if (!['version', 'brain', 'engine', 'config_dir', 'config_file', 'config_sha256'].every(key => typeof value[key] === 'string')) return false;
+  if (![value.provider_keys, value.idle_env].every(v => record(v) && Object.values(v).every(hash => typeof hash === 'string')) || !Array.isArray(value.database_callable)) return false;
   if (!Object.values(value.env.values).every(v => typeof v === 'string') || !value.env.credentials.every(v => typeof v === 'string')) return false;
   const db = value.database;
   return db === null || (record(db) && ['protocol', 'host', 'port', 'database', 'user', 'params'].every(key => typeof db[key] === 'string'));

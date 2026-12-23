@@ -54,6 +54,12 @@ export function resolveVectorLegacyGuard(engine: object, cfg: Pick<GBrainConfig,
   return setting.enabled;
 }
 
+/** True when `cfg` no longer says what this engine's latch holds: a new process would search differently. */
+export function vectorLegacyGuardChanged(engine: object, cfg: Pick<GBrainConfig, 'search'> | null | undefined): boolean {
+  const known = resolved.get(engineKey(engine));
+  return known !== undefined && known !== readVectorLegacyGuard(cfg).enabled;
+}
+
 /** @internal test seam */
 export function _resetVectorLegacyGuardForTests(): void {
   resolved = new WeakMap();

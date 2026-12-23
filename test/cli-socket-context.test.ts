@@ -15,16 +15,22 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { makeContext } from '../src/cli/main.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { cliRequestContext, executeCliSocketRequest, gatewayIsCurrent, mergedRequestConfig } from '../src/core/cli-socket/execute.ts';
+import { cliRequestContext, executeCliSocketRequest, settingsRefusal, mergedRequestConfig } from '../src/core/cli-socket/execute.ts';
 import { cliSocketIdentity } from '../src/core/cli-socket/identity.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { MODEL_SETTINGS_REFUSAL, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest } from '../src/core/cli-socket/protocol.ts';
+import { MODEL_SETTINGS_REFUSAL, SEARCH_SETTINGS_REFUSAL, SETTINGS_UNREADABLE, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest } from '../src/core/cli-socket/protocol.ts';
 import { _uninstallOutputCaptureForTests, installOutputCapture } from '../src/core/cli-socket/output-capture.ts';
 
 import { mergeDbPlaneConfig } from '../src/cli/db-plane-config.ts';
 import { reconfigureGatewayWithEngine, resetGateway } from '../src/core/ai/gateway.ts';
 import { loadConfig } from '../src/core/config.ts';
+import { FILE_CONFIG_BY_ENGINE } from '../src/core/published-config.ts';
+import { _resetHnswIterativeScanForTests, resolveHnswIterativeScan } from '../src/core/search/hnsw-iterative-scan.ts';
+import { _resetVectorLegacyGuardForTests, resolveVectorLegacyGuard } from '../src/core/search/vector-legacy-guard.ts';
+import { resolveVectorHalfvecIndex } from '../src/core/search/vector-halfvec-index.ts';
+import { loadEngineIntentPatterns } from '../src/core/search/query-intent.ts';
+import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -128,9 +134,9 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
         LITELLM_BASE_URL: 'http://127.0.0.1:9/v1' }, async () => {
         await engine.setConfig('models.expansion', 'litellm:model-old');
         await mergeDbPlaneConfig(engine, loadConfig()!, new WeakMap());
-        const ask = async (extra: Partial<CliSocketRequest> = {}) => {
-          const { frame, settled } = await executeCliSocketRequest(engine, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} }),
-            command: 'search', kind: 'op', op: 'search', params: { query: 'alpha' }, routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null }, ...extra } as CliSocketRequest, undefined, gatewayIsCurrent);
+        const ask = async (extra: Partial<CliSocketRequest> = {}, on: PGLiteEngine = engine) => {
+          const { frame, settled } = await executeCliSocketRequest(on, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} }),
+            command: 'search', kind: 'op', op: 'search', params: { query: 'alpha' }, routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null }, ...extra } as CliSocketRequest, undefined, settingsRefusal);
           await settled;
           return frame.kind === 'fallback' ? frame.reason : frame.kind;
         };
@@ -155,10 +161,67 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
           if (before == null) await engine.unsetConfig(key); else await engine.setConfig(key, before);
           expect(await ask(), `${key} restored`).toBe('result');
         }
+        // A model the cold CLI would reject at connect is not the serve's model either.
+        await engine.setConfig('models.chat', 'unknown/example');
+        expect(await ask()).toBe(MODEL_SETTINGS_REFUSAL);
+        await engine.unsetConfig('models.chat');
+
+        // Search settings a process keeps from its first search on.
+        const merged = await mergedRequestConfig(engine);
+        resolveHnswIterativeScan(engine, merged); resolveVectorLegacyGuard(engine, merged); resolveVectorHalfvecIndex(engine, merged);
+        for (const [key, value] of [['search.hnsw_iterative_scan', 'off'], ['search.vector_legacy_guard', 'true'], ['search.vector_halfvec_index', 'false']] as const) {
+          await engine.setConfig(key, value);
+          expect(await ask(), key).toBe(SEARCH_SETTINGS_REFUSAL);
+          expect(await ask(recall), key).toBe(SEARCH_SETTINGS_REFUSAL);
+          await engine.unsetConfig(key);
+          expect(await ask(), `${key} restored`).toBe('result');
+        }
+
+        // Settings that cannot be read are no proof that the serve still has them.
+        await engine.setConfig('provider_base_urls.litellm', 'http://127.0.0.1:10/v1');
+        const unreadable = new Proxy(engine, { get(target, key) {
+          if (key === 'getAllConfig' || key === 'listConfigKeys') return async () => { throw new Error('unreadable'); };
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        } });
+        expect(await ask({}, unreadable)).toBe(SETTINGS_UNREADABLE);
+        expect(await ask(recall, unreadable)).toBe(SETTINGS_UNREADABLE);
       });
     } finally {
       resetGateway();
+      _resetHnswIterativeScanForTests();
+      _resetVectorLegacyGuardForTests();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test('a recall whose config.json is pointed at another brain mid-request is answered by this brain, never forwarded', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-cli-sock-recall-'));
+    const forwarded: string[] = [];
+    const remote = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) { forwarded.push(await req.text()); return new Response('{}', { status: 500 }); } });
+    installOutputCapture();
+    try {
+      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        mkdirSync(join(home, '.gbrain'));
+        writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', remote_mcp: { issuer_url: remote.url.href, mcp_url: `${remote.url.href}mcp`, oauth_client_id: 'client-example', oauth_client_secret: 'synthetic' } }));
+        FILE_CONFIG_BY_ENGINE.set(engine, { engine: 'postgres' });
+        const { frame, settled } = await executeCliSocketRequest(engine, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} }),
+          command: 'recall', kind: 'recall', args: ['--query', 'alpha', '--json'], routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null } });
+        await settled;
+        expect(frame.kind).toBe('result');
+        expect(forwarded).toEqual([]);
+      });
+    } finally {
+      FILE_CONFIG_BY_ENGINE.delete(engine);
+      await remote.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('intent patterns changed in the brain apply to the next request, not after the 30-second cache', async () => {
+    const fingerprint = () => withRequestConfigSnapshot(engine, async () => (await loadEngineIntentPatterns(engine)).fingerprint);
+    const before = await fingerprint();
+    await engine.setConfig('search.intent_patterns', JSON.stringify({ temporal: ['quarterly example'] }));
+    expect(await fingerprint()).not.toBe(before);
   });
 });

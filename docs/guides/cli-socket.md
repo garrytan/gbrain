@@ -76,9 +76,11 @@ refusal, which always prints a notice):
   its identity and the serve compares it part by part with its own: the brain
   (host or mount), the gbrain version, the config home, the config file (path
   and every setting a read could use), the database target and the read-behavior environment. The
-  database target is the host, database, user and `options` parameter, never
-  the password or driver-only parameters such as `prepare=`, `sslmode` or
-  `application_name`. The port must match too, except on a Supabase Supavisor
+  database target is the host, database, user (from the URL, or from `PGHOST`,
+  `PGPORT`, `PGDATABASE` and `PGUSER` where it leaves them out) and every URL
+  parameter Postgres receives as a session setting (`options`, `search_path`),
+  never the password or driver-only parameters such as `prepare=`, `sslmode`
+  or `application_name`. The port must match too, except on a Supabase Supavisor
   pooler host (`*.pooler.supabase.com`), where the same host and user name the
   same database, so a serve on the session lane (5432) answers CLI calls made
   on the transaction lane (6543). On any other host another port is another
@@ -86,12 +88,12 @@ refusal, which always prints a notice):
   the `GBRAIN_*` settings that can change an answer or where query text goes
   (`READ_BEHAVIOR_ENV` in `src/core/cli-socket/identity.ts`: models,
   embeddings, search tuning, visibility, timeouts, schema pack, AI call log,
-  contributor capture and the like), which provider API keys are set (never
-  their values, for every provider), and the values of the provider routing
+  contributor capture and the like), the provider API keys (compared as
+  SHA-256, so a rotated key is refused and no key is ever sent or logged), and the values of the provider routing
   settings (base URLs, endpoints, deployments, API versions, org, project and
   group ids) of every provider either side can call. A provider neither side
-  can call (one of its required variables is unset in the environment and the
-  config file, and none of its keys is set) cannot reach an answer, so its
+  can call (one of its required variables is unset in the environment, the
+  config file and the brain's database, and none of its keys is set) cannot reach an answer, so its
   routing settings may differ: an Azure API version exported in a shell that
   has no Azure endpoint no longer refuses the call. The identity decides which
   answer a call may reuse, never who may connect (see Security).
@@ -106,7 +108,7 @@ refusal, which always prints a notice):
   calls to the normal path until the serve restarts with the same settings. The refusal names the
   part that differed, never its value: `refused (identity_mismatch): database
   port`, `env GBRAIN_MODEL`, `provider key VOYAGE_API_KEY`, `config
-  contents`, `model settings`, and the serve logs each distinct one once. Every refused call
+  contents`, `model settings`, `search settings`, and the serve logs each distinct one once. Every refused call
   also prints a `socket_identity_mismatch` notice naming the part (an
   `[AGENT]` block on a non-TTY stdout, stderr under `--json` or on a TTY),
   and the serve counts refusals by part for `gbrain doctor --only
@@ -139,22 +141,30 @@ socket entirely, for comparisons and benchmarks.
 <a id="settings-changed-while-the-serve-runs"></a>
 ### Settings changed while the serve runs
 
-A serve never answers a CLI call with settings that have since changed:
+A serve refuses a CLI call when a setting a read uses is no longer the one it
+runs on, and the call takes its cold path until the serve restarts:
 
 - **`config.json` settings no read uses** change nothing. These are `skills`
   (the skill resolver), `self_upgrade`, `autopilot`, `minions`, `backup`,
-  `doctor`, `migrate`, `google`, `push`, `hooks`, `secrets`, `persistence` and
+  `doctor`, `migrate`, `google`, `push`, `hooks`, `secrets` and
   `protocol_installed_at` (`HARMLESS_CONFIG_KEYS` in
   `src/core/cli-socket/identity.ts`), and the file's whitespace.
 - **Every other `config.json` setting**, one this release does not know
-  included, refuses CLI calls (`config contents`) until the serve restarts. So
-  does an edit made while the serve was still starting.
-- **Models, provider keys and provider URLs set with `gbrain config set`** live
-  in the brain's database. The serve compares what it runs on with what the
-  brain says now, on every call, and refuses (`model settings`) when they
-  differ, so query text never goes to a model you have replaced.
+  included, refuses (`config contents`). So does an edit made while the serve
+  was still starting. `gbrain config set` writes provider keys to this file.
+- **Models and provider URLs set with `gbrain config set`** live in the brain's
+  database. The serve compares what it runs on with what the brain says now, on
+  every call, and refuses (`model settings`) when they differ, so query text
+  never goes to a model you have replaced. A newer list of OpenAI models that
+  changes an unpinned default refuses the same way.
+- **`search.hnsw_iterative_scan`, `search.vector_legacy_guard` and
+  `search.vector_halfvec_index`** are kept from the serve's first search, so a
+  change refuses (`search settings`).
 - **Other `gbrain config set` keys**, such as `search.mode`, are read fresh for
-  each call.
+  each call. `search.keyword_statement_timeout_ms`, a time limit, applies after
+  a restart.
+- **Settings that cannot be read** (`settings_unreadable`) send that one call to
+  the cold path.
 
 <a id="caller-timeouts"></a>
 ## Caller timeouts
@@ -202,5 +212,5 @@ notices (pending-migration warnings, upgrade disclosures) appear only on cold
 calls. Each warm request reads the DB-plane config once, in one statement, and
 answers every later config read in that request from it; nothing carries over
 to the next request, so a `gbrain config set` reaches the next warm call (a
-model or provider change [refuses](#settings-changed-while-the-serve-runs)
+model, provider or vector search change [refuses](#settings-changed-while-the-serve-runs)
 until the serve restarts).

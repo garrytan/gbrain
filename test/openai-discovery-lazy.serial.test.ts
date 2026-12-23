@@ -21,11 +21,14 @@ import {
   __setChatTransportForTests,
   chat,
   configureGateway,
+  discoverBeforeOpenAICall,
   getChatModel,
+  getExpansionModel,
   reconfigureGatewayWithEngine,
   resetGateway,
 } from '../src/core/ai/gateway.ts';
 import { _resetOpenAILatestForTests, latestOpenAITiers } from '../src/core/ai/openai-latest.ts';
+import { requestConfigRows, withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { openaiStaticTierFallback } from '../src/core/model-config.ts';
 
 const requests: string[] = [];
@@ -108,6 +111,24 @@ describe('OpenAI-routed calls still discover, at first use', () => {
       expect(called).toBe(discovered as string);
       await chat({ messages: [{ role: 'user', content: 'again' }] });
       expect(requests).toEqual(['GET /v1/models']);
+    });
+  });
+
+  test('discovery started inside a request installs the models the brain names now, not the ones that request\'s config snapshot held', async () => {
+    await withEnv({ ...NO_KEYS, GBRAIN_HOME: home, OPENAI_API_KEY: 'sk-test-discovery' }, async () => {
+      const rows: Record<string, string> = { 'models.expansion': 'openai:gpt-5.6' };
+      const engine = { kind: 'pglite', getConfig: async (key: string) => rows[key] ?? null,
+        async getAllConfig() { return await requestConfigRows(engine as never) ?? { ...rows }; } };
+      configureGateway({ env: { OPENAI_API_KEY: 'sk-test-discovery', OPENAI_BASE_URL: base } });
+      await reconfigureGatewayWithEngine(engine as never);
+      rows['models.expansion'] = 'litellm:model-replaced';
+      await withRequestConfigSnapshot(engine as never, async () => {
+        expect((await engine.getAllConfig())['models.expansion']).toBe('litellm:model-replaced');
+        rows['models.expansion'] = 'openai:gpt-5.6';
+        await discoverBeforeOpenAICall('openai:gpt-5.6');
+      });
+      expect(requests).toEqual(['GET /v1/models']);
+      expect(getExpansionModel()).toBe('openai:gpt-5.6');
     });
   });
 
