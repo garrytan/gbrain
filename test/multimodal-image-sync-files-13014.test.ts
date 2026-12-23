@@ -1567,6 +1567,176 @@ for (const backend of testBackends()) {
         expect(await engine.getPage(pendOutRel, { sourceId: pendSrc })).toBeNull();
       }), 240_000);
 
+    test('cross-source page-bound attachments stay protected across forward and reverse image renames', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+
+        // 1. Cross-source page-bound attachment protection (BOTH forward move of A and reverse move of B).
+        const crossSlug = `notes/bound-cross-${tag}.png`;
+        const crossMovedA = `notes/bound-cross-a-${tag}.png`;
+        const crossMovedB = `notes/bound-cross-b-${tag}.png`;
+        const { sourceId: srcA, root: rootA } = await setupManagedSource({
+          [crossSlug]: pngWithTag(`bound-cross-a-${tag}`),
+        });
+        const { sourceId: srcB, root: rootB } = await setupManagedSource({
+          [crossSlug]: pngWithTag(`bound-cross-b-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: srcA, noPull: true })).status).toBe('first_sync');
+        expect((await performManagedSync(engine, { sourceId: srcB, noPull: true })).status).toBe('first_sync');
+        const pageB = (await engine.getPage(crossSlug, { sourceId: srcB }))!;
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [srcA, crossSlug],
+          [{ readable_by: ['alice-example'] }],
+        );
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [srcB, crossSlug],
+          [{ readable_by: ['bob-example'] }],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        for (const [sid] of [[srcA], [srcB]] as const) {
+          const snap = (await engine.readPageSnapshot(crossSlug, { sourceId: sid, includeDeleted: true }))!;
+          await engine.executeRaw(
+            "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+            [snap.page.id, snap.revision],
+          );
+        }
+        const boundPdf = join(home, `bound-b-${tag}.pdf`);
+        writeFileSync(boundPdf, Buffer.from(`bound-b-secret-${tag}`));
+        const boundUp = await callOp('file_upload', srcB, { path: boundPdf, page_slug: crossSlug });
+        const boundPath = String(boundUp.storage_path);
+        const [boundRow] = await engine.executeRaw<{ page_id: number | null }>('SELECT page_id FROM files WHERE storage_path = $1', [boundPath]);
+        expect(Number(boundRow?.page_id)).toBe(Number(pageB.id));
+        // Before any rename, Bob cannot see B's bound upload because A restricts the shared slug.
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', srcB, { slug: crossSlug }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', srcB, { storage_path: boundPath }, true))).rejects.toThrow(/File not found/);
+
+        // Forward move (A moves off shared slug): must be refused so B's bound upload stays protected by A.
+        git(rootA, 'mv', crossSlug, crossMovedA);
+        commit(rootA, 'attempt moving source A image off shared slug');
+        const syncForward = await performManagedSync(engine, { sourceId: srcA, noPull: true });
+        expect(syncForward.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(crossSlug, { sourceId: srcA })).not.toBeNull();
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', srcB, { slug: crossSlug }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', srcB, { storage_path: boundPath }, true))).rejects.toThrow(/File not found/);
+
+        // Reverse move (B moves off shared slug carrying its bound upload away from A's restriction): must also be refused.
+        git(rootB, 'mv', crossSlug, crossMovedB);
+        commit(rootB, 'attempt moving source B image and bound attachment off shared slug');
+        const syncReverse = await performManagedSync(engine, { sourceId: srcB, noPull: true });
+        expect(syncReverse.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(crossSlug, { sourceId: srcB })).not.toBeNull();
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', srcB, { slug: crossSlug }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', srcB, { storage_path: boundPath }, true))).rejects.toThrow(/File not found/);
+
+      }), 240_000);
+
+    test('renaming a private image with a derived_from dependent note is refused so the note stays hidden', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        // 2. Same-source note inheriting visibility:private via derived_from must not be exposed by renaming the private image.
+        const depOld = `photos/priv-dep-old-${tag}.png`;
+        const depNew = `photos/priv-dep-new-${tag}.png`;
+        const summarySlug = `notes/derived-summary-${tag}`;
+        const { sourceId: depSrc, root: depRoot } = await setupManagedSource({
+          [depOld]: pngWithTag(`priv-dep-img-${tag}`),
+          [`${summarySlug}.md`]: `---\ntype: note\ntitle: Derived Summary\nderived_from:\n  - ${depOld}\n---\n# Summary\n\nSecret summary.\n`,
+        });
+        expect((await performManagedSync(engine, { sourceId: depSrc, noPull: true })).status).toBe('first_sync');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [depSrc, depOld],
+          [{ visibility: 'private' }],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const depSnap = (await engine.readPageSnapshot(depOld, { sourceId: depSrc, includeDeleted: true }))!;
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [depSnap.page.id, depSnap.revision],
+        );
+        // Confirm summary is hidden from unauthorized remote callers before rename.
+        expect(await callOp('list_pages', depSrc, { type: 'note' }, true)).toEqual([]);
+        git(depRoot, 'mv', depOld, depNew);
+        commit(depRoot, 'attempt renaming private image with derived_from dependent');
+        const depSync = await performManagedSync(engine, { sourceId: depSrc, noPull: true });
+        expect(depSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(depOld, { sourceId: depSrc })).not.toBeNull();
+        expect(await callOp('list_pages', depSrc, { type: 'note' }, true)).toEqual([]);
+
+      }), 240_000);
+
+    test('retyped question and atom images preserve type-based default privacy and derived-origin keys across rename and re-import', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        // 3. Retyped image (page_kind='image', type='question' or 'atom' with no explicit visibility) preserves
+        // type-based default privacy and derived-origin keys across managed rename and direct re-import.
+        const qOld = `notes/retyped-q-old-${tag}.png`;
+        const qNew = `notes/retyped-q-new-${tag}.png`;
+        const { sourceId: qSrc, root: qRoot } = await setupManagedSource({
+          [qOld]: pngWithTag(`retyped-q-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: qSrc, noPull: true })).status).toBe('first_sync');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("UPDATE pages SET type = 'question' WHERE source_id = $1 AND slug = $2", [qSrc, qOld]);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const qSnap = (await engine.readPageSnapshot(qOld, { sourceId: qSrc, includeDeleted: true }))!;
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [qSnap.page.id, qSnap.revision],
+        );
+        const qPdf = join(home, `retyped-q-${tag}.pdf`);
+        writeFileSync(qPdf, Buffer.from(`retyped-q-secret-${tag}`));
+        const qUp = await callOp('file_upload', qSrc, { path: qPdf, page_slug: qOld });
+        const qAttPath = String(qUp.storage_path);
+        await engine.putRawData(qOld, 'question-meta', { secret: `q-raw-${tag}` }, { sourceId: qSrc });
+        expect(await callOp('file_list', qSrc, { slug: qOld }, true)).toEqual([]);
+        await expect(callOp('file_url', qSrc, { storage_path: qAttPath }, true)).rejects.toThrow(/File not found/);
+        expect(await callOp('get_raw_data', qSrc, { slug: qOld }, true)).toEqual([]);
+
+        git(qRoot, 'mv', qOld, qNew);
+        commit(qRoot, 'rename retyped question image');
+        const qSync = await performManagedSync(engine, { sourceId: qSrc, noPull: true });
+        expect(qSync.status).toBe('synced');
+        expect(qSync.renamed).toBe(1);
+        const [qRow] = await engine.executeRaw<{ type: string; page_kind: string }>(
+          'SELECT type, page_kind FROM pages WHERE source_id = $1 AND slug = $2',
+          [qSrc, qNew],
+        );
+        expect(qRow).toEqual({ type: 'question', page_kind: 'image' });
+        expect(await callOp('file_list', qSrc, { slug: qNew }, true)).toEqual([]);
+        await expect(callOp('file_url', qSrc, { storage_path: qAttPath }, true)).rejects.toThrow(/File not found/);
+        expect(await callOp('get_raw_data', qSrc, { slug: qNew }, true)).toEqual([]);
+
+        // Direct re-import of a retyped atom image preserves type='atom' and source_slug.
+        const classicAtom = await setupClassicSource();
+        const atomRel = `notes/retyped-atom-${tag}.png`;
+        const atomFile = join(classicAtom.root, atomRel);
+        writeRepoFile(classicAtom.root, atomRel, pngWithTag(`retyped-atom-v1-${tag}`));
+        expect((await importImageFile(engine, atomFile, atomRel, { sourceId: classicAtom.sourceId, noEmbed: true })).status).toBe('imported');
+        await executeRawJsonb(
+          engine,
+          "UPDATE pages SET type = 'atom', frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2",
+          [classicAtom.sourceId, atomRel],
+          [{ source_slug: 'notes/private-origin' }],
+        );
+        writeRepoFile(classicAtom.root, atomRel, pngWithTag(`retyped-atom-v2-${tag}`));
+        expect((await importImageFile(engine, atomFile, atomRel, { sourceId: classicAtom.sourceId, noEmbed: true })).status).toBe('imported');
+        const [atomRow] = await engine.executeRaw<{ type: string; page_kind: string; frontmatter: Record<string, unknown> }>(
+          'SELECT type, page_kind, frontmatter FROM pages WHERE source_id = $1 AND slug = $2',
+          [classicAtom.sourceId, atomRel],
+        );
+        expect(atomRow?.type).toBe('atom');
+        expect(atomRow?.page_kind).toBe('image');
+        expect(atomRow?.frontmatter?.source_slug).toBe('notes/private-origin');
+      }), 240_000);
+
     test('page purge reports surviving git-lane (.raw) attachments as incomplete residuals without deleting unrelated backend objects', () =>
       withEnv(env(), async () => {
         const tag = randomUUID().slice(0, 6);

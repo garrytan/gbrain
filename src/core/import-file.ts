@@ -17,7 +17,7 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
-import { IMAGE_IMPORT_STORAGE_ORIGIN, normalizeImageStoragePath, preserveImageAccessLabels, readRenamedImagePage, upsertImageAssetFile } from './engine-sql/image-files.ts';
+import { IMAGE_IMPORT_STORAGE_ORIGIN, normalizeImageStoragePath, preserveImageAccessLabels, preserveImagePageType, readRenamedImagePage, upsertImageAssetFile } from './engine-sql/image-files.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
@@ -1944,7 +1944,7 @@ export async function importImageFile(
 
   const filename = basename(relativePath);
   const baseFrontmatter: Record<string, unknown> = { mime_type: decoded.mime, bytes: buf.byteLength, ...exif, ...(ocr.successful ? { ocr_status: 'done' } : {}) };
-  const frontmatter = preserveImageAccessLabels(baseFrontmatter, prior?.frontmatter);
+  const frontmatter = preserveImageAccessLabels(baseFrontmatter, prior?.frontmatter, prior?.type);
 
   // Single chunk per image. chunk_text holds OCR text or filename so
   // searchKeyword has something useful to match when image rows are opted in.
@@ -1968,7 +1968,7 @@ export async function importImageFile(
     basePage: existing,
     sourceId: opts.sourceId,
     page: {
-      type: 'image',
+      type: preserveImagePageType(prior?.type),
       page_kind: 'image',
       title: filename,
       compiled_truth: ocrText || '',
@@ -2010,7 +2010,7 @@ export async function importImageFile(
 
   if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing?.knowledge_revision ?? null, noop: false,
     result: { slug: imageSlug, status: 'imported', chunks: 1 }, validate: async () => {},
-    apply: (tx, preimage) => applyImportTransaction(tx, preimage ? { ...spec, hadExisting: false, basePage: preimage.page, page: { ...spec.page, frontmatter: preserveImageAccessLabels(baseFrontmatter, preimage.page.frontmatter) } } : spec) });
+    apply: (tx, preimage) => applyImportTransaction(tx, preimage ? { ...spec, hadExisting: false, basePage: preimage.page, page: { ...spec.page, type: preserveImagePageType(preimage.page.type), frontmatter: preserveImageAccessLabels(baseFrontmatter, preimage.page.frontmatter, preimage.page.type) } } : spec) });
   await withImportTransaction(engine, spec);
 
   return { slug: imageSlug, status: 'imported', chunks: 1 };

@@ -30,6 +30,7 @@ import {
   deleteRenamedImageAssetFile,
   folderAccessWidened,
   hasExposedForeignSlugAttachments,
+  hasUnprotectedDerivedFromDependents,
   previewImageRenameWidensFolderAccess,
   readImageFolderAccessState,
   rebindRenamedImageSlugAttachments,
@@ -108,6 +109,13 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
         `Another source has a slug-only attachment at ${ctx.renamedFrom.slug} that relied on this restricted image's slug for read protection. Bind or remove that attachment first, then sync again.`,
       );
     }
+    if (await hasUnprotectedDerivedFromDependents(engine, row.source_id, ctx.renamedFrom.slug)) {
+      throw refuse(
+        'invalid_params',
+        'Renaming this private image would remove derived_from privacy protection from a dependent page.',
+        `Another page in ${row.source_id} lists ${ctx.renamedFrom.slug} in derived_from without its own visibility: private label. Mark the dependent page private or update derived_from first, then sync again.`,
+      );
+    }
     if (await previewImageRenameWidensFolderAccess(engine, row.source_id, ctx.renamedFrom.slug, row.slug)) {
       throw refuse(
         'invalid_params',
@@ -137,7 +145,14 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
           throw refuse(
             'invalid_params',
             'Renaming this restricted image would leave an unbound attachment in another source without access protection.',
-            `Another source has a slug-only attachment at ${ctx.renamedFrom.slug} that relied on this restricted image's slug for read protection. Bind or remove that attachment first, then sync again.`,
+            `Another source has a slug-only or page-bound attachment at ${ctx.renamedFrom.slug} whose read protection depended on this slug. Bind, isolate, or remove that attachment first, then sync again.`,
+          );
+        }
+        if (await hasUnprotectedDerivedFromDependents(tx, row.source_id, ctx.renamedFrom.slug)) {
+          throw refuse(
+            'invalid_params',
+            'Renaming this private image would remove derived_from privacy protection from a dependent page.',
+            `Another page in ${row.source_id} lists ${ctx.renamedFrom.slug} in derived_from without its own visibility: private label. Mark the dependent page private or update derived_from first, then sync again.`,
           );
         }
         const beforeFolderAccess = await readImageFolderAccessState(tx, row.source_id, ctx.renamedFrom.slug);

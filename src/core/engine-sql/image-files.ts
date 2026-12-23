@@ -43,22 +43,47 @@ const IMAGE_PRESERVED_ACCESS_KEYS = [
   'derived_from',
 ] as const;
 
+const PRIVACY_BEARING_PAGE_TYPES = new Set(['atom', 'question', 'concept', 'event']);
+
+const DERIVED_ORIGIN_KEYS = [
+  'synthesized_by',
+  'source_slug',
+  'captured_via',
+  'event',
+] as const;
+
+/**
+ * Retyped image pages (`page_kind = 'image'` with `type` in
+ * `atom` / `question` / `concept` / `event`) carry type-based default privacy
+ * and derived-origin checks (`derivedPageSql`, `derivedOriginPrivateSql`,
+ * `originAllowedSql`). Preserve those types across re-imports and renames so
+ * retained attachments and `raw_data` never drop to default-world `image`.
+ */
+export function preserveImagePageType(storedType: string | null | undefined): string {
+  return storedType && PRIVACY_BEARING_PAGE_TYPES.has(storedType) ? storedType : 'image';
+}
+
 /**
  * Image binaries carry no YAML frontmatter, so any access or privacy labels on a
  * stored image page (`visibility`, privacy aliases, `readable_by`,
  * `pinned_question`, `derived_from`) live only in the database. Preserve every
  * present key (including explicit `null`, which still satisfies SQL `?` checks
  * such as `frontmatter ? 'readable_by'`) across renames and re-imports so
- * retained attachments and `raw_data` never widen access.
+ * retained attachments and `raw_data` never widen access. For retyped derived
+ * image pages, also preserve origin-lineage keys used by read-time privacy SQL.
  */
 export function preserveImageAccessLabels(
   frontmatter: Record<string, unknown>,
   stored: unknown,
+  storedType?: string | null,
 ): Record<string, unknown> {
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return frontmatter;
   const source = stored as Record<string, unknown>;
+  const keys: readonly string[] = storedType && PRIVACY_BEARING_PAGE_TYPES.has(storedType)
+    ? [...IMAGE_PRESERVED_ACCESS_KEYS, ...DERIVED_ORIGIN_KEYS]
+    : IMAGE_PRESERVED_ACCESS_KEYS;
   let merged: Record<string, unknown> | null = null;
-  for (const key of IMAGE_PRESERVED_ACCESS_KEYS) {
+  for (const key of keys) {
     if (!Object.hasOwn(source, key) || source[key] === undefined) continue;
     merged ??= { ...frontmatter };
     merged[key] = structuredClone(source[key]);
@@ -279,40 +304,116 @@ export async function rebindRenamedImageSlugAttachments(
   return rows.length;
 }
 
+function pageHasAnyRestrictionSql(alias: string, ownerOnlySql: string): string {
+  return `(
+    ${alias}.page_readers IS NOT NULL
+    OR ${alias}.frontmatter ? 'readable_by'
+    OR ${alias}.folder_rule_ids IS NOT NULL
+    OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug)
+    OR gbrain_access_state_unreadable()
+    OR ${alias}.frontmatter ? 'pinned_question'
+    OR ${alias}.frontmatter ? 'derived_from'
+    OR ${alias}.type IN ('atom', 'question', 'concept', 'event')
+    OR (${alias}.frontmatter ? 'visibility' AND COALESCE(lower(btrim(${alias}.frontmatter->>'visibility')), '') <> 'world')
+    OR (${alias}.frontmatter->>'visibility' IS NULL AND (${alias}.frontmatter ? 'access' OR ${alias}.frontmatter ? 'confidentiality'))
+    OR ${ownerOnlySql}
+  )`;
+}
+
 /**
- * True when moving a restricted image page off `oldSlug` would remove its
- * read-policy guard from a foreign-source slug-only (`page_id IS NULL`)
- * attachment at `oldSlug` under `fileReadableSql`. Refuses fail-closed whenever
- * the moving page carries any restriction (without assuming another source's
- * page at `oldSlug` grants no broader reader set).
+ * True when moving an image page off `oldSlug` could widen access under
+ * `fileReadableSql` (which checks EVERY page matching `fp.id = f.page_id OR
+ * fp.slug = f.page_slug` across all sources, including soft-deleted rows):
+ *   1. Forward direction: the moving page is restricted and another page/source
+ *      has any attachment (bound by `page_id` OR unbound `page_id IS NULL`) at
+ *      `oldSlug` that relied on this page's slug check.
+ *   2. Reverse direction: the moving page carries retained attachments (bound
+ *      to it or same-source unbound at `oldSlug`, excluding its own repo-asset
+ *      row) that will move off `oldSlug`, while another page at `oldSlug` is
+ *      restricted and was guarding those attachments.
  */
 export async function hasExposedForeignSlugAttachments(
   exec: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
   oldSlug: string,
 ): Promise<boolean> {
-  const ownerOnly = ownerOnlyPageSql('mp', ownerOnlyForm(schemaVersionSeen(exec)));
+  const form = ownerOnlyForm(schemaVersionSeen(exec));
+  const ownerOnlyMp = ownerOnlyPageSql('mp', form);
+  const ownerOnlyFp = ownerOnlyPageSql('fp', form);
+  const rows = await exec.executeRaw<{ exposed: boolean }>(
+    `SELECT (
+      EXISTS (
+        SELECT 1
+          FROM files f
+          JOIN pages mp ON mp.source_id = $1 AND mp.slug = $2 AND mp.deleted_at IS NULL
+         WHERE f.page_slug = $2
+           AND (
+             (f.page_id IS NOT NULL AND f.page_id <> mp.id)
+             OR (f.page_id IS NULL AND f.source_id IS NOT NULL AND f.source_id <> $1)
+           )
+           AND ${pageHasAnyRestrictionSql('mp', ownerOnlyMp)}
+      )
+      OR EXISTS (
+        SELECT 1
+          FROM pages mp
+          JOIN pages fp ON fp.slug = $2 AND fp.id <> mp.id
+         WHERE mp.source_id = $1
+           AND mp.slug = $2
+           AND mp.deleted_at IS NULL
+           AND ${pageHasAnyRestrictionSql('fp', ownerOnlyFp)}
+           AND EXISTS (
+             SELECT 1
+               FROM files f
+              WHERE (
+                f.page_id = mp.id
+                OR (f.page_id IS NULL AND f.page_slug = $2 AND (f.source_id = $1 OR f.source_id IS NULL))
+              )
+                AND NOT (
+                  f.source_id = $1
+                  AND jsonb_typeof(f.metadata) = 'object'
+                  AND f.metadata->>'storage' IS NULL
+                  AND (
+                    lower(f.storage_path) = lower($2)
+                    OR (mp.source_path IS NOT NULL AND lower(f.storage_path) = lower(mp.source_path))
+                  )
+                )
+           )
+      )
+    ) AS exposed`,
+    [sourceId, oldSlug],
+  );
+  return Boolean(rows[0]?.exposed);
+}
+
+/**
+ * True when moving a restricted/private image page off `oldSlug` would drop
+ * declared `derived_from` privacy on another same-source page, because
+ * `declaredLineagePrivateSql` matches `pages.slug` literally without following
+ * `slug_aliases`.
+ */
+export async function hasUnprotectedDerivedFromDependents(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  oldSlug: string,
+): Promise<boolean> {
+  const ownerOnlyMp = ownerOnlyPageSql('mp', ownerOnlyForm(schemaVersionSeen(exec)));
   const rows = await exec.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n
-       FROM files f
-       JOIN pages mp ON mp.source_id = $1 AND mp.slug = $2 AND mp.deleted_at IS NULL
-      WHERE f.page_id IS NULL
-        AND f.page_slug = $2
-        AND f.source_id IS NOT NULL
-        AND f.source_id <> $1
-        AND (
-          mp.page_readers IS NOT NULL
-          OR mp.frontmatter ? 'readable_by'
-          OR mp.folder_rule_ids IS NOT NULL
-          OR gbrain_access_pending_covers(mp.source_id, mp.slug)
-          OR gbrain_access_state_unreadable()
-          OR mp.frontmatter ? 'pinned_question'
-          OR mp.frontmatter ? 'derived_from'
-          OR mp.type IN ('atom', 'question', 'concept', 'event')
-          OR (mp.frontmatter ? 'visibility' AND COALESCE(lower(btrim(mp.frontmatter->>'visibility')), '') <> 'world')
-          OR (mp.frontmatter->>'visibility' IS NULL AND (mp.frontmatter ? 'access' OR mp.frontmatter ? 'confidentiality'))
-          OR ${ownerOnly}
-        )`,
+       FROM pages mp
+       JOIN pages d ON d.source_id = mp.source_id AND d.id <> mp.id
+      WHERE mp.source_id = $1
+        AND mp.slug = $2
+        AND mp.deleted_at IS NULL
+        AND ${pageHasAnyRestrictionSql('mp', ownerOnlyMp)}
+        AND COALESCE(d.frontmatter->>'visibility', '') <> 'private'
+        AND jsonb_typeof(d.frontmatter->'derived_from') IN ('array', 'string')
+        AND $2 = ANY(ARRAY(
+          SELECT regexp_replace(declared.slug, '\\.md$', '')
+            FROM jsonb_array_elements_text(
+              CASE WHEN jsonb_typeof(d.frontmatter->'derived_from') = 'array' THEN d.frontmatter->'derived_from'
+                   ELSE jsonb_build_array(d.frontmatter->'derived_from') END
+            ) AS declared(slug)
+        ))`,
     [sourceId, oldSlug],
   );
   return Number(rows[0]?.n ?? 0) > 0;
