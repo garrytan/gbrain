@@ -5,7 +5,7 @@
 - A promise whose address is on no page keeps the address, and `gbrain waiting` lists it there. In the mail's own source, an address in a hand-written page's `email` or `emails` field now counts as well as one in `aliases`.
 - With no address, a name that two people share is no longer given to the first of them. `gbrain waiting` lists the promise with the name the mail gave.
 - When a later mail in the thread names someone else for the same promise, by another address or only by a name, the promise takes that person's page and address as a whole, and its link to the first person goes away.
-- When a remote reader can't open the person's page, `open_loops` shows the address instead, and `learned` leaves the person out.
+- When a remote reader can't open the person's page, `open_loops` shows the address instead, and `learned` leaves the person out. Serious if you share your brain with remote readers: upgrade to the next release.
 - Promises already filed under the wrong person are not moved by this update. When a new message arrives in such a thread, an open promise moves only if its address has a page of its own; the fact saved earlier stays on the other person's page.
 
 Contributed by @DaCal90.
