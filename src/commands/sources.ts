@@ -50,7 +50,6 @@ import {
   formatSoftDelete,
   clientsReferencingSource,
   formatClientReferentsBlock,
-  SOFT_DELETE_TTL_HOURS,
 } from '../core/destructive-guard.ts';
 import {
   addSource as opsAddSource,
@@ -979,7 +978,7 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     );
     if (rows[0]?.archived) {
       console.log(`Source "${id}" is already archived — nothing to do.`);
-      console.log(`  'gbrain sources archived' shows its purge expiry; 'gbrain sources restore ${id}' un-archives it.`);
+      console.log(`  It stays stored; 'gbrain sources restore ${id}' un-archives it.`);
       return;
     }
     console.error(`Failed to archive source "${id}".`);
@@ -1127,9 +1126,9 @@ async function runListArchived(engine: BrainEngine, args: string[]): Promise<voi
   console.log('ARCHIVED SOURCES (soft-deleted)');
   console.log('───────────────────────────────');
   for (const a of archived) {
-    const hours = Math.max(0, Math.round((a.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60)));
-    console.log(`  ${a.id.padEnd(20)}  ${String(a.pageCount).padStart(6)} pages  expires in ${hours}h  (restore: gbrain sources restore ${a.id})`);
+    console.log(`  ${a.id.padEnd(20)}  ${String(a.pageCount).padStart(6)} pages  (restore: gbrain sources restore ${a.id})`);
   }
+  console.log('They stay stored until someone deletes one for good: gbrain sources purge <id> --confirm-destructive');
 }
 
 // ── Subcommand: rename ──────────────────────────────────────
@@ -2023,7 +2022,7 @@ Subcommands:
                                     Permanently delete a source and all its data.
                                     Shows impact preview. Requires --confirm-destructive
                                     when the source has data (pages/chunks/embeddings).
-  archive <id>                      Soft-delete: hide from search, preserve data for ${SOFT_DELETE_TTL_HOURS}h.
+  archive <id>                      Hide from search; its data stays stored until you purge it.
   restore <id> [--no-federate]      Un-archive a soft-deleted source.
   status [<id>] [--json]            v0.40.3.0 — read-only per-source dashboard:
                                     last sync, staleness, page count,
@@ -2151,6 +2150,6 @@ Source id: [a-z0-9-]{1,32}. Immutable citation key.
 
 Destructive operations (remove, purge) show an impact preview before acting.
 Pass --dry-run to preview without side effects.
-Use 'archive' instead of 'remove' for a safe ${SOFT_DELETE_TTL_HOURS}h grace period.
+Use 'archive' instead of 'remove' to keep the data: 'restore' brings it back at any time.
 `);
 }

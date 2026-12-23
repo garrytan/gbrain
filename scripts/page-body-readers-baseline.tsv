@@ -11,6 +11,7 @@
 # A new whole-body reader never gets a row: use the segment reader, a bounded
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
+src/commands/pages-kept.ts	runPagesKept	field	STREAM	prints a kept copy, whose body is JSON text: a segmented page's from its copied segments, any other page's from its copied row
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
@@ -26,6 +27,7 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/persistence/kept-pages.ts	putKeptPageBack	call:contentHash	META	rehashes an inline page put back from a copy; a segmented page keeps its stored hash
 src/core/rust-engine/store-members/timeline-repair-reads.ts	page	field	INLINE	pure move of the SQL arm's inline-only timeline repair page row
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
 src/cli/enforced-member.ts	markdownLabels	field	NONE	not a stored page body: the parsed markdown a put or a committed file submits

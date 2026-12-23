@@ -429,6 +429,7 @@
     "invalid_write_wait",
     "ipc_path_too_long",
     "item_failures_systemic",
+    "kept_name_in_use",
     "keyword_candidates_incomplete",
     "keyword_skipped_after_timeout",
     "knock_on_exhausted",

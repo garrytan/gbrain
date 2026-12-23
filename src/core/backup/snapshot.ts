@@ -1,3 +1,4 @@
+import { countKeptPages } from '../persistence/kept-pages.ts';
 /** Full PGLite state recovery for managed in-agent installations. Never starts workers. */
 import { trueUpRequests } from '../persistence/receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
@@ -130,7 +131,7 @@ export function rebaseManagedConfig(config: GBrainConfig, originalRoot: string, 
   return result;
 }
 
-export async function createPgliteBackup(options: { output: string; root?: string }): Promise<{ archive: string; manifest: ArchiveManifest }> {
+export async function createPgliteBackup(options: { output: string; root?: string }): Promise<{ archive: string; manifest: ArchiveManifest; kept_pages?: number }> {
   const root = checkedRoot(options.root ?? dirname(configDir()));
   if (!isAbsolute(options.output)) throw new AgentInstallError('absolute_output_required', 'Backup output must be an absolute path.');
   const output = resolve(options.output);
@@ -205,8 +206,9 @@ export async function createPgliteBackup(options: { output: string; root?: strin
         'Native harness skills/routines must be reattached and verified; no platform account state is included.',
       ],
     };
+    const kept = await countKeptPages(engine);
     const manifest = await writeBackupArchive(output, { ...metadata }, files);
-    return { archive: output, manifest };
+    return { archive: output, manifest, ...(kept ? { kept_pages: kept } : {}) };
   } finally {
     try { await engine.disconnect(); } finally {
       try { if (work) rmSync(work, { recursive: true, force: true }); } finally { lock.release(); }

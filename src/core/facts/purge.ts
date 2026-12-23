@@ -19,6 +19,7 @@
  * as `gbrain: purge fact <hash8>`; verification then probes each store.
  */
 
+import { closeKeptDerived, redactKeptClaims } from '../persistence/kept-pages.ts';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -653,6 +654,8 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);
       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
       prose = versions.prose;
+      const keptRows = await redactKeptClaims(tx, p.sourceId, [current.fact]);
+      await closeKeptDerived(tx, [...ids.map(id => ({ table: 'facts', id })), ...plan.takes.map(t => ({ table: 'takes', id: t.id })), ...plan.derived.rows]);
       const segments = await purgeSegmentStorage(tx, p.sourceId, current.fact, plan, [...new Set([...bodies.segmented, ...versions.segmentedPages])],
         [...bodies.replaced, ...versions.replaced], admitted.id);
       const cache = (await clearRebuildableCache(tx, 'query_cache')) ?? 0;
@@ -667,7 +670,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) })]);
       counts = { facts, takes, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
         reason_purge_tombstones: reasonTombstones,
-        query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, ...ledger,
+        query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, kept_page_rows: keptRows, ...ledger,
         write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
         page_body_stagings: segments.stagings, page_body_staging_parts: segments.parts, persistence_requests_cancelled: segments.cancelled,
         derived_hidden: Object.values(derived.hidden).reduce((a, b) => a + b, 0) };

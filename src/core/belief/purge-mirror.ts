@@ -47,6 +47,7 @@ import { buildSegmentedProjection, hasStaleChunks, liveOccurrenceIds, STALE_CHUN
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
 import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
+import { closeKeptDerived, dropKeptPages, keptClaimTexts, redactKeptClaims } from '../persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
@@ -616,6 +617,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
+  if (run.present.has('kept_pages')) await closeKeptDerived(tx, [...inputs, ...derivedRows]);
   if (intent.scope === 'page' && derivedRows.length) {
     const scrub = await scrubDerivedPageFacts(tx, {
       sourceId: src,
@@ -658,6 +660,12 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
+  if (run.present.has('kept_pages')) {
+    // The archive may hold the purged text in an erased page's copy only, so the purge's hashes are looked up there as well.
+    if (intent.scope === 'page' && intent.slug) await dropKeptPages(tx, src, { slugs: [intent.slug] });
+    const stated = intent.scope === 'fact' ? claims : pageReplayDerivedClaims;
+    await redactKeptClaims(tx, src, [...new Set([...stated, ...await keptClaimTexts(tx, src, intent.scope === 'fact' ? intent.facts.map(f => f.fact_hash) : pageReplayDerivedHashes)])]);
+  }
   const truncated = inputsTruncated || walk.truncated;
   const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !truncated ? 'complete' : 'partial';
   if (!ledger) return outcome;

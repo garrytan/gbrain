@@ -1746,18 +1746,13 @@ async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: Abor
 }
 
 /**
- * v0.26.5 — purge phase. Hard-deletes:
- *  - source rows where `archived = true AND archive_expires_at <= now()`
- *    (paired with the cascade FK to `pages`, this also drops the source's pages)
- *  - page rows where `deleted_at` is older than `purge.retention_hours` (default 72h), except
- *    managed sync tombstones with no live twin (#7130), which wait for `gbrain pages purge-deleted`
+ * The purge phase. Hard-deletes page rows whose `deleted_at` is older than `purge.retention_hours` (default 72h), except
+ * managed sync tombstones with no live twin (#7130), which wait for `gbrain pages purge-deleted`, and keeps a copy of each
+ * for the owner first (persistence/kept-pages.ts). The phase's result goes to other callers too, so it never mentions the
+ * copies. An archived source stays stored until somebody purges it (`gbrain sources purge`).
  *
  * Cascade on `pages` covers `content_chunks`, `page_links`, `chunk_relations`.
  * `dryRun` short-circuits — no DELETEs are issued.
- *
- * Mirrors the operator escape hatches: `gbrain sources purge` (no id) and
- * `gbrain pages purge-deleted` both call the same library functions, so
- * scripted purges and the autopilot phase converge on a single behavior.
  */
 /**
  * v0.28 P1: sweep $GBRAIN_HOME/clones/.tmp/ for entries older than the
@@ -1805,11 +1800,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
         details: { dry_run: true, purged_sources_count: 0, purged_pages_count: 0, purged_orphan_clones_count: 0 },
       };
     }
-    const [{ purgeExpiredSources }, { purgeDeletedPagesForCycle, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./destructive-guard.ts'), import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
-    // gbrain#4115: {purged, blocked} — a RESTRICT-FK-held source (revoked
-    // oauth_client, v64) is reported and skipped instead of aborting the sweep.
-    const purgeResult = await purgeExpiredSources(engine);
-    const purgedSources = purgeResult.purged;
+    const [{ purgeDeletedPagesForCycle, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
     const retentionHours = await readPurgeRetentionHours(engine); // #7130: purge.retention_hours (default 72, never less)
     // #5405: coordinated on managed brains; #7130: `automatic` keeps managed sync tombstones with no live twin.
     const purgedPages = await purgeDeletedPagesForCycle(engine, retentionHours);
@@ -1823,18 +1814,14 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
       status: purgePhaseStatus(purgedPages), error: purgedPages.error, // #6741: a writer in recovery or a parked page warns
       duration_ms: 0,
       summary:
-        `purged ${purgedSources.length} source(s)` +
-        (purgeResult.blocked.length > 0 ? ` (${purgeResult.blocked.length} blocked, see details)` : '') +
-        `, ${purgedPages.count} page(s)${purgePhaseNote(purgedPages)}, ` +
+        `purged ${purgedPages.count} page(s)${purgePhaseNote(purgedPages)}, ` +
         `and ${purgedClones.count} orphan clone temp dir(s)` +
         (rebuild.held.length ? `; ${rebuild.held.length} concept(s) hidden by an input purge kept for the next concept synthesis${rebuild.kept.length ? ` (${rebuild.kept.length} of them stay hidden, reasons in details)` : ''}` : ''),
       details: {
-        purged_sources_count: purgedSources.length,
-        purged_sources_blocked: purgeResult.blocked,
+        purged_sources_count: 0,
         purged_pages_count: purgedPages.count, purged_pages_blocked: purgedPages.blocked, purged_pages_deferred: purgedPages.deferred, purged_pages_capacity_deferred: purgedPages.capacity_deferred, ...purgedPages.deferral?.detailFields('purged_pages_write_deferred'),
         purged_orphan_clones_count: purgedClones.count,
         purged_orphan_clone_names: purgedClones.names,
-        purged_sources: purgedSources,
         purged_page_slugs: purgedPages.slugs,
         ...(rebuild.held.length ? { purged_pages_kept_for_rebuild: rebuild.held, kept_hidden: rebuild.kept } : {}),
         ...(purgedMcpLog > 0 ? { purged_mcp_request_log_count: purgedMcpLog } : {}),

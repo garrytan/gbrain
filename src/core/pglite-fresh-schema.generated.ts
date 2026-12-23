@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2022,6 +2022,10 @@ CREATE SEQUENCE public."guest_promotions_id_seq" AS bigint START WITH 1 INCREMEN
 
 CREATE SEQUENCE public."ingest_log_id_seq" AS integer START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 CACHE 1 NO CYCLE;
 
+CREATE SEQUENCE public."kept_page_rows_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
+CREATE SEQUENCE public."kept_pages_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
+
 CREATE SEQUENCE public."learning_items_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
 
 CREATE SEQUENCE public."link_edge_proposals_id_seq" AS bigint START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 1 NO CYCLE;
@@ -3296,6 +3300,33 @@ CREATE TABLE public."ingest_log" (
   writer_host_id uuid,
   writer_segment_reader boolean
 );
+
+CREATE TABLE public."kept_page_rows" (
+  id bigint DEFAULT nextval('kept_page_rows_id_seq'::regclass) NOT NULL,
+  kept_id bigint NOT NULL,
+  tbl text NOT NULL,
+  data jsonb NOT NULL
+);
+
+ALTER TABLE public."kept_page_rows" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."kept_page_rows" FROM PUBLIC;
+
+CREATE TABLE public."kept_pages" (
+  id bigint DEFAULT nextval('kept_pages_id_seq'::regclass) NOT NULL,
+  source_id text NOT NULL,
+  slug text NOT NULL,
+  page_id bigint NOT NULL,
+  deleted_at timestamp with time zone NOT NULL,
+  kept_at timestamp with time zone DEFAULT now() NOT NULL,
+  closed boolean DEFAULT true NOT NULL,
+  limited boolean DEFAULT true NOT NULL,
+  restored_at timestamp with time zone
+);
+
+ALTER TABLE public."kept_pages" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."kept_pages" FROM PUBLIC;
 
 CREATE TABLE public."learning_items" (
   id bigint DEFAULT nextval('learning_items_id_seq'::regclass) NOT NULL,
@@ -5447,6 +5478,10 @@ ALTER SEQUENCE public."guest_promotions_id_seq" OWNED BY public.guest_promotions
 
 ALTER SEQUENCE public."ingest_log_id_seq" OWNED BY public.ingest_log.id;
 
+ALTER SEQUENCE public."kept_page_rows_id_seq" OWNED BY public.kept_page_rows.id;
+
+ALTER SEQUENCE public."kept_pages_id_seq" OWNED BY public.kept_pages.id;
+
 ALTER SEQUENCE public."learning_items_id_seq" OWNED BY public.learning_items.id;
 
 ALTER SEQUENCE public."link_edge_proposals_id_seq" OWNED BY public.link_edge_proposals.id;
@@ -5568,7 +5603,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5871,6 +5906,10 @@ ALTER TABLE public.guest_sources ADD CONSTRAINT guest_sources_trust_ceiling_chec
 ALTER TABLE public.ingest_applied_captures ADD CONSTRAINT ingest_applied_captures_pkey PRIMARY KEY (idempotency_key);
 
 ALTER TABLE public.ingest_log ADD CONSTRAINT ingest_log_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.kept_page_rows ADD CONSTRAINT kept_page_rows_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.kept_pages ADD CONSTRAINT kept_pages_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_kind_check CHECK ((kind = ANY (ARRAY['fact_added'::text, 'you_wrote'::text, 'promise_found'::text, 'page_filled'::text, 'conflict_found'::text, 'duplicate_to_confirm'::text])));
 
@@ -6876,6 +6915,12 @@ CREATE INDEX idx_files_source_id ON public.files USING btree (source_id);
 
 CREATE INDEX idx_ingest_log_source_type_created ON public.ingest_log USING btree (source_id, source_type, created_at DESC);
 
+CREATE INDEX idx_kept_page_rows_kept ON public.kept_page_rows USING btree (kept_id, tbl);
+
+CREATE INDEX idx_kept_pages_page ON public.kept_pages USING btree (page_id);
+
+CREATE INDEX idx_kept_pages_slug ON public.kept_pages USING btree (source_id, slug);
+
 CREATE INDEX idx_libraries_status ON public.libraries USING btree (status);
 
 CREATE INDEX idx_library_grants_principal_active ON public.library_grants USING btree (principal, library_id) WHERE (revoked_at IS NULL);
@@ -7423,6 +7468,10 @@ ALTER TABLE public.guest_marks ADD CONSTRAINT guest_marks_page_id_fkey FOREIGN K
 ALTER TABLE public.guest_promotions ADD CONSTRAINT guest_promotions_guest_page_id_fkey FOREIGN KEY (guest_page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
 ALTER TABLE public.guest_sources ADD CONSTRAINT guest_sources_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
+
+ALTER TABLE public.kept_page_rows ADD CONSTRAINT kept_page_rows_kept_id_fkey FOREIGN KEY (kept_id) REFERENCES kept_pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.kept_pages ADD CONSTRAINT kept_pages_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.learning_items ADD CONSTRAINT learning_items_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 

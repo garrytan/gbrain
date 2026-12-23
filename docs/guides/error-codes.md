@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1054 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1055 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -244,6 +244,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="invalid_token"></a>[`invalid_token`](../reference/error-codes-catalog.md#invalid_token) | host_only | 1 | The bearer token is missing, invalid, or revoked. |
 | <a id="invalid_write_wait"></a>[`invalid_write_wait`](../reference/error-codes-catalog.md#invalid_write_wait) | caller | 1 | Invalid write wait. |
 | <a id="item_failures_systemic"></a>[`item_failures_systemic`](../reference/error-codes-catalog.md#item_failures_systemic) | server | 1 | Most items of one per-item loop failed (or many failed with one code, or none succeeded), so the failure is systemic and no item was held; the unit stopped instead of skipping every item. |
+| <a id="kept_name_in_use"></a>[`kept_name_in_use`](../reference/error-codes-catalog.md#kept_name_in_use) | caller | 1 | A kept copy could not be restored because its name is used by another page again; nothing was changed. |
 | <a id="library_adapter_not_found"></a>[`library_adapter_not_found`](../reference/error-codes-catalog.md#library_adapter_not_found) | caller | 1 | No built-in or trusted installed library adapter matched the requested adapter ID or corpus format. |
 | <a id="library_adapter_untrusted"></a>[`library_adapter_untrusted`](../reference/error-codes-catalog.md#library_adapter_untrusted) | consent | 3 | An installed third-party library adapter has not been trusted or its executable digest changed since it was trusted, so GBrain did not execute it. |
 | <a id="library_attach_conflict"></a>[`library_attach_conflict`](../reference/error-codes-catalog.md#library_attach_conflict) | caller | 1 | A library with this ID or slug is already attached with different backend, bucket, prefix, or adapter settings, so nothing was changed. |

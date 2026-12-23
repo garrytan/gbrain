@@ -503,6 +503,43 @@ and verify a restore into a separate location:
 
 Treat database backups as sensitive. See the [system-of-record contract](../architecture/system-of-record.md).
 
+<a id="deleted-pages"></a>
+## Getting a deleted page back
+
+**Say to your agent:** *"I deleted my plan page last week. Can you get it back?"*
+The agent tries `gbrain restore notes/plan`, and if the page is already gone it
+runs `gbrain pages kept notes/plan` and brings the copy back.
+
+`gbrain delete` hides a page. For 72 hours (`purge.retention_hours`),
+`gbrain restore <slug>` undoes that. After that the nightly cleanup erases the
+page, and keeps a copy first:
+
+- `gbrain pages kept` lists the copies, and `gbrain pages kept show <id>` prints one.
+- `gbrain pages kept restore <id>` brings the page back with its text, labels, tags,
+  takes, timeline, raw data and attachments. If the name is in use again, nothing is
+  overwritten: add `--as <new slug>`.
+- `gbrain pages kept erase <id>` deletes a copy for good.
+
+**Links, facts and older versions don't come back by themselves yet.** They are in
+the copy: `gbrain pages kept show <id> --json`. Originals of secrets that gbrain sealed
+aren't copied.
+
+A page never comes back more open than it was. If a folder rule or the page it was
+made from kept others out, it comes back private, even if that rule is gone by then.
+Only the owner can see the copies, on the machine the brain runs on; connected agents
+and other people aren't told about them. A database backup contains them, and
+`gbrain backup create` says so. A Markdown export doesn't.
+
+A purge you order keeps no copy: `gbrain delete <slug> --purge`,
+`gbrain pages purge-deleted`, `gbrain maintain --purge` and a submitted `purge` job.
+Older copies under the same name go too. `gbrain forget <id> --purge` cuts the claim
+out of every copy in that source. A copy of a page that was made from a purged page
+stays, readable only by you.
+
+Copies take up space until you erase them. An archived source isn't erased by itself
+either: `gbrain sources restore <id>` works at any time, and
+`gbrain sources purge <id> --confirm-destructive` deletes it for good.
+
 <a id="purge"></a>
 ## Expire versus purge
 

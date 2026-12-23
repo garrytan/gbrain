@@ -43,6 +43,7 @@ import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { LIST_PAGES_DESCRIPTION, CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
 import { listPagesPagination, listingTruncatedNotice, unusedTypeNotice } from './list-pages-pagination.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
+import { namingKeptCopies } from './kept-copies-hint.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
@@ -461,7 +462,7 @@ const delete_page: Operation = {
       return { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
     }
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
-    return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId);
+    return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
   cliHints: { name: 'delete', positional: ['slug'] },
 };
@@ -490,7 +491,7 @@ const restore_page: Operation = {
       }
       return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true });
+    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true }).catch(error => { throw namingKeptCopies(ctx, p, error); });
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };

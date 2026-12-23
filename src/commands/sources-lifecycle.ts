@@ -77,8 +77,12 @@ async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSource
   return notices ? { ...result, notices } : result;
 }
 
+/** The managed answer to `sources archive` and its preview: what formatSoftDelete says without managed writes. */
+const archiveKeepsData = (id: string): string => `The text stays stored until someone deletes the source for good. Restore: gbrain sources restore ${id}. Delete for good: gbrain sources purge ${id} --confirm-destructive`;
+
 async function render(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<void> {
   result = await addOutcome(result, parsed, engine);
+  if (parsed?.params.action === 'archive' && (result.dry_run === true || result.state === 'committed')) result = { ...result, data_kept: archiveKeepsData(String(parsed.params.source_id)) };
   await writeStdoutFinal(JSON.stringify(result, null, 2) + '\n');
   if (result.dry_run !== true) {
     try { assertTopologyCommitted(result); }

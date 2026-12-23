@@ -91,6 +91,8 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   'pages ghosts': ['--source'],
   // pages-status.ts:77 parsePagesStatusArgs.
   'pages status': ['--source'],
+  // pages-kept.ts flag().
+  'pages kept': ['--source', '--as'],
   // recall.ts:156-201 parseFlags (--entity both, --source-id=, --question=, --budget-policy= with empty-value refusal).
   recall: ['--entity', '--source-id', '--question', '--budget-policy'],
   // reindex.ts:155-163 normalizeReindexArgs at entry (cli/commands/reindex.ts:12); --max-cost via core/consent.ts:126 (reindex-consent.ts:77).

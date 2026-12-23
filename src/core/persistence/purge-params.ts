@@ -12,6 +12,9 @@ export function assertPurgeParams(params: Record<string, unknown>, remote: boole
   if (params.retention !== undefined && (params.retention !== true || params.purge !== true || remote !== false)) {
     throw opError('invalid_params', 'retention is internal to the trusted local retention purge.', 'Omit retention; gbrain pages purge-deleted sets it.');
   }
+  if (params.by_order !== undefined && (params.by_order !== true || params.retention !== true || remote !== false)) {
+    throw opError('invalid_params', 'by_order is internal to the trusted local retention purge.', 'Omit by_order; gbrain pages purge-deleted sets it.');
+  }
   if (params.concept_hold !== undefined && (params.retention !== true || remote !== false)) {
     throw opError('invalid_params', 'concept_hold is internal to the concept rebuild\'s retention purge.', 'Omit concept_hold; concept synthesis sets it.');
   }
