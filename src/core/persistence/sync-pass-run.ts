@@ -39,8 +39,8 @@ import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
 import { readTreeBlobs } from './sync-blobs.ts';
-import { keepMovedPages } from './sync-pass-moves.ts';
-import { pathBlobHistories, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
+import { keepMovedPages, moveClaims } from './sync-pass-moves.ts';
+import { pathBlobHistories, pathMoves, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
 import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, syncPassKind } from './sync-classify.ts';
 import { passBanked, syncDeletesWithheld } from './sync-pass-status.ts';
 import { PASS_BATCH_KEY_PREFIX, readConvergedWatermark, SyncAdmissionPaused, type PassEntry } from './sync-pass-batch.ts';
@@ -358,16 +358,10 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   if (lost.length) {
     await step.pause();
     assertActive?.();
-    const git = await gitRenames(), baseline = level.baselineCommit, paths = [...leaving.keys()], unread = new Set<string>();
-    const last = baseline ? new Map([...readTreeBlobs(level.gitRoot, baseline, paths)].map(([path, { oid }]) => [path, oid])) : new Map<string, string>(), first = new Map(last);
-    if (baseline && baseline !== level.head) for (const [path, [oid]] of await pathBlobHistories(level.gitRoot, level.head, paths, 1, undefined, { after: baseline, partial: unread, ...(signal ? { signal } : {}) })) if (oid) last.set(path, oid);
-    for (const path of unread) last.delete(path);
-    // A committed rename says nothing about a file changed on disk since, nor does one of bytes its file no longer had when it left.
-    const renamedTo = new Map(arrivals.flatMap(([entry]) => {
-      const pair = git?.get(entry.path), { level: now, tree } = entry.state;
-      return pair && (pair.at === 'disk' || (now === tree && (first.get(pair.from) !== now || last.get(pair.from) === now))) ? [[pair.from, entry.path] as const] : [];
-    }));
-    keepMovedPages(arrivals.map(([entry]) => entry), lost, pageOf, gone => last.get(gone.path), renamedTo);
+    const git = await gitRenames(), from = level.baselineCommit, files = arrivals.map(([entry]) => entry), pages = [...lost, ...pageOf.values()];
+    const moves = !from || from === level.head ? new Map() : await pathMoves(level.gitRoot, level.head, from, [...files, ...pages].map(({ path }) => path), signal);
+    const baseline = new Map(from ? [...readTreeBlobs(level.gitRoot, from, pages.map(({ path }) => path))].map(([path, { oid }]) => [path, oid]) : []);
+    if (moves) keepMovedPages(lost, pageOf, moveClaims(files, pages, { git, baseline, moves }));
   }
   const pairs = await (renames as ReturnType<typeof gitRenames> | null);
   for (const [entry, base] of arrivals) {

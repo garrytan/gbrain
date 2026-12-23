@@ -4,18 +4,74 @@
  * saves it.
  */
 import { expect, test } from 'bun:test';
-import { keepMovedPages } from '../src/core/persistence/sync-pass-moves.ts';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathMoves } from '../src/core/persistence/sync-git-stream.ts';
+import { keepMovedPages, moveClaims, type MoveEvidence } from '../src/core/persistence/sync-pass-moves.ts';
 import type { ShadowPath } from '../src/core/persistence/sync-pass.ts';
 
 const file = (path: string, level: string) => ({ path, state: { level } }) as ShadowPath;
 const page = (path: string) => ({ path }) as ShadowPath;
 
-test('10,000 pages with the same text find their 10,000 files, and 10,000 more find none, within 2 s', () => {
-  const N = 10_000, files = Array.from({ length: N }, (_, i) => file(`new/${i}.md`, 'same')), pages = Array.from({ length: 2 * N }, (_, i) => page(`old/${i}.md`)), pageOf = new Map<string, ShadowPath>();
+const evidence = (more: Partial<MoveEvidence>): MoveEvidence => ({ git: null, baseline: new Map(), moves: new Map(), ...more });
+const at = (path: string, level: string, tree: string | null = level) => ({ path, state: { level, tree } }) as ShadowPath;
+
+test('10,000 moved pages, half of them with one text, are settled within 2 s; more than 50 files with one text are left to Git', () => {
+  const N = 10_000, text = (i: number) => i % 2 ? 'same' : `text ${i}`;
+  const files = Array.from({ length: N }, (_, i) => at(`new/${i}.md`, text(i), null)), pages = Array.from({ length: N }, (_, i) => page(`old/${i}.md`)), pageOf = new Map<string, ShadowPath>();
   const started = performance.now();
-  keepMovedPages(files, pages, pageOf, () => 'same', new Map());
+  keepMovedPages(pages, pageOf, moveClaims(files, pages, evidence({ baseline: new Map(pages.map((gone, i) => [gone.path, text(i)])), git: new Map([['new/1.md', { from: 'old/3.md', at: 'disk' }]]) })));
   expect(performance.now() - started).toBeLessThan(2_000);
-  expect(new Set(pageOf.values()).size).toBe(N);
+  expect(pageOf.size).toBe(N / 2 + 1);
+  expect(pageOf.get('new/1.md')!.path).toBe('old/3.md');
+});
+
+test('what the commits show about a moved file', () => {
+  const claim = (file: ShadowPath, more: Partial<MoveEvidence>) => { const gone = page('old.md'), { git, bytes } = moveClaims([file], [gone], evidence(more))(gone); return [git, ...bytes]; };
+  const baseline = new Map([['old.md', 'A']]), moved = { added: [1], removed: [] }, renamed = (to: 'commit' | 'disk') => new Map([['new.md', { from: 'old.md', at: to }]]);
+  const removed = (commit: number, blob?: string) => ({ added: [], removed: [commit], ...(blob ? { blob } : {}) });
+  const same = (moves: MoveEvidence['moves']) => claim(at('new.md', 'A'), { baseline, moves, git: renamed('commit') });
+  // Moved in one commit, by way of a third name, or on disk.
+  expect(same(new Map([['old.md', removed(1)], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
+  expect(same(new Map([['old.md', removed(4)], ['new.md', moved]]))).toEqual(['new.md', 'new.md']);
+  expect(claim(at('new.md', 'A', null), { baseline })).toEqual([undefined, 'new.md']);
+  // A merge lists the move of the branch it brings in once more.
+  expect(same(new Map([['old.md', { added: [], removed: [0, 1] }], ['new.md', { added: [0, 1], removed: [] }]]))).toEqual(['new.md', 'new.md']);
+  // A copy made before the old file went, one that was there all along, and one made while the old file was back.
+  expect(same(new Map([['old.md', removed(0)], ['new.md', moved]]))).toEqual([undefined]);
+  expect(claim(at('new.md', 'A'), { baseline })).toEqual([undefined]);
+  expect(same(new Map([['old.md', { added: [2], removed: [0, 3] }], ['new.md', moved]]))).toEqual([undefined]);
+  expect(claim(at('new.md', 'A'), { baseline, moves: new Map([['new.md', moved]]), git: renamed('commit') })).toEqual([undefined]);
+  // The old file had other bytes by the time it left; the new one was changed on disk since.
+  expect(same(new Map([['old.md', removed(1, 'B')], ['new.md', moved]]))).toEqual([undefined]);
+  expect(claim(at('new.md', 'C', 'A'), { baseline, moves: new Map([['old.md', removed(1)], ['new.md', moved]]), git: renamed('commit') })).toEqual([undefined]);
+});
+
+test('pathMoves reads what a range of commits did to a path, a merged branch included', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'path-moves-'));
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const commit = (text: Record<string, string>, ...moves: string[][]) => { for (const [path, body] of Object.entries(text)) writeFileSync(join(root, path), body); for (const [from, to] of moves) git('mv', from!, to!); git('add', '-A'); git('commit', '-qm', 'change'); return git('rev-parse', 'HEAD'); };
+  try {
+    git('init', '-q', '-b', 'main');
+    const start = commit({ 'a.md': 'one\n', 'b.md': 'two\n', 'c.md': 'three\n' });
+    git('checkout', '-q', '-b', 'side');
+    commit({ 'a.md': 'four\n' });
+    commit({}, ['a.md', 'a b.md']);
+    git('checkout', '-q', 'main');
+    commit({ 'd.md': 'two\n' });
+    git('merge', '-q', '--no-edit', 'side');
+    const head = commit({}, ['b.md', 'e.md']);
+    const moves = (await pathMoves(root, head, start, ['a.md', 'a b.md', 'b.md', 'c.md', 'd.md', 'e.md']))!, blob = (path: string) => git('rev-parse', path);
+    expect(moves.get('b.md')).toEqual({ added: [], removed: [0] });
+    expect(moves.get('e.md')).toEqual({ added: [0], removed: [], blob: blob('HEAD:e.md') });
+    expect(moves.get('c.md')).toBeUndefined();
+    expect(moves.get('a.md')).toEqual({ added: [], removed: [1, expect.any(Number)], blob: blob('HEAD:a b.md') });
+    expect(moves.get('a b.md')!.added).toEqual(moves.get('a.md')!.removed);
+    expect(moves.get('d.md')!.added[0]).toBeGreaterThan(0);
+    expect(await pathMoves(root, head, 'not-a-commit', ['a.md'])).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('20,000 random rounds', () => {
@@ -31,7 +87,7 @@ test('20,000 random rounds', () => {
     const before = new Map(pageOf), had = new Set(before.values()), lost = pages.filter(gone => !had.has(gone));
     const copies = (oid: string) => files.filter(entry => entry.state.level === oid).length > pages.filter(gone => committed.get(gone) === oid).length;
     const claims = (gone: ShadowPath) => files.filter(entry => renamedTo.get(gone.path) === entry.path || (committed.get(gone) === entry.state.level && !copies(entry.state.level!)));
-    keepMovedPages(files, lost, pageOf, gone => committed.get(gone), renamedTo);
+    keepMovedPages(lost, pageOf, gone => ({ ...(renamedTo.has(gone.path) ? { git: renamedTo.get(gone.path)! } : {}), bytes: files.filter(entry => entry.state.level === committed.get(gone)).map(entry => entry.path), unsure: copies(committed.get(gone)!) }));
     const saved = new Set(pageOf.values());
     expect(saved.size).toBe(pageOf.size);
     for (const gone of had) expect(saved.has(gone)).toBe(true);

@@ -102,6 +102,21 @@ for (const backend of testBackends()) describe(`[${backend}] a note that only mo
     expect(await pages(engine)).toEqual(new Map([['notes/e', before.get('notes/e')!], ['notes/f', before.get('notes/b')!]]));
   });
 
+  moved('a copy committed before the note itself moved takes no page', files, { 'notes/b.md': X, 'notes/c.md': Z }, async ({ engine, root, before }) => {
+    write(root, 'notes/q.md', Y);
+    commit(root, 'copy b');
+    git(root, 'mv', 'notes/b.md', 'notes/f.md');
+    commit(root, 'move b');
+    write(root, 'notes/f.md', X);
+    git(root, 'rm', '-q', 'notes/c.md');
+    commit(root, 'edit f, remove c');
+    await sync(engine);
+    const after = await pages(engine);
+    expect([...after.keys()].sort()).toEqual(['notes/e', 'notes/f', 'notes/q']);
+    expect(after.get('notes/f')).toBe(before.get('notes/b')!);
+    expect([...before.values()]).not.toContain(after.get('notes/q')!);
+  });
+
   moved('the same moves, one of them in a commit and then again on disk', files, swapped, async ({ engine, root, before }) => {
     git(root, 'mv', 'notes/b.md', 'notes/m.md');
     commit(root, 'move b');

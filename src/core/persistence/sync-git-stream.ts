@@ -257,12 +257,12 @@ class HistoryRead extends Error {}
  * never started go to `unstarted`. A group whose read is incomplete (a timeout, the deadline, a Git failure) keeps the blobs
  * it read for the paths that got some, and adds its paths with fewer than `depth` to `partial`: each blob is a version that
  * path held, so a match against it is as sound as after a full walk, and a path with none has no entry. A path a pathspec
- * cannot carry has no entry and is in neither set. `after`: only the commits `commit` has and that one has not.
+ * cannot carry has no entry and is in neither set.
  */
 export async function pathBlobHistories(gitRoot: string, commit: string, paths: readonly string[], depth: number,
-  onPath?: (path: string) => void, options: { beat?: () => void; deadline?: number; partial?: Set<string>; unstarted?: Set<string>; signal?: AbortSignal; after?: string } = {}): Promise<Map<string, string[]>> {
+  onPath?: (path: string) => void, options: { beat?: () => void; deadline?: number; partial?: Set<string>; unstarted?: Set<string>; signal?: AbortSignal } = {}): Promise<Map<string, string[]>> {
   const histories = new Map<string, string[]>();
-  if (!OID.test(commit) || (options.after !== undefined && !OID.test(options.after)) || depth < 1) return histories;
+  if (!OID.test(commit) || depth < 1) return histories;
   const carried = paths.filter(path => !/[\n\r]/.test(path));
   let beatAt = Date.now();
   for (let start = 0; start < carried.length; start += HISTORY_GROUP_PATHS) {
@@ -273,7 +273,7 @@ export async function pathBlobHistories(gitRoot: string, commit: string, paths: 
     const wanted = new Set(group), found = new Map<string, string[]>();
     const splitter = new NulRecordSplitter();
     let raw: string | null = null, full = 0;
-    const result = await gitStream(gitRoot, ['log', ...HISTORY_LOG_OPTIONS, '--end-of-options', commit, ...(options.after ? [`^${options.after}`] : []), '--', ...group.map(path => `:(literal)${path}`)], {
+    const result = await gitStream(gitRoot, ['log', ...HISTORY_LOG_OPTIONS, '--end-of-options', commit, '--', ...group.map(path => `:(literal)${path}`)], {
       timeoutMs: Math.min(READ_TIMEOUT_MS, left), ...(options.signal ? { signal: options.signal } : {}), onChunk: chunk => {
         if (options.beat && Date.now() - beatAt >= HISTORY_BEAT_MS) { beatAt = Date.now(); options.beat(); }
         for (const record of splitter.push(chunk)) {
@@ -303,6 +303,36 @@ export async function pathBlobHistories(gitRoot: string, commit: string, paths: 
     }
   }
   return histories;
+}
+
+/** What a range of commits did to one path: the blob it was last given, and the commits (0 is the newest) that added and removed it. */
+export interface PathMoves { blob?: string; added: number[]; removed: number[] }
+
+/** #14001: what the commits `head` has and `after` has not did to `paths` (a path they left alone has no entry); null when the range was not read in full. */
+export async function pathMoves(gitRoot: string, head: string, after: string, paths: Iterable<string>, signal?: AbortSignal): Promise<Map<string, PathMoves> | null> {
+  if (!OID.test(head) || !OID.test(after)) return null;
+  const wanted = new Set(paths), moves = new Map<string, PathMoves>(), splitter = new NulRecordSplitter();
+  let raw: string | null = null, commit = -1;
+  const result = await gitStream(gitRoot, ['log', ...HISTORY_LOG_OPTIONS, '--end-of-options', head, `^${after}`, '--'], { timeoutMs: READ_TIMEOUT_MS, ...(signal ? { signal } : {}), onChunk: chunk => {
+    for (const record of splitter.push(chunk)) {
+      const token = record.toString('utf8');
+      if (raw === null) {
+        const text = token.replace(/^\n+/, '');
+        if (text.startsWith(':')) raw = text;
+        else if (text.startsWith('\x1e')) commit++;
+        continue;
+      }
+      const [, mode = '', , oid = '', status = ''] = raw.slice(1).split(' ');
+      raw = null;
+      if (!wanted.has(token)) continue;
+      const path = moves.get(token) ?? { added: [], removed: [] };
+      moves.set(token, path);
+      if (status === 'D') path.removed.push(commit);
+      else if (status === 'A') path.added.push(commit);
+      if (path.blob === undefined && REGULAR_MODES.has(mode)) path.blob = oid;
+    }
+  } });
+  return hardenedStreamComplete(result) && splitter.atRecordBoundary ? moves : null;
 }
 
 /**
