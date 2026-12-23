@@ -331,11 +331,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 120_000);
 
   /** The archive run of a long day while the database refuses the day's third page. */
-  const failedAtPart3 = async (turns: Turn[], errcode: string) => {
+  const failedAtPart3 = async (turns: Turn[], errcode: string, at = '2026-11-10T09') => {
     await engine.setConfig('pages.max_bytes', '50000');
-    await engine.executeRaw(`CREATE FUNCTION refuse_part() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.slug LIKE '%-p3' THEN RAISE EXCEPTION 'no room' USING ERRCODE = '${errcode}'; END IF; RETURN NEW; END $$`);
-    await engine.executeRaw('CREATE TRIGGER refuse_part BEFORE INSERT ON pages FOR EACH ROW EXECUTE FUNCTION refuse_part()');
-    try { return await archive('2026-11-10T09', turns).then(result => result.days.map(d => d.status), () => ['stopped']); }
+    return refusing('-p3', errcode, () => archive(at, turns).then(result => result.days.map(d => d.status), () => ['stopped']));
+  };
+  const refusing = async <T>(suffix: string, errcode: string, run: () => Promise<T>) => {
+    await engine.executeRaw(`CREATE FUNCTION refuse_part() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.slug LIKE '%${suffix}' THEN RAISE EXCEPTION 'no room' USING ERRCODE = '${errcode}'; END IF; RETURN NEW; END $$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_part BEFORE INSERT OR UPDATE ON pages FOR EACH ROW EXECUTE FUNCTION refuse_part()');
+    try { return await run(); }
     finally { await engine.executeRaw('DROP TRIGGER refuse_part ON pages'); await engine.executeRaw('DROP FUNCTION refuse_part()'); }
   };
 
@@ -353,6 +356,54 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await archive('2026-11-10T09', turns)).days.map(d => d.status)).toEqual(['written']);
     expect((await pages()).map(p => p.body).join()).toContain('Note 23:');
     expect((await archive('2026-11-10T10', turns)).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
+  test.skipIf(managed).each([['error', '23514'], ['stopped', '42501']] as const)('a long day whose update ended at part 3 (%s) keeps its pages when the chat tool shortens the chat next', async (status, errcode) => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(12))).toMatchObject({ errors: [], written: 1 });
+    expect(await failedAtPart3(longDay(24), errcode, '2026-11-10T10')).toEqual([status]);
+    const before = (await pages()).map(p => [p.slug, p.body]);
+    expect(before).toHaveLength(2);
+    for (const left of [[noon], longDay(12)]) {
+      expect((await archive('2026-11-10T13', left)).days.map(d => d.status)).toEqual(['kept']);
+      expect((await pages()).map(p => [p.slug, p.body])).toEqual(before);
+    }
+    expect((await archive('2026-11-10T14', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => p.body).join()).toContain('Note 23:');
+  }, 120_000);
+
+  test.skipIf(managed)('the pages a day no longer needs are removed also when its update failed halfway', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(24))).toMatchObject({ errors: [], written: 1 });
+    expect((await pages()).length).toBeGreaterThan(3);
+    await engine.setConfig('pages.max_bytes', '100000');
+    const turns = [...longDay(24), noon];
+    expect(await refusing('-p2', '23514', () => archive('2026-11-10T13', turns))).toMatchObject({ days: [{ status: 'error' }] });
+    expect(await archive('2026-11-10T14', turns)).toMatchObject({ errors: [], written: 1 });
+    const slugs = (await pages()).map(p => p.slug).sort();
+    expect(slugs).toEqual([slugs[0]!, `${slugs[0]}-p2`]);
+    expect((await archive('2026-11-10T15', turns)).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
+  test.skipIf(!managed).each([['before', false], ['after', true]] as const)('a day keeps its messages when the chat tool shortens the chat %s a queued update of it is published', async (_, published) => {
+    await save();
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    consumer.doTick = async () => {};
+    const queued = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, [...morning, noon])])], now: new Date('2026-11-10T13:00:00Z'),
+      deadlineAtMs: Date.now() + 1_500, makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect(queued.days.map(d => d.status)).toEqual(['accepted']);
+    const publish = async () => {
+      delete consumer.doTick;
+      consumer.wake(true);
+      await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the queued update ends' });
+    };
+    if (published) await publish();
+    expect((await archive('2026-11-10T14', [noon])).days.map(d => d.status)).toEqual(['kept']);
+    if (!published) await publish();
+    expect((await archive('2026-11-10T15', [noon])).days.map(d => d.status)).toEqual(['kept']);
+    const body = (await pages()).map(p => p.body).join();
+    expect(body).toContain(SECRET);
+    expect(body).toContain('that is all for today');
   }, 120_000);
 
   test.skipIf(!managed)('a part gbrain took away itself does not count as deleted while its last write was only accepted', async () => {

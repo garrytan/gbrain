@@ -198,6 +198,18 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     }
   }, 120_000);
 
+  test('checkout: a day keeps its messages when the sync of an update stopped and the chat tool shortens the chat next', async () => {
+    const run = await source('checkout');
+    await run(`${OLD}T09:00:00Z`, first);
+    const last: Turn = ['user', `${OLD}T12:00:00.000Z`, 'And the launch is in May.'];
+    expect((await run(`${OLD}T13:00:00Z`, [...first, last], { syncSource: async () => { throw new Error('the sync stopped'); } })).days.map(d => d.status)).toEqual(['error']);
+    const before = files();
+    expect((await run(`${OLD}T14:00:00Z`, [last])).days.map(d => d.status)).toEqual(['kept']);
+    expect(files()).toEqual(before);
+    expect((await oldDay()).map(p => p.body).join()).toContain(first[0]![2]);
+    expect((await run(`${OLD}T15:00:00Z`, [...first, last])).days.map(d => d.status)).toEqual(['written']);
+  }, 120_000);
+
   for (const kind of ['no folder', 'plain folder', 'checkout'] as const) test.skipIf(backend === 'postgres' && kind !== 'no folder')(`${kind}: a moved day the user purges at once stays gone, and the day index no longer lists it`, async () => {
     const run = await source(kind);
     await run(`${OLD}T09:00:00Z`, first);

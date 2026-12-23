@@ -178,6 +178,7 @@ export interface ArchiveLedgerEntry {
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
   saved?: number[]; // without a hash: which of its parts an unfinished write left or published
+  stale?: string[]; // with it: the pages that write had still to remove
   deleted?: true; // the user deleted the day's page (archive-deleted.ts), so the day index does not list it
   updated_at?: string;
 }
@@ -782,6 +783,14 @@ function renderDay(input: Parameters<typeof renderArchiveDay>[0]): { rendered: R
   return { rendered, contentHash: sha256(rendered.parts.map(p => p.content).join('\u0000')) };
 }
 
+/** Whether a day whose last write is not finished has pages, saved or still to be published. */
+async function keptByUnfinished(engine: BrainEngine, day: ArchiveLedgerEntry): Promise<boolean> {
+  if (!day.pending || !day.slug) return false;
+  if (day.saved?.length || await pageExists(engine, day.source_id, day.slug)) return true;
+  const requests = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [day.pending.requests]);
+  return requests.some(({ state }) => state === 'committed' || !isTerminalWriteState(state as WriteRequestState));
+}
+
 function maybeKeepPlainArchiveDay(
   beforeHash: string | undefined,
   dayInput: Parameters<typeof renderArchiveDay>[0],
@@ -1025,7 +1034,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
       const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
       const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
-      if (before?.hash && lost) {
+      if (before && lost && (before.hash || await keptByUnfinished(engine, before))) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
         continue;
@@ -1072,7 +1081,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
         hold, ...(before ? { prior: before } : {}),
-        staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
+        staleSlugs: [...new Set([...before?.stale ?? [], ...(renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)))])].filter(slug => !rendered.parts.some(part => part.slug === slug)),
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
       queued++;
@@ -1307,7 +1316,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     }
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
-      for (const w of writes) w.published = w.parts.map(part => part.part);
+      for (const w of writes) Object.assign(w, { published: w.parts.map(part => part.part), staleSlugs: [] });
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);
       for (const w of writes) w.outcome.status = 'written';
     } catch (err) {
@@ -1348,7 +1357,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
           if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
           published.push(part.part);
         }
-        for (const stale of w.staleSlugs) {
+        for (let stale = w.staleSlugs[0]; stale; w.staleSlugs.shift(), stale = w.staleSlugs[0]) {
           if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
           else await engine.deletePages([stale], { sourceId });
         }
@@ -1375,7 +1384,7 @@ async function recordWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: P
       const { hash, complete, ...queued } = w.ledger;
       const before = w.prior?.slug === w.ledger.slug ? await savedParts(engine, w.prior) : [];
       const saved = [...new Set([...before, ...w.published ?? []])].filter(part => part <= w.parts.length);
-      await writeLedger(engine, { ...queued, ...(saved.length ? { saved } : {}), pending: { requests: w.pending ?? [], hash: w.outcome.status === 'accepted' ? hash ?? '' : '', complete: complete === true } });
+      await writeLedger(engine, { ...queued, ...(saved.length ? { saved } : {}), ...(w.staleSlugs.length ? { stale: w.staleSlugs } : {}), pending: { requests: w.pending ?? [], hash: w.outcome.status === 'accepted' ? hash ?? '' : '', complete: complete === true } });
     }
     if (w.outcome.status !== 'written') continue;
     if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });

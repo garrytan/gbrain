@@ -11,3 +11,7 @@ important: data-loss
 
 ### Added
 - `gbrain transcripts archive allow <slug>` lets the archive save a deleted day again.
+
+### Known limits
+- In a Git checkout, a change you made to a chat page and did not commit is lost when the chat grows, because the archive writes the page's file again. This is the same as before. Commit your changes to a chat page; a fix is due December 30.
+- A chat page you moved is saved again under its usual name when the chat goes on, as before. To get rid of that day for good, delete both pages.
