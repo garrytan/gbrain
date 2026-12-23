@@ -179,6 +179,12 @@ const readFactRow = (db: BrainEngine, factId: number) => db.executeRaw<FactDbRow
   [factId],
 );
 
+/** The path of the file that holds fact `factId`'s row; null as in `fenceFile`. */
+export async function factFenceFile(engine: BrainEngine, factId: number): Promise<string | null> {
+  const [row] = await readFactRow(engine, factId);
+  return row ? (await fenceFile(engine, row))?.filePath ?? null : null;
+}
+
 /** `expiryHeld` for a caller that expires the fact itself, or that must know before it starts; the page is named too. */
 export async function factExpiryHeld(engine: BrainEngine, factId: number): Promise<{ slug: string; warning: string } | null> {
   const [row] = await readFactRow(engine, factId);

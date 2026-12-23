@@ -15,6 +15,7 @@
  *    coordinator with its rows struck (one page write per page, revision
  *    checked), so the door commits the strike before the database changes.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
@@ -48,17 +49,29 @@ async function connectorFacts(engine: BrainEngine, input: { sourceId: string; sl
 }
 
 /**
- * Whether the stored page still has `row`'s fact in its row, or a table that cannot be read. When somebody put another statement
- * there, or took the row out, no next read of the page brings the fact back, and a withdrawal would end what they wrote.
+ * Whether the page and its file still have fact `id` in its row, or a table that cannot be read. When somebody put another
+ * statement there, or took the row out, no next read brings the fact back, and a withdrawal would end what they wrote. Asked in
+ * the withdrawal's transaction, with the page locked. Letters the page or file cannot show are left out of the comparison.
  */
-async function pageHoldsFact(engine: BrainEngine, sourceId: string, row: FactRow): Promise<boolean> {
-  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }] = await Promise.all([
-    import('./fence-in-place.ts'), import('../facts-fence.ts'), import('../persistence/segmented-apply.ts')]);
-  const slug = row.source_markdown_slug!, page = await materializedPage(engine, await engine.getPage(slug, { sourceId }));
-  if (!page || bodyUnread(page)) return true;
-  const parsed = parseAllFactsFencesFor(`${page.compiled_truth}\n\n${page.timeline ?? ''}`, { slug });
-  const held = parsed.facts.find(fact => fact.rowNum === Number(row.row_num));
-  return parsed.warnings.length > 0 || held !== undefined && rowHoldsFact(held, row, slug);
+export async function rowStillHoldsFact(tx: BrainEngine, id: number, sourceId: string): Promise<boolean> {
+  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }, { readStoredBody }, { factFenceFile }] = await Promise.all([
+    import('./fence-in-place.ts'), import('../facts-fence.ts'), import('../persistence/segmented-apply.ts'), import('./file-body-guard.ts'), import('./forget.ts')]);
+  const [fact] = await tx.executeRaw<FactRow>('SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts WHERE id=$1 AND source_id=$2', [id, sourceId]);
+  if (!fact || fact.source_markdown_slug === null || fact.row_num === null) return true;
+  const slug = fact.source_markdown_slug, readable = (text: string) => text.replace(/[^\x00-\x7f]+/g, '\ufffd');
+  const holds = (body: string) => {
+    const parsed = parseAllFactsFencesFor(body, { slug }), row = parsed.facts.find(held => held.rowNum === Number(fact.row_num));
+    if (parsed.warnings.length > 0) return true;
+    return row !== undefined && (rowHoldsFact(row, fact, slug)
+      || row.claim.includes('\ufffd') && rowHoldsFact({ ...row, claim: readable(row.claim) }, { ...fact, fact: readable(fact.fact) }, slug));
+  };
+  await readStoredBody(tx, sourceId, slug, true);
+  const page = await materializedPage(tx, await tx.getPage(slug, { sourceId }));
+  if (page && !bodyUnread(page) && !holds(`${page.compiled_truth}
+
+${page.timeline ?? ''}`)) return false;
+  const file = await factFenceFile(tx, id);
+  return file === null || !existsSync(file) || holds(readFileSync(file, 'utf8'));
 }
 
 /** Withdraws each row through the coordinator without writing the page's file; a claim somebody else still states stays active. */
@@ -75,7 +88,7 @@ async function withdrawManaged(ctx: OperationContext, rows: FactRow[], input: { 
 /**
  * `gone`: the item was deleted or became private, so its facts must not come back. A row gbrain cannot strike because its file
  * is not UTF-8 is then withdrawn, which holds without the file, instead of being left active. A withdrawal ends every fact with
- * the same claim, so while somebody else states it (`withdrawsOtherFacts`) only this item's row is expired.
+ * the same claim, so while somebody else states it (`refuseClaimStatedElsewhere`) only this item's row is expired.
  */
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; gone?: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
   const rows = await connectorFacts(engine, input);
@@ -87,12 +100,10 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
       let out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
       if (input.gone && out.path === 'file_not_utf8') {
         const held = out;
-        const expireRow = async () => ({ ...held, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 });
-        out = !await pageHoldsFact(engine, input.sourceId, row) ? await expireRow()
-          : await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: input.slug }).catch((error: unknown) => {
-            if (!(error instanceof ClaimStatedElsewhere)) throw error;
-            return expireRow();
-          });
+        out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: input.slug }).catch(async (error: unknown) => {
+          if (!(error instanceof ClaimStatedElsewhere)) throw error;
+          return { ...held, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 };
+        });
       }
       if (out.ok) result.retired++;
       else if (out.path !== 'already_expired') result.failed++;

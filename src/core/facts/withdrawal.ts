@@ -8,7 +8,7 @@ import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { derivationPrivateSql, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './gone-page-facts.ts';
-import { connectorFactsSession } from './retire.ts';
+import { connectorFactsSession, rowStillHoldsFact } from './retire.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
@@ -100,10 +100,10 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
-/** The same claim is still stated by somebody else, so a connector item that is gone doesn't end it (#11623). */
+/** The same claim is still stated by somebody else, or its row holds another statement now, so a connector item that is gone doesn't end it (#11623). */
 export class ClaimStatedElsewhere extends OperationError {
   constructor(id: number) {
-    super('invalid_params', `Fact ${id} was not withdrawn: somebody else states the same.`, 'Nothing to do: the other statement still holds.');
+    super('invalid_params', `Fact ${id} was not withdrawn: somebody else states the same, or wrote another statement into its row.`, 'Nothing to do: the other statement still holds.');
   }
 }
 
@@ -135,9 +135,9 @@ export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourc
   return rows.length > 0;
 }
 
-/** The withdrawal of a gone item's fact is refused while somebody else states the claim; under the source lock no statement is missed. */
+/** The withdrawal of a gone item's fact is refused while somebody else states the claim or has written into its row; under the source and page locks no statement is missed. */
 export async function refuseClaimStatedElsewhere(engine: BrainEngine, id: number, sourceId: string, goneItem: string | undefined): Promise<void> {
-  if (goneItem !== undefined && await withdrawsOtherFacts(engine, id, sourceId, goneItem)) throw new ClaimStatedElsewhere(id);
+  if (goneItem !== undefined && (await withdrawsOtherFacts(engine, id, sourceId, goneItem) || !await rowStillHoldsFact(engine, id, sourceId))) throw new ClaimStatedElsewhere(id);
 }
 
 export async function recordFactWithdrawal(
@@ -164,7 +164,6 @@ export async function recordFactWithdrawal(
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
     }
-    await refuseClaimStatedElsewhere(tx, id, sourceId, opts.goneItem);
     const { affected, slugs } = plan;
     if (opts.publication) {
       if (JSON.stringify(slugs) !== JSON.stringify([...opts.publication.expectedSlugs].sort())) {
@@ -172,6 +171,7 @@ export async function recordFactWithdrawal(
           'Read the fact again and submit the forget with a new request_id; nothing was withdrawn.');
       }
     } else await tx.lockPageKeys(slugs.map(slug => ({ sourceId, slug })));
+    await refuseClaimStatedElsewhere(tx, id, sourceId, opts.goneItem);
     const rows = await tx.executeRaw<{ visibility: string; fact: string; subject: string }>(
       `SELECT visibility,fact,${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id=$1 AND source_id=$2
         ${admit} FOR UPDATE`, [id, sourceId, worldOnly, opts.memberPage ?? null]);

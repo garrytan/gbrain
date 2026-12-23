@@ -466,17 +466,39 @@ each('a statement somebody wrote into the row of a gone item\'s fact stays, also
 });
 
 each('unmanaged: a statement that takes the row while the gone item\'s fact is withdrawn stays', async engine => {
+  // The same claim or another one, synced or only saved in the file when the withdrawal starts.
+  for (const claim of ['The kitchen opens at noon', 'The pantry opens at five']) for (const synced of [true, false]) {
+    const f = await fixture(engine, false, { menu: note('Menu') });
+    const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The kitchen opens at noon')]);
+    await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [ids[0], connectorFactsSession(f.id, 'item')]);
+    const text = f.bytes('menu').toString('utf8'), edited = text.replace('synthetic test |', 'manual |').replace('The kitchen opens at noon', claim);
+    writeFileSync(f.path('menu'), cp1252(text)); commit(f.root); await f.sync();
+    let transactions = 0;
+    const late = savedDuring(engine, (_sql, method) => method === 'transaction' && ++transactions === 2, async () => {
+      writeFileSync(f.path('menu'), cp1252(edited)); commit(f.root);
+      if (synced) await f.sync();
+    });
+    const as = { claim, synced };
+    expect({ ...as, ...await retireFactsFromPage(late, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed: false, gone: true }) }).toMatchObject({ ...as, retired: 1, failed: 0 });
+    expect(f.bytes('menu').equals(cp1252(edited))).toBe(true);
+    writeFileSync(f.path('menu'), edited); commit(f.root); await f.sync(); await writePageThrough(engine, 'menu', { sourceId: f.id });
+    await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
+    expect({ ...as, file: f.bytes('menu').toString('utf8').includes('~~'), active: await engine.executeRaw<{ fact: string; source: string }>('SELECT fact, source FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.id]) })
+      .toEqual({ ...as, file: false, active: [{ fact: claim, source: 'manual' }] });
+  }
+});
+
+each('unmanaged: a gone item\'s fact with letters the file cannot show stays withdrawn once the file is UTF-8', async engine => {
   const f = await fixture(engine, false, { menu: note('Menu') });
-  const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The kitchen opens at noon')]);
+  const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The crème brûlée is served at noon')]);
   await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [ids[0], connectorFactsSession(f.id, 'item')]);
-  const bytes = cp1252(f.bytes('menu').toString('utf8')); writeFileSync(f.path('menu'), bytes); commit(f.root); await f.sync();
-  let transactions = 0;
-  const late = savedDuring(engine, (_sql, method) => method === 'transaction' && ++transactions === 2, async () => {
-    await engine.executeRaw("UPDATE pages SET compiled_truth=replace(compiled_truth,'The kitchen opens at noon','The pantry opens at five') WHERE source_id=$1 AND slug='menu'", [f.id]);
-  });
-  expect(await retireFactsFromPage(late, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed: false, gone: true })).toMatchObject({ retired: 1, failed: 0 });
-  expect((await engine.getPage('menu', { sourceId: f.id }))!.compiled_truth).toContain('| 1 | The pantry opens at five |');
-  expect(f.bytes('menu').equals(bytes)).toBe(true);
+  const text = f.bytes('menu').toString('utf8');
+  writeFileSync(f.path('menu'), cp1252(text)); commit(f.root); await f.sync();
+  expect(await retireFactsFromPage(engine, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed: false, gone: true })).toMatchObject({ retired: 1, failed: 0 });
+  expect(f.bytes('menu').equals(cp1252(text))).toBe(true);
+  writeFileSync(f.path('menu'), text); commit(f.root); await f.sync(); await writePageThrough(engine, 'menu', { sourceId: f.id });
+  await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
+  expect(await engine.executeRaw('SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL', [f.id])).toEqual([]);
 });
 
 each('two items that are deleted or turn private do not keep their shared claim active, a statement saved meanwhile stays', async engine => {
