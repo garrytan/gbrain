@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES } from '../src/core/page-body/limits.ts';
 import { scanMarkdownString } from '../src/core/page-body/body-scan.ts';
-import { finalizeMatchedFileTarget, isCanonicalJsonbFileHead, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
+import { finalizeMatchedFileTarget, isCanonicalJsonbFileHead, parseFrontmatterEnvelope, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
 import { readFileHeadPrefix, StreamedFileContent } from '../src/core/persistence/large-file.ts';
 import { addsOnlyPageWrite } from '../src/core/persistence/pending-import.ts';
 import { git } from './helpers/git-publication.ts';
@@ -889,5 +889,130 @@ describe('preserveMatchedFileFrontmatter', () => {
     const kSupp = Buffer.from('f0908080', 'hex').toString('utf8');
     const ordered = Object.keys(sortJsonbKeys({ [kSupp]: 2, [kUcs]: 1 }));
     expect(ordered).toEqual([kUcs, kSupp]);
+  });
+
+  test('parseFrontmatterEnvelope and streamed/prefix splicers preserve leading newline+BOM and Unicode blank lines lifted by parseMarkdown', async () => {
+    const cases = [
+      { label: 'newline+BOM', prefix: '\n\uFEFF' },
+      { label: 'newline+NBSP', prefix: '\n\u00a0\n' },
+      { label: 'newline+NBSP+BOM', prefix: '\n\u00a0\n\uFEFF' },
+    ];
+    for (const c of cases) {
+      const before = c.prefix + '---\n# keep ' + c.label + '\ntype: note\ntitle: Prefix Case\nzip: 02134\n---\n\nOriginal body.\n';
+      const env = parseFrontmatterEnvelope(before);
+      expect(env).not.toBeNull();
+      expect(env?.head.startsWith(c.prefix + '---\n')).toBe(true);
+
+      const target = render('notes/prefix-case', { type: 'note', title: 'Prefix Case', compiled_truth: 'Original body.\n\nAppended.', frontmatter: { zip: 2134 } }, []);
+      const inlineRes = preserveMatchedFileFrontmatterResult(before, target, 'notes/prefix-case');
+      expect(inlineRes.kind).toBe('preserved');
+      if (inlineRes.kind === 'preserved') {
+        expect(inlineRes.content.startsWith(c.prefix + '---\n# keep ' + c.label + '\n')).toBe(true);
+        expect(inlineRes.content).toContain('zip: 02134\n');
+        expect(parseMarkdown(inlineRes.content, 'notes/prefix-case').title).toBe('Prefix Case');
+        const scanned = scanMarkdownString(inlineRes.content, 'notes/prefix-case');
+        expect(scanned.kind).toBe('ok');
+      }
+
+      const streamHead = render('notes/prefix-case', { type: 'note', title: 'Prefix Case', compiled_truth: '', frontmatter: { zip: 2134 } }, []).slice(0, -1);
+      const stream = await StreamedFileContent.measure(null as never, async function* () {
+        yield streamHead;
+        yield Buffer.from('Original body.\n\nAppended.\n', 'utf8');
+      });
+      const streamedRes = await preserveStreamedFileFrontmatter(null as never, Buffer.from(before, 'utf8'), stream, 'notes/prefix-case');
+      expect(streamedRes.kind).toBe('preserved');
+      if (streamedRes.kind === 'preserved') {
+        expect(streamedRes.preservedHead.startsWith(c.prefix + '---\n# keep ' + c.label + '\n')).toBe(true);
+        expect(streamedRes.preservedHead).toContain('zip: 02134\n');
+      }
+    }
+
+    // 256 KiB+ truncated heads with leading newline+BOM or Unicode blank lines fail closed as unspliceable.
+    const truncBom = Buffer.from('\n\uFEFF---\n' + 'k: v\n'.repeat(60_000) + '---\n\nBody.\n', 'utf8');
+    const truncNbsp = Buffer.from('\n' + '\u00a0\n'.repeat(100_000) + '---\ntitle: Late\n---\n\nBody.\n', 'utf8');
+    const targetHead = render('notes/trunc-lead', { type: 'note', title: 'Late', compiled_truth: '' }, []).slice(0, -1);
+    const dummyStream = await StreamedFileContent.measure(null as never, async function* () {
+      yield targetHead;
+      yield Buffer.from('Body.\n', 'utf8');
+    });
+    expect((await preserveStreamedFileFrontmatter(null as never, truncBom, dummyStream, 'notes/trunc-lead')).kind).toBe('unspliceable');
+    expect((await preserveStreamedFileFrontmatter(null as never, truncNbsp, dummyStream, 'notes/trunc-lead')).kind).toBe('unspliceable');
+    expect(preservePrefixFileFrontmatterResult(truncBom, targetHead + '\nBody.\n', 'notes/trunc-lead').kind).toBe('unspliceable');
+    expect(preservePrefixFileFrontmatterResult(truncNbsp, targetHead + '\nBody.\n', 'notes/trunc-lead').kind).toBe('unspliceable');
+  });
+
+  test('BodyScanner-backed implicit title check matches parseMarkdown on whitespace-only H1 and immediate empty embedded fence', async () => {
+    const beforeWsH1 = Buffer.from('---\n# keep comment\n---\n\n# Original\n\nInitial.\n', 'utf8');
+    const before = Buffer.from('---\n# keep comment\n---\n\nInitial.\n', 'utf8');
+
+    // 1. Whitespace-only H1 line (#  ) stops parseMarkdown/BodyScanner before # Original, so title falls back to filename unless spliced.
+    const wsH1Head = render('notes/ws-h1', { type: 'concept', title: 'Original', compiled_truth: '' }, []).slice(0, -1);
+    const wsH1Body = '#  \n# Original\n\nBody.\n';
+    const wsH1Stream = await StreamedFileContent.measure(null as never, async function* () {
+      yield wsH1Head;
+      yield Buffer.from(wsH1Body, 'utf8');
+    });
+    const wsH1StreamRes = await preserveStreamedFileFrontmatter(null as never, beforeWsH1, wsH1Stream, 'notes/ws-h1');
+    expect(wsH1StreamRes.kind).toBe('preserved');
+    if (wsH1StreamRes.kind === 'preserved') {
+      const parts: Buffer[] = [];
+      for await (const c of wsH1StreamRes.content.pieces(null as never)) parts.push(Buffer.from(c));
+      const out = Buffer.concat(parts).toString('utf8');
+      expect(out).toContain('# keep comment\n');
+      expect(out).toContain('title: Original\n');
+      expect(parseMarkdown(out, 'notes/ws-h1').title).toBe('Original');
+      const scanned = scanMarkdownString(out, 'notes/ws-h1');
+      expect(scanned.kind).toBe('ok');
+      if (scanned.kind === 'ok') expect(scanned.parsed.title).toBe('Original');
+    }
+    const wsH1PrefixRes = preservePrefixFileFrontmatterResult(beforeWsH1, wsH1Head + '\n' + wsH1Body, 'notes/ws-h1');
+    expect(wsH1PrefixRes.kind).toBe('preserved');
+    if (wsH1PrefixRes.kind === 'preserved') {
+      expect(wsH1PrefixRes.content).toContain('title: Original\n');
+      expect(parseMarkdown(wsH1PrefixRes.content, 'notes/ws-h1').title).toBe('Original');
+    }
+
+    // 2. Immediate double --- (---\n---\ntitle: Unrelated\n...\n---): BodyScanner requires index >= opener + 2 to close,
+    // so appending --- closes the embedded block and captures 'Unrelated' unless explicit title is spliced.
+    const embHead = render('notes/emb-empty', { type: 'concept', title: 'Emb Empty', compiled_truth: '' }, []).slice(0, -1);
+    const embBody = '---\n---\ntitle: Unrelated\n' + 'pad\n'.repeat(200) + '---\n';
+    const embStream = await StreamedFileContent.measure(null as never, async function* () {
+      yield embHead;
+      yield Buffer.from(embBody, 'utf8');
+    });
+    const embStreamRes = await preserveStreamedFileFrontmatter(null as never, before, embStream, 'notes/emb-empty');
+    expect(embStreamRes.kind).toBe('preserved');
+    if (embStreamRes.kind === 'preserved') {
+      const parts: Buffer[] = [];
+      for await (const c of embStreamRes.content.pieces(null as never)) parts.push(Buffer.from(c));
+      const out = Buffer.concat(parts).toString('utf8');
+      expect(out).toContain('# keep comment\n');
+      expect(out).toContain('title: Emb Empty\n');
+      expect(parseMarkdown(out, 'notes/emb-empty').title).toBe('Emb Empty');
+      const scanned = scanMarkdownString(out, 'notes/emb-empty');
+      expect(scanned.kind).toBe('ok');
+      if (scanned.kind === 'ok') expect(scanned.parsed.title).toBe('Emb Empty');
+    }
+    const embPrefixRes = preservePrefixFileFrontmatterResult(before, embHead + '\n' + embBody, 'notes/emb-empty');
+    expect(embPrefixRes.kind).toBe('preserved');
+    if (embPrefixRes.kind === 'preserved') {
+      expect(embPrefixRes.content).toContain('title: Emb Empty\n');
+      expect(parseMarkdown(embPrefixRes.content, 'notes/emb-empty').title).toBe('Emb Empty');
+    }
+  });
+
+  test('scanTopLevelSpans handles 80k-space nested line in linear time without regex backtracking', () => {
+    const before = '---\ntype: note\ntitle: Backtrack\n# keep comment\nouter:\n' + ' '.repeat(80_000) + 'nested_val\nzip: 02134\n---\n\nBody.\n';
+    const target = render('notes/backtrack', { type: 'note', title: 'Backtrack', compiled_truth: 'Updated.', frontmatter: { outer: 'nested_val', zip: 2134 } }, ['tagged']);
+    const t0 = performance.now();
+    const res = preserveMatchedFileFrontmatterResult(before, target, 'notes/backtrack');
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(1000);
+    expect(res.kind).toBe('preserved');
+    if (res.kind === 'preserved') {
+      expect(res.content).toContain('# keep comment\n');
+      expect(res.content).toContain('zip: 02134\n');
+      expect(res.content).toContain('tagged');
+    }
   });
 });

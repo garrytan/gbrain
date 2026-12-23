@@ -28,6 +28,7 @@ import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
 import { flushDirectory } from './fs-durable.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
+import type { Page } from './types.ts';
 import { hashFile, readFileHeadPrefix, type StreamedFileContent } from './persistence/large-file.ts';
 import { preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter } from './persistence/frontmatter-splice.ts';
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
@@ -133,6 +134,10 @@ export interface WritePageThroughOpts {
   deferCommit?: boolean;
   /** GST-2468: the exact file to write instead of the page rendered from its row (a label-only write keeps the file's own bytes). Inline pages only. */
   fileText?: string;
+  /** Body-only mirror callers (e.g. post-purge derived-page scrub mirrors) pass the matched stored page so DB-only safety metadata is not treated as a frontmatter edit. */
+  preserveBodyOnlyStored?: Pick<Page, 'type' | 'frontmatter'> | null;
+  /** Erasure mirrors must not let an unspliceable raw frontmatter block cancel removing purged text from disk: fall back to the canonical render with a warning rather than skipping. */
+  allowCanonicalFallbackOnUnspliceable?: boolean;
 }
 
 export function withNoRepoWriteThroughWarning<T extends { written: boolean; skipped?: string; warning?: string }>(result: T, sourceId: string, operation = 'put_page'): T {
@@ -558,14 +563,18 @@ export async function writePageThrough(
     }
     const preservedRes = rendered !== null
       ? existingBytes !== null
-        ? preserveMatchedFileFrontmatterResult(existingBytes, rendered, slug)
+        ? preserveMatchedFileFrontmatterResult(existingBytes, rendered, slug, undefined, opts.preserveBodyOnlyStored)
         : existingHeadPrefix !== null
-          ? preservePrefixFileFrontmatterResult(existingHeadPrefix, rendered, slug)
+          ? preservePrefixFileFrontmatterResult(existingHeadPrefix, rendered, slug, undefined, opts.preserveBodyOnlyStored)
           : null
       : null;
     if (preservedRes?.kind === 'unspliceable') {
-      opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
-      return { written: false, skipped: 'frontmatter_unspliceable' };
+      if (opts.allowCanonicalFallbackOnUnspliceable) {
+        opts.logger?.warn(`[write-through] ${slug}: cannot splice frontmatter without rewriting raw YAML syntax; falling back to canonical render for erasure mirror`);
+      } else {
+        opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
+        return { written: false, skipped: 'frontmatter_unspliceable' };
+      }
     }
     if (preservedRes?.kind === 'over_push_scan_cap') {
       opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
@@ -583,11 +592,15 @@ export async function writePageThrough(
         return { written: false, skipped: 'frontmatter_head_unreadable' };
       }
       const streamedRes = headPrefix
-        ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug, undefined, undefined, PUSH_SCAN_MAX_FILE_BYTES)
+        ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug, undefined, opts.preserveBodyOnlyStored, PUSH_SCAN_MAX_FILE_BYTES)
         : null;
       if (streamedRes?.kind === 'unspliceable') {
-        opts.logger?.warn(`[write-through] ${slug}: cannot safely splice segmented frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
-        return { written: false, skipped: 'frontmatter_unspliceable' };
+        if (opts.allowCanonicalFallbackOnUnspliceable) {
+          opts.logger?.warn(`[write-through] ${slug}: cannot splice segmented frontmatter without rewriting raw YAML syntax; falling back to canonical render for erasure mirror`);
+        } else {
+          opts.logger?.warn(`[write-through] ${slug}: cannot safely splice segmented frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
+          return { written: false, skipped: 'frontmatter_unspliceable' };
+        }
       }
       if (streamedRes?.kind === 'over_push_scan_cap') {
         opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);

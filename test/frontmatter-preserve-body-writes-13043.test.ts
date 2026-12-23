@@ -39,6 +39,10 @@ import { scanText } from '../src/core/secret-scan.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/write-through.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -1982,4 +1986,177 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       durableGitRepo(root, ['notes/stale-claim.md']);
     },
   }), 180_000);
+
+  test('coordinated append_page preserves leading newline+BOM and newline+NBSP frontmatter prefixes cleanly', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    for (const [slug, prefix, marker] of [
+      ['notes/lead-bom', '\n\uFEFF', '# keep lead bom comment'],
+      ['notes/lead-nbsp', '\n\u00a0\n', '# keep lead nbsp comment'],
+    ] as const) {
+      expect(await call(ctx, 'append_page', { slug, text: 'Appended line.' })).toMatchObject({ receipt: { state: 'committed' } });
+      await settleManagedGitEffects(engine);
+      const disk = readFileSync(join(root, slug + '.md'), 'utf8');
+      expect(disk.startsWith(prefix + '---\n' + marker + '\n')).toBe(true);
+      expect(disk).toContain('zip: 02134\n');
+      expect(disk).toContain('Appended line.');
+      expect(git(root, 'status', '--porcelain')).toBe('');
+    }
+    const syncLead = await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    expect(['up_to_date', 'synced']).toContain(syncLead.status);
+    expect(syncLead.added).toBe(0);
+    expect(syncLead.modified).toBe(0);
+    expect(syncLead.failedFiles ?? 0).toBe(0);
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/lead-bom.md'), '\n\uFEFF---\n# keep lead bom comment\ntype: note\ntitle: Lead BOM\nzip: 02134\n---\n\nInitial.\n');
+      writeFileSync(join(root, 'notes/lead-nbsp.md'), '\n\u00a0\n---\n# keep lead nbsp comment\ntype: note\ntitle: Lead NBSP\nzip: 02134\n---\n\nInitial.\n');
+      durableGitRepo(root, ['notes/lead-bom.md', 'notes/lead-nbsp.md']);
+    },
+  }), 180_000);
+
+  test('segmented >1 MiB writes on title-less comment-only page with whitespace H1 or immediate empty embedded fence preserve exact title and comment', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const wsPath = join(root, 'notes/seg-ws-h1.md');
+    const wsBefore = await engine.getPage('notes/seg-ws-h1', { sourceId: 'default' });
+    expect(wsBefore?.title).toBe('Original');
+    expect(wsBefore?.body_storage).toBe('segmented');
+    const filler = 'Segmented line with enough payload to exceed one megabyte cleanly.\n'.repeat(17_500);
+    const wsSnap = await engine.readPageSnapshot('notes/seg-ws-h1', { sourceId: 'default' });
+    expect(await call(ctx, 'put_page', {
+      slug: 'notes/seg-ws-h1',
+      expected_revision: wsSnap!.revision,
+      content: '---\ntype: note\ntitle: Original\n---\n\n#  \n# Original\n\n' + filler,
+    })).toMatchObject({ state: 'committed' });
+    await settleManagedGitEffects(engine);
+    const wsDisk = readFileSync(wsPath, 'utf8');
+    expect(wsDisk).toContain('# keep seg ws comment\n');
+    expect(wsDisk).toContain('title: Original\n');
+    expect(parseMarkdown(wsDisk, 'notes/seg-ws-h1').title).toBe('Original');
+
+    const embPath = join(root, 'notes/seg-emb-empty.md');
+    expect(await call(ctx, 'append_page', { slug: 'notes/seg-emb-empty', text: '---' })).toMatchObject({ receipt: { state: 'committed' } });
+    await settleManagedGitEffects(engine);
+    const embDisk = readFileSync(embPath, 'utf8');
+    expect(embDisk).toContain('# keep seg emb comment\n');
+    expect(embDisk).toContain('title: Seg Emb Empty\n');
+    expect(parseMarkdown(embDisk, 'notes/seg-emb-empty').title).toBe('Seg Emb Empty');
+    expect(git(root, 'status', '--porcelain')).toBe('');
+    const syncSeg = await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    expect(['up_to_date', 'synced']).toContain(syncSeg.status);
+    expect(syncSeg.added).toBe(0);
+    expect(syncSeg.modified).toBe(0);
+    expect(syncSeg.failedFiles ?? 0).toBe(0);
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const filler = 'Segmented line with enough payload to exceed one megabyte cleanly.\n'.repeat(17_500);
+      writeFileSync(join(root, 'notes/seg-ws-h1.md'), '---\n# keep seg ws comment\n---\n\n# Original\n\n' + filler);
+      writeFileSync(join(root, 'notes/seg-emb-empty.md'), '---\n# keep seg emb comment\n---\n\n---\n---\ntitle: Unrelated\n' + filler);
+      durableGitRepo(root, ['notes/seg-ws-h1.md', 'notes/seg-emb-empty.md']);
+    },
+  }), 180_000);
+
+  test('classic unmanaged retention purge scrubs derived facts on disk even when target page B uses ---json frontmatter with DB-only content_flag (inline and segmented)', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-13043-purge-json-'));
+    const env = backend === 'postgres' ? (await pgTemplate!.clone()) : { engine: classicPglite!, close: async () => {} };
+    const engine = env.engine;
+    const mkRow = (rowNum: number, claim: string, context: string): ParsedFact => ({
+      rowNum,
+      kind: 'fact',
+      claim,
+      active: true,
+      validFrom: '2026-12-22',
+      validUntil: undefined,
+      notability: 'high',
+      visibility: 'world',
+      context,
+      source: 'mcp:put_page',
+      confidence: 0.95,
+    });
+    const derivedClaim = 'Purge target derived claim from source A 7741';
+    const directClaim = 'Direct retained claim on page B 8852';
+    try {
+      _resetWriteThroughCacheForTest();
+      await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [tmp]);
+      mkdirSync(join(tmp, 'companies'), { recursive: true });
+
+      const sourceA = 'meetings/q4-json-inline';
+      const targetInline = 'companies/acme-json-inline';
+      const fenceInline = renderFactsTable([mkRow(1, derivedClaim, sourceA), mkRow(2, directClaim, 'owner note')]);
+      const inlineDiskBefore = '---json\n{"owner":"alice","title":"Acme JSON Inline","type":"company"}\n---\n\n# Acme JSON Inline\n\nOverview.\n\n## Facts\n\n' + fenceInline + '\n';
+      const inlineFile = join(tmp, targetInline + '.md');
+      writeFileSync(inlineFile, inlineDiskBefore, 'utf8');
+      await engine.putPage(sourceA, { type: 'meeting', title: 'Q4 JSON Inline', compiled_truth: '# Q4 JSON Inline\n\nSource.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+      await importFromContent(engine, targetInline, inlineDiskBefore, { noEmbed: true, sourceId: 'default', sourcePath: targetInline + '.md' });
+      await engine.executeRaw(
+        "UPDATE pages SET frontmatter = frontmatter || '{\"content_flag\":\"suspect\"}'::jsonb WHERE source_id = 'default' AND slug = $1",
+        [targetInline],
+      );
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [targetInline], deferEmbedding: true });
+      const [srcARow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = $1", [sourceA]);
+      const [fInline] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id = 'default' AND fact = $1", [derivedClaim]);
+      await recordDerivationInputs(engine, { table: 'facts', id: Number(fInline!.id), sourceId: 'default' }, [{ table: 'pages', id: Number(srcARow!.id) }]);
+
+      const targetSegSafety = 'companies/acme-json-seg-safety';
+      const targetSegUnspliceable = 'companies/acme-json-seg-fallback';
+      const segPadding = 'Segmented derived target filler line to exceed one megabyte.\n'.repeat(18_500);
+      const segClaim1 = 'Purge target segmented safety derived claim 7742';
+      const segClaim2 = 'Purge target segmented fallback derived claim 7743';
+      const segSafetyFile = join(tmp, targetSegSafety + '.md');
+      const segFallbackFile = join(tmp, targetSegUnspliceable + '.md');
+      const segSafetyDisk = '---json\n{"owner":"alice","title":"Acme JSON Seg Safety","type":"company"}\n---\n\n# Acme JSON Seg Safety\n\n' + segPadding + '\n## Facts\n\n' + renderFactsTable([mkRow(1, segClaim1, sourceA), mkRow(2, directClaim, 'owner note')]) + '\n';
+      const segFallbackDisk = '---json\n{"owner":"alice","title":"Acme JSON Seg Fallback","type":"company"}\n---\n\n# Acme JSON Seg Fallback\n\n' + segPadding + '\n## Facts\n\n' + renderFactsTable([mkRow(1, segClaim2, sourceA), mkRow(2, directClaim, 'owner note')]) + '\n';
+      writeFileSync(segSafetyFile, segSafetyDisk, 'utf8');
+      writeFileSync(segFallbackFile, segFallbackDisk, 'utf8');
+      await importFromContent(engine, targetSegSafety, segSafetyDisk, { noEmbed: true, sourceId: 'default', sourcePath: targetSegSafety + '.md' });
+      await importFromContent(engine, targetSegUnspliceable, segFallbackDisk, { noEmbed: true, sourceId: 'default', sourcePath: targetSegUnspliceable + '.md' });
+      expect((await engine.getPage(targetSegSafety, { sourceId: 'default' }))?.body_storage).toBe('segmented');
+      expect((await engine.getPage(targetSegUnspliceable, { sourceId: 'default' }))?.body_storage).toBe('segmented');
+      await engine.executeRaw(
+        "UPDATE pages SET frontmatter = frontmatter || '{\"content_flag\":\"suspect\"}'::jsonb WHERE source_id = 'default' AND slug = $1",
+        [targetSegSafety],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET frontmatter = frontmatter || '{\"content_flag\":\"suspect\",\"db_only_extra\":\"force-unspliceable\"}'::jsonb WHERE source_id = 'default' AND slug = $1",
+        [targetSegUnspliceable],
+      );
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [targetSegSafety, targetSegUnspliceable], deferEmbedding: true });
+      const [fSeg1] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id = 'default' AND fact = $1", [segClaim1]);
+      const [fSeg2] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id = 'default' AND fact = $1", [segClaim2]);
+      await recordDerivationInputs(engine, { table: 'facts', id: Number(fSeg1!.id), sourceId: 'default' }, [{ table: 'pages', id: Number(srcARow!.id) }]);
+      await recordDerivationInputs(engine, { table: 'facts', id: Number(fSeg2!.id), sourceId: 'default' }, [{ table: 'pages', id: Number(srcARow!.id) }]);
+
+      await engine.softDeletePage(sourceA, { sourceId: 'default' });
+      const purged = await purgeDeletedPagesCoordinated(engine, 0);
+      expect(purged.slugs).toContain(sourceA);
+
+      const inlineAfter = readFileSync(inlineFile, 'utf8');
+      expect(inlineAfter).not.toContain(derivedClaim);
+      expect(inlineAfter).toContain(directClaim);
+      expect(inlineAfter.startsWith('---json\n{"owner":"alice","title":"Acme JSON Inline","type":"company"}\n---\n')).toBe(true);
+
+      const segSafetyAfter = readFileSync(segSafetyFile, 'utf8');
+      expect(segSafetyAfter).not.toContain(segClaim1);
+      expect(segSafetyAfter).toContain(directClaim);
+      expect(segSafetyAfter.startsWith('---json\n{"owner":"alice","title":"Acme JSON Seg Safety","type":"company"}\n---\n')).toBe(true);
+
+      // Direct writePageThrough on unspliceable segmented ---json + non-safety DB key:
+      // ordinary write-through still fails closed (frontmatter_unspliceable), while erasure-mirror fallback writes cleanly.
+      const ordinaryRes = await writePageThrough(engine, targetSegUnspliceable, { sourceId: 'default' });
+      expect(ordinaryRes).toMatchObject({ written: false, skipped: 'frontmatter_unspliceable' });
+      const fallbackRes = await writePageThrough(engine, targetSegUnspliceable, { sourceId: 'default', allowCanonicalFallbackOnUnspliceable: true });
+      expect(fallbackRes.written).toBe(true);
+      const segFallbackAfter = readFileSync(segFallbackFile, 'utf8');
+      expect(segFallbackAfter).not.toContain(segClaim2);
+      expect(segFallbackAfter).toContain(directClaim);
+    } finally {
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'").catch(() => undefined);
+      await env.close();
+      _resetWriteThroughCacheForTest();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

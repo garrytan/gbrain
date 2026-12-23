@@ -5,8 +5,6 @@ import {
   classifyImportHold,
   coerceFrontmatterString,
   comparableFrontmatter,
-  embeddedTitleLineValue,
-  h1TitleLineValue,
   needsEmptyTimelineSentinel,
   parseMarkdown,
   parseMarkdownHead,
@@ -16,6 +14,7 @@ import {
   type ParseOpts,
 } from '../markdown.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
+import { BodyScanner } from '../page-body/body-scan.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES } from '../page-body/limits.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -69,8 +68,7 @@ export function importedFileType(
 }
 
 interface FrontmatterEnvelope {
-  bom: string;
-  leading: string;
+  prefix: string;
   openLine: string;
   language: string;
   block: string;
@@ -93,19 +91,49 @@ export type PreserveFrontmatterResult =
   | { kind: 'unspliceable' };
 
 /**
+ * Mirror markdown.ts stripLeadingBlanksBeforeFence without splitting the whole
+ * document: when line 1 is ASCII blank, skip all Unicode-blank lines (trim().length === 0)
+ * if the first non-blank line trims to '---'. Returns the offset of that line,
+ * or 0 when not lifted (or -1 if every line in text is blank and allowAllBlank).
+ */
+function leadingFenceOffset(text: string, allowAllBlank = false): number {
+  if (!/^[ \t\r]*\n/.test(text)) return 0;
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf('\n', pos);
+    const end = nl === -1 ? text.length : nl;
+    const line = text.slice(pos, end);
+    if (line.trim().length === 0) {
+      if (nl === -1) return allowAllBlank ? -1 : 0;
+      pos = nl + 1;
+      continue;
+    }
+    if (line.trim() === '---') return pos;
+    if (allowAllBlank && nl === -1 && line.replace(/^\uFEFF/, '').startsWith('---')) return pos;
+    return 0;
+  }
+  return allowAllBlank ? -1 : 0;
+}
+
+/**
  * Split a markdown document with a leading frontmatter fence into its exact raw
- * envelope components (supporting empty frontmatter blocks, BOM, leading blank
- * lines, `---yaml`/`---yml`/`---json` tags, and LF or CRLF line endings).
+ * envelope components (supporting empty frontmatter blocks, BOM before or after
+ * leading blank lines, Unicode blank lines lifted by parseMarkdown,
+ * ---yaml/---yml/---json tags, and LF or CRLF line endings).
  */
 export function parseFrontmatterEnvelope(text: string): FrontmatterEnvelope | null {
-  const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const raw = text.slice(bom.length);
-  const leading = /^(?:[\t ]*\r?\n)*/.exec(raw)![0];
-  const afterLead = raw.slice(leading.length);
+  const liftedOffset = leadingFenceOffset(text);
+  const lifted = text.slice(liftedOffset);
+  const bomLen = lifted.startsWith('\uFEFF') ? 1 : 0;
+  const afterBom = lifted.slice(bomLen);
+  const asciiLead = /^(?:[\t ]*\r?\n)*/.exec(afterBom)![0];
+  const openOffset = liftedOffset + bomLen + asciiLead.length;
+  const afterLead = text.slice(openOffset);
   const openMatch = /^---([^\r\n]*)\r?\n/.exec(afterLead);
   if (!openMatch || openMatch[1]!.startsWith('-') || openMatch[1]!.trimEnd().endsWith('---')) return null;
   const language = openMatch[1]!.trim().toLowerCase();
   if (language !== '' && language !== 'yaml' && language !== 'yml' && language !== 'json') return null;
+  const prefix = text.slice(0, openOffset);
   const openLine = openMatch[0];
   const rest = afterLead.slice(openLine.length);
   const closeMatch = FRONTMATTER_CLOSE_RE.exec(rest);
@@ -113,14 +141,14 @@ export function parseFrontmatterEnvelope(text: string): FrontmatterEnvelope | nu
   const block = rest.slice(0, closeMatch.index);
   const closeLine = closeMatch[0];
   const body = rest.slice(closeMatch.index + closeLine.length);
-  const head = bom + leading + openLine + block + closeLine;
+  const head = prefix + openLine + block + closeLine;
   const eol: '\n' | '\r\n' = openLine.endsWith('\r\n') ? '\r\n' : '\n';
-  return { bom, leading, openLine, language, block, closeLine, head, body, eol };
+  return { prefix, openLine, language, block, closeLine, head, body, eol };
 }
 
 function joinEnvelope(env: FrontmatterEnvelope, block: string, body: string): string {
   const closeLine = env.closeLine.endsWith('\n') ? env.closeLine : `${env.closeLine}${env.eol}`;
-  return env.bom + env.leading + env.openLine + block + closeLine + applyEol(body, env.eol);
+  return env.prefix + env.openLine + block + closeLine + applyEol(body, env.eol);
 }
 
 function parseYamlMap(block: string): Record<string, unknown> | null {
@@ -219,7 +247,8 @@ interface FlowQuoteState {
 
 const VALUE_PROP_PREFIX_RE = /^[ \t]*(?:(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)[ \t]+)*/;
 const BLOCK_SCALAR_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?[ \t]*(?:#.*)?$/;
-const NESTED_BLOCK_SCALAR_RE = /^([ ]*)(?:[^#:\r\n]*:|-)[ \t]+(?:(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)[ \t]+)*[|>](?:([+-])([1-9])?|([1-9])([+-])?)?[ \t]*(?:#.*)?\r?\n?$/;
+const NESTED_BLOCK_SCALAR_BODY_RE = /^(?:[^#:\r\n]*:|-)[ \t]+(?:(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)[ \t]+)*[|>](?:([+-])([1-9])?|([1-9])([+-])?)?[ \t]*(?:#.*)?\r?\n?$/;
+const NESTED_KEY_VALUE_BODY_RE = /^(?:-[ \t]+)?(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#:?,\[\]{}&*!|>'"]+(?:[ \t]+[^\s#:?,\[\]{}&*!|>'"]+)*)[ \t]*:(?=[ \t]|$)|-(?=[ \t]|$))(.*)$/;
 
 function stripValuePrefix(text: string): string {
   return text.replace(/\r?\n$/, '').replace(VALUE_PROP_PREFIX_RE, '');
@@ -356,13 +385,14 @@ function scanTopLevelSpans(lines: string[]): TopLevelSpan[] | null {
           continue;
         }
         lastContent = j;
-        const nestedBlock = NESTED_BLOCK_SCALAR_RE.exec(next);
+        const trimmedNext = next.slice(indent);
+        const nestedBlock = NESTED_BLOCK_SCALAR_BODY_RE.exec(trimmedNext);
         if (nestedBlock) {
-          blockParentIndent = nestedBlock[1]!.length;
-          const digit = nestedBlock[3] ?? nestedBlock[4];
+          blockParentIndent = indent;
+          const digit = nestedBlock[2] ?? nestedBlock[3];
           blockMinIndent = digit ? blockParentIndent + Number(digit) : -1;
         } else {
-          const keyMatch = /^[ ]*(?:-[ \t]+)?(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#:?,\[\]{}&*!|>'"]+(?:[ \t]+[^\s#:?,\[\]{}&*!|>'"]+)*)[ \t]*:(?=[ \t]|$)|-(?=[ \t]|$))(.*)$/.exec(next);
+          const keyMatch = NESTED_KEY_VALUE_BODY_RE.exec(trimmedNext);
           const nestedVal = keyMatch ? stripValuePrefix(keyMatch[1]!) : '';
           if (nestedVal.startsWith('[') || nestedVal.startsWith('{')) {
             const nestedFlow = initialFlowOrQuote(nestedVal);
@@ -469,6 +499,7 @@ function buildFrontmatterDiff(
   beforeType: Page['type'],
   parsedTarget: ParsedMarkdown,
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
+  implicitTitleCheck?: 'matches' | 'splice',
 ): FrontmatterKeyEdit {
   const set: Record<string, unknown> = {};
   const remove: string[] = [];
@@ -476,7 +507,9 @@ function buildFrontmatterDiff(
   if (beforeType !== parsedTarget.type) {
     set.type = Object.hasOwn(targetYaml, 'type') ? targetYaml.type : parsedTarget.type;
   }
-  if (parsedBefore.title.trim() !== parsedTarget.title.trim()) {
+  if (implicitTitleCheck === 'splice') {
+    set.title = Object.hasOwn(targetYaml, 'title') ? targetYaml.title : parsedTarget.title;
+  } else if (implicitTitleCheck !== 'matches' && parsedBefore.title.trim() !== parsedTarget.title.trim()) {
     set.title = Object.hasOwn(targetYaml, 'title') ? targetYaml.title : parsedTarget.title;
   }
   const beforeTags = [...new Set(parsedBefore.tags)].sort();
@@ -527,6 +560,7 @@ function verifyPreservedRoundTrip(
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
   checkHold = false,
+  implicitTitleCheck?: 'matches' | 'splice',
 ): boolean {
   if (nextBlock !== null) {
     const checkRawYaml = parseYamlMap(nextBlock);
@@ -547,7 +581,15 @@ function verifyPreservedRoundTrip(
       if (!Object.hasOwn(checkFm, key) && Object.hasOwn(targetFm, key)) checkFm[key] = targetFm[key];
     }
   }
-  const actual = fileCanonical({ ...alignedCheck, type: checkType, frontmatter: checkFm }, alignedCheck.tags);
+  const verifiedImplicitTitle = implicitTitleCheck === 'matches'
+    && !Object.hasOwn(edit.set, 'title')
+    && !coerceFrontmatterString(alignedCheck.frontmatter.title).trim();
+  const actual = fileCanonical({
+    ...alignedCheck,
+    type: checkType,
+    title: verifiedImplicitTitle ? parsedTarget.title : alignedCheck.title,
+    frontmatter: checkFm,
+  }, alignedCheck.tags);
   const expected = fileCanonical({ ...parsedTarget, frontmatter: targetFm }, parsedTarget.tags);
   return digest(actual) === digest(expected);
 }
@@ -565,6 +607,7 @@ export function preserveMatchedFileFrontmatterResult(
   parseOpts?: ParseOpts,
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
   inferred = false,
+  implicitTitleCheck?: 'matches' | 'splice',
 ): PreserveFrontmatterResult {
   const beforeEnv = parseFrontmatterEnvelope(before);
   const contentEnv = parseFrontmatterEnvelope(content);
@@ -621,13 +664,14 @@ export function preserveMatchedFileFrontmatterResult(
     beforeType,
     parsedTarget,
     stored,
+    implicitTitleCheck,
   );
   const hasFrontmatterChanges = Object.keys(edit.set).length > 0 || edit.remove.length > 0;
   if (beforeEnv.language === 'json') {
     if (hasFrontmatterChanges || parsedBefore.slug !== parsedTarget.slug) return { kind: 'unspliceable' };
     const spliced = joinEnvelope(beforeEnv, beforeEnv.block, contentEnv.body);
     if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
-    return verifyPreservedRoundTrip(spliced, null, filePath, parseOpts, parsedTarget, edit, stored, inferred)
+    return verifyPreservedRoundTrip(spliced, null, filePath, parseOpts, parsedTarget, edit, stored, inferred, false, implicitTitleCheck)
       ? { kind: 'preserved', content: spliced }
       : { kind: 'unspliceable' };
   }
@@ -637,10 +681,10 @@ export function preserveMatchedFileFrontmatterResult(
     if (!strictBefore && (Object.hasOwn(keyEdit.set, 'slug') || keyEdit.remove.includes('slug'))) return null;
     const nextBlock = spliceYamlBlock(beforeEnv.block, keyEdit, beforeEnv.eol);
     if (nextBlock === null) return null;
-    if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.bom + beforeEnv.leading + beforeEnv.openLine + nextBlock + beforeEnv.closeLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return null;
+    if (beforeHeadBytes <= FRONTMATTER_HEAD_MAX_BYTES && Buffer.byteLength(beforeEnv.prefix + beforeEnv.openLine + nextBlock + beforeEnv.closeLine, 'utf8') > FRONTMATTER_HEAD_MAX_BYTES) return null;
     const spliced = joinEnvelope(beforeEnv, nextBlock, contentEnv.body);
     if (Buffer.byteLength(spliced, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
-    return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred, !strictBefore)
+    return verifyPreservedRoundTrip(spliced, strictBefore ? nextBlock : null, filePath, parseOpts, parsedTarget, keyEdit, stored, inferred, !strictBefore, implicitTitleCheck)
       ? { kind: 'preserved', content: spliced }
       : null;
   };
@@ -648,7 +692,7 @@ export function preserveMatchedFileFrontmatterResult(
   const direct = attempt(edit);
   if (direct !== null) return direct;
 
-  if ((!beforeKeys.has('title') || !coerceFrontmatterString(beforeYaml?.title).trim()) && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
+  if (implicitTitleCheck !== 'matches' && (!beforeKeys.has('title') || !coerceFrontmatterString(beforeYaml?.title).trim()) && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
     const withTitle = attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
     if (withTitle !== null) return withTitle;
   }
@@ -690,7 +734,7 @@ export function isCanonicalJsonbFileHead(
 ): boolean {
   const rawHead = Buffer.from(headPrefix.subarray(0, Math.min(headPrefix.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
   const env = parseFrontmatterEnvelope(rawHead);
-  if (!env || env.bom !== '' || env.leading !== '' || env.language !== '' || env.openLine !== '---\n' || env.closeLine !== '---\n' || env.eol !== '\n' || !env.body.startsWith('\n')) return false;
+  if (!env || env.prefix !== '' || env.language !== '' || env.openLine !== '---\n' || env.closeLine !== '---\n' || env.eol !== '\n' || !env.body.startsWith('\n')) return false;
   const parsed = parseMarkdown(env.head + '\n', filePath, parseOpts);
   if (parsed.errors?.length || parsed.recovery) return false;
   if (!isJsonbRoundTripSafe(parsed.frontmatter)) return false;
@@ -736,13 +780,35 @@ export async function segmentedFileFrontmatterUnverified(
 
 function isTruncatedFrontmatterHead(prefix: string, totalLength: number): boolean {
   if (totalLength < FRONTMATTER_HEAD_MAX_BYTES) return false;
-  const raw = prefix.startsWith('\uFEFF') ? prefix.slice(1) : prefix;
+  const liftedOffset = leadingFenceOffset(prefix, true);
+  if (liftedOffset === -1) return true;
+  const lifted = prefix.slice(liftedOffset);
+  const raw = lifted.startsWith('\uFEFF') ? lifted.slice(1) : lifted;
   const afterLead = raw.replace(/^(?:[\t ]*\r?\n)*/, '');
   if (!afterLead.length) return true;
   const openMatch = /^---([^\r\n]*)(?:\r?\n|$)/.exec(afterLead);
   if (!openMatch || openMatch[1]!.startsWith('-') || openMatch[1]!.trimEnd().endsWith('---')) return false;
   const lang = openMatch[1]!.trim().toLowerCase();
   return lang === '' || lang === 'yaml' || lang === 'yml' || lang === 'json';
+}
+
+function convertChunkToCrlf(chunk: Uint8Array, prevCr: boolean): { out: Uint8Array; prevCr: boolean } {
+  if (!chunk.length) return { out: chunk, prevCr };
+  // Byte-level LF -> CRLF: 0x0a/0x0d never occur inside multi-byte UTF-8 sequences.
+  let extra = 0;
+  for (let idx = 0; idx < chunk.length; idx++) {
+    if (chunk[idx] === 0x0a && (idx === 0 ? !prevCr : chunk[idx - 1] !== 0x0d)) extra += 1;
+  }
+  const nextPrevCr = chunk[chunk.length - 1] === 0x0d;
+  if (extra === 0) return { out: chunk, prevCr: nextPrevCr };
+  const out = Buffer.allocUnsafe(chunk.length + extra);
+  let w = 0;
+  for (let idx = 0; idx < chunk.length; idx++) {
+    const b = chunk[idx]!;
+    if (b === 0x0a && (idx === 0 ? !prevCr : chunk[idx - 1] !== 0x0d)) out[w++] = 0x0d;
+    out[w++] = b;
+  }
+  return { out, prevCr: nextPrevCr };
 }
 
 export async function preserveStreamedFileFrontmatter(
@@ -772,16 +838,17 @@ export async function preserveStreamedFileFrontmatter(
   if (!contentEnv || contentEnv.body.trim().length > 0) return { kind: 'unchanged' };
   if (beforeEnv.head === contentEnv.head && beforeEnv.eol === '\n') return { kind: 'unchanged' };
 
-  const needsBodyTitle = !headHasExplicitTitle(beforeEnv.head, parseOpts);
-  const targetTitle = needsBodyTitle ? headExplicitTitle(contentEnv.head, parseOpts) : '';
-  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body, targetTitle) : '\nbody\n';
-  const afterSampleBody = needsBodyTitle ? await inferBodySampleFromStream(engine, content, targetTitle) : '\nbody\n';
+  const implicitTitleCheck = !headHasExplicitTitle(beforeEnv.head, parseOpts)
+    ? await streamedImplicitTitleCheck(engine, beforeEnv, contentEnv, content, filePath, parseOpts)
+    : undefined;
   const spliced = preserveMatchedFileFrontmatterResult(
-    `${beforeEnv.head}${applyEol(beforeSampleBody, beforeEnv.eol)}`,
-    `${contentEnv.head}${afterSampleBody}`,
+    `${beforeEnv.head}${applyEol('\nbody\n', beforeEnv.eol)}`,
+    `${contentEnv.head}\nbody\n`,
     filePath,
     parseOpts,
     stored,
+    false,
+    implicitTitleCheck,
   );
   if (spliced.kind === 'unspliceable') return { kind: 'unspliceable' };
   if (spliced.kind === 'over_push_scan_cap') return { kind: 'over_push_scan_cap' };
@@ -793,7 +860,7 @@ export async function preserveStreamedFileFrontmatter(
   const eol = beforeEnv.eol;
   const wrapped = await StreamedFileContent.measure(engine, async function* (exec) {
     let first = true;
-    let prevCr = false;
+    let prevCr = preservedHead.endsWith('\r');
     for await (const chunk of content.pieces(exec)) {
       if (first) {
         first = false;
@@ -805,25 +872,9 @@ export async function preserveStreamedFileFrontmatter(
         continue;
       }
       if (!chunk.length) continue;
-      // Byte-level LF -> CRLF: 0x0a/0x0d never occur inside multi-byte UTF-8 sequences.
-      let extra = 0;
-      for (let idx = 0; idx < chunk.length; idx++) {
-        if (chunk[idx] === 0x0a && (idx === 0 ? !prevCr : chunk[idx - 1] !== 0x0d)) extra += 1;
-      }
-      if (extra === 0) {
-        prevCr = chunk[chunk.length - 1] === 0x0d;
-        yield chunk;
-        continue;
-      }
-      const out = Buffer.allocUnsafe(chunk.length + extra);
-      let w = 0;
-      for (let idx = 0; idx < chunk.length; idx++) {
-        const b = chunk[idx]!;
-        if (b === 0x0a && (idx === 0 ? !prevCr : chunk[idx - 1] !== 0x0d)) out[w++] = 0x0d;
-        out[w++] = b;
-      }
-      prevCr = chunk[chunk.length - 1] === 0x0d;
-      yield out;
+      const conv = convertChunkToCrlf(chunk, prevCr);
+      prevCr = conv.prevCr;
+      yield conv.out;
     }
   });
   if (maxBytes !== undefined && wrapped.bytes > maxBytes) return { kind: 'over_push_scan_cap' };
@@ -839,8 +890,6 @@ export async function preserveStreamedFileFrontmatter(
 const FRONTMATTER_SPLICE_REFUSED_SUGGESTION = 'Edit the frontmatter in the canonical file directly and sync, or keep this write body-only so the raw frontmatter stays untouched.';
 const FRONTMATTER_OVER_CAP_SUGGESTION = `Trim the page or convert its line endings directly so the preserved file stays at or under ${PUSH_SCAN_MAX_FILE_BYTES} bytes, then retry.`;
 
-const BODY_TITLE_TEXT_MAX_CHARS = 4096;
-
 function headExplicitTitle(head: string, parseOpts?: ParseOpts): string {
   try {
     return coerceFrontmatterString(parseMarkdownHead(head, parseOpts).frontmatter.title).trim();
@@ -853,300 +902,55 @@ function headHasExplicitTitle(head: string, parseOpts?: ParseOpts): boolean {
   return headExplicitTitle(head, parseOpts).length > 0;
 }
 
-const isH1Space = (ch: string): boolean => ch !== '\n' && /\s/.test(ch);
-
-function createBodyTitleScanner(targetTitle = '') {
-  let openFence: string | null = null;
-  let embedState: 'init' | 'in' | 'done' = 'init';
-  let embeddedTitle: { raw: string; truncated: boolean } | null = null;
-  let h1Result: { raw: string; truncated: boolean } | null = null;
-  let pendingCr = false;
-
-  // Per-line streaming state (O(1) memory for lines of any length, including arbitrarily long leading spaces).
-  type LineMode = 'start' | 'ws_only' | 'dash_fence' | 'code_fence_marker' | 'code_fence_rest' | 'h1_ws' | 'h1_text' | 'embed_ws' | 'embed_text' | 'other';
-  let mode: LineMode = 'start';
-  let startBuf = '';
-  let leadSpaces = 0;
-  let leadHasTab = false;
-  let fenceChar = '';
-  let fenceLen = 0;
-  let fenceOnlyWs = true;
-  let fenceHasBacktick = false;
-  let fenceHasBadSep = false;
-  let textBuf = '';
-  let textTruncated = false;
-
-  const resetLine = () => {
-    mode = 'start';
-    startBuf = '';
-    leadSpaces = 0;
-    leadHasTab = false;
-    fenceChar = '';
-    fenceLen = 0;
-    fenceOnlyWs = true;
-    fenceHasBacktick = false;
-    fenceHasBadSep = false;
-    textBuf = '';
-    textTruncated = false;
-  };
-
-  const endLine = (): boolean => {
-    // Reclassify short unfinished 'start' prefixes before closing the line.
-    if (mode === 'start') {
-      if (startBuf === '' || /^[ \t]*$/.test(startBuf)) {
-        mode = 'ws_only';
-      } else if (startBuf === '---') {
-        mode = 'dash_fence';
-      } else if (/^ {0,3}(`{3,}|~{3,})$/.test(startBuf)) {
-        const m = /^ {0,3}(`{3,}|~{3,})$/.exec(startBuf)!;
-        fenceChar = m[1]![0]!;
-        fenceLen = m[1]!.length;
-        mode = 'code_fence_rest';
-      } else {
-        mode = 'other';
-      }
-    } else if (mode === 'code_fence_marker') {
-      mode = fenceLen >= 3 ? 'code_fence_rest' : 'other';
-    }
-
-    if (embedState === 'init') {
-      if (mode === 'ws_only') {
-        // Leading blank line before optional embedded frontmatter fence.
-      } else if (mode === 'dash_fence') {
-        embedState = 'in';
-      } else {
-        embedState = 'done';
-      }
-    } else if (embedState === 'in') {
-      if (mode === 'dash_fence') {
-        embedState = 'done';
-      } else if (mode === 'embed_text' && embeddedTitle === null) {
-        if (textTruncated) {
-          embeddedTitle = { raw: '', truncated: true };
-        } else if (embeddedTitleLineValue(`title: ${textBuf}`) !== null) {
-          embeddedTitle = { raw: textBuf, truncated: false };
-        }
-      }
-    }
-
-    if (mode === 'code_fence_rest' && fenceLen >= 3) {
-      if (openFence !== null) {
-        if (fenceChar === openFence[0] && fenceLen >= openFence.length && fenceOnlyWs) openFence = null;
-      } else if ((fenceChar !== '`' || !fenceHasBacktick) && !fenceHasBadSep) {
-        openFence = fenceChar.repeat(fenceLen);
-      }
-      resetLine();
-      return false;
-    }
-
-    if (openFence === null && mode === 'h1_text') {
-      if (textTruncated) {
-        h1Result = { raw: '', truncated: true };
-        resetLine();
-        return true;
-      }
-      if (h1TitleLineValue(`# ${textBuf}`) !== null) {
-        h1Result = { raw: textBuf, truncated: false };
-        resetLine();
-        return true;
-      }
-    }
-
-    resetLine();
-    return false;
-  };
-
-  const feedChar = (ch: string) => {
-    switch (mode) {
-      case 'other':
-        return;
-      case 'ws_only':
-        if (ch === ' ' || ch === '\t') {
-          if (ch === '\t') leadHasTab = true;
-          else leadSpaces++;
-          return;
-        }
-        if (!leadHasTab && leadSpaces <= 3 && (ch === '`' || ch === '~')) {
-          fenceChar = ch;
-          fenceLen = 1;
-          mode = 'code_fence_marker';
-          return;
-        }
-        mode = 'other';
-        return;
-      case 'dash_fence':
-        if (ch !== ' ' && ch !== '\t') mode = 'other';
-        return;
-      case 'code_fence_marker':
-        if (ch === fenceChar) {
-          fenceLen++;
-          return;
-        }
-        if (fenceLen < 3) {
-          mode = 'other';
-          return;
-        }
-        mode = 'code_fence_rest';
-        // fall through to inspect current char as fence info/trailing text
-      case 'code_fence_rest':
-        if (ch !== ' ' && ch !== '\t') fenceOnlyWs = false;
-        if (ch === '`') fenceHasBacktick = true;
-        if (ch === '\r' || ch === '\u2028' || ch === '\u2029') fenceHasBadSep = true;
-        return;
-      case 'h1_ws':
-        if (isH1Space(ch)) return;
-        mode = 'h1_text';
-        textBuf = ch;
-        return;
-      case 'h1_text':
-        if (textBuf.length < BODY_TITLE_TEXT_MAX_CHARS) {
-          textBuf += ch;
-        } else if (!isH1Space(ch)) {
-          textTruncated = true;
-        }
-        return;
-      case 'embed_ws':
-        if (ch === ' ' || ch === '\t') return;
-        mode = 'embed_text';
-        textBuf = ch;
-        return;
-      case 'embed_text':
-        if (textBuf.length < BODY_TITLE_TEXT_MAX_CHARS) {
-          textBuf += ch;
-        } else if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
-          textTruncated = true;
-        }
-        return;
-      case 'start': {
-        if (startBuf === '') {
-          if (ch === ' ' || ch === '\t') {
-            mode = 'ws_only';
-            if (ch === '\t') leadHasTab = true;
-            else leadSpaces = 1;
-            return;
-          }
-          if (ch === '`' || ch === '~') {
-            fenceChar = ch;
-            fenceLen = 1;
-            mode = 'code_fence_marker';
-            return;
-          }
-          if (ch === '#' || ch === '-' || ch === 't') {
-            startBuf = ch;
-            return;
-          }
-          mode = 'other';
-          return;
-        }
-        if (startBuf === '#') {
-          if (isH1Space(ch)) {
-            mode = openFence === null ? 'h1_ws' : 'other';
-            return;
-          }
-          mode = 'other';
-          return;
-        }
-        if (startBuf[0] === '-') {
-          if (startBuf.length < 3) {
-            if (ch === '-') {
-              startBuf += ch;
-              if (startBuf === '---') mode = 'dash_fence';
-              return;
-            }
-            mode = 'other';
-            return;
-          }
-          mode = 'other';
-          return;
-        }
-        // Matching 'title:' followed by [ \t]+ when inside embedded frontmatter fence
-        const next = startBuf + ch;
-        if ('title:'.startsWith(next)) {
-          startBuf = next;
-          return;
-        }
-        if (startBuf === 'title:' && (ch === ' ' || ch === '\t')) {
-          mode = embedState === 'in' && embeddedTitle === null ? 'embed_ws' : 'other';
-          return;
-        }
-        mode = 'other';
-      }
-    }
-  };
-
-  const feedChunk = (text: string): boolean => {
-    let i = 0;
-    const n = text.length;
-    while (i < n) {
-      if (mode === 'other') {
-        const nl = text.indexOf('\n', i);
-        if (nl === -1) {
-          pendingCr = text.charCodeAt(n - 1) === 13;
-          return false;
-        }
-        pendingCr = false;
-        if (endLine()) return true;
-        i = nl + 1;
-        continue;
-      }
-      const ch = text[i]!;
-      if (ch === '\n') {
-        pendingCr = false;
-        if (endLine()) return true;
-        i++;
-        continue;
-      }
-      if (pendingCr) {
-        pendingCr = false;
-        feedChar('\r');
-      }
-      if (ch === '\r') {
-        pendingCr = true;
-        i++;
-        continue;
-      }
-      feedChar(ch);
-      i++;
-    }
-    return false;
-  };
-
-  const finish = (): string => {
-    if (h1Result === null && (mode !== 'start' || startBuf !== '' || pendingCr)) {
-      pendingCr = false;
-      endLine();
-    }
-    const mismatch = targetTitle === '__gbrain_truncated_title__' ? '__gbrain_truncated_title_alt__' : '__gbrain_truncated_title__';
-    if (h1Result !== null) return h1Result.truncated ? `\n# ${mismatch}\n` : `\n# ${h1Result.raw}\n`;
-    if (embedState === 'done' && embeddedTitle !== null) {
-      return embeddedTitle.truncated ? `\n---\ntitle: ${mismatch}\n---\n` : `\n---\ntitle: ${embeddedTitle.raw}\n---\n`;
-    }
-    return '\nbody\n';
-  };
-  return { feedChunk, finish };
+function targetTitleForHead(head: string, filePath: string, parseOpts?: ParseOpts): string {
+  const explicit = headExplicitTitle(head, parseOpts);
+  if (explicit) return explicit;
+  return parseMarkdown(`${head}\nbody\n`, filePath, parseOpts).title.trim();
 }
 
-function inferBodySampleFromString(body: string, targetTitle = ''): string {
-  const scanner = createBodyTitleScanner(targetTitle);
-  scanner.feedChunk(body);
-  return scanner.finish();
+function stringImplicitTitleCheck(
+  beforeEnv: FrontmatterEnvelope,
+  contentEnv: FrontmatterEnvelope,
+  filePath: string,
+  parseOpts: ParseOpts | undefined,
+): 'matches' | 'splice' {
+  const targetTitle = targetTitleForHead(contentEnv.head, filePath, parseOpts);
+  const scanner = new BodyScanner(filePath, parseOpts);
+  scanner.push(Buffer.from(beforeEnv.head + applyEol(contentEnv.body, beforeEnv.eol), 'utf8'));
+  const scan = scanner.finish();
+  return scan.kind === 'ok' && scan.parsed.title.trim() === targetTitle ? 'matches' : 'splice';
 }
 
-async function inferBodySampleFromStream(engine: BrainEngine, content: StreamedFileContent, targetTitle = ''): Promise<string> {
-  const scanner = createBodyTitleScanner(targetTitle);
-  const decoder = new TextDecoder('utf-8');
+async function streamedImplicitTitleCheck(
+  engine: BrainEngine,
+  beforeEnv: FrontmatterEnvelope,
+  contentEnv: FrontmatterEnvelope,
+  content: StreamedFileContent,
+  filePath: string,
+  parseOpts: ParseOpts | undefined,
+): Promise<'matches' | 'splice'> {
+  const targetTitle = targetTitleForHead(contentEnv.head, filePath, parseOpts);
+  const scanner = new BodyScanner(filePath, parseOpts);
+  const lead = beforeEnv.head + applyEol(contentEnv.body, beforeEnv.eol);
+  scanner.push(Buffer.from(lead, 'utf8'));
   let first = true;
+  let prevCr = lead.endsWith('\r');
   for await (const chunk of content.pieces(engine)) {
     if (first) {
       first = false;
       continue;
     }
-    const text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    if (scanner.feedChunk(text)) return scanner.finish();
+    const bytes = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    if (beforeEnv.eol === '\r\n') {
+      const conv = convertChunkToCrlf(bytes, prevCr);
+      prevCr = conv.prevCr;
+      scanner.push(conv.out);
+    } else {
+      scanner.push(bytes);
+    }
   }
-  const tail = decoder.decode();
-  if (tail.length > 0) scanner.feedChunk(tail);
-  return scanner.finish();
+  const scan = scanner.finish();
+  return scan.kind === 'ok' && scan.parsed.title.trim() === targetTitle ? 'matches' : 'splice';
 }
 
 /** Finalize a matched canonical file target: splice raw YAML/EOL on strings and streams, or refuse on unspliceable/over-cap valid YAML. */
@@ -1162,16 +966,17 @@ export function preservePrefixFileFrontmatterResult(
   if (!beforeEnv) return isTruncatedFrontmatterHead(prefix, before.length) ? { kind: 'unspliceable' } : { kind: 'no_frontmatter' };
   const contentEnv = parseFrontmatterEnvelope(content);
   if (!contentEnv) return { kind: 'no_frontmatter' };
-  const needsBodyTitle = !headHasExplicitTitle(beforeEnv.head, parseOpts);
-  const targetTitle = needsBodyTitle ? headExplicitTitle(contentEnv.head, parseOpts) : '';
-  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body, targetTitle) : '\nbody\n';
-  const afterSampleBody = needsBodyTitle ? inferBodySampleFromString(contentEnv.body, targetTitle) : '\nbody\n';
+  const implicitTitleCheck = !headHasExplicitTitle(beforeEnv.head, parseOpts)
+    ? stringImplicitTitleCheck(beforeEnv, contentEnv, filePath, parseOpts)
+    : undefined;
   const spliced = preserveMatchedFileFrontmatterResult(
-    `${beforeEnv.head}${applyEol(beforeSampleBody, beforeEnv.eol)}`,
-    `${contentEnv.head}${afterSampleBody}`,
+    `${beforeEnv.head}${applyEol('\nbody\n', beforeEnv.eol)}`,
+    `${contentEnv.head}\nbody\n`,
     filePath,
     parseOpts,
     stored,
+    false,
+    implicitTitleCheck,
   );
   if (spliced.kind !== 'preserved') return spliced;
   const splicedEnv = parseFrontmatterEnvelope(spliced.content);

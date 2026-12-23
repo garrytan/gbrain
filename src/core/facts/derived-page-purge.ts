@@ -1208,10 +1208,16 @@ export async function mirrorScrubbedDerivedPagesToDisk(
           bytes.close();
         }
         if (!matches) continue;
-        await writePageThrough(engine, target.slug, { sourceId, expectedFileHash: preHash });
+        await writePageThrough(engine, target.slug, {
+          sourceId,
+          expectedFileHash: preHash,
+          preserveBodyOnlyStored: snapshot.page,
+          allowCanonicalFallbackOnUnspliceable: true,
+        });
         continue;
       }
       let strippedDisk = false;
+      const scrubbedDisk: { text: string | null } = { text: null };
       const dropByNum = new Map<number, ScrubbedFactMarker[]>();
       const dropByClaim = new Set<string>();
       for (const marker of scrubbed) {
@@ -1231,11 +1237,20 @@ export async function mirrorScrubbedDerivedPagesToDisk(
         });
         if (next === fileBytes) return null;
         strippedDisk = true;
+        scrubbedDisk.text = next;
         return next;
       };
       const check = await replaceableFile(engine, sourceId, target.slug, resolved.filePath, alsoHeldAs);
-      if (!check.ok || check.expectedFileBytes === null || !strippedDisk) continue;
-      await writePageThrough(engine, target.slug, { sourceId, expectedFileBytes: check.expectedFileBytes });
+      if (!check.ok || check.expectedFileBytes === null || !strippedDisk || scrubbedDisk.text === null) continue;
+      const pureCrlf = /\r\n/.test(check.expectedFileBytes) && !/(?<!\r)\n/.test(check.expectedFileBytes);
+      const finalScrubbedText = pureCrlf ? scrubbedDisk.text.replace(/(?<!\r)\n/g, '\r\n') : scrubbedDisk.text;
+      await writePageThrough(engine, target.slug, {
+        sourceId,
+        expectedFileBytes: check.expectedFileBytes,
+        fileText: finalScrubbedText,
+        preserveBodyOnlyStored: snapshot.page,
+        allowCanonicalFallbackOnUnspliceable: true,
+      });
     } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB scrub intact
       rethrowCapabilityRefusal(err);
     }
