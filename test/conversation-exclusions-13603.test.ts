@@ -326,16 +326,17 @@ for (const backend of testBackends()) {
     test('an excluded page that changes while it is read is not remembered as allowed', async () => {
       await world(async w => {
         const before = await page(w, 'medical');
-        const real = w.engine.executeRaw.bind(w.engine);
+        const real = w.engine.executeRaw as (...a: unknown[]) => Promise<any>;
         const swap = (body: string, revision: string) => w.engine.transaction(async tx => {
           await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true)`);
           await tx.executeRaw('UPDATE pages SET compiled_truth=$2, knowledge_revision=$3::uuid WHERE id=$1', [before.id, body, revision]);
         });
-        const [{ revision }] = await real<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [before.id]) as [{ revision: string }];
-        const spy = spyOn(w.engine, 'executeRaw').mockImplementation((async (sql: string, ...rest: unknown[]) => {
-          if (/compiled_truth/.test(sql) && sql.includes('p.id = ANY($1::int[])')) { spy.mockRestore(); await swap(text('clean'), crypto.randomUUID()); }
-          return (real as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
-        }) as never);
+        const [{ revision }] = await w.engine.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [before.id]) as [{ revision: string }];
+        let swapped = false; // `this` stays the caller's: a transaction inherits the spy and must keep its own connection.
+        const spy = spyOn(w.engine, 'executeRaw').mockImplementation(async function (this: unknown, sql: string, ...rest: unknown[]) {
+          if (!swapped && /compiled_truth/.test(sql) && sql.includes('p.id = ANY($1::int[])')) { swapped = true; await swap(text('clean'), crypto.randomUUID()); }
+          return real.call(this, sql, ...rest);
+        } as never);
         try { await countExtractAtomsBacklog(w.engine, 'default'); } finally { spy.mockRestore(); }
         expect((await w.engine.getPage('conversations/medical', { sourceId: 'default' }))!.compiled_truth).toContain('Made-up clean');
         await swap(before.compiled_truth, revision);
