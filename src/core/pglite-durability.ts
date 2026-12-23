@@ -168,6 +168,11 @@ export class PgliteDiskSyncError extends Error {
   }
 }
 
+/** An error before the open is the disk's. Left as it is, the open would read its text, path included, for signs of a damaged log. */
+function orDiskError<T>(path: string, run: () => T): T {
+  try { return run(); } catch (error) { throw new PgliteDiskSyncError(path, error as Error); }
+}
+
 /**
  * A file next to the brain directory, written after a clean close. It names the `pg_control` of that moment, so a copy, a restore or an older gbrain makes it
  * wrong. Only a brain whose files were all synced gets one, and a file of that name that is not ours is left alone.
@@ -211,8 +216,9 @@ export function syncDataDir(dataDir: string): void {
     }
   };
   const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of orDiskError(dir, () => readdirSync(dir, { withFileTypes: true }))) {
       if (entry.name === '.gbrain-lock') continue; // rewritten all the time by the lock's heartbeat
+      if (dir === dataDir && entry.name === 'lost+found') continue; // a mount root's own folder, which only root may read
       if (entry.isDirectory()) walk(join(dir, entry.name));
       else if (entry.isFile()) sync(join(dir, entry.name), false, dir !== dataDir || entry.name === 'PG_VERSION'); // the other files at the top hold settings, not data
     }
@@ -235,9 +241,9 @@ export function syncDataDir(dataDir: string): void {
  */
 export function preparePgliteDirAfterPowerCut(dataDir: string): void {
   const file = join(dataDir, 'postmaster.pid');
-  const stat = lstatSync(file, { throwIfNoEntry: false });
+  const stat = orDiskError(file, () => lstatSync(file, { throwIfNoEntry: false }));
   if (!stat?.isFile() || stat.size !== 0) return;
-  unlinkSync(file);
+  orDiskError(file, () => unlinkSync(file));
   console.warn([
     'gbrain opened this brain after it was cut off, probably by a power failure or a system crash.',
     `    What it did: removed the empty lock file ${file}. Nothing else was changed.`,

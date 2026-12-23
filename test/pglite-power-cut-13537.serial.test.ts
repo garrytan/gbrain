@@ -198,6 +198,40 @@ describe('a brain on disk', () => {
     expect(await openAndClose()).toContain(version);
   }, 60_000);
 
+  test('a folder that cannot be read for a moment refuses the open and never resets the log, whatever the path says', async () => {
+    const dir = join(dirname(newDir()), 'unreachable', 'brain.pglite');
+    mkdirSync(dirname(dir));
+    const cut = runScript(dir, `await engine.executeRaw('CREATE TABLE cut_probe (n int)'); await engine.executeRaw('INSERT INTO cut_probe VALUES (1)'); await engine.executeRaw('CHECKPOINT');
+      await engine.executeRaw('INSERT INTO cut_probe VALUES (88)'); process.exit(0);`);
+    expect(cut.exitCode).toBe(0);
+    const base = join(realpathSync(dir), 'base');
+    const realReaddir = fs.readdirSync;
+    let failed = 0;
+    const readdir = spyOn(fs, 'readdirSync').mockImplementation(((path: string, options: { withFileTypes?: boolean }) => {
+      if (path === base && options?.withFileTypes && failed++ === 0) throw Object.assign(new Error(`EACCES: permission denied, scandir '${base}'`), { code: 'EACCES', syscall: 'scandir' });
+      return realReaddir(path, options as never);
+    }) as never);
+    const opened = await open(dir).then(engine => ({ engine }), error => ({ error })) as { engine?: PGLiteEngine; error?: unknown };
+    readdir.mockRestore();
+    const engine = opened.engine ?? await open(dir);
+    try { expect(await engine.executeRaw<{ n: number }>('SELECT n FROM cut_probe ORDER BY n')).toEqual([{ n: 1 }, { n: 88 }]); } finally { await engine.disconnect(); }
+    expect(failed).toBeGreaterThan(0);
+    expect(opened.error).toMatchObject({ code: 'storage_error' });
+    expect(fs.readdirSync(dirname(dir)).filter(name => /repair/.test(name))).toEqual([]);
+  }, 60_000);
+
+  test('a brain at the root of a mounted disk opens although only root may read its lost+found', async () => {
+    const dir = newDir();
+    const lostAndFound = join(dir, 'lost+found');
+    mkdirSync(lostAndFound, { recursive: true });
+    fs.chmodSync(lostAndFound, 0o000);
+    try {
+      await (await open(dir)).disconnect();
+      rmSync(`${dir}.gbrain-synced`);
+      await (await open(dir)).disconnect();
+    } finally { fs.chmodSync(lostAndFound, 0o700); }
+  }, 60_000);
+
   test('leaves a file named like the marker alone when gbrain did not write it', async () => {
     const dir = newDir();
     await (await open(dir)).disconnect();
