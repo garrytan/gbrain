@@ -26,7 +26,7 @@ for the architecture philosophy.
 
 - Published HTML is fully self-contained: no external dependencies, no server needed.
 - All private metadata (frontmatter, source citations, confirmation numbers, brain cross-links, timeline, facts and takes fences, HTML comments) is stripped before publishing.
-- Password protection uses AES-256-GCM with PBKDF2 key derivation; plaintext never appears in the encrypted HTML file.
+- Password protection uses AES-256-GCM with PBKDF2 key derivation; page content plaintext never appears in the encrypted HTML file. Without `--title`, a password-protected page gets the neutral `<title>Document</title>` so its first heading is not exposed; any explicit `--title` is written in plaintext and stays readable without the password.
 - Default is always encrypted unless the user explicitly requests "open", "no password", or "public".
 - External URLs (`https://...`) are preserved; only internal brain paths are stripped.
 

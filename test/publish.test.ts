@@ -588,3 +588,38 @@ describe('PBKDF2 v2 hardening, backward-compatible v1 decrypt, and unbiased pass
   });
 });
 
+describe('runPublish title privacy', () => {
+  test('uses neutral Document title with --password when --title is omitted, keeps explicit --title and cleartext titles', async () => {
+    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runPublish } = await import('../src/commands/publish.ts');
+
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-publish-title-'));
+    try {
+      const pagePath = join(dir, 'deal.md');
+      const secretHeading = 'Acme -- Deal Analysis';
+      writeFileSync(pagePath, `# ${secretHeading}\n\nConfidential memo body.\n`, 'utf-8');
+
+      const encryptedDefaultOut = join(dir, 'encrypted-default.html');
+      await runPublish([pagePath, '--password', 'pw-1234', '--out', encryptedDefaultOut]);
+      const encryptedDefaultHtml = readFileSync(encryptedDefaultOut, 'utf-8');
+      expect(encryptedDefaultHtml).toContain('<title>Document</title>');
+      expect(encryptedDefaultHtml).not.toContain(secretHeading);
+
+      const encryptedExplicitOut = join(dir, 'encrypted-explicit.html');
+      await runPublish([pagePath, '--password', 'pw-1234', '--title', 'Shared page', '--out', encryptedExplicitOut]);
+      const encryptedExplicitHtml = readFileSync(encryptedExplicitOut, 'utf-8');
+      expect(encryptedExplicitHtml).toContain('<title>Shared page</title>');
+      expect(encryptedExplicitHtml).not.toContain(secretHeading);
+
+      const plainOut = join(dir, 'plain.html');
+      await runPublish([pagePath, '--out', plainOut]);
+      const plainHtml = readFileSync(plainOut, 'utf-8');
+      expect(plainHtml).toContain(`<title>${secretHeading}</title>`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
