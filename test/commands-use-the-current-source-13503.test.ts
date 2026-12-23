@@ -267,6 +267,21 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       expect(file()).toContain('Acme Example will ship boats.');
     }), 60_000);
 
+    test('think --take without a source leaves a page of the same name in another source alone', () => withEnv(env, async () => {
+      await page(); // `companies/acme-example` in the current source, saved first
+      const dir = join(home, `default-${run}`);
+      write(dir, 'companies/acme-example.md', '---\ntype: company\ntitle: Acme Example\n---\n\nAcme sells sails.\n');
+      git(dir, 'init', '-q'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'acme');
+      await engine.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [dir]);
+      try {
+        await cli(async () => { await performSync(engine, { sourceId: 'default', repoPath: dir, noPull: true, noEmbed: true }); }, []);
+        const saved = await persistTakeFromSynthesis(engine, { answer: 'Acme Example will ship boats.', synthesisOk: true, taint_refs: [] } as never, { anchor: 'companies/acme-example' });
+        expect(saved).toMatchObject({ take_row: 1, warnings: [] });
+        expect(await engine.executeRaw(`SELECT p.source_id FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.slug='companies/acme-example' AND p.source_id IN ('default', $1)`, [current]))
+          .toEqual([{ source_id: 'default' }]);
+      } finally { await engine.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`); }
+    }), 60_000);
+
     test('think --take leaves a read-only folder as it is', () => withEnv(env, async () => {
       const file = await page(), before = file();
       await engine.executeRaw(`UPDATE sources SET config=jsonb_build_object('mirror_read_only', true) WHERE id=$1`, [current]);

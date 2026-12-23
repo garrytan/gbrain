@@ -158,13 +158,13 @@ export async function persistTakeFromSynthesis(
   try {
     const readOnly = await readOnlyCheckout(engine, sourceId);
     if (readOnly) throw new TakesWriteError('mirror_unavailable', `source ${sourceId} is a read-only checkout (${readOnly}), so the take was not written.`);
-    await assertTakeFileCanonical(engine, opts.anchor, opts.sourceId ?? 'default');
+    await assertTakeFileCanonical(engine, opts.anchor, sourceId);
     const { rowNum, mirror } = await addTakeToPage(
       {
         engine,
         slug: opts.anchor,
         brainDir,
-        sourceId: opts.sourceId,
+        sourceId,
         trust: derivation.trust,
         ...(opts.lockTimeoutMs !== undefined ? { lockTimeoutMs: opts.lockTimeoutMs } : {}),
       },
@@ -176,7 +176,7 @@ export async function persistTakeFromSynthesis(
       try {
         await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: undefined, rows: (await tx.executeRaw<{ id: number }>(
           'SELECT k.id FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND p.slug=$2 AND k.row_num=$3',
-          [opts.sourceId ?? 'default', opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId: opts.sourceId ?? 'default' })) }));
+          [sourceId, opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId })) }));
       } catch (e) {
         warnings.push(`TAKE_LINEAGE_WARNING: the take was written at its derived trust tier but its input edges were not recorded: ${e instanceof Error ? e.message : String(e)}`);
       }
