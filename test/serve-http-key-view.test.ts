@@ -129,6 +129,21 @@ describe('showing a saved key', () => {
   });
 });
 
+test('does not show a key that was replaced while the look was written down', async () => {
+  await save('router:default', KEY);
+  const real = engine.executeRaw;
+  const slow = spyOn(engine, 'executeRaw').mockImplementation((async (sql: string, ...rest: unknown[]) => {
+    const row = await (real as (...args: unknown[]) => unknown).call(engine, sql, ...rest);
+    if (/INSERT INTO mcp_request_log/.test(sql)) await new FileVaultBackend(join(home, '.gbrain', 'credentials.json')).delete('router:default');
+    return row;
+  }) as never);
+  try {
+    const res = await post('router:default/show');
+    expect(res.status).toBe(409);
+    expect(res.text).not.toContain('fake shown key');
+  } finally { slow.mockRestore(); }
+});
+
 describe('the log of saved keys', () => {
   test('records replacing, switching and removing, and nothing for a refused save', async () => {
     await save('openai:default', KEY);
@@ -158,10 +173,14 @@ describe('the log of saved keys', () => {
 });
 
 test('which addresses count as private', () => {
-  const may = (url: string, headers: Record<string, string> = {}) => mayShowKeys({ headers: { host: new URL(url).host, ...headers } }, new URL(url), {});
+  const may = (url: string, headers: Record<string, string> = {}, from = '::ffff:127.0.0.1') => mayShowKeys({ headers: { host: new URL(url).host, ...headers }, socket: { remoteAddress: from } }, new URL(url), {});
   for (const url of ['http://localhost:3131', 'http://127.0.0.1:3131', 'http://[::1]:3131', 'http://192.168.1.20', 'http://10.0.0.4', 'http://172.20.0.2', 'http://100.101.2.3', 'http://[fd7a:115c:a1e0::1]', 'https://brain.tail1234.ts.net', 'http://brain.local']) expect([url, may(url)]).toEqual([url, true]);
   for (const url of ['https://brain.example.com', 'https://8.8.8.8', 'http://172.32.0.1', 'http://100.128.0.1', 'https://localhost.example.com', 'https://10.example.com', 'https://ts.net.example.com', 'http://[2606:4700::1111]']) expect([url, may(url)]).toEqual([url, false]);
   expect(may('https://brain.tail1234.ts.net', { 'tailscale-funnel-request': '?1' })).toBe(false);
   expect(may('http://127.0.0.1:3131', { host: 'example-tunnel.example.com' })).toBe(false);
-  expect(may('http://127.0.0.1:3131', { host: '' })).toBe(false);
+  for (const host of ['', 'evil.example@localhost', '127.0.0.1\\@evil.example', '.ts.net', 'localhost, evil.example', '127.0.0.1.example.com', '1.2.3']) expect([host, may('http://127.0.0.1:3131', { host })]).toEqual([host, false]);
+  for (const from of ['127.0.0.1', '::1', '192.168.1.7', '::ffff:10.0.0.3', '100.101.2.3', 'fe80::1', 'fd7a:115c:a1e0::9']) expect([from, may('http://127.0.0.1:3131', {}, from)]).toEqual([from, true]);
+  for (const from of ['8.8.8.8', '::ffff:8.8.8.8', '::ffff:808:808', '2606:4700::1111', '']) expect([from, may('http://127.0.0.1:3131', {}, from)]).toEqual([from, false]);
+  for (const headers of [{ 'x-forwarded-for': '127.0.0.1, 8.8.8.8' }, { 'x-forwarded-host': 'brain.example.com' }, { 'x-real-ip': '8.8.8.8' }, { 'cf-connecting-ip': '8.8.8.8' }, { forwarded: 'for=127.0.0.1' }]) expect([headers, may('http://127.0.0.1:3131', headers)]).toEqual([headers, false]);
+  expect(may('https://brain.tail1234.ts.net', { 'x-forwarded-for': '100.101.2.3', 'x-forwarded-host': 'brain.tail1234.ts.net' })).toBe(true);
 });

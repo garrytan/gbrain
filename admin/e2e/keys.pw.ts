@@ -66,6 +66,10 @@ test('a key GBrain can use has a switch, and a shown key hides by itself', async
   await expect(page.locator('code')).toHaveText(SECOND);
   await page.clock.fastForward(31_000);
   await expect(page.locator('body')).not.toContainText(SECOND);
+  await page.getByRole('button', { name: 'Show Voyage', exact: true }).click();
+  await expect(page.locator('code')).toHaveText(SECOND);
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await expect(page.locator('body')).not.toContainText(SECOND);
 });
 
 test('a link to a key form opens it after signing in', async ({ page, brain }) => {

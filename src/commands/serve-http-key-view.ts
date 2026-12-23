@@ -7,6 +7,7 @@
  * a person are shown, never Google or chat sign-ins, which GBrain renews itself.
  */
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { buildProblemDetails, ConnectionProblemError } from '../core/creds/problem-details.ts';
 import type { CredentialVault } from '../core/creds/vault.ts';
@@ -18,26 +19,31 @@ import { CONNECTIONS_API_VERSION, hashSessionId, parseConnectionId } from './ser
 export const SHOW_KEYS_PUBLICLY_ENV = 'GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY';
 export type SavedKeyAction = 'show' | 'save' | 'replace' | 'switch_on' | 'switch_off' | 'remove';
 
-/** An address that only this computer, its local network or its tailnet can open. */
-function isPrivateAddress(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (host === 'localhost' || host === '::1' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.ts.net')) return true;
-  if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!v4) return false;
-  const [a, b] = [Number(v4[1]), Number(v4[2])];
+/** A name or an IP address that only this computer, its local network or its tailnet can open. Anything unclear is not. */
+function isPrivateAddress(value: string): boolean {
+  const host = value.trim().toLowerCase().replace(/^\[([^\]]*)\]$/, '$1').replace(/\.$/, '');
+  if (host === 'localhost' || /^(?:[a-z0-9-]+\.)+(?:localhost|local|ts\.net)$/.test(host)) return true;
+  const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(host);
+  const v4 = mapped?.[2] ? [parseInt(mapped[2], 16) >> 8, parseInt(mapped[2], 16) & 255] : (mapped?.[1] ?? host).split('.').map(Number);
+  if (isIP(host) === 6 && !mapped) return host === '::1' || /^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
+  if (!mapped && isIP(host) !== 4) return false;
+  const [a, b] = v4 as [number, number];
   return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
 }
 
+const withoutPort = (host: string): string => host.trim().replace(/^(\[[^\]]*\]|[^:]*):\d+$/, '$1');
+
 /**
- * Whether this request may see a key: the server's own address and the one the browser asked for are both private, and the
- * request didn't come in from the public internet through Tailscale Funnel, which marks it. A tunnel in front of a server
- * that thinks it's local shows in the second address. The owner can allow every address with the variable.
+ * Whether this request may see a key. The server's own address, the one the browser asked for, the computer the request
+ * comes from and everything a proxy says about those all have to be private, so a tunnel or a proxy in front of a server
+ * that thinks it's local still shows. Tailscale marks what comes in from the internet through Funnel. The owner can
+ * allow every address with the variable.
  */
-export function mayShowKeys(req: Pick<Request, 'headers'>, issuerUrl: URL, env: Record<string, string | undefined>): boolean {
+export function mayShowKeys(req: Pick<Request, 'headers'> & { socket?: { remoteAddress?: string } }, issuerUrl: URL, env: Record<string, string | undefined>): boolean {
   if (env[SHOW_KEYS_PUBLICLY_ENV]?.trim() === '1') return true;
-  const asked = URL.parse(`http://${req.headers.host ?? ''}`);
-  return isPrivateAddress(issuerUrl.hostname) && asked !== null && isPrivateAddress(asked.hostname) && req.headers['tailscale-funnel-request'] === undefined;
+  if (req.headers['tailscale-funnel-request'] !== undefined || req.headers.forwarded !== undefined) return false;
+  const named = ['x-forwarded-for', 'x-forwarded-host', 'x-real-ip', 'cf-connecting-ip'].flatMap(name => req.headers[name] ?? []).flatMap(value => value.split(','));
+  return [issuerUrl.hostname, req.headers.host ?? '', req.socket?.remoteAddress ?? '', ...named].every(address => isPrivateAddress(withoutPort(address)));
 }
 
 /** One row in the request log: which key, what was done, which web sign-in and when. Never the key. */
@@ -78,6 +84,8 @@ export function mountShowSavedKey(app: Express, deps: {
       } catch { // silent-read-ok: refused by name; the database error can hold connection details
         refuse('KEY_VIEW_NOT_LOGGED', 'The key was not shown, because GBrain could not write down that you looked at it.');
       }
+      const now = await deps.vault.get(credentialId);
+      if (now?.secret.token !== key) refuse('GENERATION_CONFLICT', 'This key was replaced or removed just now, so it was not shown.');
       deps.setSecurityHeaders(res, correlationId);
       res.status(200).type('application/json; charset=utf-8').send(JSON.stringify({ api_version: CONNECTIONS_API_VERSION, credential_id: credentialId, grant_generation: entry.meta.grant_generation ?? 0, secret: key }));
     } catch (error) {

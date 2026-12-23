@@ -112,7 +112,10 @@ function ShownKey({ id, name, allowed, csrf }: { id: string; name: string; allow
   const hide = () => { setSecret(undefined); setLeft(0); setCopied(false); };
   useEffect(() => {
     active.current = true;
-    return () => { active.current = false; };
+    const onHidden = () => { if (document.hidden) hide(); };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', hide);
+    return () => { active.current = false; document.removeEventListener('visibilitychange', onHidden); window.removeEventListener('pagehide', hide); };
   }, []);
   useEffect(() => {
     if (secret === undefined) return;
@@ -120,11 +123,12 @@ function ShownKey({ id, name, allowed, csrf }: { id: string; name: string; allow
     const tick = setInterval(() => { const next = Math.ceil((until - Date.now()) / 1000); if (next <= 0) hide(); else setLeft(next); }, 250);
     return () => clearInterval(tick);
   }, [secret]);
+  // In a hidden tab the timer above can stand still, so leaving the tab hides the key at once.
   const show = async () => {
     setLoading(true); setError('');
     try {
       const shown = await api.showSavedKey(id, csrf) as { secret: string };
-      if (active.current) { setLeft(SHOWN_SECONDS); setSecret(shown.secret); }
+      if (active.current && !document.hidden) { setLeft(SHOWN_SECONDS); setSecret(shown.secret); }
     } catch (cause) { if (active.current) setError(message(cause, 'The key could not be shown.')); }
     finally { if (active.current) setLoading(false); }
   };
