@@ -75,6 +75,7 @@ export const DRY_RUN_PREVIEWS: Readonly<Record<string, readonly PreviewForm[]>> 
   integrations: paths('install'),
   integrity: paths('auto'),
   jobs: [...paths('submit', 'prune', 'authorize-legacy'), { path: 'cancel', needs: ['--select'] }],
+  library: paths('index'),
   lint: ANY,
   loops: paths('drop sender', 'mute', 'unmute'),
   maintain: [{ not: ['--unschedule', '--unattended', '--status', '--purge'] }],
