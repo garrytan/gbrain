@@ -329,7 +329,8 @@ once a day, and after a week once a week. What OpenClaw no longer has can't come
 **Pages you changed stay yours.** A day whose page you deleted is not written again; restore the page to go on archiving
 that day. If you edited a page, the archive leaves it as it is, and later messages of that day follow in a further
 part (`-p2`, `-p3`), each written once and not changed again. The same happens when OpenClaw no longer shows a message
-the page has. Such a day reports `kept` until there is something new to add.
+the page has. Such a day reports `kept` until there is something new to add. A page you or an agent put at one of
+the day's part numbers stays too, and the archive takes the next free numbers.
 
 A run that stopped halfway through a day is finished by the next one. It reads the pages first, so what you changed or
 deleted in between stays that way. In a git checkout, a file you changed is yours to commit.

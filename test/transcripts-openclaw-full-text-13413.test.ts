@@ -1186,7 +1186,7 @@ for (const backend of testBackends()) describe(`openclaw full text in a git chec
     } as typeof engine.setConfig;
     try { await expect(run()).rejects.toThrow('stopped'); } finally { delete (engine as { setConfig?: unknown }).setConfig; }
     const dir = join(root, 'conversations/openclaw/2026-11-10');
-    const files = () => readdirSync(dir).map(f => join(dir, f)).filter(f => readFileSync(f, 'utf8').includes(' ' + name));
+    const files = () => readdirSync(dir).map(f => f.slice(0, -3)).sort().map(f => join(dir, f + '.md')).filter(f => readFileSync(f, 'utf8').includes(' ' + name));
     const [file] = files();
     const whole = name.includes('whole');
     writeFileSync(file!, save(whole ? readFileSync(file!, 'utf8') : readFileSync(file!, 'utf8').replace(/\*\*User\*\* \([^)]*\): take this out [^\n]*\n\n/, '')));
