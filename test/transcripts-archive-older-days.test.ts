@@ -172,6 +172,63 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     expect((await archivedPages(engine)).filter(p => !p.slug.startsWith('conversations/days/'))).toEqual(before.filter(p => !p.slug.startsWith('conversations/days/')));
   }, 120_000);
 
+  const INDEX = `conversations/days/${OLD}`;
+  const nothing = { readers: [staticReader('claude-code', [])] };
+
+  for (const kind of ['no folder', 'checkout'] as const) for (const how of ['only a deletion to record', 'new messages'] as const) test(`${kind}: a note under the name of a day index is left as it is by a run with ${how}`, async () => {
+    const run = await source(kind);
+    await run(`${OLD}T09:00:00Z`, first);
+    const slug = (await oldDay())[0]!.slug;
+    const read = async () => (kind === 'checkout' ? readFileSync(join(folder, `${INDEX}.md`), 'utf8') : (await archivedPages(engine)).find(p => p.slug === INDEX)!.body);
+    if (kind === 'checkout') writeFileSync(join(folder, `${INDEX}.md`), note);
+    else {
+      await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [INDEX]);
+      await op('put_page', { slug: INDEX, content: note });
+    }
+    const before = await read();
+    if (how === 'new messages') expect(await run(`${OLD}T13:00:00Z`, more)).toMatchObject({ errors: [], written: 1, index_pages: [] });
+    else {
+      await remove(slug);
+      const result = await run(`${OLD}T13:00:00Z`, more, nothing);
+      expect(result).toMatchObject({ errors: [], written: 0, index_pages: [] });
+      expect(result.info.join()).toContain(INDEX);
+    }
+    expect(await read()).toBe(before);
+  }, 120_000);
+
+  test('in a checkout a day index somebody is editing is left as it is until the change is committed, and one an earlier run could not commit is written', async () => {
+    const run = await source('checkout');
+    await run(`${OLD}T09:00:00Z`, first);
+    const file = join(folder, `${INDEX}.md`);
+    const saved = readFileSync(file, 'utf8');
+    const edited = `${saved}\nmy own line\n`;
+    writeFileSync(file, edited);
+    await remove((await oldDay())[0]!.slug);
+    expect((await run(`${OLD}T10:00:00Z`, first, nothing)).index_pages).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toBe(edited);
+    git('commit', '-q', '-m', 'my line', '--', `${INDEX}.md`);
+    expect((await run(`${OLD}T11:00:00Z`, first, { ...nothing, commitPaths: async () => { throw new Error('no commit now'); } })).errors).toHaveLength(1);
+    const uncommitted = readFileSync(file, 'utf8');
+    expect(uncommitted).not.toContain('my own line');
+    expect(git('show', `HEAD:${INDEX}.md`)).toContain('my own line');
+    expect(await run(`${OLD}T12:00:00Z`, first, nothing)).toMatchObject({ errors: [], index_pages: [INDEX] });
+    expect(git('show', `HEAD:${INDEX}.md`)).toBe(uncommitted.trim());
+  }, 120_000);
+
+  test('in a checkout the day index lists no day that was left out, and a run with nothing to write makes no commit', async () => {
+    const run = await source('checkout');
+    await run(`${OLD}T09:00:00Z`, first);
+    const slug = (await oldDay())[0]!.slug;
+    writeFileSync(join(folder, `${slug}.md`), note);
+    git('commit', '-qam', 'use the name for a note');
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+    const head = git('rev-parse', 'HEAD');
+    const before = readFileSync(join(folder, `${INDEX}.md`), 'utf8');
+    expect((await run(`${OLD}T13:00:00Z`, more)).days.map(d => d.status)).toEqual(['kept']);
+    expect(readFileSync(join(folder, `${INDEX}.md`), 'utf8')).toBe(before);
+    expect(git('rev-parse', 'HEAD')).toBe(head);
+  }, 120_000);
+
   test('in a checkout an edited day page still counts as the day, and one whose frontmatter is broken is reported and left as it is', async () => {
     const run = await source('checkout');
     await run(`${OLD}T09:00:00Z`, first);

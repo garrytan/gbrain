@@ -208,6 +208,26 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await pages()).toEqual([]);
   }, 120_000);
 
+  test.skipIf(!managed).each([['with', true], ['without', false]] as const)('a day whose first save was only accepted stays gone once it is deleted and past its restore window, %s a run in between', async (_, between) => {
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    consumer.doTick = async () => {};
+    const run = (at: string, opts: { backfill?: boolean; deadlineAtMs?: number } = {}) => local(() => runTranscriptArchive(engine, { ...(opts.backfill ? { mode: 'backfill' as const, from: '2026-11-09', to: '2026-11-14' } : { mode: 'run' as const }),
+      readers: [staticReader('claude-code', [conversation('claude-code', KEY, morning)])], now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }), ...(opts.deadlineAtMs ? { deadlineAtMs: opts.deadlineAtMs } : {}) }));
+    expect((await run('2026-11-10T09', { deadlineAtMs: Date.now() + 1_500 })).accepted).toBe(1);
+    delete consumer.doTick;
+    consumer.wake(true);
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the first save publishes' });
+    await remove((await pages())[0]!.slug, false);
+    if (between) expect((await run('2026-11-10T14')).days.map(d => d.status)).toEqual(['deleted']);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await engine.executeRaw('DELETE FROM pages WHERE deleted_at IS NOT NULL');
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+    for (const backfill of [false, true, true]) {
+      expect((await run('2026-11-14T09', { backfill })).days.map(d => d.status)).toEqual(backfill ? ['deleted'] : []);
+      expect(await pages()).toEqual([]);
+    }
+  }, 120_000);
+
   test.skipIf(managed)('a day deleted while the brain was personal stays gone when it becomes shared and archives into the owner\'s source', async () => {
     await engine.setConfig('brain.audience', 'personal');
     await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', ['conversations', home]);

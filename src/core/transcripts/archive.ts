@@ -1101,6 +1101,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   let indexWrites: DayWrite[] = [];
   if (writeMode === 'repo') {
     // A repo commit carries the last batch's days with their index pages, so a small run is one commit.
+    batch = await dropDeletedDays(engine, sourceId, batch, source.local_path);
     const view = new Map(ledger);
     const days = new Set(touched);
     for (const w of batch) if (w.ledger) { view.set(dayKey(w.ledger), w.ledger); days.add(w.outcome.day); }
@@ -1139,6 +1140,7 @@ function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerE
 function recordArchiveOutcomes(result: ArchiveRunResult, pending: ArchiveDayOutcome[], indexWrites: DayWrite[]): void {
   for (const w of indexWrites) {
     if (w.outcome.status === 'written' || w.outcome.status === 'accepted' || w.outcome.status === 'unchanged') result.index_pages.push(w.outcome.slug!);
+    else if (w.outcome.status === 'kept') result.info.push(w.outcome.message!);
     else if (w.outcome.status === 'error') result.errors.push({ harness: 'index', reader: 'day-index', code: w.outcome.code ?? 'archive_commit_failed', message: 'the day index ' + w.outcome.slug + ' was not written: ' + (w.outcome.message ?? 'no detail') });
   }
   pending.sort((a, b) => b.day.localeCompare(a.day));
@@ -1277,6 +1279,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const { sourceId, writeMode } = target;
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   writes = await dropDeletedDays(engine, sourceId, writes, writeMode === 'coordinator' ? null : target.root);
+  if (!writes.length) return;
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
   if (writeMode === 'repo') {
     if (recheck) await recheck();

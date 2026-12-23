@@ -138,6 +138,8 @@ imported with `gbrain transcripts ingest` stay. A chat that its own tool shorten
 itself no longer needs do not count as deleted. In a Git checkout, removing the file counts once the removal is committed,
 also on another computer; a missing or half-cloned folder deletes nothing. A page of something else that now has the name
 of a chat day is not the day: the archive leaves it as it is, and reports the day as `kept` when it would have saved it.
+The same goes for `conversations/days/<YYYY-MM-DD>`: a page of your own there, or an index file you changed and did not commit,
+stays as it is, and `run` says so.
 
 Messages you add to a deleted day later are not saved. `run` says how many there were, and for a purged day
 [`gbrain doctor`](memory-boundaries.md#new-messages-in-a-purged-conversation) does too.
