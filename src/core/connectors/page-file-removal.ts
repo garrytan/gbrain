@@ -40,7 +40,7 @@ function readsAsStamp(key: string, value: unknown): boolean {
  * Such a field must read as a stamp or be the one in `stored`, the page's frontmatter; null when the page's text may be
  * someone's own, because then the same words there prove nothing.
  */
-function plainFrontmatter(text: string, slug: string, stored: Record<string, unknown> | null): boolean {
+export function plainFrontmatter(text: string, slug: string, stored: Record<string, unknown> | null): boolean {
   const head = /^---\r?\n([^]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)?.[1];
   if (head === undefined) return false;
   const { type, title, tags, ...rest } = parseMarkdownHead(text).frontmatter;

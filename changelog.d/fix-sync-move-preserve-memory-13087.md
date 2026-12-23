@@ -12,6 +12,7 @@ important: data-loss
 - When an earlier version left a deleted page that still holds notes for an item with another page, each sync names it and how to restore it, until deleted pages are purged.
 - An access rule on a calendar month folder covers the pages named there, not every meeting in that month. Use a rule on `calendar/` for all of them.
 - On an unmanaged brain, a calendar, contact or email page with a tag you added keeps updating. Before, it stopped after the first update with `file_database_drift`.
+- On an unmanaged brain, a calendar, contact or email file with a comment in its frontmatter (`# …`) is left as it is, and sync asks you to move that line. Before, the next update dropped the comment.
 - Text you purged stays out when the event or contact goes back to it. Before, it could come back once you had added a fact or a private label to the page.
 - A Google contact is refused, with both copies left alone, when its stored page and its file name different contacts.
 - A page of your own that carries a contact's or event's ID, or has the name a cancelled event would have, is left alone. **If you changed the company, the role beside it or the opening lines of a contact's page, that page gets no more updates from sync.** It stays as you left it, and if the contact is renamed later, it gets a new page that is just as restricted.

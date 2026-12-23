@@ -1078,6 +1078,25 @@ describe('a name that is still held (managed brain)', () => {
 });
 
 describe('unmanaged brain only', () => {
+  for (const kind of ['calendar', 'google'] as const) {
+    test(`${kind}: a comment someone wrote in the frontmatter of the page's file is never lost to an update or a rename`, () => eachEngine(kind, false, async (b) => {
+      await b.sync([A]);
+      const file = join(b.dir, `${b.slug(A)}.md`);
+      const plain = readFileSync(file, 'utf8');
+      const edited = plain.replace('\n', '\n# Remember the umbrella on Thursday.\n');
+      writeFileSync(file, edited);
+      const renamed = { ...A, name: 'Alice Chen', day: 3 };
+      for (const step of [renamed, { ...A, note: 'Changed' }]) {
+        const { log } = await b.sync([step]);
+        expect(readFileSync(file, 'utf8')).toBe(edited);
+        expect(log).toContain("has a comment or a field that gbrain can't keep");
+      }
+      writeFileSync(file, plain);
+      expect((await b.sync([renamed])).failed).toBe(0);
+      expect(readFileSync(file, 'utf8')).toContain('Alice Chen');
+    }), TIMEOUT);
+  }
+
   test('apple: a contact deleted and added again under another name gets a new page, and the deleted one keeps everything and restores', () => eachEngine('apple', false, async (b) => {
     await b.sync([A, ...KEPT]);
     const slug = b.slug(A);
