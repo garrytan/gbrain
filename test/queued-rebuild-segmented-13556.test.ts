@@ -76,9 +76,9 @@ for (const backend of testBackends()) describe(`queued rebuilds of a page in seg
   }), 180_000);
   afterAll(async () => { await close?.(); });
 
-  const page = async () => {
+  const page = async (ending = '') => {
     const slug = `notes/large-${++seq}`;
-    await importFromContent(engine, slug, pageText(), { noEmbed: true });
+    await importFromContent(engine, slug, `${pageText()}\n${ending}\n`, { noEmbed: true });
     const ids: number[] = [];
     for (const [i, fact] of [BICYCLE, KITE].entries()) {
       const { id } = await engine.insertFact({ fact, kind: 'fact', entity_slug: slug, source: 'test', visibility: 'world' } as never, { source_id: 'default' });
@@ -111,6 +111,18 @@ for (const backend of testBackends()) describe(`queued rebuilds of a page in seg
     expect(before.length).toBeGreaterThan(100);
     expect(dropped.length).toBeLessThan(before.length / 5);
     expect(before.filter(row => after.has(row.id)).every(row => after.get(row.id))).toBe(true);
+  }, 120_000);
+
+  test('the rebuild keeps every code block that stands in the segment of the changed row', async () => {
+    const { slug, ids } = await page(Array.from({ length: 60 }, (_, i) => `\`\`\`js\nconst made${i} = ${i};\n\`\`\``).join('\n\n'));
+    const code = () => engine.executeRaw<{ chunk_text: string; language: string }>(`SELECT c.chunk_text, c.language FROM content_chunks c JOIN pages p ON p.id=c.page_id
+      WHERE p.slug=$1 AND c.chunk_source='fenced_code' ORDER BY c.chunk_text`, [slug]);
+    const before = await code();
+    expect(before).toHaveLength(60);
+    await lower(ids[0]!);
+    expect((await drainProjections(engine)).failed).toEqual([]);
+    expect(await claimsOf(engine, slug)).toEqual({ marked: [BICYCLE], plain: [KITE] });
+    expect(await code()).toEqual(before);
   }, 120_000);
 
   test('a write that keeps the passage of the changed row leaves it current', async () => {

@@ -43,7 +43,8 @@ export async function refreshFactsOccurrences(engine: BrainEngine, input: { sour
   for (const batch of factsBatches(input.rows)) {
     const read = await readRechunkPage(engine, input.pageId);
     if (!read || Number(read.body_generation) !== input.generation) return { chunks, stopped: 'moved' };
-    if (!(await planBatch(engine, read, batch, budget)).changed.length) continue;
+    const compared = { ...budget };
+    if (!(await planBatch(engine, read, batch, compared)).changed.length) { Object.assign(budget, compared); continue; }
     const staged = await engine.transaction(async tx => {
       await tx.lockPageKeys([{ sourceId: input.sourceId, slug: input.slug }]);
       const page = await readRechunkPage(tx, input.pageId);
