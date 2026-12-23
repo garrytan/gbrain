@@ -163,8 +163,14 @@ describe('CI runner routing', () => {
     expect(load('e2e.yml').jobs['coverage-full-report']!['runs-on']).toBe(report);
   });
 
-  test('small pull request checks use Ubicloud only for this repository\'s own branches, only without secrets or write rights, and one repository variable sends them back', () => {
-    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan' };
+  test('small pull request checks use Ubicloud only for this repository\'s own branches, and one repository variable sends them back', () => {
+    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'fix-wave-gate.yml': 'contributor-gate', 'fix-wave-closeout.yml': 'close-superseded', 'harness-check.yml': 'keyless' };
+    // These may hold more than a read-only token. Each one's own workflow test pins what it checks out.
+    const elevated: Record<string, { trigger?: true; write?: string[]; secrets?: string[] }> = {
+      'fix-wave-gate.yml': { trigger: true },
+      'fix-wave-closeout.yml': { write: ['pull-requests'] },
+      'harness-check.yml': { secrets: ['HARNESS_EVALS_READ_TOKEN'] },
+    };
     const own = 'garrytan/gbrain';
     const runner = (expression: string, repository: string, head: string | undefined, vars: Record<string, string>) =>
       runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace('github.event.pull_request.head.repo.full_name', 'head'), { github: { repository }, head, vars }, { timeout: 100 });
@@ -177,10 +183,13 @@ describe('CI runner routing', () => {
       expect(runner(expression, own, 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, 'outside-example/gbrain', 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
       expect(runner(expression, own, undefined, {}), `${file} without a pull request`).toBe('ubuntu-latest');
-      expect(Object.keys(workflow.on), file).not.toContain('pull_request_target');
-      expect(Object.values(job.permissions ?? workflow.permissions).every(access => access === 'read'), file).toBe(true);
-      expect(JSON.stringify(job), file).not.toContain('secrets.');
+      const { trigger = false, write = [], secrets = [] } = elevated[file] ?? {};
+      expect(Object.keys(workflow.on).includes('pull_request_target'), file).toBe(trigger);
+      expect(Object.entries(job.permissions ?? workflow.permissions).filter(([, access]) => access !== 'read').map(([scope]) => scope), file).toEqual(write);
+      expect([...new Set([...JSON.stringify(job).matchAll(/secrets\.(\w+)/g)].map(match => match[1]!))], file).toEqual(secrets);
     }
+    // Only an outside pull request gets the welcome comment, so it stays on GitHub.
+    expect(load('fix-wave-gate.yml').jobs['welcome-comment']!['runs-on']).toBe('ubuntu-latest');
   });
 
   test('read-only Linux jobs use Ubicloud on this repository, never for forks, and stay on GitHub where a later job has write access', () => {
@@ -216,7 +225,7 @@ describe('CI runner routing', () => {
       expect(JSON.stringify(job), label).not.toContain('secrets.');
     }
     // The nightly issue job checks out the commit the plan job names and can write issues; the TLA+ planner holds a token.
-    for (const [file, name] of [['upgrade-matrix.yml', 'summary'], ['upgrade-matrix.yml', 'issue'], ['tla-spec.yml', 'dynamic-ci'], ['harness-check.yml', 'keyless']] as const) {
+    for (const [file, name] of [['upgrade-matrix.yml', 'summary'], ['upgrade-matrix.yml', 'issue'], ['tla-spec.yml', 'dynamic-ci']] as const) {
       expect(load(file).jobs[name]!['runs-on'], `${file}:${name}`).toBe('ubuntu-latest');
     }
   });
