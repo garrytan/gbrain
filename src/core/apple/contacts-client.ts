@@ -21,6 +21,7 @@ import { isAbsolute } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
 import { socks5HttpGet } from '../net/socks5-http.ts';
 import { parseSocksProxy } from '../apple-contacts/source-config.ts';
+import { directFetch } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 import type { AppleContact, AppleContactChange, AppleContactsPage, AppleContactsSourceConfig, AppleLabeledValue } from '../apple-contacts/types.ts';
 
@@ -108,7 +109,7 @@ export function appleContactsHelper(opts: AppleContactsHelperOpts): AppleContact
         path, headers, signal: combined, maxBytes: MAX_RESPONSE_BYTES });
       return { status: res.status, text: res.body.toString('utf8') };
     }
-    const res = await fetch(`http://${where}${path}`, { method: 'GET', headers, redirect: 'manual', signal: combined });
+    const res = await directFetch(`http://${where}${path}`, { method: 'GET', headers, redirect: 'manual', signal: combined });
     return { status: res.status, text: await readBounded(res, path) };
   }
 
