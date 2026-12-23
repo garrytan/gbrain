@@ -16,9 +16,9 @@
  * `--only`/`--skip`, `--no-llm`, `--max-usd`, `--expect` and `--apply` flags,
  * so it is parsed here and dispatched before the kind check.
  */
-import { REPAIR_BOOLEAN_FLAGS } from '../core/cli-read-only.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { resetPreviewApprovalSuppressed, wasPreviewApprovalSuppressed } from '../core/read-only-state.ts';
+import { REPAIR_BOOLEAN_FLAGS } from '../core/repair-flags.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { clearHealthMemo } from '../core/health-memo.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
