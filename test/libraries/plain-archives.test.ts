@@ -3,7 +3,7 @@
  * runs that stop at the request limit.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LibraryCallerDescriptor } from '../../src/core/libraries/grants.ts';
@@ -60,11 +60,12 @@ describe('files that are not records', () => {
   test('a README, a .DS_Store and a macOS "._" file are passed over and named', async () => {
     store.putObject('.DS_Store', Buffer.from([0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31, 0, 0]));
     store.putObject('README.md', Buffer.from('# Relief depots\n\nScanned in 2019.\n'));
+    store.putObject('settings.json', Buffer.from('{\n  "scanner": "flatbed"\n}\n'));
     store.putObject('._a.jsonl', Buffer.from([0, 5, 0x16, 7, 0, 2, 0, 0]));
     store.putObject('a.jsonl', file('a'));
     const done = await index();
-    expect(done).toMatchObject({ status: 'indexed', documents_indexed: 1, objects_total: 4 });
-    expect(done.files_without_records).toEqual(['.DS_Store', '._a.jsonl', 'README.md']);
+    expect(done).toMatchObject({ status: 'indexed', documents_indexed: 1, objects_total: 5 });
+    expect(done.files_without_records).toEqual(['.DS_Store', '._a.jsonl', 'README.md', 'settings.json']);
     expect(await titles('sheltered refugees')).toEqual([title('a')]);
     expect((await search('zeppelin')).coverage.map((c) => c.state)).toEqual(['unknown_inventory']);
     expect((await index()).status).toBe('up_to_date');
@@ -76,6 +77,10 @@ describe('files that are not records', () => {
     await expect(index()).rejects.toThrow('b.jsonl');
     store.objects.delete('b.jsonl');
     store.putObject('records.txt', Buffer.from(`${record('c', 'whole')}\n${record('d', 'cut short').slice(0, 40)}\n`));
+    await expect(index()).rejects.toThrow('records.txt');
+    store.putObject('records.txt', Buffer.from(`\n${JSON.stringify({ title: 'Depot c', text: 'whole' })}\n${record('d', 'cut short').slice(0, 40)}\n`));
+    await expect(index()).rejects.toThrow('records.txt');
+    store.putObject('records.txt', Buffer.from(`${record('c', 'cut short').slice(0, 40)}\n`));
     await expect(index()).rejects.toThrow('records.txt');
   }, 60_000);
 
@@ -144,6 +149,32 @@ describe('runs and reruns', () => {
     store.putObject('a.jsonl', file('a', 'cured hams'));
     store.putObject('b.jsonl', file('b'));
     await expect(index()).rejects.toMatchObject({ code: 'library_stream_prefix_mismatch' });
+  }, 60_000);
+
+  test('a local archive is resumed without a request for each file, and a replaced file with the same size and time stops it', async () => {
+    const corpus = join(root, `${slug}-corpus`);
+    const local = `${slug}-local`;
+    mkdirSync(corpus);
+    writeFileSync(join(corpus, 'a.jsonl'), file('a', 'first text'));
+    utimesSync(join(corpus, 'a.jsonl'), 1_766_000_000, 1_766_000_000);
+    writeFileSync(join(corpus, 'b.jsonl'), record('b', 'cut short').slice(0, 40));
+    await attachLibraryHost(engine, { librarySlug: local, title: local, adapterId: 'wiki-revision-v1', backend: 'local', bucketUri: corpus, configuredBackupBucket: null, gbrainHome: home });
+    const run = () => indexLibraryHost(engine, { librarySlug: local, gbrainHome: home });
+    await expect(run()).rejects.toThrow('b.jsonl');
+
+    writeFileSync(join(corpus, 'new'), file('a', 'cured hams'));
+    utimesSync(join(corpus, 'new'), 1_766_000_000, 1_766_000_000);
+    expect(statSync(join(corpus, 'new')).size).toBe(statSync(join(corpus, 'a.jsonl')).size);
+    renameSync(join(corpus, 'a.jsonl'), join(root, `${slug}-old`));
+    renameSync(join(corpus, 'new'), join(corpus, 'a.jsonl'));
+    writeFileSync(join(corpus, 'b.jsonl'), file('b'));
+    await expect(run()).rejects.toMatchObject({ code: 'library_stream_prefix_mismatch' });
+
+    rmSync(join(corpus, 'a.jsonl'));
+    renameSync(join(root, `${slug}-old`), join(corpus, 'a.jsonl'));
+    const done = await run();
+    expect(done).toMatchObject({ status: 'indexed', objects_total: 2 });
+    expect(done.requests).toBeLessThan(5);
   }, 60_000);
 
   test('nothing is read again when only the listed time is more precise, and a changed or removed file is noticed', async () => {

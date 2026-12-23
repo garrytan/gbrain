@@ -535,7 +535,18 @@ function hasStagingObjectIdentityDiverged(
 function isUnchangedInListing(stObj: StagingObjectRow, listed: StorageObjectMeta | undefined): listed is StorageObjectMeta & { size: number } {
   if (!listed || listed.size !== stObj.size_bytes) return false;
   if (stObj.etag || listed.etag) return stObj.etag === listed.etag;
-  return stObj.mtime_ns !== null && listed.lastModifiedMs === Number(BigInt(stObj.mtime_ns) / 1_000_000n);
+  return Boolean(listed.mtimeNs && listed.ino) && stObj.mtime_ns === listed.mtimeNs && stObj.ino === listed.ino;
+}
+
+/** Whether the text is a single JSON value over several lines, such as a settings file, and not one record per line. */
+function isOneDocument(text: string): boolean {
+  if (!text.includes('\n')) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -545,13 +556,8 @@ function isUnchangedInListing(stObj: StagingObjectRow, listed: StorageObjectMeta
 async function isKeptBesideArchive(adapter: AsyncLibraryAdapter, key: string, bytes: Buffer): Promise<boolean> {
   if (bytes.subarray(0, 4).equals(APPLE_DOUBLE_MAGIC)) return true;
   if (ARCHIVE_FILE_RE.test(key) || isGzipBuffer(bytes)) return false;
-  const lineEnd = bytes.indexOf(0x0a);
-  try {
-    const first: unknown = JSON.parse(bytes.toString('utf8', 0, lineEnd === -1 ? bytes.byteLength : lineEnd));
-    if (first !== null && typeof first === 'object') return false;
-  } catch {
-    // Not a record
-  }
+  const text = bytes.toString('utf8').trim();
+  if (text.startsWith('{') && !isOneDocument(text)) return false;
   const sample = bytes.subarray(0, DETECT_SAMPLE_BYTES);
   return !(await adapter.detect({ keys: [key], sampleContents: { [key]: sample } })).matched;
 }
@@ -1047,7 +1053,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
     throw err;
   };
   try {
-    const allListed = await opts.storage.listWithMeta('', { maxPages: Math.max(1, maxRequests) });
+    const allListed = await opts.storage.listWithMeta('', { maxPages: Math.max(1, maxRequests), fileIdentity: true });
     const dataListed = allListed
       .filter((e) => e.key !== 'library.manifest.json')
       .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
