@@ -1237,7 +1237,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     // Copy facts (#4350): hot memory has no markdown mirror for
     // conversation facts, so skipping this table loses them permanently.
-    await emptyRefilledTables(sourceEngine, targetEngine);
+    const facts = await emptyRefilledTables(sourceEngine, targetEngine);
     console.log('Copying facts...');
     progress.start('migrate.copy_facts');
     factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1), true);
@@ -1314,7 +1314,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
           ? { database_url: targetConfig.database_url, database_path: undefined }
           : { database_path: targetConfig.database_path, database_url: undefined }),
       };
-      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { ...manifest, run, key: makeManifestKey }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
+      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { ...manifest, run, facts, key: makeManifestKey }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
     }
     if (configSwitched) {
       // An exported connection-string env var overrides the file config for

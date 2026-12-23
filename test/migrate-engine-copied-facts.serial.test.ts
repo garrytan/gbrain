@@ -192,6 +192,7 @@ test('a page edited between the look at it and its copy is copied again by the n
 test.each([
   ['made private', "UPDATE facts SET visibility = 'private'", []],
   ['withdrawn', 'UPDATE facts SET expired_at = now()', []],
+  ['ended', "UPDATE facts SET valid_until = '2026-01-01'", []],
   ['added', "INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source) VALUES ('default', 'a later fact', 'fact', 'notes/kept', 'world', 'test')", []],
   ['removed', 'DELETE FROM facts', ['--force']],
 ] as Array<[string, string, string[]]>)('a fact %s after the facts were copied stops the switch, and the next run gets it right', async (_what, change, extra) => {

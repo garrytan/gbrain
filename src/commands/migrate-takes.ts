@@ -113,6 +113,8 @@ interface CopiedPages {
   purge_count?: string;
   completed_slugs: readonly string[];
   source_states?: Readonly<Record<string, string>>;
+  /** The source's facts just before they were read for the copy, from `emptyRefilledTables`. */
+  facts?: string;
   page_digests?: Readonly<Record<string, string>>;
   key: (sourceId: string, slug: string) => string;
 }
@@ -142,18 +144,12 @@ async function changedDuringCopy(source: BrainEngine, move: CopiedPages): Promis
   }).map(p => `${p.source_id}/${p.slug}`);
 }
 
-/** What decides who gets a fact, and whether it still holds, in one value for the whole table. The copy keeps fact ids. */
-async function factsDigest(engine: BrainEngine, columns: readonly string[]): Promise<string | undefined> {
-  const row = columns.map(c => c === 'expired_at' ? 'expired_at IS NULL' : c).join(', ');
-  return (await engine.executeRaw<{ digest: string }>(`SELECT count(*) || ' ' || COALESCE(md5(string_agg(md5(jsonb_build_array(${row})::text), '' ORDER BY id)), '') AS digest FROM facts`))[0]?.digest;
-}
-
-/** Whether a fact was added, removed, withdrawn or shown to other people on either side after the facts were copied. The next run copies them all again. */
-async function factsChanged(source: BrainEngine, target: BrainEngine): Promise<boolean> {
+/** What decides who gets each fact, and whether it still holds, in one value for the whole table. */
+async function factsState(source: BrainEngine): Promise<string | undefined> {
   const has = new Set(await tableColumns(source, 'facts'));
-  if (has.size === 0) return false;
-  const columns = ['id', 'source_id', 'fact', 'entity_slug', 'visibility', 'expired_at', 'source_markdown_slug', 'source_session'].filter(c => has.has(c));
-  return await factsDigest(source, columns) !== await factsDigest(target, columns);
+  if (has.size === 0) return undefined;
+  const row = ['id', 'source_id', 'fact', 'entity_slug', 'visibility', 'expired_at', 'valid_until', 'source_markdown_slug', 'source_session'].filter(c => has.has(c)).join(', ');
+  return (await source.executeRaw<{ state: string }>(`SELECT count(*) || ' ' || COALESCE(md5(string_agg(md5(jsonb_build_array(${row})::text), '' ORDER BY id)), '') AS state FROM facts`))[0]?.state;
 }
 
 const PURGED_MEANWHILE = 'Something was permanently removed from this brain since the migration started, and the new database may still have it.';
@@ -170,8 +166,9 @@ const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
  * Empties those tables, so the copy can fill them again. Throws, and deletes nothing, when one has a row this brain
  * doesn't, because that may be the only copy, or a fact that was made private or withdrawn there only. Nobody else writes to them between that check and the delete, and the copy
  * itself deletes nothing: a row added later stays, and if its id is one the copy needs, the refused row stops the switch.
+ * Returns the state of the source's facts, so the switch can tell whether they changed since: the next run copies them all again.
  */
-export async function emptyRefilledTables(source: BrainEngine, target: BrainEngine): Promise<void> {
+export async function emptyRefilledTables(source: BrainEngine, target: BrainEngine): Promise<string | undefined> {
   await target.transaction(async tx => {
     await readCommitted(tx);
     await tx.executeRaw(`LOCK TABLE ${REFILLED.map(t => t.table).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
@@ -188,6 +185,7 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
     }
     for (const { table } of REFILLED) await tx.executeRaw(`DELETE FROM ${table}`);
   });
+  return factsState(source);
 }
 
 /**
@@ -386,7 +384,7 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         if (gone.length > 0) throw stopSwitch(`${onlyOnTarget(gone)} Run the migration again`);
         const changed = await changedDuringCopy(stx, move);
         if (changed.length > 0) throw stopSwitch(`${changed.length} page(s) changed on this brain while the move ran, such as ${changed[0]}. Run the migration again, and it copies them again`);
-        if (await factsChanged(stx, tx)) throw stopSwitch('facts changed on this brain while the move ran. Run the migration again, and it copies them again');
+        if (await factsState(stx) !== move.facts) throw stopSwitch('facts changed on this brain while the move ran. Run the migration again, and it copies them again');
         await assertReadRulesCanMove(stx, 'The move stopped before the switch, so this brain stays in use.');
         await copyOwnerOnlyMarks(stx, tx, hasTakes);
         if (hasTakes) {
