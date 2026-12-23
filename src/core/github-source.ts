@@ -955,8 +955,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   if (existing) assertInlineBody(existing, 'GitHub connector materialization');
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
-  // A deletion at the source leaves a file only when it holds the user's own text (#13395), also text no saved version shows,
-  // so the hidden page of that item must not vouch for the file.
+  // A file left by a deletion at the source holds the user's own text (#13395), so the item's hidden page must not vouch for it.
   const guard = await replaceableFile(deps.engine, deps.sourceId, slug, filePath, undefined, { skipGoneAtSource: true });
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
