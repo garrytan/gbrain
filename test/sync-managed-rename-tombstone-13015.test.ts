@@ -2561,6 +2561,105 @@ for (const backend of testBackends()) {
       }
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 9 (red-team#1): confirmed Git rename destination exempts origin through delete valve despite exact-blob tombstone twin without leaking allowance to unrelated deletes', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      const { selectPurgeCandidates } = await import('../src/core/persistence/purge-deleted.ts');
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const bodyA = note('P9 Claimless Twin Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nExact bytes copied into a claimless sync-deleted tombstone.');
+      const bodyB = note('P9 Direct Twin Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nExact bytes copied into a direct sync-deleted tombstone.');
+      const bodyC = note('P9 Shared Blob Pair', 'Identical bytes shared between a renamed page and an unrelated deleted page.');
+      writeFileSync(join(root, 'notes/p9-src-a.md'), bodyA);
+      writeFileSync(join(root, 'notes/p9-twin-a.mdx'), note('Old P9 Twin A', 'Sync-deleted .mdx tombstone.'));
+      writeFileSync(join(root, 'notes/p9-src-b.md'), bodyB);
+      writeFileSync(join(root, 'notes/p9-twin-b.md'), note('Old P9 Twin B', 'Sync-deleted direct .md tombstone.'));
+      writeFileSync(join(root, 'notes/p9-a-move-c.md'), bodyC);
+      writeFileSync(join(root, 'notes/p9-z-del-c.md'), bodyC);
+      await commitAll(root, 'seed r5 pass 9 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 6 });
+
+      const srcA = (await pageRow(engine, 'notes/p9-src-a'))!;
+      const twinA = (await pageRow(engine, 'notes/p9-twin-a'))!;
+      const srcB = (await pageRow(engine, 'notes/p9-src-b'))!;
+      const twinB = (await pageRow(engine, 'notes/p9-twin-b'))!;
+      const moveC = (await pageRow(engine, 'notes/p9-a-move-c'))!;
+      const delC = (await pageRow(engine, 'notes/p9-z-del-c'))!;
+      await uploadAttachment(storageCtx, root, 'notes/p9-src-a', 'p9-a.txt', 'p9-a att');
+      await uploadAttachment(storageCtx, root, 'notes/p9-src-b', 'p9-b.txt', 'p9-b att');
+      await uploadAttachment(storageCtx, root, 'notes/p9-a-move-c', 'p9-mc.txt', 'p9-mc att');
+      await uploadAttachment(storageCtx, root, 'notes/p9-z-del-c', 'p9-dc.txt', 'p9-dc att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/p9-twin-a.mdx', 'notes/p9-twin-b.md');
+      await commitAll(root, 'sync-delete p9-twin-a.mdx and p9-twin-b.md');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Case 9A (exact red-team#1 repro): claimless .mdx->.md tombstone copy + edited git mv src->dest at max_deletes=0.
+      writeFileSync(join(root, 'notes/p9-twin-a.md'), bodyA);
+      await commitAll(root, 'restore claimless p9-twin-a.md with p9-src-a exact bytes');
+      await gitAsync(root, 'mv', 'notes/p9-src-a.md', 'notes/p9-dest-a.md');
+      writeFileSync(join(root, 'notes/p9-dest-a.md'), note('P9 Claimless Twin Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nExact bytes copied into a claimless sync-deleted tombstone.\nEdited at dest.'));
+      await gitAsync(root, 'add', 'notes/p9-dest-a.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res9A = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res9A.deleted).toBe(0);
+        expect(res9A.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/p9-dest-a'))?.id).toBe(srcA.id);
+        expect((await pageRow(engine, 'notes/p9-dest-a'))?.source_path).toBe('notes/p9-dest-a.md');
+        expect((await pageRow(engine, 'notes/p9-twin-a'))?.id).toBe(twinA.id);
+        expect(await pageRow(engine, 'notes/p9-src-a')).toBeNull();
+        const f9A = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p9-a.txt']);
+        expect(f9A.map(r => r.page_slug)).toEqual(['notes/p9-dest-a']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await commitAll(root, 'commit p9-dest-a');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ deleted: 0 });
+      expect((await selectPurgeCandidates(engine, 0, { automatic: true })).candidates.map(c => c.slug)).not.toContain('notes/p9-src-a');
+
+      // Case 9B: direct sync-deleted tombstone restored at original path with src-b exact bytes + edited git mv src-b->dest-b at max_deletes=0.
+      writeFileSync(join(root, 'notes/p9-twin-b.md'), bodyB);
+      await commitAll(root, 'restore direct p9-twin-b.md with p9-src-b exact bytes');
+      await gitAsync(root, 'mv', 'notes/p9-src-b.md', 'notes/p9-dest-b.md');
+      writeFileSync(join(root, 'notes/p9-dest-b.md'), note('P9 Direct Twin Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nExact bytes copied into a direct sync-deleted tombstone.\nEdited at dest.'));
+      await gitAsync(root, 'add', 'notes/p9-dest-b.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res9B = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res9B.deleted).toBe(0);
+        expect(res9B.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/p9-dest-b'))?.id).toBe(srcB.id);
+        expect((await pageRow(engine, 'notes/p9-twin-b'))?.id).toBe(twinB.id);
+        const f9B = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p9-b.txt']);
+        expect(f9B.map(r => r.page_slug)).toEqual(['notes/p9-dest-b']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await commitAll(root, 'commit p9-dest-b');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ deleted: 0 });
+
+      // Case 9C: confirmed fresh Git rename of p9-a-move-c->p9-dest-c must NOT leak an extra arriving allowance to unrelated exact-blob delete p9-z-del-c at max_deletes=0.
+      await gitAsync(root, 'mv', 'notes/p9-a-move-c.md', 'notes/p9-dest-c.md');
+      await gitAsync(root, 'rm', '-q', 'notes/p9-z-del-c.md');
+      await commitAll(root, 'rename p9-a-move-c and delete identical-blob p9-z-del-c');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res9C = await performManagedSync(engine, SYNC_OPTS);
+        expect(res9C.deleted).toBe(0);
+        expect(res9C.renamed).toBe(1);
+        expect(res9C.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/p9-dest-c'))?.id).toBe(moveC.id);
+        expect((await pageRow(engine, 'notes/p9-z-del-c'))?.id).toBe(delC.id);
+        expect((await pageRow(engine, 'notes/p9-z-del-c'))?.deleted_at).toBeNull();
+        const f9Mc = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p9-mc.txt']);
+        const f9Dc = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p9-dc.txt']);
+        expect(f9Mc.map(r => r.page_slug)).toEqual(['notes/p9-dest-c']);
+        expect(f9Dc.map(r => r.page_slug)).toEqual(['notes/p9-z-del-c']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));
