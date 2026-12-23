@@ -7,13 +7,14 @@
  * Fails when: the verdict is applied by row number alone, or the window holds takes that no score reads.
  * Seams: the phase's injected judge and evidence retriever. PGLite, and Postgres through testBackends().
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine, Take, TakeBatchInput } from '../src/core/engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { defaultJudge, runPhaseGradeTakes, type GradeTakesOpts, type JudgeFn, type JudgeVerdict } from '../src/core/cycle/grade-takes.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { guardTakeRows } from '../src/core/trust/fence-guard.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -52,6 +53,8 @@ for (const kind of testBackends()) {
       }
     }, 120_000);
     afterAll(async () => { await watcher?.end(); await close?.(); });
+    // put_page starts a background worker that locks each new page once to index it; left running, it holds a later test's page.
+    afterEach(() => disposePersistenceConsumer(engine));
     beforeEach(async () => {
       await engine.executeRaw('DELETE FROM take_grade_cache');
       await engine.executeRaw('DELETE FROM takes');
@@ -137,6 +140,7 @@ for (const kind of testBackends()) {
       const put = (claim: string, expected_revision?: unknown) => operationsByName.put_page!.handler(ctx, { slug, ...(expected_revision ? { expected_revision } : {}), content: `---\ntype: note\ntitle: Race\n---\n${TAKES_FENCE_BEGIN}\n`
         + `| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n| 1 | ${claim} | bet | alice-example | 0.7 | 2020-01 | test |\n${TAKES_FENCE_END}\n` });
       await put(CLAIM);
+      await disposePersistenceConsumer(engine);
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
       const [stored] = await engine.executeRaw<{ page_id: number }>('SELECT page_id FROM takes');
       const rewrite = () => editor === 'put_page' ? put(EDITED, revision) : engine.addTakesBatch([row({ page_id: stored!.page_id, claim: EDITED })]);
@@ -174,8 +178,7 @@ for (const kind of testBackends()) {
         const lockPageKeys = tx.lockPageKeys.bind(tx);
         tx.lockPageKeys = (async (...args: Parameters<BrainEngine['lockPageKeys']>) => {
           const locked = await lockPageKeys(...args);
-          // An earlier test's page effects also run through this engine and lock their own page.
-          if (edit || !args[0].some(key => key.slug === `notes/judged-claim-${n}`)) return locked;
+          if (edit) return locked;
           engine.transaction = transaction;
           edit = engine.addTakesBatch([row({ claim: EDITED }), row({ row_num: 2, claim: 'A new take' })]).then(() => null, (err: unknown) => err);
           for (let i = 0; i < 200; i++) {
