@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, findPendingRename, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, isHeldRenameCurrent, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -271,6 +271,14 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
+  if (holds && !holds.active) {
+    const pending = findPendingRename(holds, from, to);
+    if (pending && !(await isHeldRenameCurrent(engine, holds.sourceId, pending))) {
+      failedFiles.push({ path: to, error: `${to} is a rename of page ${pending.slug}, which changed after the rename was recorded; not overwritten under sync.holds=fail.` });
+      progress.tick(1, newSlug);
+      return undefined;
+    }
+  }
   // #3056: the cheap rename is OBSERVED, not assumed. A zero-row UPDATE
   // doesn't throw, and a thrown collision used to be swallowed by an
   // empty catch — both fell through to importFile, which created/updated
@@ -324,7 +332,7 @@ async function applyRename(
   }
   if (renameOutcome === 'live_destination' && oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)
     && classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from }) === true) {
-    if (!(await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug, reason: 'origin_unknown' }))) {
+    if (!(await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug, reason: 'origin_unknown', key: 'live_destination' }))) {
       failedFiles.push(storageInvalidRenameFailure({ from, to, oldSlug, reason: 'origin_unknown' }));
     }
     progress.tick(1, newSlug);

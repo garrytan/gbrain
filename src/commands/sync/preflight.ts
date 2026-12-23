@@ -55,10 +55,10 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
-import { applyPreflightDbOnlyProtection, classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope, type StorageInvalidRename } from './db-only.ts';
+import { applyPreflightDbOnlyProtection, classicDbOnlyVerdict, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, type ClassicDbOnlyScope, type StorageInvalidRename } from './db-only.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
-import { applyHoldsToManifest, heldRenameOriginsMap, markUndoneRenames, holdStorageInvalidRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { applyHoldsToManifest, extendRenameOrigins, heldRenameOriginsMap, markUndoneRenames, holdStorageInvalidRenames, holdUnreadableRenames, planHoldRescreen, reconcileOriginUnknownHolds, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
@@ -323,6 +323,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       storageInvalidFailures = await holdStorageInvalidRenames(engine, holds, syncImportRoot, storageInvalidRenames);
       await redecideUnreadableRenames(engine, holds, syncImportRoot, filtered, pair => redecideHeldRename(engine, gitContextRoot, pin,
         { ...pair, gitTo: sourceRootMode ? `${syncScopeRelPath}/${pair.to}` : pair.to }, { sourceId: holds.sourceId, sourcePathOf: scopeRel }));
+      storageInvalidFailures.push(...await reconcileOriginUnknownHolds(engine, holds, syncImportRoot, filtered));
     }
     applyHoldsToManifest(holds, filtered);
   } else if (!opts.dryRun && storageInvalidRenames.length > 0) {
@@ -1050,10 +1051,7 @@ async function resolveWorkingTreeScope(
   // scoped source thinks in), same form runImport matches on full sync.
   const scopeRel = (p: string): string =>
     scoped && p.startsWith(syncScopeRelPath + '/') ? p.slice(syncScopeRelPath.length + 1) : p;
-  // #6729: an imported dirty tree's inexact renames are confirmed (base HEAD, target the working tree) before any
-  // filter reads them; a manifest only counted as drift decomposes its renames anyway.
-  if (importWorkingTree) workingTreeManifest = await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, workingTreeManifest,
-    { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable, heldRenameOrigins: heldRenameOriginsMap(holds) });
+  // #6729/#13034: workingTreeManifest renames are confirmed inside computeFilteredDelta AFTER committed renames so committed moves feed into heldRenameOrigins.
   const includedPaths = company ? new Set(company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => entry.path)) : null;
   const storedPaths = company ? new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND source_path IS NOT NULL', [opts.sourceId!])).map(page => page.source_path)) : null;
   const isSelectedForRun = (path: string, options?: Parameters<typeof isSyncable>[1]): boolean => company
@@ -1185,8 +1183,10 @@ async function computeFilteredDelta(
     );
     return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
   }
-  const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active, heldRenameOrigins: heldRenameOriginsMap(holds) });
-  const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
+  const baseHeldOrigins = heldRenameOriginsMap(holds);
+  const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active, heldRenameOrigins: baseHeldOrigins });
+  const confirmedWt = importWorkingTree ? await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, workingTreeManifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active, heldRenameOrigins: extendRenameOrigins(baseHeldOrigins, confirmed.renamed, scopeRel) }) : workingTreeManifest;
+  const manifest = importWorkingTree ? mergeSyncManifests(confirmed, confirmedWt, { isPathAbsent: p => isOriginAbsentOnDisk(gitContextRoot, p) }) : confirmed;
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));
     manifest.deleted.push(...manifest.renamed.map(rename => rename.from));
@@ -1227,7 +1227,7 @@ async function computeFilteredDelta(
   // #12406: a rename whose from-path lies outside the source's folder carries no page of this source, so its destination is
   // imported as a new page. A pair whose identity could not be read needs no hold then either.
   const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
-  const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? confirmedWt.heldRenames ?? [] : [])];
   const filtered: SyncManifest = {
     added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
     modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
@@ -1279,7 +1279,7 @@ async function computeFilteredDelta(
   // #13034 (#7324/#8007 parity): protect db_only deletes/renames before working-tree valve.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
   const { storageInvalidKeptCount, storageInvalidRenames } = !company
-    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin }, holds, manifest.downgradedRenames)
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin, includeWorkingTree: importWorkingTree }, holds, manifest.downgradedRenames)
     : { storageInvalidKeptCount: 0, storageInvalidRenames: [] };
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the

@@ -231,7 +231,19 @@ export async function finalizeIncrementalSync(
   // #5988: a deleted or renamed-away held file clears its hold; so does one
   // whose file is gone or no longer synced. A failed delete keeps it.
   const failedPaths = new Set(run.failedFiles.map(f => f.path));
-  await settleLegacyHolds(engine, plan.holds, [...filtered.deleted.filter(p => !run.dbOnlyKeptPaths.has(p)), ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+  if (failedPaths.size > 0 && plan.holds) {
+    for (let i = plan.holds.gone.length - 1; i >= 0; i--) {
+      if (plan.holds.existing.get(plan.holds.gone[i]!)?.meta.rename_from) plan.holds.gone.splice(i, 1);
+    }
+  }
+  const carriedCleared = plan.holds
+    ? [...plan.holds.carriedFrom.entries()].filter(([to]) => !failedPaths.has(to)).map(([, from]) => from)
+    : [];
+  await settleLegacyHolds(engine, plan.holds, [
+    ...filtered.deleted.filter(p => !run.dbOnlyKeptPaths.has(p) && !failedPaths.has(p)),
+    ...filtered.renamed.filter(r => !failedPaths.has(r.to) && !failedPaths.has(r.from)).map(r => r.from),
+    ...carriedCleared,
+  ]);
 
   const elapsed = Date.now() - start;
 

@@ -13,6 +13,8 @@ export interface ClassicDbOnlyScope {
   readonly gitContextRoot: string;
   readonly syncScopeRoot: string;
   readonly slugRootMode: SlugRootMode;
+  inheritedLabelsByPath?: ReadonlyMap<string, Record<string, unknown>>;
+  vacatedOrigins?: ReadonlySet<string>;
 }
 
 export interface ClassicDbOnlyVerdictOpts {

@@ -8,7 +8,7 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { applyImportIdentityMove, decideImportIdentity, collidingSlugOwner, skipOnProtectedDbOnlySlugCollision, fileOriginUri } from './import-identity.ts';
+import { applyImportIdentityMove, decideImportIdentity, collidingSlugOwner, skipOnProtectedDbOnlySlugCollision, fileOriginUri, mergeStrictestAccessLabels } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
@@ -430,7 +430,7 @@ export async function importFromContent(
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
-    if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
+    if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter); const inheritedLabels = opts.sourcePath ? opts.dbOnlyScope?.inheritedLabelsByPath?.get(opts.sourcePath) : undefined; if (inheritedLabels) mergeStrictestAccessLabels(parsed.frontmatter, inheritedLabels);
 
     const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
     if (collisionOwner) {
@@ -610,7 +610,7 @@ export async function importFromContent(
       return { slug: identity.dupSlug, status: 'skipped', chunks: 0, parsedPage, ...fenceFields };
     }
     if (identity.kind === 'shared_id') {
-      if (identity.inheritLabelsFrom && (!existing || existing.deleted_at)) { carryStoredDbOnlyLabels(parsed.frontmatter, identity.inheritLabelsFrom); hash = contentHash(parsedPage); }
+      if (identity.inheritLabelsFrom) { mergeStrictestAccessLabels(parsed.frontmatter, identity.inheritLabelsFrom); hash = contentHash(parsedPage); }
       process.stderr.write(
         `[import] WARNING: ${opts.sourcePath ?? slug} shares frontmatter.id=${fmIdStr} with ${identity.dupSlug} ` +
         `but its content differs. Indexing both.\n`

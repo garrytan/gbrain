@@ -18,7 +18,9 @@ import {
 } from './persistence/source-storage.ts';
 import { slugifyPath } from './sync.ts';
 import { normalizeSlug } from './utils.ts';
+import { hasReaders, NOBODY, normalizeReaders } from './access/principals.ts';
 import { LABEL_KEYS, READERS_KEY } from './persistence/label-edit.ts';
+import { PRIVACY_ALIASES } from './search/private-visibility.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -93,25 +95,58 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   };
 }
 
-function mergeInheritedLabels(target: Record<string, unknown>, fm: Record<string, unknown>): boolean {
+function isEnforcedPrivateValue(key: string, value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const lower = value.trim().toLowerCase();
+  if (key === 'visibility') return lower === 'private';
+  return PRIVACY_ALIASES[key]?.includes(lower) ?? false;
+}
+
+function isPrivacyPrivateFrontmatter(fm: Record<string, unknown>): boolean {
+  if (isEnforcedPrivateValue('visibility', fm.visibility)) return true;
+  if (fm.visibility != null) return false;
+  return Object.keys(PRIVACY_ALIASES).some(k => isEnforcedPrivateValue(k, fm[k]));
+}
+
+export function isRestrictedFrontmatter(fm: Record<string, unknown> | null | undefined): boolean {
+  if (!fm) return false;
+  return hasReaders(fm) || isPrivacyPrivateFrontmatter(fm);
+}
+
+/**
+ * Exact meet (strictest-wins merge) of page access labels: visibility +
+ * PRIVACY_ALIASES (access/confidentiality) and canonical readable_by principal
+ * intersection (scalar, array, or empty/malformed -> deny-all []).
+ */
+export function mergeStrictestAccessLabels(target: Record<string, unknown>, source: Record<string, unknown>): boolean {
   let found = false;
+  const wasPrivate = isPrivacyPrivateFrontmatter(target) || isPrivacyPrivateFrontmatter(source);
   for (const key of LABEL_KEYS) {
-    const val = fm[key];
+    const val = source[key];
     if (val === undefined || val === null || val === '') continue;
     found = true;
     const prev = target[key];
-    if (prev === undefined || String(val).toLowerCase() === 'private') target[key] = val;
+    if (prev === undefined || (isEnforcedPrivateValue(key, val) && !isEnforcedPrivateValue(key, prev))) {
+      target[key] = val;
+    }
   }
-  const readers = fm[READERS_KEY];
-  if (Array.isArray(readers) && readers.length > 0) {
+  if (wasPrivate && !isPrivacyPrivateFrontmatter(target)) {
+    target.visibility = 'private';
     found = true;
-    if (target[READERS_KEY] === undefined) {
-      target[READERS_KEY] = readers;
-    } else if (Array.isArray(target[READERS_KEY])) {
-      const prevSet = new Set((target[READERS_KEY] as unknown[]).map(String));
-      const inter = readers.filter(r => prevSet.has(String(r)));
-      if (inter.length > 0) target[READERS_KEY] = inter;
-      else { delete target[READERS_KEY]; target.visibility = 'private'; }
+  }
+  if (hasReaders(source)) {
+    found = true;
+    const srcReaders = normalizeReaders(source)!;
+    if (!hasReaders(target)) {
+      target[READERS_KEY] = srcReaders.includes(NOBODY) ? [] : srcReaders;
+    } else {
+      const dstReaders = normalizeReaders(target)!;
+      if (srcReaders.includes(NOBODY) || dstReaders.includes(NOBODY)) {
+        target[READERS_KEY] = [];
+      } else {
+        const dstSet = new Set(dstReaders);
+        target[READERS_KEY] = srcReaders.filter(r => dstSet.has(r));
+      }
     }
   }
   return found;
@@ -134,18 +169,14 @@ async function collectProtectedAbsentIdLabels(
   );
   const merged: Record<string, unknown> = {};
   let anyLabel = false;
-  let sawUnrestrictedPrivate = false;
   for (const row of rows) {
     if (!row.source_path || row.source_path === sourcePath || !row.frontmatter) continue;
     const origin = await recordedOrigin(engine, sourceId, row as Page, row.source_path);
     if (!origin || existsSync(origin.file) || canonicalPath(origin.root) !== canonicalPath(sourceRoot)) continue;
     const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
     if (!scope || !hasClassicDbOnlyConfig(scope) || classicDbOnlyVerdict(scope, row.slug, { recordedPath: row.source_path }) === false) continue;
-    const fm = row.frontmatter as Record<string, unknown>;
-    if (String(fm.visibility ?? '').toLowerCase() === 'private' && fm[READERS_KEY] == null) sawUnrestrictedPrivate = true;
-    if (mergeInheritedLabels(merged, fm)) anyLabel = true;
+    if (mergeStrictestAccessLabels(merged, row.frontmatter as Record<string, unknown>)) anyLabel = true;
   }
-  if (sawUnrestrictedPrivate) delete merged[READERS_KEY];
   return anyLabel ? merged : undefined;
 }
 

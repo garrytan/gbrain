@@ -71,19 +71,37 @@ function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
 }
 
-/** Merges a sequential working-tree manifest onto a commit-range manifest (composing two-step renames `a -> b` + `b -> c` into `a -> c`). */
-export function mergeSyncManifests(into: SyncManifest, from: SyncManifest): SyncManifest {
+/** Merges a sequential working-tree manifest onto a commit-range manifest (composing two-step renames `a -> b` + `b -> c` into `a -> c` when `b` is vacated). */
+export function mergeSyncManifests(
+  into: SyncManifest,
+  from: SyncManifest,
+  opts?: { isPathAbsent?: (path: string) => boolean },
+): SyncManifest {
   const downgradedRenames = [...(into.downgradedRenames ?? []), ...(from.downgradedRenames ?? [])];
   const intoByTo = new Map(into.renamed.map((r, i) => [r.to, { r, i }]));
+  const fromPresent = new Set([...from.added, ...from.modified]);
   const consumedInto = new Set<number>();
   const composedFrom: SyncManifest['renamed'] = [];
   const cancelledModified: string[] = [];
   const consumedIntermediate = new Set<string>();
+  const extraAdded: string[] = [];
   const extraDeleted: string[] = [];
   const fromDeletedSet = new Set(from.deleted);
+  const isVacated = (p: string): boolean => !fromPresent.has(p) && (!opts?.isPathAbsent || opts.isPathAbsent(p));
   for (const r of from.renamed) {
     const prev = intoByTo.get(r.from);
     if (!prev) { composedFrom.push(r); continue; }
+    if (!isVacated(r.from)) {
+      extraAdded.push(r.to);
+      downgradedRenames.push({
+        from: prev.r.from,
+        to: r.to,
+        similarity: r.similarity ?? 100,
+        reason: 'no_identity_signal',
+        read: { from: 'commit', to: 'working_tree' },
+      });
+      continue;
+    }
     consumedInto.add(prev.i);
     consumedIntermediate.add(r.from);
     if (prev.r.from === r.to) {
@@ -101,7 +119,7 @@ export function mergeSyncManifests(into: SyncManifest, from: SyncManifest): Sync
   }
   const keptInto = into.renamed.filter((r, i) => {
     if (consumedInto.has(i)) return false;
-    if (fromDeletedSet.has(r.to)) {
+    if (fromDeletedSet.has(r.to) && isVacated(r.to)) {
       consumedIntermediate.add(r.to);
       extraDeleted.push(r.from);
       return false;
@@ -109,7 +127,7 @@ export function mergeSyncManifests(into: SyncManifest, from: SyncManifest): Sync
     return true;
   });
   return {
-    added: unique([...into.added.filter(p => !consumedIntermediate.has(p)), ...from.added]),
+    added: unique([...into.added.filter(p => !consumedIntermediate.has(p)), ...from.added, ...extraAdded]),
     modified: unique([...into.modified.filter(p => !consumedIntermediate.has(p)), ...from.modified.filter(p => !consumedIntermediate.has(p)), ...cancelledModified]),
     deleted: unique([...into.deleted, ...from.deleted.filter(p => !consumedIntermediate.has(p)), ...extraDeleted]),
     renamed: [...keptInto, ...composedFrom],

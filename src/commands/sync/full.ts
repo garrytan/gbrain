@@ -56,7 +56,7 @@ import {
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
-import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, partitionClassicDbOnlyItems, replayFullSyncDbOnlyRenames, type ClassicDbOnlyScope } from './db-only.ts';
+import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isExcludedInScope, partitionClassicDbOnlyItems, replayFullSyncDbOnlyRenames, type ClassicDbOnlyScope } from './db-only.ts';
 import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -125,10 +125,13 @@ export async function performFullSync(
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
   const fullDbOnlyScope: ClassicDbOnlyScope | undefined = !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined;
-  const fullExcluded = opts.exclude?.length ? (p: string) => matchesAnyGlob(p, opts.exclude!) : undefined;
+  const fullExcluded = opts.exclude?.length
+    ? (p: string) => fullDbOnlyScope ? isExcludedInScope(p, fullDbOnlyScope, opts.exclude) : matchesAnyGlob(p, opts.exclude!)
+    : undefined;
   const replayDbOnly = fullDbOnlyScope
     ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds, exclude: opts.exclude })
-    : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false };
+    : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false, inheritedLabelsByPath: undefined };
+  if (fullDbOnlyScope && replayDbOnly.inheritedLabelsByPath?.size) fullDbOnlyScope.inheritedLabelsByPath = replayDbOnly.inheritedLabelsByPath;
   const heldMoves = await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope, {
     skipPaths: new Set(replayDbOnly.handledPaths),
     excluded: fullExcluded,
@@ -151,7 +154,7 @@ export async function performFullSync(
       includeHidden: opts.includeHidden,
       includeGitignored: opts.includeGitignored,
       slugRoot,
-      dbOnlyScope: !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined,
+      dbOnlyScope: fullDbOnlyScope,
       onUnreadable: (entry) => {
         if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return;
         const excludedDir = opts.exclude?.length
@@ -213,7 +216,7 @@ export async function performFullSync(
       const rel = relative(holdRoot, abs);
       return sep === '\\' ? rel.replace(/\\/g, '/') : rel;
     }));
-    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable });
+    await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable, excluded: fullExcluded, preserveRenameHolds: result.failures.length > 0 });
   }
   const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
   const isUnreadableImportPath = (p: string): boolean =>
