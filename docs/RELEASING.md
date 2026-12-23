@@ -1319,28 +1319,36 @@ now triaged promptly when it arrives, under the stewardship model in
 [CONTRIBUTING.md](../CONTRIBUTING.md#how-an-outside-pull-request-is-handled):
 responsiveness is open and the code supply chain is closed. External PRs are
 read as text only and welcomed as high-signal repros, reference implementations,
-and design proposals—never checked out, run, cherry-picked, or directly merged
-into `master`. Every accepted outside contribution (code, tests, documentation, and typo
-corrections alike) is independently implemented and reviewed from scratch on
-current `master` through the full test, evaluation, and security checks with
-full contributor attribution (`Contributed by @handle`, `Co-Authored-By:`,
-`CHANGELOG.md`), and the internal PR lists the outside PR on a `Supersedes #N`
-line so the [closeout](#fix-wave-closeout) closes it cleanly with a link to the
-verified commit (reporting `master` merge separately from prerelease, verified
-release attestation, and `stable` promotion). No outside branch is merged
-directly, including docs, typos, or familiar authors. The steps below document
-the older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
+and design proposals—never checked out, run, or directly merged into `master`.
+After our checks, a small fix (at most 50 changed lines of ordinary GBrain
+source, plus the test) may be used as written: we copy the reviewed lines onto
+our own branch, name the author (`Contributed by @handle`, `Co-Authored-By:`,
+`CHANGELOG.md`), and run our own tests. Larger changes—and any change touching
+sign-in and access, release and CI, dependencies, build and package settings,
+install and update code, scripts, files that instruct agents, generated or
+binary files, or anything that starts a program, contacts a network, reads keys,
+or decodes hidden text—are still rebuilt from scratch on current `master`
+through the full test, evaluation, and security checks with full contributor
+attribution. Either way, the internal PR lists the outside PR on a
+`Supersedes #N` line so the [closeout](#fix-wave-closeout) closes it cleanly
+(closed, not merged) with a link to the verified commit (reporting `master`
+merge separately from prerelease, verified release attestation, and `stable`
+promotion). No outside branch is merged directly. The steps below document the
+older batch procedure; steps 4 to 7 still apply to any internal PR landing
+outside work.
 
 1. **Categorize** — group PRs by theme (bug fixes, features, infra, docs)
 2. **Deduplicate** — if two PRs fix the same thing, pick the cleanest design
-   for the internal rebuild, credit every contributor whose report or reference
-   PR informed the fix (`Contributed by @handle`, `Co-Authored-By:`, and
+   for our branch, credit every contributor whose report or reference PR
+   informed the fix (`Contributed by @handle`, `Co-Authored-By:`, and
    `Supersedes #N`), and close each outside PR cleanly with a link to the
    verified fix.
-3. **Internal rebuild branch** — create a branch from current `master`, read
-   the external diff as text only, understand the root cause, and re-implement
-   the fix from scratch with independent tests. Never check out, cherry-pick,
-   or merge external code branches directly.
+3. **Internal branch** — create a branch from current `master` and read the
+   external diff as text only. For a small non-sensitive fix (at most 50 changed
+   lines of ordinary GBrain source, plus the test), you may copy the reviewed
+   lines onto our own branch and write/run our own tests; rebuild larger or
+   sensitive changes from scratch with independent tests. Never check out, run,
+   or merge external branches directly.
 4. **Test the rebuild** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
    Every fix must have test coverage. Run
    `bun run audit:contributors <base>..<rebuild-head>` over the internal rebuild branch's
@@ -1386,12 +1394,13 @@ their branch, labels, or author. When a contributor PR opens, a second job posts
 one comment with the same text as the failure: how outside contributions are
 handled (responsiveness is open while the code supply chain is closed; outside
 PRs are welcomed as high-signal bug reports, repros, and reference
-implementations; every accepted outside contribution—code, tests, documentation,
-and typo corrections alike—is independently implemented and reviewed from
-scratch on `master` with full attribution via `Contributed by @handle`,
-`Co-Authored-By:`, and `CHANGELOG.md`, then closed cleanly with a link to the
-verified commit, keeping `master` merge, prerelease, verified release
-attestation, and `stable` promotion distinct), what proof speeds up triage, who
+implementations; after our checks, a small fix of at most 50 changed lines of
+ordinary GBrain source plus the test may be copied onto our own branch with
+author credit and our own tests, while larger or sensitive changes are rebuilt
+on `master`; either way the PR is closed, not merged, with full attribution
+via `Contributed by @handle`, `Co-Authored-By:`, and `CHANGELOG.md` and a
+link to the verified commit, keeping `master` merge, prerelease, verified
+release attestation, and `stable` promotion distinct), what proof speeds up triage, who
 the open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
 `CONTRIBUTING.md#how-an-outside-pull-request-is-handled`.
 
@@ -1411,7 +1420,9 @@ moves to `master`.
 **No label or override bypass.** No label, human allowlist override, docs/typo
 exception, trusted-outside-author exception, or bot/agent exception can clear
 `contributor-gate` for an outside PR. Accepted outside contributions always land
-through an independent internal implementation on a `garrytan/gbrain` branch.
+on a `garrytan/gbrain` branch—by copying reviewed lines for small non-sensitive
+fixes or rebuilding larger and sensitive changes—never by merging an outside
+fork directly.
 
 **Turning it on (repository settings, maintainer only).** The guard is active only
 after this step; until then the check is advisory. Settings → Rules → Rulesets (or
@@ -1421,9 +1432,9 @@ run once on any PR before GitHub offers it in the picker.
 
 **Residual risk.** A same-repo branch (`capy/*` or `garrytan/*`) passes the
 technical head-repo check by design; branch location or author alone does not
-prove independent origin. Maintainers verify independent implementation from
-trusted `master` during internal review and hold any PR whose origin is
-unclear.
+prove origin. Maintainers verify origin and scope during internal review
+(independent rebuild, or reviewed small-fix reuse on ordinary source) and hold
+any PR whose origin is unclear.
 
 ### Fix-wave closeout
 
@@ -1463,7 +1474,9 @@ This procedure applies **only** to owner-controlled `garrytan-agents` branches
 after full diff audit. **Never** check out, run, or push an outside
 contributor's fork branch to `origin` (doing so would bypass `contributor-gate`
 and expose base-repo CI secrets to untrusted code); read outside diffs as text
-only and re-implement accepted fixes on a fresh branch from `master`.
+only and land accepted fixes on a fresh branch from `master` (copying reviewed
+lines only for small non-sensitive fixes, and rebuilding larger or sensitive
+changes).
 
 When the user says "check out <PR link>" and the PR is from `garrytan-agents`,
 move that owner-controlled branch into the base repo before running CI:

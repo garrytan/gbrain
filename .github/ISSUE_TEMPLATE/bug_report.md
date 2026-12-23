@@ -4,16 +4,7 @@ about: Something isn't working
 labels: bug
 ---
 
-**What happened?**
-
-
-**What did you expect?**
-
-
-**Steps to reproduce**
-1.
-2.
-3.
+> Before filing — or before letting a coding agent search for bugs or write a fix — follow [Reporting and fixing GBrain bugs with a coding agent](https://github.com/garrytan/gbrain/blob/master/docs/guides/reporting-bugs-with-an-agent.md) for what to check and the report order.
 
 **Environment**
 - gbrain version: (`gbrain version`)
