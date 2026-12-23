@@ -45,6 +45,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { parseLinksFence, readPageLinksFence, type LinksFenceRow } from '../src/core/links-fence.ts';
 import { pruneInlineVersionsById } from '../src/core/page-state/versions.ts';
 import { sweepStaleRelationships } from '../src/core/link-relationships.ts';
+import { isPackSemanticsFallback, requireRelationSemantics } from '../src/core/link-semantics-pack.ts';
 import { parseMultirange, relationSemantics, setPackRelationSemantics, type Stint } from '../src/core/link-validity.ts';
 import { __setPackLocatorForTests, _resetPackCacheForTests, _resetPackLocatorForTests } from '../src/core/schema-pack/index.ts';
 import { bundledPackPath } from '../src/core/schema-pack/bundled-assets.ts';
@@ -1314,8 +1315,14 @@ for (const backend of testBackends()) {
             _resetPackCacheForTests();
             await sweepStaleRelationships(engine);
             expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
-            // Direct engine.addLink (readLinkRelationshipEvidence -> buildRelationshipStateWrite) also preserves event semantics.
+            // Intervening scoped resolution for an unrelated bound source ('other') MUST NOT clear the brain-wide
+            // fallback flag for unscoped default-source refreshes (engine.addLink / addLinksBatch).
+            const otherReq = await requireRelationSemantics(engine, { sourceId: 'other' });
+            expect(otherReq.sourceFallback).toBe(false);
+            expect(isPackSemanticsFallback()).toBe(true);
             await engine.addLink(BOB, BETA, 'derived mention', 'works_at', 'markdown');
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
+            await engine.addLinksBatch([{ from_slug: BOB, to_slug: BETA, link_type: 'works_at', context: 'batch mention', link_source: 'markdown' }]);
             expect((await readRelState(engine, BOB, BETA, 'works_at')).semantics).toBe('event');
             await expect(op(
               { ...ctx, config: { engine: engine.kind, embedding_disabled: true } },
@@ -1406,11 +1413,11 @@ for (const backend of testBackends()) {
                 content: `${PERSON_MD('Alice Example', 'Remote malformed probe.')}\n\n${malformedBlock}\n`,
                 expected_revision: curAlice.revision,
               });
-              for (const attempt of [
-                op(remoteRemoveCtx, 'remove_link', { from: ALICE, to: ACME, link_type: 'advises' }),
-                op(remoteRemoveCtx, 'add_link', { from: ALICE, to: ACME, link_type: 'advises', context: 'probe' }),
+              for (const runAttempt of [
+                () => op(remoteRemoveCtx, 'remove_link', { from: ALICE, to: ACME, link_type: 'advises' }),
+                () => op(remoteRemoveCtx, 'add_link', { from: ALICE, to: ACME, link_type: 'advises', context: 'probe' }),
               ]) {
-                const err = await attempt.then(() => null, e => e as { code?: string; message?: string });
+                const err = await runAttempt().then(() => null, e => e as { code?: string; message?: string });
                 expect(err?.code).toBe('invalid_params');
                 expect(err?.message ?? '').not.toContain('secret_relation');
                 expect(err?.message ?? '').not.toContain('works_at');

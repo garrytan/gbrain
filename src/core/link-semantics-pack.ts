@@ -126,9 +126,12 @@ export async function requireRelationSemantics(
     const perSourcePacks = new Map(perSourceEntries);
     const semantics = packRelationSemantics([brainPack, ...perSourcePacks.values()].map(p => p.manifest));
     const sourcePack = opts.sourceId ? (perSourcePacks.get(opts.sourceId) ?? brainPack) : brainPack;
-    const sourceFallback = resolveActivePackNameOnly({ cfg, remote: false, dbConfig, perSourceDb, sourceId: opts.sourceId }).source === 'default';
+    const brainFallback = resolveActivePackNameOnly({ cfg, remote: false, dbConfig, perSourceDb }).source === 'default';
+    const sourceFallback = opts.sourceId
+      ? resolveActivePackNameOnly({ cfg, remote: false, dbConfig, perSourceDb, sourceId: opts.sourceId }).source === 'default'
+      : brainFallback;
     setPackRelationSemantics(semantics);
-    _packSemanticsFallback = sourceFallback;
+    _packSemanticsFallback = brainFallback;
     return { semantics, sourcePack, sourceFallback };
   } catch (error) {
     if (error instanceof RelationSemanticsPackError) throw error;

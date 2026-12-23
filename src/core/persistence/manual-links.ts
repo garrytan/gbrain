@@ -356,7 +356,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       [{ rows: removedRows.map(({ to_page_id, link_type, link_source }) => ({ to_page_id, link_type, link_source })) }]) : [];
     if (keys.length) await refreshRelationships(tx, keys, { preservePriorSemantics: required.sourceFallback });
     const outcome = await prepared.apply(tx);
-    if (fence) await projectLinksFence(tx, origin, fence);
+    if (fence) await projectLinksFence(tx, origin, fence, { preservePriorSemantics: required.sourceFallback });
     const derived = await tx.executeRaw<{ link_type: string; link_source: string }>(`SELECT DISTINCT l.link_type, l.link_source FROM links l, pages t
       WHERE ${RELATIONSHIP} AND l.link_source = ANY($4::text[]) ORDER BY l.link_type, l.link_source`, params);
     return { ...outcome, status: 'ok', removed: before - await count(), ...(derived.length ? { derived_from_text: derived,
