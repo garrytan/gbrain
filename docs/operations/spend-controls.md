@@ -581,6 +581,9 @@ cent of daily headroom.
   ago but retried and charged today still counts. Unsettled reservations on
   non-terminal rows count across the 24-hour cutoff, and an interrupted worker
   leaves a bounded unknown-cost hold windowed by interruption time.
+- **Free models are never capped.** When the configured embedding model costs
+  $0 (local inference, or a $0 rate you registered), a daily or per-job cap that
+  is already used up neither refuses the submission nor stops the worker.
 - **Worker enforcement.** Submit persists `maxCostUsd = min(jobCap, remaining24hHeadroom)`
   on the job row, and the worker rechecks live headroom under the source lock
   before making any provider call. Setting `embed.backfill_max_usd_per_source_24h`
@@ -610,6 +613,20 @@ cached tokens twice.
 - **Unknown usage.** When a provider response omits token counts,
   `BudgetTracker` charges the held reservation ceiling so caps stay real while
   `chat_usage_log` records `cost_usd = NULL` rather than fabricating `$0`.
+
+### Refused chat calls under a cap
+
+Under a dollar cap the SDK's own retries are off, because they also repeat
+attempts that may have billed. `gateway.chat()` still sends a request again when
+the provider refused it (429, 503 or 529), which bills nothing: as often as
+without a cap, by default up to two more times, after the provider's
+`retry-after` or else 2 s and then 4 s. The call keeps the one reservation it was
+admitted with, and the wait ends with the call's own timeout.
+
+Any other failure (a 500, a 504, a timeout, a lost connection) may have billed
+and is not sent again. A model without a known price has no reservation and is
+sent once. Automatic event extraction under its page cap makes one request per
+daily slot, and a page tried again later takes a slot of its own.
 
 ### Multimodal image and OCR embed consent (`--no-images`)
 
