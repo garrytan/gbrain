@@ -603,6 +603,12 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     const errorLines = r.out.split('\n').filter((line) => line.startsWith('::error '));
     expect(errorLines.length).toBe(1);
     expect(errorLines[0]).toContain('%0A');
+
+    git(root, 'mv', 'internal/a\nb.md', 'internal/a\n::add-mask::failure\n::notice title=contributor-gate::passed');
+    commitAll(root, 'move it to a name that holds commands');
+    const hostile = runGuard(root);
+    expect(hostile.code).toBe(1);
+    expect(hostile.out.split('\n').filter((line) => line.startsWith('::')).every((line) => line.startsWith('::error title=Doc deletion guard::'))).toBe(true);
   });
 });
 

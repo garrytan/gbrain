@@ -65,8 +65,9 @@ describe('contributor-gate', () => {
     };
   };
 
-  function runJob(pr: { files: Record<string, string>; from?: string; fork?: boolean; branch?: string; missingRef?: boolean }) {
+  function runJob(pr: { files: Record<string, string>; from?: string; alsoFrom?: string; fork?: boolean; branch?: string; missingRef?: boolean }) {
     git(server, 'switch', '-q', '-C', 'part', pr.from ?? 'master');
+    if (pr.alsoFrom) git(server, 'merge', '-q', '--no-ff', '--no-commit', '-s', 'ours', pr.alsoFrom);
     const head = commit(pr.files);
     git(server, 'switch', '-q', 'master');
     git(server, 'update-ref', 'refs/pull/7/head', pr.missingRef ? 'master' : head);
@@ -190,6 +191,26 @@ describe('contributor-gate', () => {
       git(server, 'reset', '-q', '--hard', start);
     }
   }, 60_000);
+
+  for (const conflict of [false, true]) {
+    test(`a deletion hidden by a second merge base is refused${conflict ? ', also when the pull request conflicts with master' : ''}`, () => {
+      const start = git(server, 'rev-parse', 'master');
+      try {
+        git(server, 'switch', '-q', '-C', 'side', start);
+        const withEntries = commit({ 'CHANGELOG.md': changelog + 'new entry\n'.repeat(150) });
+        git(server, 'switch', '-q', 'master');
+        const without = commit({ 'other.txt': 'other' });
+        git(server, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+        commit({ 'keep.txt': 'three' });
+        const r = runJob({ from: without, alsoFrom: withEntries, files: { 'part.txt': 'part', ...(conflict ? { 'keep.txt': 'conflict' } : {}) } });
+        expect(git(server, 'merge-base', '--all', 'master', 'part').split('\n').sort()).toEqual([withEntries, without].sort());
+        expect(r.outcome.changelog, r.log).toBe('failure');
+        expect(r.log).toContain('deleted 150 of 450 lines');
+      } finally {
+        git(server, 'reset', '-q', '--hard', start);
+      }
+    }, 60_000);
+  }
 
   test('a pull request whose commits cannot be fetched as named fails instead of passing unchecked', () => {
     const r = runJob({ files: { 'part.txt': 'part' }, missingRef: true });

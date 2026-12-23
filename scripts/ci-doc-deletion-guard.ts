@@ -551,6 +551,9 @@ export function main(opts: MainOptions = {}): number {
   const escapeWorkflowCommand = (value: string): string =>
     value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
+  // A file name can hold line breaks, and GitHub reads a log line that starts with :: as a command.
+  const oneLine = (value: string): string => value.replace(/[\r\n]+/g, ' ');
+
   const failWith = (msg: string, jsonMode: boolean): number => {
     if (jsonMode) log(JSON.stringify({ passed: false, error: msg }, null, 2));
     else log(`::error title=Doc deletion guard::${escapeWorkflowCommand(msg)}`);
@@ -599,7 +602,7 @@ export function main(opts: MainOptions = {}): number {
     );
     log(`doc-deletion-guard: WAIVED by label "${WAIVER_LABEL}" (${result.violations.length} violation(s); range ${rangeLabel})`);
     for (const v of result.violations) {
-      log(`  - ${v.path}: ${v.reason}`);
+      log(`  - ${oneLine(`${v.path}: ${v.reason}`)}`);
     }
     return 0;
   }
@@ -610,7 +613,7 @@ export function main(opts: MainOptions = {}): number {
   );
   log(`FAIL: doc-deletion-guard blocked ${result.violations.length} CHANGELOG.md violation(s) (range ${rangeLabel}):`);
   for (const v of result.violations) {
-    log(`  - ${v.path}: ${v.reason}`);
+    log(`  - ${oneLine(`${v.path}: ${v.reason}`)}`);
   }
   log('Why:  accidental truncation, deletion, or relocation of CHANGELOG.md destroys release history.');
   log(`Fix:  restore CHANGELOG.md (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this change is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}).`);

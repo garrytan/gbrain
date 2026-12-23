@@ -5,7 +5,7 @@ import { load } from 'js-yaml';
 
 const WORKFLOWS = join(import.meta.dir, '../../.github/workflows');
 const gateText = readFileSync(join(WORKFLOWS, 'fix-wave-gate.yml'), 'utf8');
-type Step = { id?: string; name?: string; if?: string; uses?: string; with?: Record<string, unknown>; run?: string; env?: Record<string, string>; 'continue-on-error'?: boolean };
+type Step = { id?: string; name?: string; if?: string; uses?: string; with?: Record<string, unknown>; run?: string; env?: Record<string, string>; 'timeout-minutes'?: number; 'continue-on-error'?: boolean };
 const gate = load(gateText) as {
   on: Record<string, { branches: string[]; types: string[]; paths?: string[] }>;
   jobs: Record<string, { 'runs-on': string; 'timeout-minutes': number; permissions: Record<string, string>; 'continue-on-error'?: boolean; steps: Step[] }>;
@@ -26,7 +26,9 @@ test('contributor-gate runs master\'s copy of the workflow on every master PR, w
   expect(gate.on.pull_request_target!.paths).toBeUndefined();
   expect(gate.on.pull_request_target!.types).toEqual(expect.arrayContaining(['opened', 'synchronize', 'reopened', 'edited']));
   expect(job['runs-on']).toBe('ubuntu-latest');
-  expect(job['timeout-minutes']).toBe(15);
+  // Every step has its own limit and they fit in the job's, so a hanging step fails by name instead of cancelling the job.
+  const limits = job.steps.slice(0, -1).map(step => step['timeout-minutes'] ?? Infinity);
+  expect(limits.reduce((sum, limit) => sum + limit, 0)).toBeLessThan(job['timeout-minutes']);
 });
 
 test('a failed check fails contributor-gate', () => {
@@ -43,7 +45,7 @@ test('fetches the PR as data, with all of master\'s commits and no other branch'
   expect(history.run).toContain('set -euo pipefail');
   expect(history.run).toContain('refs/pull/$PR_NUMBER/head');
   // test/scripts/check-master-preserved.test.ts runs this step against a server.
-  expect(history.run!.match(/git fetch .*\+refs\/heads\/.*/g)).toEqual(['git fetch --no-tags --no-recurse-submodules --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master']);
+  expect(history.run!.match(/fetch .*\+refs\/heads\/.*/g)).toEqual(['fetch --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master']);
   expect(job.steps.indexOf(history)).toBeLessThan(job.steps.indexOf(rust));
 });
 

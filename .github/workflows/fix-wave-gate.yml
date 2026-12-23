@@ -35,7 +35,7 @@ jobs:
     name: ${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && 'contributor-gate (text or label edit, not run)' || 'contributor-gate' }}
     if: ${{ !((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       pull-requests: read
@@ -61,10 +61,13 @@ jobs:
             scripts/ci-doc-deletion-guard.ts
           sparse-checkout-cone-mode: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        timeout-minutes: 2
         with:
           bun-version: 1.4.4
+      # Each step has its own limit, so one that hangs fails by name and the next check still runs.
       - name: Decide
         id: decide
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/fix-wave-gate.ts
@@ -72,6 +75,7 @@ jobs:
       # contents; git downloads the contents a check reads.
       - name: Fetch master and the PR as Git data
         id: history
+        timeout-minutes: 4
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -82,13 +86,15 @@ jobs:
           [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
           cd "$GITHUB_WORKSPACE"
-          git fetch --no-tags --no-recurse-submodules --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master
-          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
+          fetch() { git fetch --no-tags --no-recurse-submodules "$@" || { sleep 5; git fetch --no-tags --no-recurse-submodules "$@"; }; }
+          fetch --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master
+          fetch origin "refs/pull/$PR_NUMBER/head"
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
           # Downloads the changed files in one request instead of one each.
           git diff --no-ext-diff --no-textconv --no-renames --numstat origin/master "$PR_HEAD" > /dev/null
       - name: Refuse a Rust PR that undoes master
         id: rust
+        timeout-minutes: 5
         if: ${{ !cancelled() && steps.history.outcome == 'success' }}
         shell: bash
         env:
@@ -103,17 +109,23 @@ jobs:
           bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --fetch-old-contents --branch "$HEAD_BRANCH"
       - name: Refuse a large CHANGELOG.md deletion or move
         id: changelog
+        timeout-minutes: 2
         if: ${{ !cancelled() && steps.history.outcome == 'success' }}
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
-          # Judges what merging would change on master. A conflicted PR has no merge result, so its own changes count.
-          head="$PR_HEAD"
+          guard() { bun --no-env-file scripts/ci-doc-deletion-guard.ts --base "$1" --head "$2"; }
+          # Judges what merging would change on master.
           if tree=$(git merge-tree --write-tree origin/master "$PR_HEAD"); then
-            head=$(git -c user.name=contributor-gate -c user.email=contributor-gate@localhost commit-tree "$tree" -p origin/master -p "$PR_HEAD" -m merge)
+            guard origin/master "$(git -c user.name=contributor-gate -c user.email=contributor-gate@localhost commit-tree "$tree" -p origin/master -p "$PR_HEAD" -m merge)"
+            exit
           fi
-          bun --no-env-file scripts/ci-doc-deletion-guard.ts --base origin/master --head "$head"
+          # No clean merge result: the PR's changes since every point where it and master last met must each pass.
+          bases=$(git merge-base --all origin/master "$PR_HEAD")
+          failed=0
+          for base in $bases; do guard "$base" "$PR_HEAD" || failed=1; done
+          exit "$failed"
       - name: Name every failed check
         if: ${{ failure() }}
         shell: bash
