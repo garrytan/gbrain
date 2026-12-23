@@ -38,6 +38,7 @@ import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { explicitMarkdownTitle } from './markdown.ts';
 import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason, type RenameSideSource, type SyncManifest } from './sync.ts';
+import { renamesFromUppercase } from './uppercase-markdown.ts';
 import { computeSyncDelta, type SyncDeltaResult } from './sync-delta.ts';
 
 const HEAD_BYTES = 64 * 1024;
@@ -321,12 +322,13 @@ export interface ConfirmRenameOpts {
  * whose base is HEAD).
  */
 export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw'>, repo: string, base: string, target: string | null,
-  manifest: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
+  given: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
+  const { manifest, blobs } = renamesFromUppercase(repo, base, target, given);
   if (!needsRenameConfirmation(manifest)) return manifest;
   const readable = (path: string) => isMarkdownFilePath(path) && !path.includes('\n');
   const basePaths = [...new Set([...manifest.deleted, ...manifest.renamed.map(rename => rename.from)].filter(readable))];
   const targetPaths = [...new Set([...manifest.added, ...manifest.renamed.map(rename => rename.to)].filter(readable))];
-  const objects = [...basePaths.map(path => `${base}:${path}`), ...(target === null ? [] : targetPaths.map(path => `${target}:${path}`))];
+  const objects = [...basePaths.map(path => `${base}:${blobs.get(path) ?? path}`), ...(target === null ? [] : targetPaths.map(path => `${target}:${path}`))];
   const heads = await catFileHeads(repo, objects);
   const baseIdentity = new Map(basePaths.map((path, index) => [path, frontmatterIdentity(heads[index] ?? null)]));
   const targetHeads = new Map(targetPaths.map((path, index) => [path, target === null ? workingTreeHead(repo, path) : heads[basePaths.length + index] ?? null]));

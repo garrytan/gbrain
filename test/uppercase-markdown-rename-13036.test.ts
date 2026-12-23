@@ -211,6 +211,109 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
       expect(await s.page('notes/plan')).toEqual(before);
     });
 
+    describe('to another name', () => {
+      const id = (words: string) => note('Plan', words).replace('type: note', 'type: note\nid: plan-0003');
+      async function planned(files: Record<string, string> = {}) {
+        const s = await source(mode, { 'notes/plan.md': note('Plan', text), 'notes/unrelated.md': note('Unrelated', 'Short.'), ...files });
+        await s.sync();
+        await s.dbTake('notes/plan');
+        const before = await s.page('notes/plan');
+        return { ...s, before, same: async () => expect(await s.page('notes/plan')).toEqual(before) };
+      }
+
+      it('plan.md renamed to other.MD keeps the page through edits, another rename and a full sync, and moves it with its takes to other.md', async () => {
+        const s = await planned();
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        expect(await s.sync()).toContain('notes/other.MD');
+        await s.same();
+        await s.sync({ full: true }); await s.same();
+        write(s.root, 'notes/other.MD', note('Plan', `${text} Edited.`)); commit(s.root);
+        mkdirSync(join(s.root, 'archive')); git(s.root, 'mv', 'notes/other.MD', 'archive/third.Mdx'); commit(s.root);
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+        git(s.root, 'mv', 'archive/third.Mdx', 'archive/third.md'); commit(s.root);
+        await s.sync();
+        expect(await s.page('archive/third')).toMatchObject({ id: s.before.id, source_path: 'archive/third.md', deleted: false, takes: 1, body: expect.stringContaining('Edited.') });
+      });
+
+      it('an edit in the same commit does not stop the page moving from other.MD to other.md', async () => {
+        const s = await planned({ 'notes/plan.md': id(text) });
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); write(s.root, 'notes/other.MD', id(`${text} First edit.`)); commit(s.root);
+        await s.sync(); await s.same();
+        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); write(s.root, 'notes/other.md', id(`${text} Second edit.`)); commit(s.root);
+        await s.sync();
+        expect(await s.page('notes/other')).toMatchObject({ id: s.before.id, deleted: false, takes: 1, body: expect.stringContaining('Second edit.') });
+      });
+
+      it('a page kept as plan.MD moves with its takes when the file becomes other.md', async () => {
+        const s = await planned();
+        git(s.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        git(s.root, 'mv', 'notes/plan.MD', 'notes/other.md'); commit(s.root);
+        await s.sync();
+        expect(await s.page('notes/other')).toMatchObject({ id: s.before.id, deleted: false, takes: 1 });
+      });
+
+      it('other.MD named other.md does not take the page of a new note at the old name', async () => {
+        const s = await planned();
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        await s.sync();
+        write(s.root, 'notes/plan.md', note('Plan', 'A new note.')); commit(s.root);
+        await s.sync();
+        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); commit(s.root);
+        await s.sync();
+        expect(await s.page('notes/plan')).toMatchObject({ id: s.before.id, deleted: false, takes: 1, body: expect.stringContaining('A new note.') });
+        expect(await s.page('notes/other')).toMatchObject({ deleted: false, takes: 0 });
+      });
+
+      it('deleting other.MD, or putting plan.md back and deleting it, deletes the page', async () => {
+        const s = await planned({ 'notes/back.md': note('Back', 'Another note, put back at its old name and then removed.') });
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); git(s.root, 'mv', 'notes/back.md', 'notes/kept.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        expect((await s.page('notes/back')).deleted).toBe(false);
+        write(s.root, 'notes/back.md', note('Back', 'Back again.')); commit(s.root);
+        await s.sync();
+        unlinkSync(join(s.root, 'notes/back.md')); unlinkSync(join(s.root, 'notes/other.MD')); commit(s.root);
+        await s.sync();
+        expect((await s.page('notes/back')).deleted).toBe(true);
+        await s.sync({ full: true });
+        expect((await s.page('notes/plan')).deleted).toBe(true);
+      });
+
+      it('a rename on a branch that master edited before the merge keeps the page', async () => {
+        const s = await planned();
+        git(s.root, 'checkout', '-q', '-b', 'side'); git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        git(s.root, 'checkout', '-q', 'main'); await Bun.sleep(1100);
+        write(s.root, 'notes/plan.md', note('Plan', `${text} Edited on main.`)); commit(s.root);
+        git(s.root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'merge', '-q', '--no-edit', 'side');
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+      });
+
+      it('two notes with the same text keep both pages when one becomes other.MD and the other is removed', async () => {
+        const s = await planned({ 'notes/a-draft.md': note('Plan', text) });
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); git(s.root, 'rm', '-q', 'notes/a-draft.md'); commit(s.root);
+        expect(git(s.root, 'show', '--name-status', '-M', '--format=', 'HEAD')).toContain('notes/a-draft.md\tnotes/other.MD');
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+      });
+
+      it('a rename that is not committed yet keeps the page in a working-tree sync, staged or not, edited or not', async () => {
+        const words = 'Moved on disk only, with enough words of its own for Git to pair both names even after an edit.';
+        const s = await planned({ 'notes/moved.md': note('Moved', words) });
+        await s.dbTake('notes/moved');
+        const moved = await s.page('notes/moved'), same = async () => { await s.same(); expect(await s.page('notes/moved')).toEqual(moved); };
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD');
+        renameSync(join(s.root, 'notes/moved.md'), join(s.root, 'notes/elsewhere.MD')); write(s.root, 'notes/elsewhere.MD', note('Moved', `${words} Edited.`));
+        const status = git(s.root, 'status', '--porcelain');
+        await s.sync({ workingTree: true }); await same();
+        await s.sync({ workingTree: true, full: true }); await same();
+        expect(git(s.root, 'status', '--porcelain')).toBe(status);
+        commit(s.root);
+        await s.sync(); await same();
+      });
+    });
+
     // Where one.MD answers to the name one.md, managed sync never sees the note as gone, so there is one deletion and nothing to spare.
     (mode === 'managed' && caseInsensitive ? test.skip : it)('sparing pages does not let another deletion under the delete limit', async () => {
       const s = await source(mode, { 'notes/one.md': note('One', text), 'notes/two.md': note('Two', 'Second.'), 'notes/gone.md': note('Gone', 'Gone.'), 'notes/other.md': note('Other', 'Other.') });
