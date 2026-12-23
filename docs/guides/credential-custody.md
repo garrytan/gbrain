@@ -346,8 +346,17 @@ The same command helps when the old path is gone, for example because you moved 
 
 ### The store that `--start-over` moved aside
 
-It can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1, until everything
-in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
+**Lost the recovery key, but this computer still opens your credentials? Run `gbrain custody recovery rotate`, not
+`init --start-over`.** After a start-over without the old recovery key, the old credentials are kept, but gbrain can't bring
+them back by itself yet. Then keep the old folder and all machine key files.
+
+The moved store can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1,
+until everything in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
+
+If `init --start-over` was killed while it moved the old store, `status` says that the store's record is missing. No
+credential is gone. Run `gbrain custody init --start-over --use-existing` with your old recovery key. Then
+`gbrain custody doctor` prints the command that brings the old credentials back. The new recovery key file of the killed
+command stays where you asked for it, and gbrain doesn't name it.
 
 ## When something is lost or leaked
 
