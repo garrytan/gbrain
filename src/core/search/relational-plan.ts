@@ -380,7 +380,7 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
       if (answerHeadNoun) {
         if (headTypeOptions === null) headTypeOptions = typeOptions;
         else {
-          const overlap = headTypeOptions.filter(t => typeOptions.includes(t));
+          const overlap: string[] = headTypeOptions.filter(t => typeOptions.includes(t));
           if (overlap.length === 0) return { kind: 'unsupported', reason: 'the question has multiple answer types' };
           headTypeOptions = overlap;
         }
