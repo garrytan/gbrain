@@ -330,6 +330,8 @@ Three OpenClaw limits to know:
 
 ## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
 
+> **Deprecated:** this command will be removed on or after 2027-01-12. Nothing replaces it; ask your agent to check your sessions instead.
+
 **Say to your agent:** *"Run a read-only audit on my recent Claude Code transcripts to check for unkept memory promises or unwritten corrections."*
 
 To measure whether an agent promised to remember something or acknowledged a user correction without writing a durable fact or page, run:
