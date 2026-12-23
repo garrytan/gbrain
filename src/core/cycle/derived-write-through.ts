@@ -26,8 +26,8 @@
  * the page is reported in the hook's `held` list (`file_database_drift`).
  */
 import { execFileSync } from '../spawn.ts';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { Page } from '../types.ts';
@@ -38,10 +38,12 @@ import { deletePageThrough, isWriteThroughDisabled, resolvePageWriteTarget, writ
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { classifyGitCheckout, type GitCheckoutClass } from '../git-checkout.ts';
-import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, scopePaths, settlePending } from '../git/commit-push.ts';
+import { acquireCommitLock, acquireCommitLockAsync, checkoutRoot, commitAndPush, commitPathsLocked, COMMIT_LOCK_ENV, notePending, scopePaths, settlePending, untrackFileLocked } from '../git/commit-push.ts';
 import { managedFilesystemRootFor, refreshManagedFilesystemRoots } from '../persistence/filesystem-guard.ts';
 import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
+import { markdownItem, pageIdentityHash, readPageRows } from '../generations/adapters/page.ts';
+import type { ProposedItem } from '../generations/contract.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
   extract_atoms: 'cycle.extract_atoms.write_through',
@@ -95,7 +97,10 @@ export interface DerivedCommitFailure { code: string; message: string; root: str
  * Test seams. `beforeCommit` runs after a batch's files are written and before its commit; a throw stands in for a crash
  * (no rollback). `checkoutClass` replaces `classifyGitCheckout` for a write root (an `unknown` answer needs a failed lookup).
  */
-export const derivedWriteSeams: { beforeCommit?: (root: string) => void; checkoutClass?: (root: string) => GitCheckoutClass } = {};
+export const derivedWriteSeams: { beforeCommit?: (root: string) => void; beforeRelease?: (filePath: string) => void; checkoutClass?: (root: string) => GitCheckoutClass } = {};
+
+/** Where a release puts the files it takes out of the checkout, inside the Git directory. gbrain never empties it. */
+export const RELEASED_FILES_DIR = 'gbrain-released';
 
 /** Whether `root` sits in a Git checkout this module commits into (`classifyGitCheckout`, or the test seam). */
 function checkoutClassOf(root: string): GitCheckoutClass {
@@ -239,6 +244,11 @@ async function commitDerivedChanges(engine: BrainEngine, label: string, changes:
     }
   }
   return failures;
+}
+
+/** What a git query prints from `root`, trimmed; '' when it fails. */
+function gitText(root: string, args: string[]): string {
+  try { return execFileSync('git', ['-C', root, ...args], { env: gitChildEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
 
 /** NUL-separated paths a git listing command prints from `root` (exit 1, as `check-ignore` gives for none, is an empty list). */
@@ -488,6 +498,78 @@ export async function removeDreamPageFile(engine: BrainEngine, brainDir: string,
   const [failure] = await commitDerivedChanges(engine, 'dream retirement',
     [{ slug, sourceId, filePath, writeRoot: target.root, prior: check.expectedFileBytes, after: null, bound: null }]);
   return failure ? { removed: false, held: dreamCommitFailedToken(slug, failure) } : { removed: true };
+}
+
+/**
+ * #13265: takes the file of a page an operator's release retired out of the checkout, and deletes nothing. The page must
+ * still be deleted and the file say exactly what it did (a removed field included); the last commit and the index must
+ * hold its bytes (so an uncommitted or staged edit keeps it, and so does a source outside Git). Git's removal is committed
+ * without reading the file again, then the file moves into the Git directory (`RELEASED_FILES_DIR`, returned as `movedTo`).
+ * A save an editor made meanwhile comes back to its path. Every file that stays is reported in `held`.
+ */
+export async function removeReleasedPageFile(engine: BrainEngine, slug: string, sourceId: string): Promise<{ movedTo?: string; held?: string }> {
+  if (await isWriteThroughDisabled(engine) || await readOnlyCheckout(engine, sourceId)) return {};
+  const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
+  if (!target.ok || !existsSync(target.filePath)) return {};
+  const { filePath, writeRoot } = target;
+  const kept = (why: string) => ({ held: `${slug} (file_kept: ${filePath} stays: ${why})` });
+  if (checkoutClassOf(writeRoot) !== 'git') return kept('it is not in a Git checkout, so removing it could lose its only copy');
+  const bytes = readFileSync(filePath, 'utf-8');
+  const retired = async (db: BrainEngine) => {
+    const [row] = await readPageRows(db, sourceId, 'p.slug = $2', [slug]);
+    return row?.deleted === true && markdownItem(slug, bytes).identityHash === pageIdentityHash(row);
+  };
+  const drift = { held: fileDatabaseDriftToken(slug, sourceId, 'before', "the retired dream page's file was not removed") };
+  if (!await retired(engine)) return drift;
+  let sha: string | null = null;
+  try {
+    await withSourceFilesystemLock(engine, writeRoot, async () => {
+      sha = untrackFileLocked(writeRoot, filePath, bytes, 'gbrain: dream retirement write-through (1 generated file(s))', DERIVED_COMMIT_LOCK_WAIT_MS);
+    });
+  } catch (error) {
+    return kept(`Git did not commit its removal (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (!sha) return kept('it has changes that are staged or not committed');
+  derivedWriteSeams.beforeRelease?.(filePath);
+  return engine.transaction(async tx => {
+    await tx.lockPageKeys([{ sourceId, slug }]);
+    if (!await retired(tx)) return drift;
+    const released = gitText(writeRoot, ['rev-parse', '--git-path', RELEASED_FILES_DIR]);
+    if (!released) return kept('Git did not say where its directory is');
+    const movedTo = isAbsolute(released) ? released : join(writeRoot, released);
+    let moved: string;
+    try {
+      mkdirSync(movedTo, { recursive: true });
+      moved = join(mkdtempSync(join(movedTo, 'file-')), basename(filePath));
+      renameSync(filePath, moved);
+    } catch (error) {
+      return existsSync(filePath) ? kept(`it could not be moved (${error instanceof Error ? error.message : String(error)})`) : {};
+    }
+    if (readFileSync(moved, 'utf-8') === bytes) return { movedTo };
+    try { copyFileSync(moved, filePath, constants.COPYFILE_EXCL); } catch { return { movedTo, ...kept(`it was saved again meanwhile; the save before that is ${moved}`) }; }
+    return { movedTo, ...kept('it was saved again meanwhile') };
+  });
+}
+
+/** Whether the index or the last commit has the file (a removal can be staged). */
+const trackedByGit = (root: string, rel: string): boolean => gitPaths(root, ['ls-files', '-z', '--', ...literalPathspecs([rel])]).length > 0
+  || gitText(root, ['rev-parse', '--verify', '--quiet', `HEAD:./${rel.split('\\').join('/')}`]) !== '';
+
+/**
+ * #13265: the pages of a held result whose file no longer says what the result does, or is gone while the source still
+ * expects it (recorded for the page, or tracked by Git). Its next sync would change or remove the replacement.
+ */
+export async function releasedFilesDrifted(engine: BrainEngine, sourceId: string, items: readonly ProposedItem[]): Promise<string[]> {
+  const drifted: string[] = [];
+  for (const { key: slug, identityHash } of items) {
+    const target = await resolvePageWriteTarget(engine, slug, sourceId);
+    if (!target.ok) continue;
+    const expected = existsSync(target.filePath) ? markdownItem(slug, readFileSync(target.filePath, 'utf-8')).identityHash === identityHash
+      : !(await engine.readPageFileOrigin(sourceId, slug))?.source_path && !(checkoutClassOf(target.writeRoot) === 'git'
+        && trackedByGit(target.writeRoot, relative(target.writeRoot, target.filePath)));
+    if (!expected) drifted.push(slug);
+  }
+  return drifted;
 }
 
 /** #6982: the hold entry for a dream page whose file holds an edit the database lacks. */

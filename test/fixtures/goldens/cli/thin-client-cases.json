@@ -927,6 +927,17 @@
       "stdout": []
     },
     {
+      "argv": "library",
+      "exitCode": 1,
+      "stderr": [
+        "Error [requires_local_engine]: `gbrain library` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
+        "Fix: gbrain library",
+        "Why: Reference library attach/index/grant/revoke/disconnect run on the brain host; remote agents read authorized libraries via query, search, recall, library_list, and library_cite.",
+        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
+      ],
+      "stdout": []
+    },
+    {
       "argv": "wakeshift",
       "exitCode": 1,
       "stderr": [
