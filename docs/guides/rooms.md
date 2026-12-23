@@ -12,7 +12,8 @@ page and fact in the answer carries a `room_access` mark.
 
 A room is a hint, never a filter. Declaring one never refuses, shortens,
 reorders or fails a read, and a call that declares no room returns exactly what
-it returned before rooms existed.
+it returned before rooms existed. The one exception is excerpts from an attached
+[reference library](libraries.md): see [Library excerpts](#library-excerpts).
 
 ## Quickstart
 
@@ -63,6 +64,7 @@ page is marked `private_label` for any room. The reasons for `false`, checked in
 | `private_label` | the page is `visibility: private` |
 | `derived` | it was built from a page the room cannot read |
 | `personal_source` | it sits in someone's personal source (`gbrain access member source`) and the room holds anyone else, a group or a guest |
+| `library_grant` | it comes from a reference library that someone in the room has no grant to read |
 
 When any item is not `true`, the answer carries the `room_above_level`
 safety notice, so a model that never sees `_meta` still sees the warning.
@@ -71,7 +73,8 @@ safety notice, so a model that never sees `_meta` still sees the warning.
 `declared_by` (`harness` or `argument`), `conflict`, `complete`,
 `counts` (`items`, `readable`, `above`, `unknown`), `by_reason` and
 `above` (each page or fact the room could not read, or that could not be
-judged, by `source_id` and `slug`, `page_id` or `fact_id`, with its reason). Hot-memory
+judged, by `source_id` and `slug`, `page_id` or `fact_id`, or by `library_slug`
+for a library excerpt, with its reason). Hot-memory
 facts in `_meta.brain_hot_memory` and the saved facts a search or query returns
 (`_meta.retrieval.saved_facts`) are marked the same way, and each line of the
 "Saved facts" block the model reads ends with its mark (`room: readable`,
@@ -85,7 +88,7 @@ fact on an entity card is judged in the source of the card it hangs on.
 
 Covered tools: `get_page`, `search`, `query`, `list_pages`, `find_pages`,
 `get_chunks`, `get_timeline`, `get_backlinks`, `recall`, `entity`, `think`,
-`put_page` and `remember`. Every other tool still runs normally with a room
+`put_page`, `remember` and `library_cite`. Every other tool still runs normally with a room
 declared; its answer is marked unknown with reason `op_not_covered`.
 
 A `think` answer is one item, marked at the strictest class of everything the
@@ -99,6 +102,25 @@ profile, or with no recorded evidence, is unknown (`not_identified`).
 never stamped degraded for its marks, so a committed write never reads as one
 to retry; a write that is still pending, or that the room could not judge, is
 marked unknown.
+
+## Library excerpts
+
+Each item in `library_evidence` (on `search`, `query` and `recall`) and the
+`library_cite` result carries `room_access`. For these excerpts a room also
+changes what is shown:
+
+- On `search` and `query` over MCP, the text block the model reads replaces
+  every excerpt that is not `readable: true` with `[Library excerpt omitted from
+  room-visible block: above room access level]` and leaves out its citation and
+  follow-up pin.
+- The same excerpts stay in full, marked, in
+  `_meta.retrieval.library_evidence`, in the `recall` body and in the
+  `library_cite` result. Follow the mark, and keep these out of the room's
+  transcript.
+- `coverage` and `degraded` entries carry no mark and still name the library,
+  so treat them as unknown.
+- `gbrain query` and `gbrain search` with `--room` leave library evidence out
+  entirely, with and without `--json`. Run the command without `--room` to see it.
 
 ## Who may ask
 
@@ -119,7 +141,8 @@ asked by someone other than the owner, the harness names that audience with
 
 ## When marks are unavailable
 
-If the room cannot be judged, the answer is still complete and on time: every
+If the room cannot be judged, the answer is still complete and on time (apart
+from [library excerpts](#library-excerpts) in the text block): every
 item is marked `{readable: "unknown", reason}`, `_meta.room.complete` is false,
 the `room_hints_unavailable` degraded notice explains why, and the degraded
 stamp (`_meta.degraded.reasons` and the `[gbrain degraded: …]` block) names
@@ -148,14 +171,14 @@ treat every item as above the room.
 
 Every operation command takes `--room <list>` (comma-separated, the same
 grammar): `gbrain query "launch plan" --room alice-example,group:team-a`. The
-command prints exactly what it prints without the flag; the room only adds
-marks. The local CLI marks the brain owner's view (`gbrain access owner set`),
+command prints exactly what it prints without the flag, apart from [library
+evidence](#library-excerpts); the room only adds marks. The local CLI marks the brain owner's view (`gbrain access owner set`),
 or the view of the member `--as` names.
 
 - With `--json`, every item carries `room_access` and the document carries
   `_meta.room`. An answer that is a list becomes `{ "results": [...], "_meta":
   { "room": {...} } }`.
-- Without `--json`, stdout is unchanged and stderr gets one
+- Without `--json`, stdout is unchanged apart from library evidence, and stderr gets one
   `[gbrain room: ...]` summary line plus a line for each item the room cannot
   read or that is unknown.
 - `--room` with no value (a trailing `--room`, or `--room=`) is a room that
