@@ -21,7 +21,7 @@ import { submitRememberMutation } from '../src/core/persistence/memory-mutations
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { runAuthenticatedSyncSlice } from '../src/core/persistence/sync-administration.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
-import { readSyncTail, recordPassTail } from '../src/core/persistence/sync-tail-record.ts';
+import { readSyncTail, recordPassTail, SYNC_TAIL_REST } from '../src/core/persistence/sync-tail-record.ts';
 import { drainSyncTailBacklog, runSyncTail } from '../src/core/persistence/sync-tail.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -36,6 +36,19 @@ const ring = (count: number) => Object.fromEntries(Array.from({ length: count },
   [`notes/n${i}.md`, `---\ntitle: Note ${i}\ntype: note\n---\n\nSee [[notes/n${(i + 1) % count}]].\n`]));
 const linked = async (engine: BrainEngine) => Number((await engine.executeRaw<{ n: number }>(`SELECT count(DISTINCT p.id)::int AS n FROM pages p
   JOIN links l ON l.from_page_id=p.id WHERE p.slug LIKE 'notes/n%'`))[0]!.n);
+
+/** The engine with a first page read that outlasts `budgetMs`, so a tail derives that page only; `answer` replaces what the reads return. */
+const slowFirst = (engine: BrainEngine, budgetMs: number, answer?: () => null) => {
+  let reads = 0;
+  return new Proxy(engine, { get(target, prop, receiver) {
+    // A transaction engine inherits from this proxy, so the read runs on whichever engine it was called on.
+    if (prop === 'readPageSnapshot') return async function (this: BrainEngine, ...args: unknown[]) {
+      if (reads++ === 0) await Bun.sleep(budgetMs + 200);
+      return answer ? answer() : (target.readPageSnapshot as (...a: unknown[]) => unknown).apply(this, args);
+    };
+    return Reflect.get(target, prop, receiver);
+  } }) as unknown as BrainEngine;
+};
 
 type Sync = (engine: BrainEngine, root: string) => Promise<{ result: SyncResult; calls: number }>;
 const options = { sourceId: 'default', noPull: true, noEmbed: true };
@@ -76,15 +89,7 @@ describe('links of a sync handed to the server (#13855)', () => {
     installFaultHook(undefined);
     expect(await linked(engine)).toBe(0);
     // The first page outlasts the budget, so one page of the thirty gets its links.
-    let reads = 0;
-    const slow = new Proxy(engine, { get(target, prop, receiver) {
-      if (prop === 'readPageSnapshot') return async function (this: BrainEngine, ...args: unknown[]) {
-        if (reads++ === 0) await Bun.sleep(1_200);
-        return (target.readPageSnapshot as (...a: unknown[]) => unknown).apply(this, args);
-      };
-      return Reflect.get(target, prop, receiver);
-    } }) as unknown as BrainEngine;
-    const cut = await runSyncTail(slow, 'default', { budgetMs: 1_000 });
+    const cut = await runSyncTail(slowFirst(engine, 1_000), 'default', { budgetMs: 1_000 });
     expect(cut).toMatchObject({ status: 'truncated', underived: 29, whole_source: true, links: { pages: 1 } });
     expect(cut?.notice?.why).toContain('29 page(s) of the source not yet derived');
     expect(cut?.notice?.why).toContain('the next sync of this source, which goes on with them');
@@ -107,6 +112,27 @@ describe('links of a sync handed to the server (#13855)', () => {
     expect(await performOwnerSlice(engine, options, bounds)).toMatchObject({ status: 'partial', added: 5 });
     expect(await performOwnerSlice(engine, options, bounds)).toMatchObject({ status: 'up_to_date', links: { pages: 5 } });
     expect(await linked(engine)).toBe(5);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+  }, { setup }), 180_000);
+
+  test('a sync that only goes on with what an earlier one left says how many pages are still without links', () => managedBrain(async ({ engine, root }) => {
+    commit(root, ring(3));
+    await performSync(engine, { ...options, noExtract: true });
+    await recordPassTail(engine, 'default', SYNC_TAIL_REST, { changed: 0, extract: true, resumed: true });
+    await recordPassTail(engine, 'default', randomUUID(), { changed: 0, extract: true, since: new Date().toISOString() });
+    const tail = await runSyncTail(slowFirst(engine, 1_000), 'default', { budgetMs: 1_000 });
+    expect(tail).toMatchObject({ status: 'truncated', underived: 2, whole_source: true });
+    expect(await readSyncTail(engine, 'default')).toMatchObject([{ run_id: SYNC_TAIL_REST }]);
+  }, { setup }), 180_000);
+
+  test('a reminder whose first pages can never get links is dropped after a second try', () => managedBrain(async ({ engine, root }) => {
+    commit(root, ring(3));
+    await performSync(engine, { ...options, noExtract: true });
+    await recordPassTail(engine, 'default', SYNC_TAIL_REST, { changed: 0, extract: true, resumed: true });
+    const gone = () => slowFirst(engine, 1_000, () => null);
+    expect(await runSyncTail(gone(), 'default', { budgetMs: 1_000 })).toMatchObject({ links: { pages: 0, reached: 1 } });
+    expect(await readSyncTail(engine, 'default')).toMatchObject([{ run_id: SYNC_TAIL_REST, stalled: true }]);
+    await runSyncTail(gone(), 'default', { budgetMs: 1_000 });
     expect(await readSyncTail(engine, 'default')).toBeNull();
   }, { setup }), 180_000);
 

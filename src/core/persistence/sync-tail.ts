@@ -97,17 +97,19 @@ export async function runSyncTail(engine: BrainEngine, sourceId: string, opts: {
   const ran = failure === null && (!extract || links !== undefined);
   // Imported pages are derived first, so the run left some underived only when it reached fewer pages than it imported;
   // `remaining` is the source's whole stale backlog, older pages included, and is reported (as such) only for a run that
-  // went on with an unfinished one or with a rest: its pages are among them.
+  // went on with an unfinished one, or that imported nothing itself and only took up a rest: its pages are among them.
   const reached = links?.reached ?? 0, stale = links ? Math.max(0, links.remaining - links.skipped) : 0;
   const capped = reached >= SYNC_TAIL_MAX_PAGES, cut = links !== undefined && (capped || Date.now() >= deadlineAt);
   const own = links ? Math.max(0, imported - reached + (links.failed ?? 0)) : 0;
-  const rest = owedLinks.some(item => item.resumed), whole = last.resumed === true && !opts.deferBacklog && stale > own;
+  const rest = owedLinks.some(item => item.resumed), whole = rest && (last.resumed === true || imported === 0) && !opts.deferBacklog && stale > own;
   const underived = whole ? stale : own;
   const truncated = cut && underived > 0;
-  // What a cut tail left is owed again as the source's stale pages, so the next tail goes on after the derived ones; not
-  // after a full tail that derived none of its pages: the next would reach the same ones.
-  const left: TailObligation[] = !extract ? owedLinks : cut && (own > 0 || rest && stale > 0) && !(capped && links!.pages === 0)
-    ? [{ run_id: SYNC_TAIL_REST, changed: 0, extract: true, at: last.at, resumed: true }] : [];
+  // What a cut tail left is owed again as the source's stale pages, so the next tail goes on after the derived ones. A tail
+  // that derived none of the pages it reached (they wait for a person's page) would reach the same ones again: a full one
+  // leaves nothing owed, one cut by time gets a second try.
+  const stalled = links?.pages === 0 && reached > 0;
+  const left: TailObligation[] = !extract ? owedLinks : cut && (own > 0 || rest && stale > 0) && !(stalled && (capped || owedLinks.some(item => item.stalled)))
+    ? [{ run_id: SYNC_TAIL_REST, changed: 0, extract: true, at: last.at, resumed: true, ...(stalled ? { stalled: true as const } : {}) }] : [];
   if (ran) await engine.executeRaw(left.length
     ? 'UPDATE op_checkpoints SET completed_keys=$4::text::jsonb,updated_at=now() WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb'
     : 'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb',
@@ -121,8 +123,8 @@ export async function runSyncTail(engine: BrainEngine, sourceId: string, opts: {
 /** The stale-link backlog share a deferred tail left (`runSyncTail` with `deferBacklog`): the tail's unspent page cap, until its deadline. */
 export async function drainSyncTailBacklog(engine: BrainEngine, sourceId: string, share: TailBacklogShare, signal?: AbortSignal): Promise<ManagedLinkExtraction> {
   const links = await extractManagedStaleLinks(engine, { sourceId, maxPages: share.maxPages, timeBudgetMs: Math.max(1, share.deadlineAtMs - Date.now()), signal, mentions: false });
-  const capped = (links.reached ?? 0) >= share.maxPages;
-  if (share.owed && links.remaining > links.skipped && (capped ? links.pages > 0 : Date.now() >= share.deadlineAtMs)) {
+  const cut = (links.reached ?? 0) >= share.maxPages || Date.now() >= share.deadlineAtMs;
+  if (share.owed && cut && links.pages > 0 && links.remaining > links.skipped) {
     await recordPassTail(engine, sourceId, SYNC_TAIL_REST, { changed: 0, extract: true, resumed: true });
   }
   return links;

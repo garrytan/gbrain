@@ -10,7 +10,8 @@ export const SYNC_TAIL_OP = 'managed-sync-tail';
 const SYNC_TAIL_KEEP = 16;
 
 export interface TailObligation { run_id: string; changed: number; extract: boolean; at: string; /** A pass's pin time (database clock): its imports committed in [since, at]. */ since?: string;
-  /** The source's stale pages are owed too: earlier passes of the run imported some, or a tail stopped at its limit (`SYNC_TAIL_REST`). */ resumed?: true }
+  /** The source's stale pages are owed too: earlier passes of the run imported some, or a tail stopped at its limit (`SYNC_TAIL_REST`). */ resumed?: true;
+  /** The tail that left this rest derived none of the pages it reached; a second one in a row leaves nothing owed. */ stalled?: true }
 /** The run id of what a tail left at its limit: it names no run, so only the source's stale pages are owed. */
 export const SYNC_TAIL_REST = 'rest';
 
