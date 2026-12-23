@@ -65,7 +65,12 @@ const ENTITY_VIEWS_CLAUSE_BYTES = 120;
  * keeping the governing rule inside the 2,048-char capped-harness read limit.
  */
 const SIMPLE_LOOKUP_STOP_CLAUSE_BYTES = 150;
-const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES;
+/**
+ * GBRA-2101: the clause on GBrain's one privacy mark (src/core/private-mark.ts), 1,258 bytes on every surface that can
+ * save, placed after the governing rule so that rule's offsets do not move.
+ */
+const PRIVATE_MARK_CLAUSE_BYTES = 1_260;
+const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES;
 /** Claude Code reads only the first 2,048 characters of a server's initialize instructions. */
 const HARNESS_READ_LIMIT = 2_048;
 
@@ -121,8 +126,9 @@ describe('F1 generated instructions', () => {
     // GBRA-219: the conversation-switch clause (CONVERSATION_SWITCH_CLAUSE_BYTES), +145 on starter and full; verbs does not serve the tool.
     // GST-4628: +108 on starter and full for the entity views clause; verbs does not serve either tool.
     // GST-6435 (GBEV-267): +142 on starter and full for the Clause 5 simple-lookup stop rule; verbs serves no clause 5.
-    const recorded = { verbs: 2_225, starter: 5_144, full: 5_438 };
-    const maximal = { verbs: 2_256, starter: 5_175, full: 5_469 };
+    // GBRA-2101: +1,258 on every surface for the clause on the one privacy mark (PRIVATE_MARK_CLAUSE_BYTES).
+    const recorded = { verbs: 3_483, starter: 6_402, full: 6_696 };
+    const maximal = { verbs: 3_514, starter: 6_433, full: 6_727 };
     for (const surface of SURFACES) {
       const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
       const size = buildMcpInstructions({ tools: { callable: n => listed.has(n) } }).length;
@@ -146,7 +152,7 @@ describe('F1 generated instructions', () => {
     expect(text).toContain('worker missing: 3 jobs');
     expect(text).not.toContain('keyless by choice');
     expect(text).not.toContain('Schema is behind');
-    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES);
+    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES);
   });
 
   for (const surface of SURFACES) {

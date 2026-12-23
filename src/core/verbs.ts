@@ -113,7 +113,7 @@ const remember: Operation = {
     visibility: {
       type: 'string',
       enum: ['world', 'private'],
-      description: '"private": only the owner can read it, for what the user would not want anyone else to read. Default world: anyone the owner has added. Members: use share.',
+      description: 'private: only the owner reads it.',
     },
     replaces: { type: 'string', description: 'fact_id this fact replaces (same entity, or none).', fullSurfaceOnly: true },
     claim_metric: { type: 'string', description: 'Typed claim metric, e.g. mrr (with claim_value).', fullSurfaceOnly: true },

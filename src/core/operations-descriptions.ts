@@ -14,8 +14,6 @@
  *     "Do NOT run a semantic search for these."
  */
 
-import { PRIVATE_MARK_TOOL_LINE } from './private-mark.ts';
-
 // ──────────────────────────────────────────────────────────────────────────────
 // New v0.29 ops
 // ──────────────────────────────────────────────────────────────────────────────
@@ -239,7 +237,7 @@ export const SKILL_CLIENT_GUIDANCE = {
  */
 export function buildCaptureDescription(c: CallableToolPredicate = ALL_CALLABLE): string {
   const peers = [c('put_page') ? 'put_page sets slug/type' : null, c('remember') ? 'remember saves facts' : null].filter(Boolean);
-  return 'Quick note ("just remember this"): slugged under inbox/ by date + hash (idempotent).' + (peers.length ? ` ${peers.join('; ')}.` : '') + ` ${PRIVATE_MARK_TOOL_LINE}`;
+  return 'Quick note ("just remember this"): slugged under inbox/ by date + hash (idempotent).' + (peers.length ? ` ${peers.join('; ')}.` : '');
 }
 
 export const CAPTURE_DESCRIPTION = buildCaptureDescription();
@@ -263,7 +261,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     if (c('edit_page')) peers.push('Edits: edit_page');
     if (c('append_page')) peers.push(peers.length ? 'appends: append_page' : 'Appends: append_page');
     if (c('put_pages')) peers.push('>3: put_pages');
-    return head + ' Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep).' + (peers.length ? ' ' + peers.join('; ') + '.' : '') + ` ${PRIVATE_MARK_TOOL_LINE}`;
+    return head + ' Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep).' + (peers.length ? ' ' + peers.join('; ') + '.' : '');
   },
   edit_page: c =>
     `${c('put_page') ? 'Partial edit: prefer this over put_page for small changes.' : 'Partial edit for small changes.'} Pass edits (each old_text matches exactly once, all or none) or section.${c('get_page') ? ' expected_revision: from get_page.' : ''} Stale: revision_conflict.`,

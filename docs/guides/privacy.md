@@ -10,11 +10,12 @@ someone.
 ## What we do
 
 - **We keep a private page from everyone but the owner.** It doesn't appear for them in search, page reads, lists,
-  links, timelines, facts or answers. They get the same "not found" as for a page that doesn't exist.
+  links, timelines, facts or answers. They get the same "not found" as for a page that doesn't exist. You can set
+  or remove the mark at any time.
 - **We tell the owner's agent when something it read is private.** The result ends with a notice that names the private
   pages and facts, so the agent knows it before it writes or answers.
 - **We tell your agent how to use the mark.** This is the whole text. It's in the instructions that `gbrain setup`
-  writes, in the MCP server's instructions and in the tools that save:
+  writes and in the MCP server's instructions:
 
 <!-- BEGIN GENERATED private-mark (copied from src/core/private-mark.ts by bun run regen:all) -->
 GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. GBrain never decides what is private. You do, from what the user has told you.
@@ -69,6 +70,8 @@ whoever asks. The `gbrain` command on your own computer always reads everything.
 
 - **We don't decide what is private.** GBrain won't mark a page because of its words, its type or the pages it was
   written from.
+- **We don't follow what was made from a page.** Pages, facts and timeline lines made from a page before you marked it,
+  or copied from it to another page, stay readable. Your agent can mark or delete them.
 - **We don't stop your agent from talking.** Once your agent has read a private page, what it says and writes is up to
   the agent and to what you told it. That's why GBrain tells it which pages are private.
 - **We don't hide your files.** The mark works on what people get *through GBrain*. It isn't encryption. Whoever can
