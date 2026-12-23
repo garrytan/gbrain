@@ -67,20 +67,18 @@ export function readRedirectPointer(filePath: string): { content: string; fields
 /** Differs after every write to a file, also one through a handle that was opened earlier. */
 const versionOf = (path: string): string => { const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true }); return [dev, ino, size, mtimeNs, ctimeNs].join(':'); };
 /**
- * Waits until a next write must change the file's time. System clocks give the same time to writes within a few milliseconds,
- * and disks that keep whole seconds to writes within two seconds. Throws when the file is still being written after that.
+ * The version of a file that was just moved, once every further write must change it. The move gave the file a new ctime, but
+ * writes within a few milliseconds get the same time, or within two seconds on a disk that keeps whole seconds. Waits that
+ * out without comparing clocks, as a network drive can have another one. Throws when the file changes meanwhile.
  */
-function waitForNewFileTime(path: string): void {
-  const missingMs = (): number => {
-    const { mtimeNs } = lstatSync(path, { bigint: true });
-    const step = mtimeNs % 1_000_000_000n === 0n ? 2_100 : 30;
-    const age = Date.now() - Number(mtimeNs / 1_000_000n);
-    return Math.abs(age) < step ? step - age : 0;
-  };
-  const wait = missingMs();
-  if (wait === 0) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
-  if (missingMs() > 0) throw new Error('another program is still writing it');
+function settledVersion(path: string): string {
+  const version = versionOf(path);
+  const keepsWholeSeconds = lstatSync(path, { bigint: true }).ctimeNs % 1_000_000_000n === 0n;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, keepsWholeSeconds ? 2_100 : 30);
+  // Until a change that a program made in memory is on disk, a further one there doesn't show in the file's times.
+  if (lstatSync(path).isFile()) flushFile(path);
+  if (versionOf(path) !== version) throw new Error('another program is still writing it');
+  return version;
 }
 const placeOf = (path: string): string => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
 
@@ -119,10 +117,7 @@ export function removeCheckedFile(path: string, isChecked: (movedTo: string) => 
   const movedTo = join(dirname(path), `${name}.gbrain-${randomBytes(8).toString('hex')}`);
   renameSync(path, movedTo);
   try {
-    // Until a change that a program made in memory is on disk, a further one there doesn't show in the file's times.
-    if (lstatSync(movedTo).isFile()) flushFile(movedTo);
-    waitForNewFileTime(movedTo);
-    const before = versionOf(movedTo);
+    const before = settledVersion(movedTo);
     if (isChecked(movedTo) && versionOf(movedTo) === before) {
       unlinkSync(movedTo);
       return null;

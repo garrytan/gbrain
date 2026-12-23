@@ -17,6 +17,8 @@ let watched = '';
 let otherProgram: (() => void) | null = null;
 const before = (...paths: unknown[]) => { if (paths.includes(watched) && otherProgram) { const write = otherProgram; otherProgram = null; write(); } };
 let linkWorks = true;
+let wholeSeconds = false;
+const wholeSecond = (ns: bigint) => ns - ns % 1_000_000_000n;
 let onRead: ((fd: number) => void) | null = null;
 let onOpen: ((path: string, fd: number) => void) | null = null;
 let onWrite: ((fd: number) => void) | null = null;
@@ -30,6 +32,10 @@ const mocked = {
   fchmodSync: (fd: number, mode: number) => { real.fchmodSync(fd, mode); onCall?.('chmod', fd); },
   fsyncSync: (fd: number) => { onCall?.('fsync', fd); real.fsyncSync(fd); },
   readSync: (fd: number, ...rest: unknown[]) => { const size = (real.readSync as (...a: unknown[]) => number)(fd, ...rest); onRead?.(fd); return size; },
+  lstatSync: (path: string, options?: fs.StatOptions) => {
+    const stat = real.lstatSync(path, options) as fs.BigIntStats;
+    return wholeSeconds && options?.bigint ? Object.assign(stat, { mtimeNs: wholeSecond(stat.mtimeNs), ctimeNs: wholeSecond(stat.ctimeNs) }) : stat;
+  },
   unlinkSync: (path: string) => { before(path); real.unlinkSync(path); },
   renameSync: (from: string, to: string) => { before(from, to); real.renameSync(from, to); },
   linkSync: (from: string, to: string) => { before(to); if (!linkWorks) throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); real.linkSync(from, to); },
@@ -53,6 +59,7 @@ beforeEach(async () => {
   otherProgram = null;
   onRead = onOpen = onWrite = onClose = onCall = null;
   linkWorks = true;
+  wholeSeconds = false;
   expect((await files('mirror', dir)).exit).toBe(0);
 });
 afterEach(() => { real.rmSync(root, { recursive: true, force: true }); });
@@ -141,26 +148,44 @@ test('redirect keeps an edit that is saved while the moved file is being hashed'
   expect({ exit, notes: notes() }).toEqual({ exit: 1, notes: { 'photo.txt': 'Version 1' } });
 });
 
-test('redirect keeps an edit that follows an earlier one so fast that both get the same file time', async () => {
-  for (let round = 0; round < 20; round++) {
-    real.writeFileSync(photo, 'version 1');
-    const open = real.openSync(photo, 'r+');
-    let moved: number | null = null;
-    onOpen = (path, fd) => { if (path.startsWith(`${photo}.gbrain-`)) moved = fd; };
-    onClose = fd => { if (fd === moved) { onClose = null; moved = null; real.writeSync(open, 'version 1', 0); } };
-    onRead = fd => { if (fd === moved && onClose === null) { onRead = null; real.writeSync(open, 'V', 0); } };
-    const { exit } = await files('redirect', dir);
-    real.closeSync(open);
-    expect(onRead).toBeNull();
-    expect({ round, exit, notes: notes() }).toEqual({ round, exit: 1, notes: { 'photo.txt': 'Version 1' } });
-  }
+for (const [how, afterEdit] of [
+  ['follows an earlier one', () => {}],
+  ['is hidden behind an old file time', (open: number) => real.futimesSync(open, 1577836800, 1577836800)],
+] as const) {
+  test(`redirect keeps an edit during the check that ${how} within the same tick of the clock`, async () => {
+    for (let round = 0; round < 20; round++) {
+      real.writeFileSync(photo, 'version 1');
+      const open = real.openSync(photo, 'r+');
+      let moved: number | null = null;
+      onOpen = (path, fd) => { if (path.startsWith(`${photo}.gbrain-`)) moved = fd; };
+      onClose = fd => { if (fd === moved) moved = null; };
+      onRead = fd => { if (fd === moved) { onRead = null; real.writeSync(open, 'V', 0); afterEdit(open); } };
+      watched = photo;
+      otherProgram = () => { real.writeSync(open, 'version 1', 0); afterEdit(open); };
+      const { exit } = await files('redirect', dir);
+      real.closeSync(open);
+      expect({ round, edited: onRead === null, exit, notes: notes() }).toEqual({ round, edited: true, exit: 1, notes: { 'photo.txt': 'Version 1' } });
+    }
+  });
+}
+
+test('redirect keeps an edit during the check on a disk that keeps only whole seconds', async () => {
+  wholeSeconds = true;
+  const open = real.openSync(photo, 'r+');
+  let moved: number | null = null;
+  onOpen = (path, fd) => { if (path.startsWith(`${photo}.gbrain-`)) moved = fd; };
+  onRead = fd => { if (fd === moved) { onRead = null; real.writeSync(open, 'V', 0); } };
+  const { exit } = await files('redirect', dir);
+  real.closeSync(open);
+  expect({ edited: onRead === null, exit, notes: notes() }).toEqual({ edited: true, exit: 1, notes: { 'photo.txt': 'Version 1' } });
 });
 
-test('redirect waits longer for a new file whose disk keeps only whole seconds', async () => {
-  const second = Math.floor(Date.now() / 1000);
-  real.utimesSync(photo, second, second);
-  expect((await files('redirect', dir)).exit).toBe(0);
-  expect(Date.now()).toBeGreaterThanOrEqual(second * 1000 + 2000);
+test('redirect keeps a file that is written while it waits for the clock', async () => {
+  const open = real.openSync(photo, 'r+');
+  onOpen = path => { if (path.startsWith(`${photo}.gbrain-`)) { onOpen = null; real.writeSync(open, 'V', 0); } };
+  const { exit } = await files('redirect', dir);
+  real.closeSync(open);
+  expect({ exit, notes: notes() }).toEqual({ exit: 1, notes: { 'photo.txt': 'Version 1' } });
 });
 
 test('restore on a disk without hard links keeps a file that another program swaps in while the copy fails', async () => {

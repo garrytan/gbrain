@@ -8,4 +8,5 @@
 ### Known problems
 - A tiny gap is left in `gbrain files redirect`, `restore` and `clean`. If a program already has a file open and writes into it in the instant between the last check and the delete, that write is lost. The gap was much longer before.
 - On disks without hard links, such as exFAT and some network drives, a program that writes into a file in the instant in which gbrain is creating it can lose that write. This was also possible before, for longer.
+- Because of the extra checks, `redirect`, `restore` and `clean` take about 30 ms longer for each file they remove, or about 2 seconds on a disk that only keeps whole seconds. If you stop them in that moment, the file stays complete under its name plus `.gbrain-` and random letters and digits.
 - To be safe, don't edit files in a folder while one of these commands is running on it.
