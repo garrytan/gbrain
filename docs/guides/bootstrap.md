@@ -437,6 +437,11 @@ the pages, it saves none until the source points at the new folder, and files
 that aren't pages (`MEMORY.md`, daily notes) are committed with
 `gbrain git commit-push`.
 
+The new folder has to be the same repository: without a Git remote `origin`,
+`attach` stops and says what to add, and a folder whose `origin` is another
+repository is not taken for the moved one. A copy made while the original is
+still in place isn't pushed, and nothing warns about it.
+
 ## Several agents, one brain (seats)
 
 When more than one agent feeds the same brain (two Claude Code homes, Claude

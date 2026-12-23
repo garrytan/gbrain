@@ -21,6 +21,7 @@
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { realpathOrResolve } from '../path-confine.ts';
 import { BootstrapError } from './lock.ts';
 
 export const FORMAT_VERSION = 1;
@@ -164,6 +165,23 @@ export function workspaceMovedTo(receipt: InstallReceipt, dir: string): boolean 
   if (existsSync(manifestPath(receipt.workspace_dir))) return false;
   const state = readManifest(dir);
   return state.state === 'initialized' && state.manifest.source_id === receipt.source_id && state.manifest.agent_name === receipt.agent_name;
+}
+
+/** True when `dir` is a Git checkout of its own; inside another repository, that repository's origin says nothing about it. */
+export function ownsGitCheckout(dir: string): boolean {
+  return existsSync(join(dir, '.git'));
+}
+
+/**
+ * The pushed workspace this machine's receipt records, with the folder `dir` shows it moved to (`dir` or one above it, else
+ * null) and whether the recorded folder holds no workspace any more; null when no receipt names a pushed workspace.
+ */
+export function findMovedWorkspace(gbrainHomeDir: string, dir: string): { receipt: InstallReceipt & { repo_url: string }; to: string | null; gone: boolean } | null {
+  const receipt = readReceipt(gbrainHomeDir);
+  if (!receipt?.repo_url) return null;
+  let at = realpathOrResolve(dir);
+  while (!workspaceMovedTo(receipt, at) && dirname(at) !== at) at = dirname(at);
+  return { receipt: { ...receipt, repo_url: receipt.repo_url }, to: workspaceMovedTo(receipt, at) ? at : null, gone: !existsSync(manifestPath(receipt.workspace_dir)) };
 }
 
 /** Discriminated receipt state — writers must not treat "newer" or "invalid"

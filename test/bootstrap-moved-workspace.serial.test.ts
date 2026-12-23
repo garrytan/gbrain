@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bootstrapDoctorChecks } from '../src/commands/doctor.ts';
@@ -51,7 +51,8 @@ function agentCheckout(name: string, agentName = 'alice-agent'): string {
 function setUpWorkspace(name: string): string {
   const ws = agentCheckout(name);
   writeReceipt(home, { receipt_version: 1, workspace_dir: ws, source_id: 'workspace', agent_name: 'alice-agent', created_at: '2026-01-01T00:00:00.000Z',
-    created_by: 'test', brain_created_by_bootstrap: false, created_paths: [], registrations: [], repo_url: REPO_URL } as RepoReceipt);
+    created_by: 'test', brain_created_by_bootstrap: false, created_paths: [], registrations: [],
+    repo_url: execFileSync('git', ['-C', ws, 'remote', 'get-url', 'origin']).toString().trim() } as RepoReceipt);
   writeFileSync(pushStatusPathForRoot(ws), JSON.stringify({ ts: new Date(Date.now() - 3_600_000).toISOString(), ok: true, repoRoot: ws }));
   return ws;
 }
@@ -130,9 +131,71 @@ describe('an agent workspace that was renamed after setup', () => {
     expect(attached.receipt).toMatchObject({ workspace_dir: to, created_at: '2026-01-01T00:00:00.000Z', ...record });
     expect(attached.movedFrom).toBe(from);
     expect(attached.steps[0]!.description).toContain('sources set-path');
+    expect(attached.steps[0]!.description).toContain('if it was never registered: gbrain sources add');
     expect((await hook('stop', to)).pushed).toEqual([to]);
     expect((await hook('session-start', to)).out).not.toContain('gbrain bootstrap attach');
     expect((await pushHealth(to))?.message ?? '').not.toContain('gbrain bootstrap attach');
+  });
+
+  test('a folder that names the same agent but another repository is not the moved workspace', async () => {
+    const from = setUpWorkspace('agent');
+    writeReceipt(home, { ...readReceipt(home)!, brain_created_by_bootstrap: true, created_paths: [join(tmp, 'corpus')] });
+    renameSync(from, join(tmp, 'agent-renamed'));
+    const lookalike = agentCheckout('lookalike');
+    execFileSync('git', ['-C', lookalike, 'remote', 'set-url', 'origin', 'https://github.com/team-example/shared-notes']);
+    expect((await hook('session-start', lookalike)).out).not.toContain('gbrain bootstrap attach');
+    const doctor = await pushHealth(lookalike);
+    expect(doctor?.status).toBe('warn');
+    expect(doctor?.message).not.toContain(lookalike);
+    const attached = attachWorkspace(lookalike, { gbrainHomeDir: home });
+    expect(attached.movedFrom).toBeUndefined();
+    expect(attached.receipt).toMatchObject({ brain_created_by_bootstrap: false, created_paths: [], registrations: [] });
+  });
+
+  test('without its Git remote the moved workspace cannot be attached, and the warning stays and says why', async () => {
+    const from = setUpWorkspace('agent');
+    const to = join(tmp, 'agent-renamed');
+    renameSync(from, to);
+    rmSync(join(to, '.git'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: tmp }); // the repository around it is not its own
+    execFileSync('git', ['-C', tmp, 'remote', 'add', 'origin', REPO_URL]);
+    const before = readReceipt(home);
+    expect((await hook('session-start', to)).out).toContain('has no Git remote');
+    expect(() => attachWorkspace(to, { gbrainHomeDir: home })).toThrow('git remote add origin');
+    expect(readReceipt(home)).toEqual(before);
+    expect((await pushHealth(to))?.status).toBe('warn');
+  });
+
+  test('doctor warns when the recorded folder is still there but empty', async () => {
+    const from = setUpWorkspace('agent');
+    renameSync(from, join(tmp, 'agent-renamed'));
+    mkdirSync(from);
+    const doctor = await pushHealth(tmp);
+    expect(doctor?.status).toBe('warn');
+    expect(doctor?.message).toContain('gbrain bootstrap attach');
+  });
+
+  test('the session start finds the workspace through a link and above a folder with a manifest of its own', async () => {
+    const from = setUpWorkspace('agent');
+    const to = join(tmp, 'agent-renamed');
+    renameSync(from, to);
+    mkdirSync(join(to, 'templates', 'new-agent'), { recursive: true });
+    writeFileSync(join(to, 'templates', 'new-agent', 'agent.json'), JSON.stringify({ format_version: 1, initialized: false }));
+    symlinkSync(join(to, 'templates'), join(tmp, 'link'));
+    expect((await hook('session-start', join(tmp, 'link'))).out).toContain(`gbrain bootstrap attach\` in ${to}`);
+    expect((await hook('session-start', join(to, 'templates', 'new-agent'))).out).toContain(`gbrain bootstrap attach\` in ${to}`);
+  });
+
+  test('the warning stays when the records of managed folders cannot be read', async () => {
+    const from = setUpWorkspace('agent');
+    const to = join(tmp, 'agent-renamed');
+    renameSync(from, to);
+    mkdirSync(join(home, 'persistence'), { recursive: true });
+    writeFileSync(join(home, 'persistence', 'managed-roots'), 'not a folder');
+    const doctor = await pushHealth(to);
+    expect(doctor?.status).toBe('warn');
+    expect(doctor?.message).toContain('gbrain bootstrap attach');
+    expect(doctor?.message).not.toContain('pushes then start again');
   });
 
   test('control: a second clone attached while the first is still there takes over none of its record', () => {

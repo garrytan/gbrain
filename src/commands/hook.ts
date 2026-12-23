@@ -884,7 +884,7 @@ async function dirtyTreePush(
   try {
     const root = await resolveBootstrapWorkspaceRoot(ws);
     if (!root) {
-      const note = movedWorkspaceNotice(resolveGbrainHome(), ws);
+      const note = await movedWorkspaceNotice(resolveGbrainHome(), ws, dir => tryExecAsync('git', ['-C', dir, 'remote', 'get-url', 'origin']));
       return note ? { note, reason: 'push_workspace_moved', degraded: true } : null;
     }
     if (!(await treeNeedsPush(root))) return null; // clean + up to date → nothing to recover

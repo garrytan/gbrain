@@ -31,6 +31,7 @@ import { configDir } from '../config.ts';
 import { realpathOrResolve } from '../path-confine.ts';
 import {
   guardReceiptOverwrite,
+  ownsGitCheckout,
   readManifest,
   readReceipt,
   workspaceMovedTo,
@@ -38,6 +39,7 @@ import {
   type AgentManifest,
   type InstallReceipt,
 } from './format.ts';
+import { movedWorkspaceOrigin } from './moved-workspace.ts';
 import { gitOriginUrl } from './status.ts';
 import { type RepoReceipt } from './repo.ts';
 import { BootstrapError } from './lock.ts';
@@ -104,7 +106,13 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
   }
   const existing = readReceipt(gbrainHomeDir);
   const samePath = existing !== null && realpathOrResolve(existing.workspace_dir) === resolvedWs;
-  const movedFrom = existing !== null && !samePath && workspaceMovedTo(existing, resolvedWs) ? existing.workspace_dir : undefined;
+  const originUrl = gitOriginUrl(resolvedWs);
+  const moved = existing?.repo_url && !samePath && workspaceMovedTo(existing, resolvedWs) ? movedWorkspaceOrigin(existing.repo_url, ownsGitCheckout(resolvedWs) ? originUrl : null) : 'other';
+  if (moved === 'none') {
+    throw new BootstrapError('MOVED_WORKSPACE_NO_ORIGIN', `this is the agent workspace that was in ${existing!.workspace_dir}, but ${resolvedWs} has no Git remote "origin", so its notes could not be pushed. `
+      + 'Bring back its .git folder, or add its private repository with `git remote add origin <url>`, then run `gbrain bootstrap attach` again. Nothing was changed.');
+  }
+  const movedFrom = moved === 'same' ? existing!.workspace_dir : undefined;
   const sameWorkspace = existing !== null && (samePath || movedFrom !== undefined);
 
   // Record repo_url from the adopted origin so the no-daemon push gate
@@ -115,8 +123,7 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
   // the visibility ladder at push time and fails closed on a public/
   // unverifiable origin. Preserve an existing repo_url on a same-workspace
   // re-attach; else adopt the current github origin.
-  const existingRepoUrl = samePath ? (existing as RepoReceipt).repo_url : undefined;
-  const originUrl = gitOriginUrl(resolvedWs);
+  const existingRepoUrl = sameWorkspace ? (existing as RepoReceipt).repo_url : undefined;
   // Record the origin as repo_url whenever one exists — github or self-hosted.
   // repoPhaseComplete binds by owner/name for github and by exact URL otherwise;
   // either way workspacePush still runs the visibility ladder at push time, so a
@@ -147,7 +154,7 @@ export function attachWorkspace(workspaceDir: string, opts: AttachWorkspaceOptio
     {
       kind: 'register_source',
       description: movedFrom
-        ? `point gbrain source '${manifest.source_id}' at ${resolvedWs}/brain (gbrain sources set-path)`
+        ? `point gbrain source '${manifest.source_id}' at ${resolvedWs}/brain (gbrain sources set-path; if it was never registered: gbrain sources add ${manifest.source_id} --path ${resolvedWs}/brain)`
         : `register ${resolvedWs}/brain as gbrain source '${manifest.source_id}' (gbrain sources add)`,
     },
     {

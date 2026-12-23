@@ -12,7 +12,7 @@ import { LATEST_VERSION } from '../../core/migrate.ts';
 import { harnessReceiptProblem, readHarnessReceiptState, readReceipt, type HarnessReceipt } from '../../core/bootstrap/format.ts';
 import { movedWorkspaceNotice } from '../../core/bootstrap/moved-workspace.ts';
 import { probeLivePgliteHolder, resolveBrainDataDir } from '../../core/bootstrap/uninstall.ts';
-import { readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
+import { gitOriginUrl, readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
 import { resolveGbrainHome } from '../../core/gbrain-home.ts';
 import { hasCapability, lacksRawSql } from '../../core/engine-capabilities.ts';
 import { readWriterDiagnostics } from '../../core/persistence/diagnostics.ts';
@@ -82,8 +82,9 @@ function pushHealthCheck(root: string | null | undefined, status: 'warn' | 'fail
 }
 
 /** #14045: the workspace the hooks push was moved, so its push record says nothing: warn, and keep another workspace's failure in the row. */
-function pushMovedWorkspace(checks: Check[], home: string): void {
-  const notice = movedWorkspaceNotice(home, process.cwd(), { anywhere: true });
+async function pushMovedWorkspace(checks: Check[], home: string): Promise<void> {
+  let notice: string | null = null;
+  try { notice = await movedWorkspaceNotice(home, process.cwd(), gitOriginUrl, { anywhere: true }); } catch { return; } // nothing to compare: the row above stands
   if (notice === null) return;
   const row = checks.find(check => check.name === 'bootstrap_push_health');
   if (!row) checks.push({ name: 'bootstrap_push_health', status: 'warn', message: notice });
@@ -730,7 +731,7 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
   } catch {
     checks.push({ name: 'bootstrap_push_health', status: 'warn', message: 'push status unreadable' });
   }
-  pushMovedWorkspace(checks, home);
+  await pushMovedWorkspace(checks, home);
 
   // 2b. Durability job [B7/D7]: presence + LIVENESS. A presence-only check
   // certifies dead jobs as healthy (the autopilot-status failure mode), so
