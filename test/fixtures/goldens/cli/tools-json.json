@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366142,
-    "stdoutSha256": "975b7d0cd2b2f1fe735be506e5ff1fdb50ff80c92f5478c15ffcdcb85998a87f",
+    "stdoutBytes": 366406,
+    "stdoutSha256": "281e6a6fe787fdca5f14545c3169cc629ed336b569e8917dcb895cb3dc7a7fa7",
     "toolNames": [
       "remember",
       "entity",
@@ -6749,7 +6749,8 @@
           "save": "boolean?",
           "since": "string?",
           "take": "boolean?",
-          "until": "string?"
+          "until": "string?",
+          "visibility": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -6788,6 +6789,13 @@
             },
             "until": {
               "description": "End of temporal window",
+              "type": "string"
+            },
+            "visibility": {
+              "description": "With a local save: only the owner reads the page.",
+              "enum": [
+                "private"
+              ],
               "type": "string"
             }
           },
@@ -10565,7 +10573,7 @@
         "scope": "read"
       },
       {
-        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.",
+        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,

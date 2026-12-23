@@ -38,7 +38,7 @@ function warn(code: string, message: string, fix: Action, extra: Record<string, 
 }
 
 /** Off by choice: the enable command, information only (turning it on is paid; ask first). */
-const ENABLE_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid', 'egress'], actor: 'agent', requires_exclusive: false,
+const ENABLE_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid'], actor: 'agent', requires_exclusive: false,
   why: 'Turns automatic event extraction back on: one paid chat call per eligible new or changed page, page text sent to the chat provider.',
   verify: doctorVerify('auto_chronicle') };
 async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {

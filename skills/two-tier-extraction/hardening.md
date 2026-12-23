@@ -2,37 +2,39 @@
 
 Full eval-loop hardened operational workflow for `skills/two-tier-extraction/SKILL.md` (moved to this companion file past the 4,096-byte BM25F routing prefix to stay within the 16 KB SKILL.md size cap while preserving calibrated `v0.60.781.0` routing).
 
-Take out what the user excluded first, then route every other corpus item across three vendor-neutral tiers (`utility` -> `reasoning` -> `deep`) so noise is filtered cheaply while high-value writing gets full depth.
+Run a deterministic pre-LLM filter first (what the user excluded), then route each surviving corpus item across three vendor-neutral tiers (`utility` -> `reasoning` -> `deep`) so noise is filtered cheaply while high-value writing gets full depth.
 
 Stream items directly from source to outputs (no redundant intermediate bulk JSONL dump); track resumable per-item state with a durable checkpoint manifest per [bulk-ingestion](../bulk-ingestion/SKILL.md) (`MANIFEST-PATTERN.md`) and follow [../_brain-filing-rules.md](../_brain-filing-rules.md) when filing into GBrain.
 
 ## What it needs
 
 - **Primary mode (GBrain):** GBrain via MCP (`search`, `get_page`, `put_page`, `edit_page`) or local `gbrain` CLI. Inspect active model tiers read-only with `gbrain models` (never hardcode vendor model IDs inside prompts or scripts). To override a tier explicitly after user approval: `gbrain config set models.tier.deep <provider/model-id>`.
-- **Local-file fallback (when GBrain is unavailable):** use the host's configured cheap/medium/strong model tiers (or a local model when the user wants nothing sent out), deduplicate against the local checkpoint manifest instead of `gbrain search`, and write extracted Markdown under private `0700` `$WORK/output/`.
+- **Local-file fallback (when GBrain is unavailable):** use the host's configured cheap/medium/strong model tiers (local ones included), deduplicate against the local checkpoint manifest instead of `gbrain search`, and write extracted Markdown under private `0700` `$WORK/output/`.
 - **Private workspace (`$WORK`, `0700`):** stores `human-review.jsonl` and checkpoint state outside any shared repository.
 
 ## Remote / Thin-Client Mode
 
 - **Bind discovery and filing to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`), and run all dedup lookups and writes on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"` alone.
 - **Model tiers without `gbrain models`:** `gbrain models` and `gbrain config set` refuse with `requires_local_engine` (`fix.actor: "host_admin"`) on a thin client. Use the client harness's own configured cheap/medium/strong model tiers (confirming exact models and the all-in USD cap with the user before Step 1; never hardcode vendor model IDs inside scripts).
-- **Remote filing, destination audience & no host sync/bulk extract:** keep Step 0 exclusions and checkpoint state in local `0700` `$WORK`; before filing personal or sensitive extracts remotely, confirm effective destination readers (including unbound tokens/OAuth clients without a `member_id`, which `whoami.shared === false` omits) rather than relying on `shared === false` alone, and confirm private-page read access before relying on `visibility: private` read-back as a non-owner writer. Require effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null` (honoring `direct_write.prefixes` when present), plus `search`, `get_page`, `put_page`, `append_page`, and `get_write_request` in `available_operations` (when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`). File via the bound connection (polling `get_write_request` / `write-request` on exit `10`) and skip local `gbrain git commit-push` and `gbrain sync` (remote writes persist directly on the host; bulk corpus `extract` is intentionally host-only and excluded from remote jobs).
+- **Remote filing, destination audience & no host sync/bulk extract:** keep Step 0 filtering and checkpoint state in local `0700` `$WORK`; before filing personal or sensitive extracts remotely, confirm effective destination readers (including unbound tokens/OAuth clients without a `member_id`, which `whoami.shared === false` omits) rather than relying on `shared === false` alone, and confirm private-page read access before relying on `visibility: private` read-back as a non-owner writer. Require effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null` (honoring `direct_write.prefixes` when present), plus `search`, `get_page`, `put_page`, `append_page`, and `get_write_request` in `available_operations` (when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`). File via the bound connection (polling `get_write_request` / `write-request` on exit `10`) and skip local `gbrain git commit-push` and `gbrain sync` (remote writes persist directly on the host; bulk corpus `extract` is intentionally host-only and excluded from remote jobs).
 
 ## Dedup (sharp boundaries)
 
 | Request | Route |
 |---|---|
-| Tiered utility/reasoning/deep LLM routing for corpus extraction | **two-tier-extraction** (this skill) |
+| Tiered utility/reasoning/deep LLM routing + pre-LLM filter for corpus extraction | **two-tier-extraction** (this skill) |
 | Full 10-phase bulk pipeline lifecycle & sharded manifest coordination | `bulk-ingestion` |
 | Crawl & tier a personal Dropbox/Drive/Takeout folder | `file-archive-ingestion` |
 | Enrich raw scraped article dumps already in GBrain | `article-enrichment` |
 | Weave concept/entity backlinks after ingestion | `post-ingestion-enrichment` |
 
-## Step 0 — Exclusions (deterministic, zero LLM calls)
+## Step 0 — Deterministic pre-LLM filter (mandatory, zero LLM calls)
 
-Apply the user's own exclusions with a local Python/Node filter before any hosted LLM call, Step 1 triage included: excluded contacts, domains, folders, mailboxes or sources, matched on addresses, headers and paths. Mark each match `excluded_local_only` and keep it under `$WORK/local-private/`. If the user wants a source read but not sent out, run Step 1 on a local model for it.
+Run this local Python/Node filter over every item **before** ANY LLM call (including Step 1 utility triage!):
 
-Every other item goes on, whatever it contains. Don't scan for keys, medical, legal or tax words, and don't hold back personal mail the user put into the corpus.
+**What the user excluded:** contacts, domains or folders they named. Match them here with folder/mailbox/sender-header rules, before Step 1 sends the item to the utility model. The list is empty until the user names something.
+
+Nothing else is held back. Personal mail and medical, legal or tax text go to the models the user set up, without a second question.
 
 ## Step 1 — Utility-tier triage (structured JSON)
 
@@ -53,7 +55,7 @@ Check existing state first (GBrain `search` on GBrain hosts, or the local checkp
 
 Evaluate rules in exact order — the first matching rule wins:
 
-1. **Excluded source / human review (fail closed):** if `excluded_local_only == true` (flagged in Step 0 by excluded contact, domain, or folder — regardless of category!) -> keep strictly local under `$WORK/local-private/` (never send to a hosted reasoning/deep model). If triage API/JSON error **OR** `confidence < 0.70` -> append to `$WORK/human-review.jsonl`.
+1. **Human review (fail closed):** items excluded in Step 0 never get here. If triage API/JSON error **OR** `confidence < 0.70` -> append to `$WORK/human-review.jsonl`.
 2. **Skip:** `category == "low_value"` **AND** `confidence >= 0.85` **AND** `user_writing_present == false` -> mark `skipped` in manifest.
 3. **Deep tier (`deep`):** **ANY (`OR`)** of:
    - `category == "original_thinking"`
@@ -98,18 +100,19 @@ Illustrative 10,000-item corpus (verify live pricing via `gbrain models` or your
 **Add write-side costs to every estimate:** writing pages to GBrain can also trigger GBrain's paid fact extraction when a chat-model key is configured (`gbrain config set facts.extraction_enabled false` disables it), plus any optional downstream `enrich` calls.
 
 **Before the first external model call or GBrain write (even on free/prepaid tiers), get an explicit user YES covering:**
-1. **Who reads it, and what stays out:** the models and providers per tier, and the exclusions applied in Step 0 (none unless the user named some).
+1. **Models and exclusions:** name the model and provider of each tier, and what the user excluded in Step 0 (nothing by default).
 2. **Exact item count, tier models, and all-in hard USD cap** reserving budget across ALL billable operations (utility triage + reasoning + deep + GBrain page-write fact extraction + any optional `enrich` follow-up).
 3. **Progressive trial ramp:** run 10 -> 100 -> 500 items inside the cap and inspect gate precision before committing the full corpus.
 
 ## Contract
 
-- **Inputs:** a large text corpus, the contacts, folders and sources the user excluded (if any), model tiers (via `gbrain models`), and an approved all-in USD cap.
-- **Guarantees:** keeps excluded items away from every hosted LLM call, escalates strictly `utility -> reasoning -> deep`, validates target paths/slugs, and checkpoints per item.
+- **Inputs:** a large text corpus, anything the user wants left out, model tiers (via `gbrain models`), and an approved all-in USD cap.
+- **Guarantees:** runs the deterministic Step 0 filter before any LLM call, keeps out what the user excluded, escalates strictly `utility -> reasoning -> deep`, validates target paths/slugs, and checkpoints per item.
 
 ## Anti-Patterns
 
-- Sending an item the user excluded to a hosted model, or holding back one the user didn't.
+- Sending anything the user excluded to a model.
+- Holding an item back, or asking again, because its text is personal (mail, health, legal, tax). The models the user set up read it like everything else.
 - Hardcoding vendor model IDs in scripts instead of reading tiers via `gbrain models`.
 - Trusting model-emitted `target_folder` or `slug` strings without allowlist and collision validation.
 - Re-triaging already-checkpointed items after an interruption or exceeding an approved USD cap.
@@ -124,4 +127,4 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 ## Output Format
 
-Report: items scanned, excluded by Step 0, routed to `human-review.jsonl`, processed per tier (`skip` / `reasoning` / `deep`), pages written (or `$WORK/output` path), spend vs approved cap, and checkpoint manifest location.
+Report: items scanned, excluded in Step 0, routed to `human-review.jsonl`, processed per tier (`skip` / `reasoning` / `deep`), pages written (or `$WORK/output` path), spend vs approved cap, and checkpoint manifest location.

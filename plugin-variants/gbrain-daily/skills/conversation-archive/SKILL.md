@@ -63,6 +63,30 @@ Years of AI-assistant history is one of the largest personal corpora most
 users own. This skill makes it first-class brain content instead of a JSON
 blob in a downloads folder.
 
+## Before a bulk import: preview, and ask if others can read the brain
+
+This covers every bulk import you start: chat history files, `gbrain
+transcripts ingest`, and `gbrain transcripts archive run`, `backfill` or
+`setup-import`. The archive's own automatic runs need no question.
+
+1. **Preview, writing nothing.** Native: `gbrain transcripts ingest <file>
+   --dry-run` (add `--json` for the slugs). Manual: convert into a private
+   local folder and count there; `gbrain import` has no dry run.
+2. **Find out who can read the brain.** `gbrain whoami` saying `shared: false`
+   doesn't prove that only the user can read it: access keys tied to no member
+   aren't counted. On the brain host check `gbrain auth list` and `gbrain auth
+   clients`.
+3. **If others can read it, or you can't tell, ask first.** Show the exact
+   brain and source, who can read it, the input, counts and redactions, and
+   wait for a yes. It covers the whole plan; ask again only if the plan changes.
+   If only the user can read it, import: asking you to import was the yes.
+4. **Import one thread first** (native: `--limit 1`), read the page back, then
+   import the rest.
+
+The models the user set up read imported chats like every other page:
+embeddings, events, atoms, takes and facts. Put the rough cost in the preview;
+don't hold chats back or ask again because they're personal.
+
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
 extracted consumer exports (ChatGPT `conversations.json`, Claude.ai export)
@@ -72,7 +96,7 @@ over the manual procedure whenever the source is one of those seven
 formats:
 
 ```
-gbrain transcripts ingest ~/Downloads/conversations.json   # unzip first
+gbrain transcripts ingest ~/Downloads/conversations.json --dry-run   # unzip first; drop --dry-run to import
 gbrain transcripts ingest                                  # discover harness logs
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
 gbrain transcripts ingest converted.json --format claude-export --provider muse-example

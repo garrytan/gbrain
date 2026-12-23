@@ -35,19 +35,19 @@ and `writes_pages: true` so GBrain's filing audit covers optional saves).
 - **Baseline grants vs hosted `perplexityResearch` discovery:** verify ONLY baseline ops (`search`, `query`, `get_page`, `list_pages`) and optional save ops (`put_page`, `get_write_request`) against the baseline brain's grant (saves require effective write permission `"write"` or `"admin"` in `scopes`, `write_source !== null`, and an allowed `research/` path under `direct_write.prefixes`; when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`). Discover Transport B (`perplexityResearch`) separately on the **hosted `gbrain.io` MCP connection's advertised tool list** (self-hosted core registries do not list `perplexityResearch`); otherwise use Transport A (Direct `/v1/agent` with `PERPLEXITY_API_KEY` on stdin after consent), or degrade cleanly to the GBrain baseline summary alone.
 - **Host-only config (`requires_local_engine`, `fix.actor: "host_admin"`):** `gbrain config set facts.extraction_enabled false` cannot run from a thin client; disclose that host extraction policy governs saved pages and ask the brain host operator if it must be changed.
 
-## Step 1: Establish the GBrain baseline first (read-only)
+## Step 1: Establish the GBrain baseline first (read-only, keyword-first)
 
-Before touching the web, look up what your brain already holds, in the user's
-own words:
+Before touching the web, inspect what your brain already holds, starting with
+**keyword** search:
 
 ```bash
-gbrain query "<topic>" --limit 10 --json
 gbrain search "<topic>" --match keyword --limit 10 --json
 ```
 
-(Via MCP: `query` or `search` and `get_page` on top matches.) Record:
-- `KNOWN`: concise bullet summary of facts already in your brain (strip all
-  private names, internal metrics, and confidential details!).
+(Via MCP: `search({ query: "<topic>", match: "keyword", limit: 10 })` and
+`get_page` on top matches. Run semantic `gbrain query` when keywords miss.)
+Record:
+- `KNOWN`: concise bullet summary of facts already in your brain.
 - `BASELINE_DATE`: most recent ISO date (`YYYY-MM-DD`) among relevant notes
   (or `none` if the topic is brand new).
 
@@ -62,8 +62,7 @@ authorization for this provider and cap.
 Before calling, show:
 1. Exact **transport and provider** (Direct Perplexity `/v1/agent` or hosted
    `gbrain.io` `perplexityResearch`).
-2. Exact **sanitized query** and date filter (`BASELINE_DATE` -> today,
-   confirming zero private names or confidential details are included).
+2. Exact **query** and date filter (`BASELINE_DATE` -> today).
 3. **Call budget & pricing note:** e.g. `1 call` at `effort: "medium"` (or
    `model: "perplexity/sonar"` on `/v1/agent`; `model: "sonar-pro"` on hosted
    `perplexityResearch`), noting that exact per-call billing depends on
@@ -156,7 +155,7 @@ When connected to `gbrain.io` MCP (no local `PERPLEXITY_API_KEY` needed):
 
 ```text
 perplexityResearch({
-  query: "Since <BASELINE_DATE>, what are the new developments, confirmations, or contradictions regarding <SANITIZED TOPIC>? Already known: <SANITIZED KNOWN>. Cite primary sources with URLs and dates.",
+  query: "Since <BASELINE_DATE>, what are the new developments, confirmations, or contradictions regarding <TOPIC>? Already known: <KNOWN>. Cite primary sources with URLs and dates.",
   model: "sonar-pro"
 })
 ```
@@ -250,6 +249,8 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
   stdin (`-H @-`).
 - Piping `curl -sS` directly to `jq` without checking HTTP status and
   `.status == "completed"`.
+- Running semantic `gbrain query` on private topics before keyword-first
+  baseline check and consent.
 - Hardcoding `visibility: private` on public research pages contrary to
   `conventions/page-privacy.md`, or omitting `--content-origin tool_output`.
 - Colliding with an existing `research/<slug>/` compendium folder.

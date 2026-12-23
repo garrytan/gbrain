@@ -1335,9 +1335,9 @@ pageAwaitsRederive	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
 readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
 listCoveredSources	belief_reads	no	0	no	-	-	-
 countSearchVectorRows	search_vector	no	0	no	-	-	-
-upsertOpenLoop	open_loops	yes	10	no	yes	yes	serves
-closeOpenLoop	open_loops	yes	7	no	yes	yes	serves
-listOpenLoops	open_loops	yes	4	no	yes	yes	serves
+upsertOpenLoop	open_loops	yes	11	no	yes	yes	serves
+closeOpenLoop	open_loops	yes	8	no	yes	yes	serves
+listOpenLoops	open_loops	yes	5	no	yes	yes	serves
 countOpenLoopsByCounterpartyEmail	open_loops	yes	1	no	yes	yes	serves
 purgeStaleAppliedCaptures	open_loops	no	0	no	-	-	-
 listPendingCoreEditNotices	open_loops	no	0	no	-	-	-

@@ -125,7 +125,10 @@ evidence for every quote and claim check downstream. Put
 extraction would otherwise mine the raw transcript, garbles and banter
 included, beside the verified meeting page (Phase 5).
 
-Keep the words as they were said: don't mask keys, numbers or contact details.
+**Keep the transcript as it was said.** GBrain saves what it's given, so don't
+mask names, numbers or keys on your own; leave out only what the user asks to
+leave out. For a user who wants credentials hidden, `gbrain config set
+secrets.on_write redact` does that while saving.
 
 ## Hardening notes
 
@@ -202,6 +205,6 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 ## Anti-Patterns
 
 - Manufacturing quotes, timestamps, or speaker attributions on the notes-only branch.
-- Uploading raw audio to a cloud transcriber or mutating a shared brain without explicit user consent.
+- Uploading raw audio to a transcriber the user hasn't set up, or mutating a shared brain, without explicit user consent.
 - Using bold `**Attendees:**` markup or mismatched `attendees:` frontmatter that breaks canonical `attended` edge extraction.
 - Calling local-only `file_upload` on Hosted MCP instead of skipping raw audio cleanly.
