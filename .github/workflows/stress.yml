@@ -79,12 +79,21 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           filter: tree:0
+      # Only this job has history, so it merges once and the shards apply the result.
       - name: Merge the pull request into master
         if: inputs.merge_head != ''
         timeout-minutes: 5
         env:
           MERGE_HEAD: ${{ inputs.merge_head }}
-        run: bash scripts/stress/merge-head.sh "$MERGE_HEAD"
+        run: bash scripts/stress/merge-head.sh merge "$MERGE_HEAD" "$RUNNER_TEMP/ready-change.patch"
+      - name: Upload the merged change
+        if: inputs.merge_head != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ready-change
+          path: ${{ runner.temp }}/ready-change.patch
+          retention-days: 14
+          overwrite: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -206,12 +215,15 @@ jobs:
         timeout-minutes: 3
         with:
           ref: ${{ inputs.ref }}
-      - name: Merge the pull request into master
+      - name: Download the merged change
         if: inputs.merge_head != ''
-        timeout-minutes: 5
-        env:
-          MERGE_HEAD: ${{ inputs.merge_head }}
-        run: bash scripts/stress/merge-head.sh "$MERGE_HEAD"
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ready-change
+          path: ${{ runner.temp }}/change
+      - name: Apply the merged change to master
+        if: inputs.merge_head != ''
+        run: bash scripts/stress/merge-head.sh apply "$RUNNER_TEMP/change/ready-change.patch"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -243,6 +255,7 @@ jobs:
         env:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
+          GBRAIN_STRESS_SHA: ${{ inputs.merge_head }}
           GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
         run: |
           rc=0

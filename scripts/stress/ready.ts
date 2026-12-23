@@ -74,9 +74,9 @@ export function runOnMaster(root: string, out: string, base: string): MasterRuns
 
 /** The master runs of every shard under `dir`. */
 export function loadMasterRuns(dir: string): MasterRuns {
-  const runs: MasterRuns = {};
-  if (existsSync(dir)) for (const path of readdirSync(dir, { recursive: true, encoding: 'utf8' })) if (path.endsWith('master-runs.json')) Object.assign(runs, JSON.parse(readFileSync(join(dir, path), 'utf8')));
-  return runs;
+  if (!existsSync(dir)) return {};
+  const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('master-runs.json'));
+  return Object.fromEntries(files.flatMap(path => Object.entries(JSON.parse(readFileSync(join(dir, path), 'utf8')) as MasterRuns)));
 }
 
 /** The same test fails on plain master, so the change is not to blame. */

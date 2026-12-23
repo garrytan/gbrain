@@ -172,8 +172,9 @@ gh workflow run ready-check.yml -f pull_request=<number> -f head=<full commit>
   (`READY_RELATED_BUDGET_MS`), spread over machines of about 12 minutes. The
   full suite still runs before every merge; this finds most of its failures
   before a group is built on the change.
-- **Against current master.** Each job merges the pull request's head into the
-  master commit picked at the start (`merge-head.sh`). GitHub's own merge
+- **Against current master.** The plan job merges the pull request's head into
+  the newest master commit (`merge-head.sh`), and every shard applies that
+  result. GitHub's own merge
   commit is not used because it can be many hours old. A pull request from a
   fork is refused before any of its code runs.
 - **Which files are related** (`affected.ts`). The score adds four signals: how

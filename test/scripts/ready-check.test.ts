@@ -108,31 +108,45 @@ describe('target', () => {
 });
 
 describe('merge into master', () => {
-  function clone(change: Record<string, string>, later: Record<string, string>) {
-    const { root: origin } = repo({ 'a.txt': 'one\n', 'b.txt': 'one\n' });
-    git(origin, 'config', 'uploadpack.allowFilter', 'true'); git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
-    git(origin, 'checkout', '-qb', 'change'); const head = commit(origin, change);
-    git(origin, 'checkout', '-q', 'master'); const base = commit(origin, later);
-    const at = () => { const dir = join(scratch(), 'clone'); git(origin, 'clone', '-q', '--depth=1', `file://${origin}`, dir); return dir; };
-    return { head, base, at };
+  const script = (cwd: string, ...args: string[]) => spawnSync('bash', [join(REPO, 'scripts/stress/merge-head.sh'), ...args], { cwd, encoding: 'utf8' });
+  function origin(change: Record<string, string>, later: Record<string, string>) {
+    const { root } = repo({ 'a.txt': 'one\n', 'b.txt': 'one\n', 'moved.txt': 'line 1\nline 2\nline 3\nline 4\n' });
+    git(root, 'config', 'uploadpack.allowFilter', 'true'); git(root, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    git(root, 'checkout', '-qb', 'change'); const head = commit(root, change);
+    git(root, 'checkout', '-q', 'master'); commit(root, later);
+    const clone = (...args: string[]) => { const dir = join(scratch(), 'clone'); git(root, 'clone', '-q', ...args, `file://${root}`, dir); return dir; };
+    return { head, plan: clone('--filter=tree:0'), shard: () => clone('--depth=1'), patch: join(scratch(), 'change.patch') };
   }
-  const merge = (cwd: string, head: string) => spawnSync('bash', [join(REPO, 'scripts/stress/merge-head.sh'), head], { cwd, encoding: 'utf8', env: { ...process.env, GITHUB_ENV: '' } });
 
-  test('a shallow checkout gets both sides, and every job makes the same commit', () => {
-    const { head, base, at } = clone({ 'a.txt': 'two\n' }, { 'b.txt': 'two\n' });
-    const [one, two] = [at(), at()];
-    for (const dir of [one, two]) expect(merge(dir, head).status).toBe(0);
-    expect(git(one, 'log', '-1', '--format=%P')).toBe(`${base} ${head}`);
-    expect([readFileSync(join(one, 'a.txt'), 'utf8'), readFileSync(join(one, 'b.txt'), 'utf8')]).toEqual(['two\n', 'two\n']);
+  test('the plan job merges in a partial clone, and a shallow shard gets exactly the same files', () => {
+    const { head, plan, shard, patch } = origin({ 'a.txt': 'two\n', 'new/binary.bin': 'x\0y', 'moved.txt': 'line 1\nline 2\nline 3\nchanged\n' }, { 'b.txt': 'two\n', 'moved.txt': 'changed too\nline 2\nline 3\nline 4\n' });
+    const merged = script(plan, 'merge', head, patch);
+    expect(merged.status).toBe(0);
+    const [one, two] = [shard(), shard()];
+    const tree = (stdout: string) => stdout.split('\n').find(line => line.startsWith('tree '));
+    for (const dir of [one, two]) {
+      const applied = script(dir, 'apply', patch);
+      expect(applied.status).toBe(0);
+      expect(tree(applied.stdout)).toBe(tree(merged.stdout)!);
+    }
+    expect(readFileSync(join(one, 'moved.txt'), 'utf8')).toBe('changed too\nline 2\nline 3\nchanged\n');
+    expect(readFileSync(join(one, 'b.txt'), 'utf8')).toBe('two\n');
+    expect(git(one, 'status', '--porcelain')).toBe('');
     expect(git(two, 'rev-parse', 'HEAD')).toBe(git(one, 'rev-parse', 'HEAD'));
   });
 
-  test('a conflict fails and says what to do', () => {
-    const { head, at } = clone({ 'a.txt': 'two\n' }, { 'a.txt': 'three\n' });
-    const r = merge(at(), head);
+  test('a change master already has still runs', () => {
+    const { head, plan, shard, patch } = origin({ 'a.txt': 'two\n' }, { 'a.txt': 'two\n' });
+    expect(script(plan, 'merge', head, patch).status).toBe(0);
+    expect(script(shard(), 'apply', patch).status).toBe(0);
+  });
+
+  test('a conflict fails and says what to do; anything but a full commit is refused', () => {
+    const { head, plan, patch } = origin({ 'a.txt': 'two\n' }, { 'a.txt': 'three\n' });
+    const r = script(plan, 'merge', head, patch);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('Next: merge master into the branch');
-    expect(merge(at(), 'master').status).toBe(2);
+    expect(script(plan, 'merge', 'master', patch).status).toBe(2);
   });
 });
 
