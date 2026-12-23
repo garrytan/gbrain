@@ -3981,8 +3981,7 @@
                       "true"
                     ],
                     "consent": [
-                      "paid",
-                      "egress"
+                      "paid"
                     ],
                     "requires_exclusive": false,
                     "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -4046,8 +4045,7 @@
                   "true"
                 ],
                 "consent": [
-                  "paid",
-                  "egress"
+                  "paid"
                 ],
                 "requires_exclusive": false,
                 "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -4078,8 +4076,7 @@
               ],
               "command": "gbrain config set auto_chronicle true --brain host",
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "next": "ask_user",
               "requires_exclusive": false,
@@ -10151,8 +10148,7 @@
                       "true"
                     ],
                     "consent": [
-                      "paid",
-                      "egress"
+                      "paid"
                     ],
                     "requires_exclusive": false,
                     "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -10216,8 +10212,7 @@
                   "true"
                 ],
                 "consent": [
-                  "paid",
-                  "egress"
+                  "paid"
                 ],
                 "requires_exclusive": false,
                 "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -10248,8 +10243,7 @@
               ],
               "command": "gbrain config set auto_chronicle true --brain host",
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "next": "ask_user",
               "requires_exclusive": false,

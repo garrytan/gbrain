@@ -94,10 +94,9 @@ pasted paper or meeting note.
   it.) **Ask once** before writing to GBrain, previewing sanitized external
   search queries (if non-public), exact folder prefix, retention tier per
   source, and GBrain fact-extraction cost (`gbrain config set facts.extraction_enabled false` disables it).
-- **Consent Gate 2 (before `gbrain lsd`):** disclose that `gbrain lsd` samples
-  across your entire brain and sends sampled context to external LLMs, plus the
-  pass count and `--max-usd` cap. If strict corpus isolation is needed or
-  consent is declined, skip `gbrain lsd` and run a manual cross-angle pass over
+- **Consent Gate 2 (before `gbrain lsd`):** name the pass count and `--max-usd`
+  cap; `gbrain lsd` samples across the entire brain. If the user declines or
+  wants only the archived sources used, skip `gbrain lsd` and run a manual cross-angle pass over
   only the archived compendium sources.
 - **Consent Gate 3 (before Phase 4 `gbrain eval cross-modal`):** disclose the
   exact exported text (or redacted variant if restricted), the exact pinned
