@@ -158,7 +158,7 @@ export async function reusesName(tx: Pick<BrainEngine, 'transaction'>, sourceId:
     return await tx.transaction(async savepoint => (await savepoint.executeRaw<{ reused: boolean }>(`SELECT NOT ${readsCompleteSql(['slug_rename_history', 'slug_aliases'], '$1::text')}
       OR EXISTS (SELECT 1 FROM slug_rename_history WHERE source_id = $1 AND old_slug IN ($2, $3) AND new_slug <> $2)
       OR EXISTS (SELECT 1 FROM slug_aliases WHERE source_id = $1 AND alias_slug IN ($2, $3) AND canonical_slug <> $2) AS reused`, [sourceId, oldSlug, newSlug]))[0]?.reused !== false);
-  } catch (error) {
+  } catch (error) { // silent-read-ok: without the rename record nobody can tell, so the facts stay where they are
     if (isMissingSchemaObject(error, 'table', ['slug_rename_history', 'slug_aliases'])) return true;
     throw error;
   }
