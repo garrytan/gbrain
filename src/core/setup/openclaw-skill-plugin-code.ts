@@ -521,6 +521,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     pendingCommits: new Set(),
     warmed: false,
     warmedCatalogs: new Set(catalogs),
+    loadingUntil: Date.now() + (STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS)), // until then, or its first warm-up, a late worker is loading, not stuck: a restart would start the load over
     retiring: false,
     stagingTimer: null,
     retireTimer: null,
@@ -528,7 +529,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
   };
   w.on('message', (m) => {
     if (slot.terminated) return;
-    if (m && m.type === 'warm') {
+    if (m && m.type === 'warm') { slot.loadingUntil = 0;
       if (stagingSlot === slot) { onStagingWarm(slot, m); return; }
       if (workerSlot === slot) {
         if (m.code) log({ outcome: 'error', code: m.code });
@@ -581,13 +582,12 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     else if (isStg) recordStagingFailure(slot.fp);
   });
   if (isStaging) {
-    const stagingTimeoutMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
     slot.stagingTimer = setTimeout(() => {
       if (stagingSlot !== slot || slot.terminated) return;
       log({ outcome: 'error', code: 'skill_resolver_worker_stuck', detail: 'replacement worker warm-up timed out' });
       terminateSlot(slot);
       recordStagingFailure(slot.fp);
-    }, stagingTimeoutMs);
+    }, slot.loadingUntil - Date.now());
     if (slot.stagingTimer.unref) slot.stagingTimer.unref();
   }
   w.postMessage(catalogs.length ? { type: 'warm', catalogs } : { type: 'warm' });
@@ -1209,7 +1209,7 @@ async function resolveTurn(event, ctx, opts) {
     if (reset) resetSoon(resolverSession);
     const cold = workerSlot === slot ? !resolvedInWorker.has(a.catalog) : false;
     const workerWaitMs = Math.round(askMs * 10) / 10;
-    if (workerSlot === slot) {
+    if (workerSlot === slot && Date.now() >= slot.loadingUntil) {
       timeouts += 1;
       if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
     }

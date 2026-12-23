@@ -205,6 +205,9 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
   else if (kind === 'state') { const s = JSON.parse(readFileSync(statePath, 'utf8')); Object.assign(s.agents.main, a); writeFileSync(statePath, JSON.stringify(s)); await sleep(20); out.push('state'); }
   else if (kind === 'sleep') { await sleep(a.ms); out.push('slept'); }
   else if (kind === 'rm') { const { rmSync } = await import('node:fs'); for (const f of a.files) rmSync(f, { force: true }); out.push('rm'); }
+  else if (kind === 'touch') { writeFileSync(a.file, ''); out.push('touch'); }
+  else if (kind === 'exists') { const { existsSync } = await import('node:fs'); const end = Date.now() + 30_000; while (!existsSync(a.file) && Date.now() < end) await sleep(20); await sleep(100); out.push('exists'); }
+  else if (kind === 'answered') { const end = Date.now() + 30_000; let got = null; for (let i = 0; !got && Date.now() < end; i += 1) { got = await h.before_prompt_build({ prompt: a.text, messages: [] }, { ...ctx, runId: 'answered-' + i, sessionKey: 'agent:main:answered-' + i }) ?? null; if (!got) await sleep(50); } out.push(got); }
   else if (kind === 'logs') { await waitForLogLines(a.lines); out.push('logs'); }
 }
 await waitForLogLines(Number(process.env.DRIVE_LOG_LINES || 0));
@@ -1926,17 +1929,38 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     expect(logLines(b).map((l) => l.code)).toContain('skill_resolver_library_mismatch');
   });
 
+  test('a worker that is still loading is not restarted as stuck: turns before it is ready miss, then the same worker answers', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const st = readState(b);
+    const gate = join(b.root, 'library-may-load');
+    const slowToLoad = "import { existsSync as gateOpen } from 'node:fs';\nwhile (!gateOpen(" + JSON.stringify(gate) + ')) await new Promise((r) => setTimeout(r, 10));\n'
+      + readFileSync(join(gbrainHome(b), 'lib', st.library_sha256 + '.mjs'), 'utf8');
+    const sha = createHash('sha256').update(slowToLoad).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), slowToLoad, { mode: 0o644 });
+    writeFileSync(statePath(b), JSON.stringify({ ...st, library_sha256: sha }));
+    const missed = [1, 2, 3, 4].map((i) => ['turn', { text: 'triage the email inbox', session: 'agent:main:loading-' + i }]);
+    const out = drive(b, [...missed, ['touch', { file: gate }], ['answered', { text: 'triage the email inbox' }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100' });
+    expect(out.slice(0, 4)).toEqual([null, null, null, null]);
+    expect(out.at(-1)?.appendContext).toContain('email-triage');
+    const codes = logLines(b).map((l) => l.code ?? l.outcome);
+    expect(codes.slice(0, 4)).toEqual(Array(4).fill('skill_resolve_timeout'));
+    expect(codes).not.toContain('skill_resolver_worker_stuck');
+    expect(codes).not.toContain('skill_resolver_worker_unavailable');
+  });
+
   test('a stuck worker: every turn returns within the deadline, misses are logged, the worker is restarted', async () => {
     const b = box();
     await setup(b, ['--skill-loading', 'resolve']);
-    const slow = 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
+    const loaded = join(b.root, 'slow-library-loaded');
+    const slow = "import { writeFileSync } from 'node:fs'; writeFileSync(" + JSON.stringify(loaded) + ", '');" + 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
     const sha = createHash('sha256').update(slow).digest('hex');
     writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), slow, { mode: 0o644 });
     const st = readState(b);
     st.library_sha256 = sha;
     writeFileSync(statePath(b), JSON.stringify(st));
     const t0 = Date.now();
-    drive(b, [1, 2, 3].map((i) => ['turn', { text: 'triage the email inbox ' + i }]), undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '' });
+    drive(b, [['exists', { file: loaded }], ...[1, 2, 3].map((i) => ['turn', { text: 'triage the email inbox ' + i }])], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '' });
     const outcomes = logLines(b).map((l) => l.code ?? l.outcome);
     expect(outcomes.filter((c) => c === 'skill_resolve_timeout').length).toBe(3);
     expect(outcomes).toContain('skill_resolver_worker_stuck');
@@ -3536,7 +3560,7 @@ process.exit(0);
       return sha;
     };
 
-    const shaV1 = writeFakeLib('v1', 'email-triage', { commitDelayMs: 260, staleIndex: true });
+    const shaV1 = writeFakeLib('v1', 'email-triage', { commitDelayMs: 1000, staleIndex: true });
     const shaV2 = writeFakeLib('v2', 'calendar-sync', { waitGate: gateV2 });
     const shaHang = writeFakeLib('hang', 'deploy-service', { hangWarm: true });
     const st0 = readState(b);
@@ -3599,8 +3623,8 @@ process.exit(0);
       '// gstack-timing-ok: brief settle to observe no premature respawn inside 2s backoff',
       'await sleep(80);',
       "const hangsAtMidBackoff = readEvents().filter((e) => e.op === 'warm_hang').length;",
-      '// gstack-timing-ok: waits past the 2s staging backoff window anchored to warm_hang #2',
-      'const toEnd = Math.max(0, 2350 - (Date.now() - tHang2));',
+      '// gstack-timing-ok: waits past the 1.5s staging limit plus the 2s staging backoff window anchored to warm_hang #2',
+      'const toEnd = Math.max(0, 3850 - (Date.now() - tHang2));',
       'if (toEnd > 0) await sleep(toEnd);',
       'h.skill_changed();',
       "await ownerTurn('trigger staging attempt 3', '6');",
@@ -3624,7 +3648,7 @@ process.exit(0);
       join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
       JSON.stringify({ shaV2, shaHang, marker, gateV2 }),
     ], {
-      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100', GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '0', GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS: '150' },
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '5000', GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '0', GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS: '1500' },
       stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
     });
     expect(run.exitCode, run.stderr.toString()).toBe(0);
