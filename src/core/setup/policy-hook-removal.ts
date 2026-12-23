@@ -51,8 +51,7 @@ function whyCode(home: string, marks: Array<string | null>): string | null {
   if (marks.includes(null)) return 'the hook is from an older gbrain and does not say whether your agent policy is enforced';
   const served = readServedFile(home);
   if (served.state === 'malformed') return `gbrain cannot tell whether your agent policy is enforced (${served.detail})`;
-  if (served.state === 'missing') return null;
-  return served.snapshot.enforcement.mode === 'enforced' ? 'your agent policy is enforced' : null;
+  return 'snapshot' in served && served.snapshot.enforcement.mode === 'enforced' ? 'your agent policy is enforced' : null;
 }
 
 function refusal(argv: string[], where: string, why: string, e: OperationError): OperationError {
