@@ -140,6 +140,7 @@ for (const backend of testBackends()) {
         // A credential bound to nobody keeps reading for 14 days after the brain starts serving several people, if it is older than that.
         const unbound: Array<[string, () => Promise<unknown>]> = [
           ['digest-unbound', () => engine.executeRaw("INSERT INTO access_tokens (name, token_hash, created_at) VALUES ('digest-unbound', 'digest-unbound-hash', $1)", [daysAgo(20)])],
+          ['digest-shared', () => engine.executeRaw("INSERT INTO access_tokens (name, token_hash, created_at, may_act_for) VALUES ('digest-shared', 'digest-shared-hash', $1, ARRAY['member:alice-example'])", [daysAgo(20)])],
           ['digest-client', () => engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name, client_id_issued_at) VALUES ('digest-client', 'Digest client', $1)", [Math.floor(Date.now() / 1000) - 20 * 86_400])],
         ];
         for (const [name, create] of unbound) {

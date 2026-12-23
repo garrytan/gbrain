@@ -554,7 +554,7 @@ export async function mayHaveLibrary(engine: BrainEngine): Promise<boolean> {
 /**
  * Everything that lets someone read an attached library over a connection now, as short digests: its grants and
  * visibility (under its slug), and every live token, client, person, group membership, linked id and access setting
- * (under ''), each credential bound to nobody that may read, and, when the owner has a connection limited to a list of
+ * (under ''), each credential without a member that may read as itself (also one that can name whom it reads for, since it needn't), and, when the owner has a connection limited to a list of
  * sources, what the whole brain is (a new source narrows such a connection).
  * A digest that was there before and is missing now means someone may have lost access. Revoked rows can be
  * deleted, and leaving a group has no date, so only comparing the two finds every loss. The fields left out
@@ -578,11 +578,11 @@ export async function readLibraryAccessDigests(exec: LibrarySqlExec): Promise<Re
                     UNION ALL SELECT member_id, COALESCE(source_grant, 'unset'), source_id, federated_read FROM oauth_clients WHERE deleted_at IS NULL) c
                     WHERE c.member_id = o.value AND (c.source_grant <> 'default' OR c.source_id IS NOT NULL OR cardinality(c.federated_read) > 0))
        UNION ALL SELECT '', 'unbound:' || c.id FROM (
-                    SELECT id::text AS id, extract(epoch FROM date_trunc('milliseconds', created_at)) < $2::float8 AS early, created_at IS NULL AS undated, member_id, may_act_for, attest_actor, reads_unscoped
+                    SELECT id::text AS id, extract(epoch FROM date_trunc('milliseconds', created_at)) < $2::float8 AS early, created_at IS NULL AS undated, member_id, reads_unscoped
                       FROM access_tokens WHERE revoked_at IS NULL
-                    UNION ALL SELECT client_id, client_id_issued_at < floor($2::float8), client_id_issued_at IS NULL, member_id, may_act_for, attest_actor, reads_unscoped
+                    UNION ALL SELECT client_id, client_id_issued_at < floor($2::float8), client_id_issued_at IS NULL, member_id, reads_unscoped
                       FROM oauth_clients WHERE deleted_at IS NULL) c
-                  WHERE c.member_id IS NULL AND COALESCE(cardinality(c.may_act_for), 0) = 0 AND c.attest_actor IS NULL AND c.reads_unscoped IS NULL
+                  WHERE c.member_id IS NULL AND c.reads_unscoped IS NULL
                     AND ($1::boolean OR c.early OR (c.undated AND $2::float8 IS NOT NULL))
        UNION ALL SELECT '', 'setting:' || k || ':' || COALESCE((SELECT value FROM config WHERE key = k), '')
                   FROM unnest(ARRAY['access.owner_member', 'mcp.stdio_member', 'mcp.stdio_may_act_for', 'trust.read_policy']) AS k

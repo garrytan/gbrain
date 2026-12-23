@@ -136,7 +136,8 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
         writeFileSync(file, [...live, ...stamps].join(' '), { mode: 0o600, flag: 'wx' });
         return true;
       }
-      const unchecked = saved.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1)).filter((stamp) => !saved.includes(stamp));
+      const open = saved.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1));
+      const unchecked = [...new Set([...open, ...stamps])].filter((stamp) => !saved.includes(stamp));
       if (!unchecked.every(holds) || !saved.every((entry) => entry.startsWith('!') || isAccessStamp(entry) || live.includes(entry))) return false;
       if (unchecked.length > 0) appendFileSync(file, ['', ...live.filter((digest) => !saved.includes(digest)), ...unchecked].join(' '));
       return true;
