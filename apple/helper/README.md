@@ -52,6 +52,7 @@ Any program already running as you can read the signing keychain's password, or 
 | `GET /v1/sources` | any token | each source: on or off, the permission it needs, its state, scope and routes; no messages |
 | `GET /v1/imessage/threads` | `read:imessage` | recent threads with `limit` (1 to 200, default 30) and `include_last_message` (default true). With `active_since` (ISO-8601), keyset-pages through threads with a non-reaction message at or after that time by stable key, without previews, using `limit` (default 200) and `after_key`. `meta.active_since` confirms the bound, `meta.has_more` and `meta.next_cursor` page forward, and each thread includes `first_active_rowid`, its lowest qualifying message rowid. |
 | `GET /v1/imessage/thread` | `read:imessage` | one thread's messages; one of `thread_id`, `chat_rowid` or `chat_guid`, plus `limit` (1 to 500, default 50), `since_rowid`, `since_iso`, `include_reactions` (default false) |
+| `GET /v1/imessage/search` | `read:imessage` | messages whose text contains `query`, newest first; see [Search](#search) |
 | `POST /v1/imessage/send` | a send key (`GBrain-Sign`), never a token | sends one iMessage; tailnet listener only, see [Sending](#sending) |
 | `POST /v1/admin/send` | none; this Mac only | the `send-setup`, `send-key` and `send-limits` commands use it; widening asks for Touch ID |
 | `GET /v1/contacts/changes` | `read:contacts` | contacts that changed since `cursor`, or every contact without one; `limit` (1 to 500, default 200); loopback and tailnet listeners, see [Contacts](#contacts) |
@@ -62,6 +63,15 @@ Any program already running as you can read the signing keychain's password, or 
 | `GET /v1/imessage/attachment-text` | the same | the text of one image or PDF, page by page; the same machines |
 
 Without a cursor a thread page holds the newest messages, oldest first. With `since_rowid` it holds the messages after that row, in row order; `meta.next_since_rowid` is the cursor for the next page.
+
+### Search
+
+`GET /v1/imessage/search?query=dinner` looks at the text a message shows now, so an edited message matches its new words. Upper and lower case are the same, curly and straight quotes are the same, and `%` and `_` are ordinary characters. Reactions and retracted messages are left out.
+
+- `thread_id` or `contact` (a phone number or email address) narrows it; give at most one. With `contact` you get everything in that person's one-to-one threads, your own messages included, and in groups only what they wrote.
+- `since_iso` defaults to 90 days back. `limit` is 1 to 50, default 20.
+- Each hit has the fields of a message from `/v1/imessage/thread`, plus `thread_id`, `chat_rowid`, `chat_guid` and `is_group`.
+- `meta.has_more` and `meta.next_cursor` lead to the next page: send the same request with `cursor`. `meta.undecodable` counts messages whose text couldn't be read, so they couldn't match.
 
 ## Safety
 
