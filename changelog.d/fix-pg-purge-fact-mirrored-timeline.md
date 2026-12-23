@@ -21,6 +21,7 @@ important: data-loss
 - A purge deletes only linked rows its preview listed. If one was added or changed since, it deletes nothing, prints the new preview and exits 3.
 - A purge ends the same way with and without a running gbrain server. If its file and Git work isn't done in time, the message prints the command that finishes it (`--status --request-id <id> --continue`), and that command now does the work itself.
 - `--status --continue` deletes no attached file, and with `--dry-run` it changes nothing.
+- When a purge leaves a page file alone because you edited it by hand, its Git step no longer fails. The answer names that file, and prints no command that would commit the text in it.
 
 ### Changed
 - A purge gives two answers. `fact_deleted` or `page_deleted` says what happened. `text_elsewhere` is always `incomplete`, because this version can't prove that no other copy of the text is left. This doesn't mean the purge failed.

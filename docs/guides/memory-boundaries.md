@@ -709,7 +709,7 @@ always `incomplete`, and the exit code is 10, 19 or 75, never 0.
 | 75 | `temporary` | the same |
 | 19 | `text_removal_not_supported` | nothing: the page, its file and the last commit are clean, and GBrain cannot rule out other copies |
 | 19 | `last_commit_not_updated` | the text is still in the last commit (`last_commit`) or staged for the next one (`staged`). Run the printed Git command: it takes out only the purged files and leaves your other changes alone. GBrain commits page files itself only where Git durability is on |
-| 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's |
+| 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's. Or a file of another page that was edited by hand still has a fact made from the purged one (`held_files`); take it out by hand |
 | 19 | `page_folder_not_checked` | Git is missing or could not read the folder (`not_checked` says why), so look there yourself |
 | 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there if no other page uses it. GBrain does not look again, so it stays listed |
 
