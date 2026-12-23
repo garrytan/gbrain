@@ -1299,7 +1299,8 @@ async function runPipelineBodyInner(
       // #4489: name the REAL remedy. The sources dispatcher has no
       // "update" verb — attaching a working tree to a path-less source goes
       // through `gbrain sources add <id> --path <dir>` (the #3903
-      // non-destructive attach path in sources-ops.ts).
+      // non-destructive attach path in sources-ops.ts). Pinned by
+      // test/facts-backstop-remedy-verb.test.ts.
       warnOnce(
         'facts:thin-client-fallback',
         '[facts] sources.local_path unset for source_id=' + ctx.sourceId +
