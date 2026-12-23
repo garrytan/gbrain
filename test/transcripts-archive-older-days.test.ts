@@ -178,6 +178,26 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     else expect((await archivedPages(engine)).map(p => p.slug)).toContain(moved);
   }, 120_000);
 
+  for (const part of [1, 2] as const) test(`checkout: part ${part} of a long day stays gone once it is deleted, also when the sync of its first save stopped halfway`, async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const run = await source('checkout');
+    const long: Turn[] = [...first, ...Array.from({ length: 24 }, (_, i): Turn => ['user', `${OLD}T08:${10 + i}:00.000Z`, `Note ${i}: ${'the lid is teal. '.repeat(300)}`])];
+    const stopped = await run(`${OLD}T09:00:00Z`, long, { syncSource: async (brain, sourceId, root) => {
+      for (const path of git('ls-files').split('\n').filter(path => !/-p[34]\.md$/.test(path))) await importFromContent(brain, path.replace(/\.md$/, ''), readFileSync(join(root, path), 'utf8'), { sourceId, noEmbed: true, sourcePath: path });
+      throw new Error('the sync stopped');
+    } });
+    expect(stopped.days.map(d => d.status)).toEqual(['error']);
+    const slugs = (await oldDay()).map(p => p.slug).sort();
+    expect(slugs).toEqual([slugs[0]!, `${slugs[0]}-p2`]);
+    await remove(slugs[part - 1]!, true);
+    const before = files();
+    for (const at of [`${OLD}T13:00:00Z`, `${OLD}T14:00:00Z`]) {
+      expect((await run(at, [...long, ['user', `${OLD}T12:00:00.000Z`, 'And the launch is in May.']])).days.map(d => d.status)).toEqual(['deleted']);
+      expect((await oldDay()).map(p => p.slug)).not.toContain(slugs[part - 1]!);
+      expect(files()).toEqual(before);
+    }
+  }, 120_000);
+
   for (const kind of ['no folder', 'plain folder', 'checkout'] as const) test.skipIf(backend === 'postgres' && kind !== 'no folder')(`${kind}: a moved day the user purges at once stays gone, and the day index no longer lists it`, async () => {
     const run = await source(kind);
     await run(`${OLD}T09:00:00Z`, first);

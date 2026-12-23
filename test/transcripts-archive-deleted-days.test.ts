@@ -180,6 +180,32 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await pages()).map(p => p.slug)).toEqual([slug]);
   }, 120_000);
 
+  test('allowing a moved day again lets no other page back in that was purged under its former name', async () => {
+    const slug = await save();
+    await directly(() => engine.updateSlug(slug, 'notes/widget-plan', { sourceId: 'conversations' }));
+    const note = '---\ntype: note\ntitle: Widget list\nid: widget-list\n---\n\nThe spare lids are in the shed.\n';
+    await op('put_page', { slug, content: note });
+    await remove(slug, true);
+    const purges = () => engine.executeRaw<{ slug: string }>('SELECT DISTINCT slug FROM page_purges ORDER BY slug').then(rows => rows.map(r => r.slug));
+    await remove('notes/widget-plan', true);
+    expect(await purges()).toEqual([slug, 'notes/widget-plan']);
+    expect((await archive('2026-11-10T13', [...morning, noon])).days.map(d => d.status)).toEqual(['deleted']);
+    expect(await local(async () => allowDeletedDay(await ctx(), { slug }))).toMatchObject({ slug });
+    expect(await purges()).toEqual([slug]);
+  }, 120_000);
+
+  test('a day that is live and whose moved copy was purged says how its next part gets in', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const slug = await save();
+    await directly(() => engine.updateSlug(slug, 'notes/widget-plan', { sourceId: 'conversations' }));
+    expect((await archive('2026-11-10T13', [...morning, noon])).days.map(d => d.status)).toEqual(['written']);
+    await remove('notes/widget-plan', true);
+    const grown = await archive('2026-11-10T14', [...longDay(12), noon]);
+    expect(grown.days.map(d => d.status)).toEqual(['error']);
+    expect(grown.errors.map(e => e.message).join()).toContain('gbrain pages unpurge notes/widget-plan');
+    expect((await pages()).map(p => p.slug)).toEqual([slug]);
+  }, 120_000);
+
   test.each([['deleted', false], ['purged', true]] as const)('a fact taken from a day goes with the day when it is %s', async (_, purge) => {
     const slug = await save();
     const claim = 'The widget code is marigold.';
@@ -269,6 +295,64 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       expect((await run(at, [...long, noon])).days.map(d => d.status)).toEqual(['deleted']);
       expect(await pages()).toEqual(before);
     }
+  }, 120_000);
+
+  const longDay = (notes: number): Turn[] => [...morning, ...Array.from({ length: notes }, (_, i): Turn => ['user', `2026-11-10T08:${10 + i}:00.000Z`, `Note ${i}: ${'the lid is teal. '.repeat(300)}`])];
+  const staysGone = async (part: string, how: string, turns: Turn[]) => {
+    await remove(part, how === 'purged');
+    if (how.endsWith('window')) {
+      await directly(() => engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE deleted_at IS NOT NULL"));
+      expect((await local(() => purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true }))).slugs).toEqual([part]);
+    }
+    const before = await pages();
+    for (const at of ['2026-11-10T13', '2026-11-10T14']) {
+      expect((await archive(at, [...turns, noon])).days.map(d => d.status)).toEqual(['deleted']);
+      expect(await pages()).toEqual(before);
+    }
+  };
+
+  for (const [queued, removed] of [['', '-p2'], ['-p2', ''], ['-p3', '-p2']] as const) test.skipIf(!managed).each(['deleted', 'deleted and past its restore window', 'purged'] as const)(`part ${removed.slice(2) || 1} of a long day saved at once while part ${queued.slice(2) || 1} was only accepted stays gone once it is %s`, async how => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const turns = longDay(queued === '-p3' ? 24 : 12);
+    const waits = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM persistence_requests')).filter(r => (queued ? r.slug.endsWith(queued) : !r.slug.endsWith('-p2') && r.slug.startsWith('conversations/'))).length > 0;
+    const later = async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE slug LIKE '%-p2'")).length > 0;
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const tick = consumer.doTick!.bind(consumer);
+    consumer.doTick = async () => { if (queued ? !(await waits()) : await later()) await tick(); };
+    const first = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date('2026-11-10T09:00:00Z'),
+      makeContext: async source => ({ ...(await makeContext(engine, { source, dry_run: false })), writeWaitMs: 3_000 }) }));
+    expect(first.days.map(d => d.status)).toEqual(['accepted']);
+    delete consumer.doTick;
+    consumer.wake(true);
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the first save publishes' });
+    const slugs = (await pages()).map(p => p.slug).sort();
+    expect(slugs.length).toBeGreaterThanOrEqual(queued === '-p3' ? 3 : 2);
+    await staysGone(`${slugs[0]}${removed}`, how, turns);
+  }, 120_000);
+
+  /** The archive run of a long day while the database refuses the day's third page. */
+  const failedAtPart3 = async (turns: Turn[], errcode: string) => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    await engine.executeRaw(`CREATE FUNCTION refuse_part() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.slug LIKE '%-p3' THEN RAISE EXCEPTION 'no room' USING ERRCODE = '${errcode}'; END IF; RETURN NEW; END $$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_part BEFORE INSERT ON pages FOR EACH ROW EXECUTE FUNCTION refuse_part()');
+    try { return await archive('2026-11-10T09', turns).then(result => result.days.map(d => d.status), () => ['stopped']); }
+    finally { await engine.executeRaw('DROP TRIGGER refuse_part ON pages'); await engine.executeRaw('DROP FUNCTION refuse_part()'); }
+  };
+
+  for (const [status, errcode] of [['error', '23514'], ['stopped', '42501']] as const) for (const removed of ['', '-p2'] as const) test.skipIf(managed).each(['deleted', 'deleted and past its restore window', 'purged'] as const)(`part ${removed.slice(2) || 1} of a long day whose first save ended at part 3 (${status}) stays gone once it is %s`, async how => {
+    const turns = longDay(24);
+    expect(await failedAtPart3(turns, errcode)).toEqual([status]);
+    const slugs = (await pages()).map(p => p.slug).sort();
+    expect(slugs).toEqual([slugs[0]!, `${slugs[0]}-p2`]);
+    await staysGone(`${slugs[0]}${removed}`, how, turns);
+  }, 120_000);
+
+  test.skipIf(managed).each([['error', '23514'], ['stopped', '42501']] as const)('a long day whose first save ended at part 3 (%s) is saved whole by the next run', async (status, errcode) => {
+    const turns = longDay(24);
+    expect(await failedAtPart3(turns, errcode)).toEqual([status]);
+    expect((await archive('2026-11-10T09', turns)).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => p.body).join()).toContain('Note 23:');
+    expect((await archive('2026-11-10T10', turns)).days.map(d => d.status)).toEqual(['unchanged']);
   }, 120_000);
 
   test.skipIf(!managed)('a part gbrain took away itself does not count as deleted while its last write was only accepted', async () => {
