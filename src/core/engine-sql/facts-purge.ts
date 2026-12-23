@@ -999,6 +999,11 @@ export async function readPageIdBySlug(raw: EngineRawRead, sourceId: string, slu
   return page ? Number(page.id) : null;
 }
 
+/** Those of a purged page's lifetimes that no page here has. */
+export const readGoneLifetimes = async (raw: EngineRawRead, sourceId: string, lifetimes: readonly string[]): Promise<string[]> =>
+  (await raw<{ lifetime: string }>(`SELECT t.lifetime FROM unnest($1::text[]) AS t(lifetime) WHERE NOT EXISTS (SELECT 1 FROM belief_page_lifetimes l JOIN pages p ON p.id = l.page_id
+    WHERE l.source_id = $2 AND l.page_lifetime::text = t.lifetime)`, [[...lifetimes], sourceId])).map(r => r.lifetime);
+
 /** When a row was made, in milliseconds: a move to another engine keeps no more than that. */
 export const CREATED_SQL = {
   p: `to_char(date_trunc('milliseconds', p.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,

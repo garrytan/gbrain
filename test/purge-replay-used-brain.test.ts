@@ -16,7 +16,8 @@ import { join } from 'node:path';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { readOwedReplay } from '../src/core/belief/purge-gate.ts';
-import { PURGE_MIRROR_FILE, purgeLinesFromDatabase, type PurgeMirrorLine, type PurgeReplayResult, readPurgeRecord, replayPurges } from '../src/core/belief/purge-mirror.ts';
+import { PURGE_MIRROR_FILE, purgeLinesFromDatabase, purgeMirrorPath, purgeReplayNotes, type PurgeMirrorLine, type PurgeReplayResult, readPurgeRecord, replayPurges } from '../src/core/belief/purge-mirror.ts';
+import { CREATED_SQL } from '../src/core/engine-sql/facts-purge.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
@@ -140,8 +141,13 @@ for (const kind of testBackends()) {
       const id = await pageId(second, 'notes/mine');
       await put(second, 'notes/mine', 'Agenda notes/mine.\n\nThe only account of the visit.');
       await put(first, 'notes/theirs', 'Agenda notes/theirs.\n\nA later line.');
+      const said = 'Acme Example leased the MINEBOAT.';
+      for (const brain of [first, second]) await remember(brain, said, 'notes/mine');
+      const history = () => second.executeRaw("SELECT id::text AS id, value, purged FROM belief_events WHERE event_type <> 'page.purged' AND (slug = 'notes/mine' OR event_type LIKE 'fact.%') ORDER BY id"), before = await history();
       for (const slug of ['notes/mine', 'notes/theirs']) await purgePage(first, slug);
       const lines = await purgeLinesFromDatabase(first), result: PurgeReplayResult = await replay(second, archivedAt, lines);
+      expect(await history()).toEqual(before);
+      expect((await call(second, 'get_page', { slug: 'notes/mine', known_as_of: new Date().toISOString() })).compiled_truth).toContain('The only account of the visit.');
       expect(await second.executeRaw('SELECT slug FROM pages ORDER BY slug')).toEqual([{ slug: 'notes/mine' }]);
       expect((await call(second, 'get_page', { slug: 'notes/mine' })).compiled_truth).toContain('The only account of the visit.');
       expect(result.replays.map(r => ({ outcome: r.outcome, open_pages: r.open_pages }))).toEqual([{ outcome: 'partial', open_pages: [{ id, slug: 'notes/mine' }] }, { outcome: 'complete', open_pages: undefined }]);
@@ -161,6 +167,23 @@ for (const kind of testBackends()) {
       expect({ page: await count(second, "pages WHERE slug = 'notes/plan'", []), facts: await count(second, 'facts WHERE id = $1', [ids.fact]), takes: await count(second, 'takes WHERE id = $1', [ids.take]) }).toEqual({ page: 0, facts: 0, takes: 0 });
     });
   }
+
+  used('of two purged facts one is not in the backup, and an entry still names its number: the replay by the printed command names the page and is not complete', async engine => {
+    for (const slug of ['people/alice-example', 'notes/diary']) await put(engine, slug);
+  }, async ({ first, second }) => {
+    const claim = 'Acme Example moved the TWINCRATE.', id = await remember(first, claim, 'people/alice-example');
+    expect(await remember(second, claim, 'people/alice-example')).toBe(id);
+    await purgeFact(first, id);
+    const record = readPurgeRecord(purgeMirrorPath());
+    const [{ at }] = await second.executeRaw<{ at: string }>(`SELECT ${CREATED_SQL.f} AS at FROM facts f WHERE f.id = $1`, [id]) as [{ at: string }];
+    record.lines = record.lines.map(line => line.kind === 'intent' ? { ...line, fact_ids: [id, 4321], created: { ...line.created, facts: { [id]: at, 4321: at } } } : line);
+    await second.addTimelineEntriesBatch([{ slug: 'notes/diary', date: '2026-12-22', source: 'event_fact', summary: 'Entry of the other one', detail: 'fact_id=4321', source_id: 'default' }]);
+    const result = await replayPurges(second, { lines: record.lines, record, archivedAt: new Date().toISOString(), apply: true });
+    expect(await count(second, 'facts WHERE id = $1', [id])).toBe(0);
+    expect(await count(second, "timeline_entries WHERE detail = 'fact_id=4321'", [])).toBe(1);
+    expect(result.replays).toMatchObject([{ outcome: 'partial', linked: [4321], linked_pages: ['notes/diary'] }]);
+    expect(purgeReplayNotes(result).join('\n')).toContain('notes/diary');
+  });
 
   used('the dry run names the page it would delete, and changes nothing', async engine => { await put(engine, 'people/alice-example'); await put(engine, 'notes/plan', 'Agenda DRYPAGE.'); }, async ({ first, second }) => {
     await purgePage(first, 'notes/plan');

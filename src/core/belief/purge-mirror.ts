@@ -31,7 +31,7 @@ import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetime
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
-import { CREATED_SQL, type CreatedTimes, declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
+import { CREATED_SQL, type CreatedTimes, declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readGoneLifetimes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
   refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
@@ -111,14 +111,14 @@ type ReplayedIntent = PurgeMirrorIntent & { fresh: boolean; backup: string | nul
 /**
  * The restored page a page-scope intent names: the one with a recorded lifetime (with a ledger), or with a recorded content
  * hash under the recorded page id, or under the name in a record without that id, and made when the purged one was. In a brain that was used since
- * the backup, a lifetime proves the page only as it was purged or as it was backed up: what was written on it since is that brain's own. `similar`: pages
+ * the backup, a lifetime proves the page only with a text the purge recorded: what was written on it since is that brain's own. `similar`: pages
  * that share only the name, only the text or only the lifetime.
  */
 async function replayedPage(tx: BrainEngine, intent: ReplayedIntent, ledger: boolean): Promise<{ page: { id: number; slug: string; source_path: string | null } | null; similar: Array<{ id: number; slug: string }> }> {
   const rows = await tx.executeRaw<{ id: number; slug: string; source_path: string | null; proven: boolean }>(`SELECT * FROM (SELECT p.id, p.slug, p.source_path, COALESCE(COALESCE(p.content_hash = ANY($2::text[]), false) AND CASE WHEN $7::text IS NULL THEN COALESCE(p.created_at <= $6::timestamptz, false) ELSE ${CREATED_SQL.p} = $7 END AND (p.id = $5::int OR $5::int IS NULL AND p.slug = $4)
-      ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[])) AND ($8::boolean OR COALESCE(p.content_hash = ANY($2::text[]), false) OR COALESCE(p.updated_at <= $9::timestamptz, false))' : 'OR $3::uuid[] IS NULL AND $8::boolean AND $9::timestamptz IS NULL'}, false) AS proven
+      ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[])) AND ($8::boolean OR COALESCE(p.content_hash = ANY($2::text[]), false))' : 'OR $3::uuid[] IS NULL AND $8::boolean'}, false) AS proven
     FROM pages p WHERE p.source_id = $1 AND (p.slug = $4 OR p.id = $5::int AND ($7::text IS NULL OR ${CREATED_SQL.p} = $7) OR p.content_hash = ANY($2::text[]) ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : ''})) q
-    ORDER BY proven DESC, (slug = $4) DESC, id`, [intent.source_id, intent.content_hashes ?? [], intent.lifetimes ?? [], intent.slug, intent.page_id ?? null, intent.existed_by, intent.page_id === undefined ? null : intent.created?.pages?.[intent.page_id] ?? null, intent.fresh, intent.backup]);
+    ORDER BY proven DESC, (slug = $4) DESC, id`, [intent.source_id, intent.content_hashes ?? [], intent.lifetimes ?? [], intent.slug, intent.page_id ?? null, intent.existed_by, intent.page_id === undefined ? null : intent.created?.pages?.[intent.page_id] ?? null, intent.fresh]);
   const [first] = rows;
   return first?.proven ? { page: { id: Number(first.id), slug: first.slug, source_path: first.source_path }, similar: [] } : { page: null, similar: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
 }
@@ -503,8 +503,9 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([src])]);
   if (ledger) await bumpPurgeEpoch(tx, src);
   const fact = intent.scope === 'fact' ? await readReplayedFact(tx, intent) : null, tombstones = fact?.tombstones ?? intent.facts;
-  // With nothing proven to be the purged fact, what has the same words elsewhere (held writes, proposals, history) stays too.
-  const unknown = !!fact && !fact.own.length && !fact.takes.length && fact.maybe.length + fact.maybeTakes.length > 0;
+  const onPage = intent.scope === 'page' && intent.slug ? await replayedPage(tx, intent, ledger) : null;
+  // With nothing proven to be what was purged, what has the same words elsewhere (held writes, proposals, history) stays too.
+  const unknown = fact ? !fact.own.length && !fact.takes.length && (!intent.fresh || fact.maybe.length + fact.maybeTakes.length > 0) : !!onPage && !onPage.page && !intent.fresh;
   for (const f of tombstones) {
     await tx.insertFactPurge({ sourceId: src, visibility: f.visibility, subject: f.subject, factHash: f.fact_hash, requestId: intent.request, actor, reason: 'restore replay' });
   }
@@ -527,12 +528,13 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   let pageReplayDerivedClaims: string[] = [];
   let pageReplayDerivedHashes: string[] = [];
   let restoredPage: { id: number; slug: string; source_path: string | null } | null = null;
-  let lifetimes = intent.lifetimes;
+  // The history of a page that stays is its own.
+  let lifetimes = unknown && ledger ? await readGoneLifetimes(tx.executeRaw.bind(tx), src, intent.lifetimes) : intent.lifetimes;
   let inputs: DerivationRef[] = [];
   let inputsTruncated = false;
   let removeRows = async () => {}, unclearIds: number[] = [];
-  if (intent.scope === 'page' && intent.slug) {
-    const { page: restored } = await replayedPage(tx, intent, ledger);
+  if (onPage) {
+    const restored = onPage.page;
     restoredPage = restored;
     if (restored) {
       if (ledger) lifetimes = [...new Set([...lifetimes, ...await pageLifetimesOf(tx, src, restored.slug, restored.id)])];
@@ -771,7 +773,8 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   const truncated = inputsTruncated || walk.truncated;
   // A page is found by its content or lifetime, whether or not it states a fact. A take with the same claim is not the fact.
   const proven = (restoredPage || fact?.own.length || replayFault === 'always_complete') && walkable && !truncated;
-  const outcome: ReplayOutcome = proven && !fact?.maybe.length && !fact?.maybeTakes.length ? 'complete' : 'partial';
+  const named = unclearIds.length > 0 && (await listPagesOfFacts(tx.executeRaw.bind(tx), src, unclearIds)).length > 0;
+  const outcome: ReplayOutcome = proven && !named && !fact?.maybe.length && !fact?.maybeTakes.length ? 'complete' : 'partial';
   const finish = async () => ({ outcome, ...(proven ? {} : { unresolved: true as const }), ...(fact ? await withhold(tx, intent, run, fact.maybe, fact.maybeTakes, unclearIds) : {}) });
   if (!ledger) return finish();
   await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes });
