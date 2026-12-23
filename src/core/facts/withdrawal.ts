@@ -3,7 +3,7 @@ import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -87,7 +87,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   const existing = (await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1`,
   [sourceId, visibility, fact_hash, subject, fact])).length > 0;
-  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(withdrawalDiscoveryFailure);
+  const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(forgetDiscoveryFailure);
   // The belief ledger's streams of the facts this withdrawal expires (fence pages and database-only subjects), locked with the pages.
   const streams = (await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
     WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL

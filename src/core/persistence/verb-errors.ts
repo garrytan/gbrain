@@ -6,6 +6,7 @@ import { UNBOUND_COLLISION_MESSAGE, UNBOUND_PUBLICATION_MESSAGE } from './unboun
 import { isFrontmatterHoldMessage } from '../markdown.ts';
 import { fenceLocationFromMessage, fenceWhere } from '../fence-repair/refusal.ts';
 import { FACT_WITHDRAWN_SUGGESTION } from '../facts/withdrawal.ts';
+import { FORGET_TIME_LIMIT, WITHDRAWAL_TIME_LIMIT } from '../facts/withdrawal-discovery.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from './sync-slug-mode.ts';
 import { PAGE_CHANGED_AFTER_READ_MESSAGE, PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from '../page-state/types.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -224,6 +225,9 @@ export function writeFailureDiagnostic(code: string, message?: string | null): {
   const memory = code === 'invalid_params' ? MEMORY_REFUSAL.exec(message ?? '') : null;
   if (memory) return { reason: code, message: message!, suggestion: MEMORY_REFUSAL_SUGGESTION[/, extracted from that conversation page\.$/.test(message!) ? 'replaces_cross_page_derived' : memory[1]!]! };
   const reason = isWriteErrorCode(code) ? code : 'storage_error';
+  // #13271: a forget whose search timed out inside its publication reads the same as one refused before it.
+  const limit = [FORGET_TIME_LIMIT, WITHDRAWAL_TIME_LIMIT].find(l => l.message === message);
+  if (limit) return { reason, message: limit.message, suggestion: limit.suggestion };
   return { reason, message: `The write did not commit: it ended with ${reason}, and nothing was saved.`,
     suggestion: 'Resolve the reported write failure before starting a corrected attempt.' };
 }

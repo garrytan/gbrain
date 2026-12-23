@@ -162,6 +162,36 @@ export const FACT_WITHDRAWAL_SCHEMA_STATEMENTS = [
     FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()`,
 ] as const;
 
+/**
+ * #13172: the lookup by fingerprint alone. The primary key puts `subject` before `fact_hash`, and the read policy accepts
+ * more than one subject, so without this index every fact checked scans all the source's withdrawals of its visibility.
+ * `subject` comes last, so a check never reads the table and a claim withdrawn for thousands of entities is still one probe for a caller that names one.
+ */
+export const FACT_WITHDRAWALS_HASH_INDEX = {
+  name: 'idx_fact_withdrawals_hash',
+  table: 'fact_withdrawals',
+  sql: 'CREATE INDEX IF NOT EXISTS idx_fact_withdrawals_hash ON fact_withdrawals (source_id, visibility, fact_hash, subject)',
+} as const;
+
+/**
+ * #13271: where a claim can sit in a chunk, as withdrawal discovery matches it. A chunk with two pipes on one line may hold
+ * a table row, so every such chunk is a candidate (key ''). Any other chunk carries a claim only when its whole text is the
+ * claim, up to case, punctuation, spacing and dots, so both hold the same letters and digits in the same order. The key is
+ * the first 32 of those in the chunk's first 150 characters, and is always a prefix of the claim's (claimKeySql). The whole
+ * chunk is lowercased before the cut, as the fingerprint does it: lowercasing can depend on what follows (a final Greek
+ * sigma) and can change the length (a dotted capital I), so cutting first gave keys that no claim has.
+ */
+export const claimChunkKeySql = (text: string): string =>
+  `(CASE WHEN strpos(${text},'|')>0 AND ${text} ~ '\\|[^\\n]*\\|' THEN '' ELSE ${claimKeySql(`left(pg_catalog.lower(${text}),150)`)} END COLLATE "C")`;
+/** The key of a claim from its normalized text (gbrain_fact_normalize), which is already lowercased. */
+export const claimKeySql = (norm: string): string => `left(regexp_replace(${norm},'[^[:alnum:]]+|·','','g'),32)`;
+/** Whether a page body holds a facts fence. */
+export const holdsFactsFenceSql = (page: string): string => `(strpos(${page}compiled_truth,'gbrain:facts:')>0 OR strpos(${page}timeline,'gbrain:facts:')>0)`;
+export const WITHDRAWAL_DISCOVERY_INDEXES = [
+  { name: 'idx_content_chunks_claim_key', table: 'content_chunks', sql: `CREATE INDEX IF NOT EXISTS idx_content_chunks_claim_key ON content_chunks ((${claimChunkKeySql('chunk_text')}), id)` },
+  { name: 'idx_pages_facts_fence', table: 'pages', sql: `CREATE INDEX IF NOT EXISTS idx_pages_facts_fence ON pages (source_id, id) WHERE ${holdsFactsFenceSql('')}` },
+] as const;
+
 export const FACT_WITHDRAWAL_SCHEMA_SQL = FACT_WITHDRAWAL_SCHEMA_STATEMENTS.join(';\n') + ';\n';
 
 /** Only explicit existing withdrawal markers are safe to infer on upgrade. */

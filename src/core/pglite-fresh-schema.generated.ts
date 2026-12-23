@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5568,7 +5568,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6798,6 +6798,12 @@ CREATE INDEX idx_code_edges_symbol_resolver ON public.code_edges_symbol USING bt
 
 CREATE INDEX idx_code_edges_symbol_to ON public.code_edges_symbol USING btree (to_symbol_qualified, edge_type);
 
+CREATE INDEX idx_content_chunks_claim_key ON public.content_chunks USING btree ((
+CASE
+    WHEN ((strpos(chunk_text, '|'::text) > 0) AND (chunk_text ~ '\\|[^\\n]*\\|'::text)) THEN ''::text
+    ELSE "left"(regexp_replace("left"(lower(chunk_text), 150), '[^[:alnum:]]+|·'::text, ''::text, 'g'::text), 32)
+END) COLLATE "C", id);
+
 CREATE INDEX idx_content_chunks_edges_backfill ON public.content_chunks USING btree (edges_backfilled_at) WHERE (edges_backfilled_at IS NULL);
 
 CREATE INDEX idx_content_chunks_symbol_lookup ON public.content_chunks USING btree (page_id, symbol_name_qualified) WHERE (symbol_name_qualified IS NOT NULL);
@@ -6825,6 +6831,8 @@ CREATE INDEX idx_eval_candidates_created_at ON public.eval_candidates USING btre
 CREATE INDEX idx_eval_capture_failures_ts ON public.eval_capture_failures USING btree (ts DESC);
 
 CREATE INDEX idx_extract_rollup_7d_day ON public.extract_rollup_7d USING btree (day);
+
+CREATE INDEX idx_fact_withdrawals_hash ON public.fact_withdrawals USING btree (source_id, visibility, fact_hash, subject);
 
 CREATE INDEX idx_facts_belief_stream ON public.facts USING btree (source_id, source_markdown_slug) WHERE (expired_at IS NULL);
 
@@ -6957,6 +6965,8 @@ CREATE INDEX idx_oauth_tokens_client ON public.oauth_tokens USING btree (client_
 CREATE INDEX idx_oauth_tokens_expiry ON public.oauth_tokens USING btree (expires_at);
 
 CREATE INDEX idx_oauth_tokens_family ON public.oauth_tokens USING btree (family_id) WHERE (family_id IS NOT NULL);
+
+CREATE INDEX idx_pages_facts_fence ON public.pages USING btree (source_id, id) WHERE ((strpos(compiled_truth, 'gbrain:facts:'::text) > 0) OR (strpos(timeline, 'gbrain:facts:'::text) > 0));
 
 CREATE INDEX idx_pages_frontmatter ON public.pages USING gin (frontmatter);
 
@@ -7877,6 +7887,8 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON write_gate_rec
 CREATE STATISTICS public.pages_text_projection_current_stats ON (text_projection_revision = knowledge_revision) FROM pages;
 
 ANALYZE public.content_chunks;
+
+ANALYZE public.fact_withdrawals;
 
 ANALYZE public.facts;
 

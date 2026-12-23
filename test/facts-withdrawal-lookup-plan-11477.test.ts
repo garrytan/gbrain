@@ -7,8 +7,9 @@
  * - Both statements unpivot (fp, fp_v1) so `w.fact_hash = ...` is always a join
  *   key (Hash Cond, Merge Cond, or Index Cond), never an OR Join Filter that
  *   compares every incoming fence row with every withdrawal of the source.
- * - With a non-null subject, `fact_withdrawals_pkey` keeps all four key columns
- *   (source_id, visibility, subject, fact_hash) in Index Cond on the index path.
+ * - With a non-null subject, the index path keeps (source_id, visibility, fact_hash)
+ *   in Index Cond: on `fact_withdrawals_pkey` with the subject as well, or on
+ *   idx_fact_withdrawals_hash, where the planner may check the subject, its last column, on that fingerprint's few entries.
  * - Result equivalence with the legacy OR query across v2/v1 hashes, earliest
  *   withdrawal date, visibility, subject vs '*' vs null subject, purges, empty
  *   fences, and already-struck rows.
@@ -19,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseFactsFence, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } from '../src/core/facts/withdrawal.ts';
+import { FACT_WITHDRAWALS_HASH_INDEX } from '../src/core/facts/withdrawal-schema.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -210,12 +212,13 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
           );
         });
         expect(hasFactHashOrJoinFilter(nlPlan)).toBe(false);
-        const pkScan = collectNodes(nlPlan).find(n => n['Index Name'] === 'fact_withdrawals_pkey');
-        expect(pkScan).toBeDefined();
-        expect(pkScan!['Index Cond']).toContain('source_id');
-        expect(pkScan!['Index Cond']).toContain('visibility');
-        expect(pkScan!['Index Cond']).toContain('subject');
-        expect(pkScan!['Index Cond']).toContain('fact_hash');
+        const scan = collectNodes(nlPlan).find(n => n['Index Name'] === 'fact_withdrawals_pkey' || n['Index Name'] === FACT_WITHDRAWALS_HASH_INDEX.name);
+        expect(scan).toBeDefined();
+        expect(scan!['Index Cond']).toContain('source_id');
+        expect(scan!['Index Cond']).toContain('visibility');
+        expect(scan!['Index Cond']).toContain('fact_hash');
+        // One indexable condition on the subject, wherever the planner checks it; an OR over it would match no index.
+        expect(scan!['Index Name'] === 'fact_withdrawals_pkey' ? scan!['Index Cond'] : `${scan!['Index Cond']} ${scan!['Filter']}`).toContain('(subject = ANY (');
       }
 
       if (backend === 'postgres') {

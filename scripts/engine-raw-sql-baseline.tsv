@@ -522,7 +522,7 @@ src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-pag
 src/core/facts/stranded-recovery.ts	execute_raw	5	GST-6991: read-only inventory and serialized CAS recovery for dead facts-absorb jobs (minion_jobs dead/sibling reads + ingest_log structured write_deferred_unadmitted lookup + per-source pg_advisory_xact_lock & live sibling recheck inside retryJob tx); converts behind typed minion-queue/facts engine methods with dead-absorb-retry.ts
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
-src/core/facts/withdrawal-discovery.ts	execute_raw	4
+src/core/facts/withdrawal-discovery.ts	execute_raw	7	#13271: forget on a large source checks the source's size, names the chunks a claim can sit in and reads those by id; the naming statement splices the index expression (withdrawal-schema.ts) and the LIKE shortlist, which engine-sql does not allow
 src/core/facts/withdrawal.ts	execute_raw	16	+1 #6333 withdrawsOtherFacts reads whether a withdrawal would end another active fact, so learned_undo refuses before it reaches one; converts with the facts withdrawal area
 src/core/facts/write-single.ts	execute_raw	2
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
