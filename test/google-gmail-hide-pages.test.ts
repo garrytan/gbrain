@@ -317,7 +317,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
   };
 
   const LEFT: Array<[string, Msg[], boolean]> = [['erased', [PEER], true], ...(['TRASH', 'SPAM', 'DRAFT'] as const).map((label): [string, Msg[], boolean] => [label, [starred({ labels: [label, 'STARRED'] }), PEER], false])];
-  for (const [name, left, full] of LEFT) test(`the automatic cleanup leaves a hidden page alone until its mail has left Gmail for the retention window (${name})`, () => each(mode, async (engine) => {
+  for (const [name, left, full] of LEFT) test(`a hidden page with additions stays until the owner erases it, also after its mail left Gmail (${name})`, () => each(mode, async (engine) => {
     const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
     const { slug } = await box.only();
