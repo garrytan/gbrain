@@ -319,40 +319,41 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
       old: { deletes: deletes.filter(old).length + gone, pages: Math.min(start.pages, (await filterYielding(live, old)).length + gone) } };
   })() : null;
   // #7130: the absolute caps (sync.max_deletes, sync.max_delete_ratio) withhold too, below the 50% valve.
-  const caps = plan ? await readSyncDeleteCaps(engine, level.sourceId) : null;
-  const population = plan ? pagesBeforeArrivals(plan.all.pages, plan.old.pages) : 0;
+  const caps = plan || record ? await readSyncDeleteCaps(engine, level.sourceId) : null;
+  const population = plan ? pagesBeforeArrivals(plan.all.pages, plan.old.pages) : record?.reconcilable ?? 0;
   const trip = plan && caps ? syncDeleteTripOf(plan.all, plan.old, caps) : null;
   const tripped = trip !== null && (input.remote || !massReconcileAllowed());
-  const keepsMoved = !tripped && !!record && deletes.length > 0 && (input.remote || !massReconcileAllowed());
+  const keepsMoved = !tripped && !!record && (input.remote || !massReconcileAllowed());
   const waits = (tripped || keepsMoved) && !carried && input.admission === 'normal' && fresh.size > 0 && deletes.some(entry => !known.has(entry.path));
   if (waits) { state.passed = null; return false; }
-  const found = keepsMoved ? await movedDeletes(engine, level, deletes) : null;
-  const kept = tripped ? deletes : [...found?.keys() ?? []];
+  // Pages this round can't delete although their file is gone: a write is open on them, or they are held, for example because
+  // Git can't show what happened to the file. A later round judges them again, so the record names those that may have moved too.
+  const open = keepsMoved && !carried ? await filterYielding(level.paths, entry => !isCompactMatched(entry) && entry.state.level === null && entry.state.page?.live === true
+    && (entry.result.action === 'delete' ? entry.result.inFlight : entry.result.action === 'hold' || entry.state.hold !== null)) : [];
+  const found = keepsMoved ? await movedDeletes(engine, level, [...deletes, ...open]) : null;
+  const kept = tripped ? deletes : deletes.filter(entry => found?.has(entry));
+  const named = tripped ? deletes : [...found?.keys() ?? []];
   state.passed = deletes.length - kept.length;
   state.withheldCount = kept.length;
   for (const entry of kept) settleAs(entry, { settled: true, action: 'none', withheld: true });
-  if (kept.length && !tripped && !input.configured) { if (!input.remote) state.withheld = record; return false; }
-  if (kept.length) {
-    const paths = kept.map(entry => entry.path).sort(), set_hash = deleteSetHash(paths);
+  if (named.length && !tripped && !input.configured) { if (!input.remote) state.withheld = record; return false; }
+  if (named.length) {
+    const paths = named.map(entry => entry.path).sort(), set_hash = deleteSetHash(paths);
     const moved = found ? countMoved(found) : record?.set_hash === set_hash && record.moved !== undefined ? record.moved
       : countMoved(await movedDeletes(engine, level, deletes.slice(0, MOVED_DELETES_READ)));
     await engine.transaction(async tx => {
       await assertDrainLease(tx, level.sourceId);
-      const withheld = await writeDeletesWithheld(tx, { sourceId: level.sourceId, incarnation: level.incarnation, target: level.head, count: kept.length,
-        reconcilable: scoped && record && !record.scoped ? record.reconcilable : population, ratio: population ? kept.length / population : 1, set_hash, samples: paths, trip: tripped ? trip! : 'moved_files', caps: caps!, moved,
+      const withheld = await writeDeletesWithheld(tx, { sourceId: level.sourceId, incarnation: level.incarnation, target: level.head, count: named.length,
+        reconcilable: scoped && record && !record.scoped ? record.reconcilable : population, ratio: population ? named.length / population : 1, set_hash, samples: paths, trip: tripped ? trip! : 'moved_files', caps: caps!, moved,
         ...(tripped ? { newest_page: start.newest } : {}), scoped: scoped && (record === null || record.scoped === true) });
       if (!input.remote) state.withheld = withheld;
     });
     return tripped;
   }
   if (input.remote) return false;
-  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left, no write is
-  // open on a page whose file is gone (it is judged once the write ends), and none is held because Git can't show what happened
-  // to its file (a retry judges it again). A pass over a narrower selection doesn't see every missing file, so it leaves the
-  // record to one that does.
-  const undecided = (entry: ShadowPath) => entry.result.action === 'delete' ? entry.result.inFlight
-    : !isCompactMatched(entry) && entry.state.level === null && entry.state.page?.live === true && (entry.result.action === 'hold' || entry.state.hold !== null);
-  if (record && (carried || moves > 0 || scoped || level.paths.some(undecided))) { state.withheld = record; return false; }
+  // A file taken for a move may still not land on its page, so the record goes only once a round has no move left. A pass over
+  // a narrower selection doesn't see every missing file, so it leaves the record to one that does.
+  if (record && (carried || moves > 0 || scoped)) { state.withheld = record; return false; }
   state.withheld = null;
   if (!record) return false;
   await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });

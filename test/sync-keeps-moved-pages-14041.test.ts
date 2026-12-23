@@ -87,6 +87,17 @@ async function joinTheRest(engine: BrainEngine, root: string, changed: string[])
   await run({ expect: preview.preview_hash });
 }
 
+/** Adds thirty notes, then syncs a checkout that lacks them and holds sixty others; returns how many of the thirty are left. */
+async function wrongCheckout(engine: BrainEngine, root: string, run: () => ReturnType<typeof sync>): Promise<number> {
+  for (let i = 0; i < 30; i++) write(root, `notes/new-${i}.md`, note(`new${i}`));
+  commit(root, 'thirty notes'); await run();
+  for (let i = 0; i < 30; i++) git(root, 'rm', '-q', `notes/new-${i}.md`);
+  for (let i = 0; i < 60; i++) write(root, `notes/unrelated-${i}.md`, `---\ntitle: Something ${i}\n---\n\n${`widget-co ${i * 7} `.repeat(12)}\n`);
+  commit(root, 'a wrong checkout');
+  expect((await run()).deletes_withheld).toMatchObject({ trip: 'mass_ratio' });
+  return (await live(engine)).filter(slug => slug.startsWith('new-')).length;
+}
+
 for (const backend of testBackends()) {
   test(`${backend}: old pages the repair couldn't join stay after it, with their links, and sync names them`, () => managedBrain(async ({ engine, ctx, root }) => {
     await leftTwice(engine, root);
@@ -212,6 +223,33 @@ for (const backend of testBackends()) {
     await cli(engine, () => retryHeld(engine, 'default'));
     write(root, 'notes/other.md', `${note('other')}Once more.\n`); commit(root, 'once more');
     expect((await freshSync()).deletes_withheld).toMatchObject({ count: 5, trip: 'moved_files' });
+    expect(await live(engine)).toEqual(expect.arrayContaining(NAMES));
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: a page held for another reason doesn't keep the record, so newer pages count for the limits`, () => managedBrain(async ({ engine, ctx, root }) => {
+    await leftTwice(engine, root);
+    await engine.setConfig('sync.write_through', 'false');
+    await cli(engine, () => operationsByName.add_tag!.handler(ctx, { slug: 'notes/plain', tag: 'kept', request_id: randomUUID() }));
+    await engine.setConfig('sync.write_through', 'true');
+    git(root, 'rm', '-q', 'notes/plain.md'); git(root, 'commit', '-qm', 'delete one');
+    await sync(engine);
+    await engine.setConfig('sync.max_deletes', '500');
+    write(root, 'notes/other.md', `${note('other')}Edited.\n`);
+    await joinTheRest(engine, root, []);
+    write(root, 'notes/other.md', `${note('other')}Edited again.\n`); commit(root, 'edit');
+    expect((await sync(engine)).deletes_withheld).toBeUndefined();
+    expect(await records(engine)).toBe(0);
+    expect(await live(engine)).toContain('plain');
+    expect(await wrongCheckout(engine, root, () => sync(engine))).toBe(30);
+  }, opts(backend)), 240_000);
+
+  test(`${backend}: old pages held without history don't switch the limits off for newer pages`, () => managedBrain(async ({ engine, root }) => {
+    await leftTwice(engine, root);
+    writeFileSync(join(git(root, 'rev-parse', '--absolute-git-dir'), 'shallow'), `${git(root, 'rev-parse', 'HEAD')}\n`);
+    const freshSync = () => { __resetHistoryIndexesForTest(); return sync(engine); };
+    for (const text of ['Edited.', 'Edited again.']) { write(root, 'notes/other.md', `${note('other')}${text}\n`); commit(root, text); await freshSync(); }
+    await engine.setConfig('sync.max_deletes', '500');
+    expect(await wrongCheckout(engine, root, freshSync)).toBe(30);
     expect(await live(engine)).toEqual(expect.arrayContaining(NAMES));
   }, opts(backend)), 240_000);
 
