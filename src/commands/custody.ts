@@ -295,7 +295,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
 
   async doctor(run) {
     const { storage, notices } = await placeNow(run), findings = await examineStore(custodyDirs(), storage);
-    if (await waitsForEncryption(credentialsPath())) findings.push({ code: 'custody_saved_keys_unencrypted', id: null, path: credentialsPath(), line: null, fix: 'The saved keys are not encrypted yet. Run gbrain creds encrypt.', snippet: null });
+    if (await waitsForEncryption(credentialsPath())) notices.push({ code: 'custody_saved_keys_unencrypted', message: 'The saved keys in credentials.json are not encrypted yet. Run gbrain creds encrypt.' });
     for (const { code, message } of notices) findings.push({ code, id: null, path: null, line: null, fix: message, snippet: null });
     return { result: { ok: findings.length === 0, findings }, text: findings.length === 0 ? ['No problems found.'] : findings.flatMap(item => [`${item.code}${item.id ? ` (${item.id})` : ''}`, `  fix: ${item.fix}`]), exit: findings.length === 0 ? 0 : 1 };
   },
