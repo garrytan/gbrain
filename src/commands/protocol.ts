@@ -18,6 +18,7 @@
  * drift is caught by the same fixtures that certify servers [c8].
  */
 
+import { BUN_START_FLAGS } from '../core/bun-start-flags.ts';
 import { operationsByName } from '../core/operations.ts';
 import {
   RESPONSE_SCHEMAS,
@@ -162,7 +163,7 @@ async function runConformanceCommand(args: string[]): Promise<void> {
       const entry = process.argv[1] ?? '';
       if (entry.endsWith('.ts')) {
         command = process.execPath;
-        cmdArgs = ['run', entry, 'serve'];
+        cmdArgs = [...BUN_START_FLAGS, entry, 'serve'];
       } else {
         command = process.execPath;
         cmdArgs = ['serve'];

@@ -20,6 +20,7 @@
  *
  * Strictly engine-free; zero imports from src/relay/** or external npm deps.
  */
+import { BUN_START_FLAGS } from '../../core/bun-start-flags.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -891,7 +892,7 @@ export function resolveDefaultClaudeHookCommand(bridgeClientConfigPath: string):
     try {
       const cliEntry = fileURLToPath(new URL('../../cli.ts', import.meta.url));
       if (existsSync(cliEntry)) {
-        return `${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliEntry)} relay hook-bridge --config ${shellSingleQuote(bridgeClientConfigPath)}`;
+        return `${shellSingleQuote(process.execPath)} ${BUN_START_FLAGS.join(' ')} ${shellSingleQuote(cliEntry)} relay hook-bridge --config ${shellSingleQuote(bridgeClientConfigPath)}`;
       }
     } catch { // silent-read-ok: fallback to compiled execPath launcher
     }
