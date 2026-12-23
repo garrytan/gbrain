@@ -449,7 +449,7 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     });
   }, 120_000);
 
-  test('an input page recorded by name, or left behind, stays on the record', async () => {
+  test('an input page recorded by name, or deleted, stays on the record', async () => {
     const { graded, factId } = await seedTakes(source);
     const gone = await source.putPage('notes/gone-example', { type: 'note', title: 'Gone', compiled_truth: 'gone', timeline: '', frontmatter: {} });
     await source.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, 'default'), ('takes', $3, 'pages', $4, 'default')",
@@ -459,7 +459,10 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     await onTarget(async target => {
       expect(await target.executeRaw("SELECT derived_table, derived_id, input_id FROM derivation_inputs WHERE input_table = 'pages' AND input_id LIKE '%:%' ORDER BY 1")).toEqual([
         { derived_table: 'facts', derived_id: String(factId), input_id: `default:${SYNTH_PAGE}` },
-        { derived_table: 'takes', derived_id: String(graded), input_id: 'default:notes/gone-example' },
+      ]);
+      // The deleted page moved along, so the edge names it by its id there: a purge on the target finds it.
+      expect(await target.executeRaw("SELECT d.derived_id, p.slug, p.deleted_at IS NOT NULL AS deleted FROM derivation_inputs d JOIN pages p ON p.id::text = d.input_id WHERE d.derived_table = 'takes' AND d.input_table = 'pages' AND p.slug = 'notes/gone-example'")).toEqual([
+        { derived_id: String(graded), slug: 'notes/gone-example', deleted: true },
       ]);
     });
   }, 120_000);

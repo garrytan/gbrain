@@ -104,6 +104,35 @@ export async function storedRows(engine: BrainEngine): Promise<Record<string, un
     tags: await engine.executeRaw('SELECT p.slug, t.tag FROM tags t JOIN pages p ON p.id = t.page_id ORDER BY 1, 2'),
     raw: await engine.executeRaw('SELECT p.slug, r.source FROM raw_data r JOIN pages p ON p.id = r.page_id ORDER BY 1, 2'),
     entries: await engine.executeRaw('SELECT p.slug, e.slug AS event, t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id LEFT JOIN pages e ON e.id = t.event_page_id ORDER BY 3'),
+    lineage: await engine.executeRaw(`SELECT d.derived_table, COALESCE(dp.slug, f.fact, e.summary) AS derived, i.slug AS input, i.deleted_at IS NOT NULL AS deleted FROM derivation_inputs d
+      JOIN pages i ON d.input_table = 'pages' AND i.id::text = d.input_id LEFT JOIN pages dp ON d.derived_table = 'pages' AND dp.id::text = d.derived_id
+      LEFT JOIN facts f ON d.derived_table = 'facts' AND f.id::text = d.derived_id LEFT JOIN timeline_entries e ON d.derived_table = 'timeline_entries' AND e.id::text = d.derived_id ORDER BY 1, 2, 3`),
     links: await engine.executeRaw('SELECT f.slug AS a, t.slug AS b, l.context, o.slug AS origin FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id LEFT JOIN pages o ON o.id = l.origin_page_id ORDER BY 1, 2, 3'),
   };
+}
+
+/** Two takes and an attachment on a page that stays and on one that is deleted, and what the command says about the second. */
+export async function seedTakesAndFiles(source: BrainEngine): Promise<void> {
+  for (const slug of ['notes/kept', 'notes/gone']) {
+    const { id } = await source.putPage(slug, page());
+    await source.addTakesBatch([1, 2].map((row_num) => ({ page_id: id, row_num, claim: `claim ${row_num} on ${slug}`, kind: 'take', holder: 'people/alice-example' })));
+    await source.executeRaw("INSERT INTO files (source_id, page_id, page_slug, filename, storage_path, content_hash) VALUES ('default', $1, $2, 'a.pdf', $3, 'hash')", [id, slug, `${slug}/a.pdf`]);
+  }
+  await source.softDeletePage('notes/gone');
+}
+export const LEFT_BEHIND = "2 take(s) and 1 attachment(s) on them don't. Those stay in the old database";
+export const takesAndFiles = async (engine: BrainEngine) =>
+  (await engine.executeRaw<{ takes: number; files: number }>('SELECT (SELECT count(*)::int FROM takes) AS takes, (SELECT count(*)::int FROM files) AS files'))[0];
+
+/** The mark that closes every derived page and row of a brain, those made later too. */
+export async function seedWholeBrainMark(source: BrainEngine): Promise<void> {
+  await source.executeRaw('SELECT gbrain_owner_only_hold()');
+  await source.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'row_security')");
+  await source.putPage('notes/open', page());
+  await source.putPage('concepts/before', page({}, 'concept'));
+}
+/** What a stranger sees once a concept page is made after the move. */
+export async function afterNewConcept(engine: BrainEngine): Promise<string[]> {
+  await engine.putPage('concepts/after', page({}, 'concept'));
+  return (await readAsEveryone(engine)).anyone!;
 }

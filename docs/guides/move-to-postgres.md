@@ -424,7 +424,8 @@ the agent reruns the command. Details:
 - Postgres to Postgres moves use `pg_dump` or the provider's tooling.
 - The legacy copier brings deleted pages along, still deleted, and refuses a
   brain with folder rules. Move such a brain to Postgres with graduation. It
-  can't move to PGLite yet.
+  can't move to PGLite yet. Attachments and takes on deleted pages stay in the
+  old database; the command says how many before it copies.
 
 ## Known limits
 

@@ -1,5 +1,5 @@
 /** test/migrate-engine-copied-facts.serial.test.ts on real Postgres, in both directions of the legacy copier. */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cl
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
-import { readAsEveryone, seedRelatedRows, storedRows } from '../helpers/migrate-copied-facts.ts';
+import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedWholeBrainMark, storedRows, takesAndFiles } from '../helpers/migrate-copied-facts.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { hasDatabase } from './helpers.ts';
@@ -63,5 +63,41 @@ const DB_URL = process.env.DATABASE_URL ?? '';
     await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING");
     await source.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'r1', 'partners/', ARRAY['member:bob-example'], 1)");
     await expect(move(source, down)).rejects.toThrow('This brain has folder rules');
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: takes and attachments on deleted pages are counted and stay behind', async (_direction, down) => {
+    const source = await start(down), log = spyOn(console, 'log');
+    try {
+      await seedTakesAndFiles(source);
+      expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+      expect(log.mock.calls.flat().join('\n')).toContain(LEFT_BEHIND);
+    } finally { log.mockRestore(); }
+    if (down) await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    expect(await takesAndFiles(down ? local! : brain!.engine)).toEqual({ takes: 2, files: 1 });
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: the mark that closes every derived row moves along', async (_direction, down) => {
+    const source = await start(down);
+    await seedWholeBrainMark(source);
+    const before = await readAsEveryone(source), later = await source.transaction(async (tx) => { const seen = await afterNewConcept(tx); await tx.executeRaw("DELETE FROM pages WHERE slug = 'concepts/after'"); return seen; });
+    expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+    if (down) await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    const target: BrainEngine = down ? local! : brain!.engine;
+    expect(await readAsEveryone(target)).toEqual(before);
+    expect(await afterNewConcept(target)).toEqual(later);
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: a page deleted during the copy stops the switch, and one purged since stops the retry', async (_direction, down) => {
+    const source = await start(down), engine = down ? 'postgres' : 'pglite', read = source.getRawData.bind(source), log = spyOn(console, 'error');
+    for (const slug of ['notes/copied', 'notes/in-trash']) await source.putPage(slug, { type: 'note', title: 'Note', compiled_truth: 'body', timeline: '', frontmatter: {} });
+    await source.softDeletePage('notes/in-trash');
+    source.getRawData = async (...call: Parameters<typeof read>) => { if (call[0] === 'notes/in-trash') await source.softDeletePage('notes/copied'); return read(...call); };
+    try {
+      expect(await move(source, down)).toEqual({ exit: 1, engine });
+      expect(log.mock.calls.flat().join('\n')).toContain('changed on this brain while the move ran, such as default/notes/copied');
+      await source.executeRaw("DELETE FROM pages WHERE slug = 'notes/copied'");
+      expect(await move(source, down)).toEqual({ exit: 1, engine });
+      expect(log.mock.calls.flat().join('\n')).toContain('such as default/notes/copied. They were removed or renamed here');
+    } finally { log.mockRestore(); }
   }, 300_000);
 });
