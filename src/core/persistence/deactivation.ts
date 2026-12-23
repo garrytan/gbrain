@@ -26,12 +26,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { DATABASE_ONLY_SOURCES_KEY } from './unbound-source.ts';
+import { CLAIM_ORIGINS_KEY } from './claim-origins.ts';
 import { NOT_PAGE_EMBEDDING_LEASE } from '../page-embedding-lease.ts';
 import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isReadOnlyEngine } from '../read-only-state.ts';
-import { configDir } from '../config.ts';
+import { configDir, type GBrainConfig } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type PersistenceBrainRow } from './ownership.ts';
@@ -46,6 +47,7 @@ import { canonicalFilesystemPath, recordRelocatedRootProvenance } from './root-r
 import { carryHoldsToClassicState, holdCarryBlocked, planHoldCarry, type HoldCarry } from '../connectors/item-holds-store.ts';
 import { assertPhysicalRoot, assertPhysicalRootReservation, PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from './physical-root-record.ts';
 import { preActivationClaims, releasePreActivationClaims, type PreActivationClaim } from './pre-activation-release.ts';
+import { disposePersistenceConsumer, persistenceConsumerConfig, startPersistenceConsumer } from './service.ts';
 import { PARK_AFTER_FAILURES } from './effect-model.ts';
 import { EMBEDDING_ZERO_NORM } from '../ai/embedding-guard.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
@@ -240,7 +242,26 @@ async function keptSettings(engine: BrainEngine, brain: BrainRow): Promise<Deact
   return { skill_bundles_enabled: brain.skill_bundles_enabled === true, writer_protocol_floor: brain.writer_protocol_floor ?? 1, writer_protocol_registrations: Number(n) };
 }
 
-export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?: boolean; expectedState?: string; requestId?: string;
+/** How long the release waits for work a save left behind. */
+const RELEASE_DRAIN_MS = 30_000;
+/**
+ * #13375: a save leaves its Git commit and embedding queued for the next gbrain process, so a release right after it was
+ * refused `writer_not_quiesced`. The release finishes that work first; anything else that blocks is reported at once.
+ */
+async function classicBlockers(engine: BrainEngine, config: GBrainConfig | undefined): Promise<DeactivationBlocker[]> {
+  const read = async () => [...await deactivationBlockers(engine), ...await physicalRootBlockers(engine, 'classic')];
+  let blockers = await read();
+  const drains = () => blockers.length > 0 && blockers.every(blocker => blocker.kind === 'effect' || blocker.kind === 'request');
+  if (!config || !drains()) return blockers;
+  const running = persistenceConsumerConfig(engine) !== undefined;
+  if (!running) startPersistenceConsumer(engine, config);
+  try {
+    for (const deadline = Date.now() + RELEASE_DRAIN_MS; drains() && Date.now() < deadline; blockers = await read()) await new Promise(done => setTimeout(done, 100));
+  } finally { if (!running) await disposePersistenceConsumer(engine); }
+  return blockers;
+}
+
+export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?: boolean; expectedState?: string; requestId?: string; config?: GBrainConfig;
   hooks?: { afterLocks?: () => Promise<void> } } = {}): Promise<DeactivationReport> {
   const brain = await readBrain(engine);
   const topology = await retiredTopology(engine);
@@ -252,7 +273,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
     const claims = await preActivationClaims(engine);
     const classic = { ...base, mode: 'classic' as const, deactivated: false, mode_epoch: Number(brain.mode_epoch) };
     if (!claims.length) return { ...classic, retired_worktrees: [], blockers: [], ...(opts.dryRun ? {} : { local_markers: await cleanupRetiredManagedMarkers(engine) }) };
-    const blockers = [...await deactivationBlockers(engine), ...await physicalRootBlockers(engine, 'classic')];
+    const blockers = await classicBlockers(engine, opts.dryRun ? undefined : opts.config);
     if (opts.dryRun) return { ...classic, retired_worktrees: [], blockers, pre_activation_claims: claims };
     if (blockers.length) throw blockedError(blockers);
     const released = await releasePreActivationClaims(engine, { expectedState: opts.expectedState, requestId: opts.requestId,
@@ -311,6 +332,7 @@ export async function deactivatePersistence(engine: BrainEngine, opts: { dryRun?
       await tx.executeRaw('DELETE FROM persistence_source_bindings');
       await tx.executeRaw('DELETE FROM persistence_host_bindings');
       await tx.unsetConfig(DATABASE_ONLY_SOURCES_KEY);
+      await tx.unsetConfig(CLAIM_ORIGINS_KEY);
       const sourceRoots = (await tx.executeRaw<{ local_path: string }>('SELECT local_path FROM sources WHERE local_path IS NOT NULL')).map(r => r.local_path);
       const outcome = { brain_id: current.brain_id, retired_mode_epoch: Number(current.mode_epoch), mode_epoch: Number(epoch.mode_epoch),
         worktrees: retired.worktrees, source_roots: sourceRoots };

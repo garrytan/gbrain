@@ -840,9 +840,29 @@ is classic. Reactivation is the normal claim and activate runbook above.
 **Say to your agent:** *"Switch this brain back to classic mode, but show me the
 dry run first."*
 
-<a id="pre-activation-claims"></a>**A source claimed before activation.** Claiming a source fences classic
-`gbrain sync` of it even while managed persistence was never activated, so sync
-refuses `writer_coordinator_required` (#6122). On such a brain, the dry run
+<a id="pre-activation-claims"></a>**A source claimed before activation.** On PGLite the first save into a
+folder claims it by itself. That claim does not stop `gbrain sync`: on a brain
+whose managed persistence was never activated, sync runs in classic mode while
+it holds the folder's writer lock, so a save waits for a running sync and a
+sync waits for a running save (#13375). There is nothing to run or switch on.
+A sync that finds the folder still busy after 10 seconds stops without
+importing anything; run it again. The very first save into a folder waits the
+same 10 seconds for a running sync, then refuses `writer_lock_unavailable`
+without saving; send it again. If a crash cut a save in half and its file was
+changed afterwards, sync stops with `recovery_required` until you chose a
+version with `gbrain repair stuck-recovery`.
+
+A claim someone made with `gbrain sources writer claim` is different: it fences
+classic `gbrain sync` of the source until activation, so sync refuses
+`writer_coordinator_required` (#6122). So does any claim on Postgres, a folder
+owned by another host, a different folder now standing at the claimed path, and
+a claim made by an older gbrain when nothing shows that a save made it, which
+includes a second source inside a folder that was already claimed. `gbrain doctor`
+names each such folder and its reason as `claimed_folder_sync`. An older gbrain
+kept no trace of a `writer claim` on a folder a save had already claimed, so
+sync runs there after the upgrade; claim it again to keep sync out. Pages that
+sync deletes under any claim made before the upgrade stay restorable: the
+automatic purge keeps them until someone runs `gbrain pages purge-deleted`. On such a brain, the dry run
 reports the claims as `pre_activation_claims` (with `source_bindings` counting
 them) and, when nothing blocks, an `apply_command`; running it releases every
 claim: the claimed worktrees are retired, source and host bindings are removed
@@ -850,7 +870,8 @@ and a committed `writer_deactivate` receipt (`outcome.pre_activation: true`) is
 recorded. The brain stays classic and its mode epoch does not change; the next
 `gbrain sync` runs in classic mode, and the source can be claimed again later.
 The CLI writer registration that receipt needs is created if the brain has none
-yet, as activation would. The other choice is to finish the claim and activate
+yet, as activation would. Work a save left queued (its Git commit, its
+embedding) is finished first, for up to 30 seconds. The other choice is to finish the claim and activate
 runbook above.
 
 1. Quiesce every writer on every host, as for activation: stop `gbrain serve`,

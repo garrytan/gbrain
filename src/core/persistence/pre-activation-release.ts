@@ -14,23 +14,26 @@
  * it is created (idempotently, as activation would) for the trusted local caller.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { acquireWorktree, getWorktreeBinding, readPersistenceBrain } from './ownership.ts';
+import { acquireWorktree, getWorktreeBinding, readPersistenceBrain, type WorktreeBinding } from './ownership.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, existingHostIdFor } from './identity.ts';
 import type { NativeLockHandle } from './native-lock.ts';
+import { assertPhysicalRoot } from './physical-root-record.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
-import type { SqlEngine } from './model.ts';
+import type { RawSqlEngine } from './model.ts';
+import { CLAIM_ORIGINS_KEY, CLAIMED_BY_SAVE_SQL, parseClaimOrigins, savesClaimFolders } from './claim-origins.ts';
 
 export interface PreActivationClaim { source_id: string; worktree_id: string; roots: string[] }
 
 /** Every source binding of the brain with its worktree's roots. Read-only. */
-export async function preActivationClaims(engine: SqlEngine): Promise<PreActivationClaim[]> {
+export async function preActivationClaims(engine: RawSqlEngine): Promise<PreActivationClaim[]> {
   const rows = await engine.executeRaw<{ source_id: string; worktree_id: string; root: string | null }>(`SELECT b.source_id, b.worktree_id::text AS worktree_id, h.local_path AS root
     FROM persistence_source_bindings b LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id ORDER BY b.source_id, h.local_path`);
   const claims = new Map<string, PreActivationClaim>();
@@ -40,6 +43,43 @@ export async function preActivationClaims(engine: SqlEngine): Promise<PreActivat
     claims.set(row.source_id, claim);
   }
   return [...claims.values()];
+}
+
+export type ClaimRefusal = 'claimed_on_purpose' | 'claim_origin_unknown' | 'folder_replaced' | 'postgres' | 'other_host';
+/** Why the claim refuses, as the sync refusal and doctor say it. */
+export const CLAIM_REFUSAL_WHY: Record<ClaimRefusal, string> = {
+  claimed_on_purpose: 'it was claimed for managed writing, which was never turned on',
+  claim_origin_unknown: 'it was claimed before gbrain recorded who claims a folder, and nothing shows that a save claimed it',
+  folder_replaced: 'a different folder stands there than the one gbrain claimed',
+  postgres: 'it was claimed for managed writing, which was never turned on',
+  other_host: 'another machine or gbrain home owns it',
+};
+/** `inferred`: no record says who made the claim (`CLAIMED_BY_SAVE_SQL`). */
+export interface FolderClaim { sourceId: string; binding: WorktreeBinding | null; refusal: ClaimRefusal | null; inferred: boolean }
+
+/** Every claimed source of a brain whose managed writing is off, with why classic sync still refuses it, if it does (#13375). */
+export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<BrainEngine, 'kind' | 'getConfig'>>): Promise<FolderClaim[]> {
+  const claimed = await preActivationClaims(engine);
+  if (!claimed.length) return [];
+  const origins = parseClaimOrigins(await engine.getConfig?.(CLAIM_ORIGINS_KEY));
+  const hostId = existingHostIdFor(engine as BrainEngine);
+  const claims = await Promise.all(claimed.map(async ({ source_id, worktree_id }) =>
+    ({ sourceId: source_id, worktreeId: worktree_id, binding: await getWorktreeBinding(engine, source_id, hostId) })));
+  const byPerson = new Set(claims.filter(({ binding }) => binding && origins?.[binding.source_incarnation] === 'person').map(claim => claim.worktreeId));
+  const bySave = new Set(Object.keys(origins ?? {}).filter(incarnation => origins![incarnation] === 'save'));
+  if (origins && savesClaimFolders(engine) && claims.some(({ binding }) => binding && !origins[binding.source_incarnation])) {
+    for (const { incarnation } of await engine.executeRaw<{ incarnation: string }>(CLAIMED_BY_SAVE_SQL)) bySave.add(incarnation);
+  }
+  return claims.map(({ sourceId, worktreeId, binding }) => ({ sourceId, binding, inferred: !binding || !origins?.[binding.source_incarnation],
+    refusal: !savesClaimFolders(engine) ? 'postgres' : byPerson.has(worktreeId) ? 'claimed_on_purpose' : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host'
+      : !bySave.has(binding.source_incarnation) ? 'claim_origin_unknown' : replaced(binding, binding.local_path) ? 'folder_replaced' : null }));
+}
+
+/** A different directory now stands at the claimed path. A missing one is sync's own error, a new device number is re-stamped by the lock. */
+function replaced(binding: WorktreeBinding, path: string): boolean {
+  if (!existsSync(path)) return false;
+  try { assertPhysicalRoot(path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path }); return false; }
+  catch (error) { return !(error instanceof OperationError) || error.detail !== 'physical_root_device_changed'; }
 }
 
 /**
@@ -85,6 +125,7 @@ export async function releasePreActivationClaims(engine: BrainEngine, opts: { ex
       const worktrees = [...new Set(claims.map(claim => claim.worktree_id))];
       await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[]) AND state<>'retired'", [worktrees]);
       await tx.executeRaw('DELETE FROM persistence_source_bindings');
+      await tx.unsetConfig(CLAIM_ORIGINS_KEY);
       await tx.executeRaw('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[])', [worktrees]);
       const retired = worktrees.map(id => ({ id, roots: [...new Set(claims.filter(claim => claim.worktree_id === id).flatMap(claim => claim.roots))] }));
       await lockTopologyPrincipal(tx, principal);

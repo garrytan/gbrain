@@ -16,7 +16,7 @@ import { repairWedgedReservation, resolveCoordinationLock } from './coordination
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joinLease, noteWaiting, yieldLease } from './worktree-lease.ts';
-import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
+import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots, withFilesystemPublication } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
 import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, relocatedRootTransferFix } from './physical-root-record.ts';
 import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
@@ -25,6 +25,8 @@ import { readGraduationRow } from './graduation-schema.ts';
 import { checkoutGitMissingError, ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
+import { recordClaimOrigin, savesClaimFolders } from './claim-origins.ts';
+import { LockUnavailableError } from '../db-lock.ts';
 import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
 import type { RawSqlEngine } from './model.ts';
@@ -90,11 +92,11 @@ export async function persistenceEnabledForHealth(engine: BrainEngine): Promise<
  * The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. An engine
  * that carries the typed member answers it (a Rust brain does); an `executeRaw`-only handle runs the same statement.
  */
-export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
+export async function getWorktreeBinding(engine: RawSqlEngine | (RawSqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
   if ('getWorktreeBinding' in engine && typeof engine.getWorktreeBinding === 'function') return engine.getWorktreeBinding(sourceId, hostId);
   return getWorktreeBindingRaw(engine, sourceId, hostId);
 }
-/** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it. */
+/** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it, and classic sync runs under it (#13375). */
 export async function claimWorktree(engine: BrainEngine, sourceId: string, path: string, hostId = hostIdFor(engine), expectedAdminState?: string,
   options: { automatic?: boolean } = {}): Promise<WorktreeBinding> {
   if(await managedPersistenceEnabled(engine)) {
@@ -131,7 +133,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
     `Another gbrain process holds the coordination lock for this checkout, so source ${sourceId} was not claimed. Check writer status and run the claim again once that process has finished.`,
     { fix: writerStatusFix(sourceId) });
   await probe.release();
-  await claimWorktreeBinding(engine, async (store, tx) => {
+  const claim = () => claimWorktreeBinding(engine, async (store, tx) => {
     await store.assertAdminState(expectedAdminState);
     if (!options.automatic) await store.assertAdminUnlocked();
     const source = await store.lockSource(sourceId);
@@ -146,6 +148,7 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
         throw new OperationError('writer_transfer_required', 'This source already has an owner or a different binding.', 'Use a verified source writer transfer.');
       }
       assertPhysicalRoot(current.local_path ?? root, { worktreeId: current.worktree_id, coordinationPath: current.coordination_path });
+      if (!options.automatic) await recordClaimOrigin(tx, source.incarnation, 'person');
       await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return;
     }
@@ -164,10 +167,31 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
     }
     await store.insertSourceBinding({ sourceId, incarnation: source.incarnation, worktreeId: id,
       relativePath: relative(nativeFilesystemPath(root), nativeFilesystemPath(sourceRoot)).split(sep).join('/') });
+    await recordClaimOrigin(tx, source.incarnation, options.automatic ? 'save' : 'person');
     await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
   });
+  if (options.automatic && savesClaimFolders(engine) && !existingBinding) await withoutRunningSync(engine, sourceId, root, claim);
+  else await claim();
   await refreshManagedFilesystemRoots(engine, managedFilesystemDatastorePath(engine)).catch(() => {});
   return (await getWorktreeBinding(engine, sourceId, hostId))!;
+}
+/** How long a first claim waits for a sync that is running in the folder. */
+const FIRST_CLAIM_WAIT_MS = 10_000;
+/**
+ * #13375: a sync that started before the folder was claimed holds no writer lock on it, so a save right after the claim
+ * would publish into the running sync. The first claim is therefore made under the filesystem lock such a sync holds.
+ */
+async function withoutRunningSync(engine: BrainEngine, sourceId: string, root: string, claim: () => Promise<void>): Promise<void> {
+  const { withSourceFilesystemLock } = await import('../minions/source-filesystem.ts');
+  let entered = false;
+  try {
+    await withFilesystemPublication([root], () => withSourceFilesystemLock(engine, root, () => { entered = true; return claim(); }, { waitMs: FIRST_CLAIM_WAIT_MS }));
+  } catch (error) {
+    if (entered || !(error instanceof LockUnavailableError)) throw error;
+    throw opError('writer_lock_unavailable', 'A sync is running in this folder, so nothing was saved.',
+      `Source ${sourceId} is being synced and this would be the first save into its folder. Send the same request again once the sync has finished; writer status shows the source.`,
+      { fix: writerStatusFix(sourceId) });
+  }
 }
 /**
  * With an engine, a device-only physical-root change (#5604) is re-stamped under
