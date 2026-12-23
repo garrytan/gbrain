@@ -148,7 +148,7 @@ export interface DeletedPagePurge {
 export function purgeConsentRequest(count: number, olderThanHours: number, json: boolean, args: readonly string[], retryParked = false, parked = 0, syncUnreviewed = 0, approvalArgv: readonly string[] = []): ConsentRequest {
   const retry = retryParked ? ['--retry-parked'] : [];
   const retried = retryParked && parked > 0 ? `, including ${parked} parked page(s) retried once more` : '';
-  const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and no live page has their content` : '';
+  const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and nobody has reviewed that; their saved versions go too` : '';
   return {
     command: 'pages purge-deleted', effects: ['destructive'], actor: 'agent',
     what: `Permanently purge ${count} soft-deleted page(s)${retried}${sync}`,
@@ -512,7 +512,8 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     const skipped = new Set(opts.retryParked ? [] : parked.map(row => row.id));
     const unreviewed = (await readUnreviewedSyncTombstones(engine, olderThanHours)).filter(row => !skipped.has(row.id));
     const kept = opts.automatic ? unreviewed : [];
-    const excludeIds = [...skipped, ...kept.map(row => row.id), ...hold, ...await passedOver(engine, olderThanHours, opts.automatic)];
+    const passed = await passedOver(engine, olderThanHours, opts.automatic);
+    const excludeIds = [...skipped, ...kept.map(row => row.id), ...hold, ...passed];
     const preview = await engine.purgeDeletedPages(olderThanHours, { dryRun: true, excludeIds });
     // The engine's preview keeps every parked origin; the ones the run frees are read here under the purge's other holds.
     const released = release.length ? (await engine.executeRaw<{ slug: string; source_id: string; deleted_at: Date | string }>(`SELECT p.slug, p.source_id, p.deleted_at FROM pages p
@@ -527,7 +528,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
       blocked: [...(opts.retryParked ? [] : parked.map(row => ({ source_id: row.source_id, slug: row.slug, code: 'purge_parked', reason: parkedReason(row.park) }))),
         ...held.map(row => syncDeleteHeld(row, olderThanHours))],
       parked: parked.map(row => ({ source_id: row.source_id, slug: row.slug, failures: row.park.failures, code: row.park.code, retried: opts.retryParked === true })),
-      inactive: 0, held: held.length, sync_unreviewed: opts.automatic ? 0 : unreviewed.filter(row => row.expired).length, ...await googleHeld(engine, hours, opts.automatic), writers: {}, rebuild: await readHeldConcepts(engine, opts.model ?? true) };
+      inactive: 0, held: held.length, sync_unreviewed: opts.automatic ? 0 : unreviewed.filter(row => row.expired && !passed.includes(row.id)).length, ...await googleHeld(engine, hours, opts.automatic), writers: {}, rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   }
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }>(
     `SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,

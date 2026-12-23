@@ -22,6 +22,7 @@ import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absor
 import type { GoogleSourceState } from '../src/core/google/types.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { keepingDeletions } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { recordOwedPurge } from '../src/core/persistence/derived-origin-hold.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { recordHiddenGooglePages } from '../src/core/google/hidden-pages.ts';
@@ -417,6 +418,26 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect((await box.rows()).map((row) => row.slug)).toEqual([slug]);
     await box.op('delete_page', { slug, purge: true });
     expect(await box.rows()).toEqual([]);
+  }), 120_000);
+
+  if (mode === 'unmanaged') test('a sync under a folder claim nobody reviewed keeps every page it takes away', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    const trashed = [starred({ labels: ['TRASH', 'STARRED'] }), PEER];
+    await keepingDeletions(true, () => box.sync(trashed));
+    const later = async () => {
+      await age(engine, box.id);
+      await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => purgeDeletedPagesCoordinated(engine, 72, { automatic: true }));
+      return (await box.rows()).map((row) => row.slug);
+    };
+    expect(await box.live()).toEqual([]);
+    expect(await later()).toEqual([slug]);
+    await box.op('restore_page', { slug, detach: true });
+    await box.sync([promo(), PEER], true);
+    expect(await box.live()).toEqual([]);
+    await keepingDeletions(true, () => box.sync(trashed));
+    expect(await later()).toEqual([slug]);
   }), 120_000);
 
   test('a purge the owner ordered for a hidden page, held at first, is finished by the next purge', () => each(mode, async (engine) => {
