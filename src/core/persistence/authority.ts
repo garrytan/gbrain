@@ -86,6 +86,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     slugPrefixes: ctx.auth?.boundSlugPrefixes ? [...ctx.auth.boundSlugPrefixes] : localGrant?.slugPrefixes ?? null,
     ...(ctx.viaSubagent ? { restrictedNamespace: true, delegated: !!ctx.auth,
       ...(delegatedJobId === undefined ? {} : { delegatedJobId }),
+      ...(!ctx.auth && ctx.originPages?.length && typeof ctx.subagentId === 'number' ? { originJobId: ctx.subagentId } : {}),
       delegatedPrefixes: ctx.allowedSlugPrefixes?.length ? [...ctx.allowedSlugPrefixes]
         : typeof ctx.subagentId === 'number' ? [`wiki/agents/${ctx.subagentId}/*`] : [] } : {}),
   };

@@ -23,6 +23,7 @@ import { withLocalScope } from '../src/core/engine-scope-store.ts';
 import { importFromContent, importFromFile } from '../src/core/import-file.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { childOriginPages } from '../src/core/trust/origin-pages.ts';
@@ -180,6 +181,24 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await importFromFile(engine, join(root, `${NOTE}.md`), `${NOTE}.md`, { noEmbed: true })).toMatchObject({ status: 'imported' });
   }), 180_000);
 
+  test('a child can finish and update the private page it wrote itself, and no other private page', () => brain(databaseUrl, managed, async engine => {
+    const slug = 'wiki/personal/reflections/own', content = '---\ntitle: Own\ntype: note\n---\n\nMemorystrategy, first text.\n', request_id = '5b0c0c43-3b2a-4b7e-9d64-1f4a2f1d7a01';
+    const first = await childPut(engine, 1, { slug, content, request_id });
+    expect(first).toMatchObject({ slug });
+    expect(await childPut(engine, 1, { slug, content, request_id })).toMatchObject({ slug });
+    const edit = async (job: number, page: string, text: string) => childPut(engine, job, { slug: page, expected_revision: await revision(engine, page), content: content.replace('first text', text) });
+    await edit(1, slug, 'second text');
+    const stored = (await engine.getPage(slug, { sourceId: 'default' }))!;
+    expect([stored.compiled_truth.trim(), stored.frontmatter.visibility]).toEqual(['Memorystrategy, second text.', 'private']);
+    expect(await remoteReads(engine, slug)).toBe(false);
+
+    await expect(edit(2, slug, 'from another child')).rejects.toMatchObject({ code: 'page_not_found' });
+    const owned = 'wiki/personal/reflections/owned';
+    await operationsByName.put_page!.handler(local(engine) as never, { slug: owned, content: '---\ntitle: Owned\ntype: note\nvisibility: private\n---\n\nThe owner wrote this.\n' });
+    await expect(edit(1, owned, 'from the child')).rejects.toMatchObject({ code: 'page_not_found' });
+    expect((await engine.getPage(owned, { sourceId: 'default' }))!.compiled_truth.trim()).toBe('The owner wrote this.');
+  }), 180_000);
+
   test('older synthesized pages: doctor counts them, the repair lists and hides them, and a hidden one can be opened again', () => brain(databaseUrl, managed, async engine => {
     const reads = async () => Object.fromEntries(await Promise.all([...OLDER.keys()].map(async name => [name, await remoteReads(engine, `wiki/personal/reflections/${name}`)])));
     const repair = async (...args: string[]) => {
@@ -279,6 +298,11 @@ const local = (engine: BrainEngine) => ({ engine, sourceId: 'default', remote: f
 
 const child = (engine: BrainEngine, origin: Limit) => ({ ...local(engine), viaSubagent: true, subagentId: 1, allowedSlugPrefixes: ['wiki/personal/reflections/*', 'people/*'],
   originPages: [{ source_id: 'default', slug: `conversations/${origin}` }] }) as never;
+
+/** A page write through the tool a synthesis child of the private conversation gets, with the rights it has. */
+const childPut = (engine: BrainEngine, job: number, input: Record<string, unknown>) => buildBrainTools({ engine, config: { engine: engine.kind } as never, subagentId: job, sourceId: 'default',
+  allowedSlugPrefixes: ['wiki/personal/reflections/*'], originPages: [{ source_id: 'default', slug: 'conversations/private' }] })
+  .find(tool => tool.name === 'brain_put_page')!.execute(input, { engine, jobId: job, remote: true });
 
 async function synthesized(engine: BrainEngine): Promise<Partial<Record<Limit, { slug: string; visibility: string | null }>>> {
   const rows = await engine.executeRaw<{ slug: string; body: string; visibility: string | null }>(

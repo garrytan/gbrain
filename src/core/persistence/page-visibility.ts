@@ -79,9 +79,10 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   const labelled = anyLabelled && await writerLabelledOnly(engine, authority, await writerIdentities(engine, authority));
   // GST-2091: the owner's own page write (storedOwnerWrite) to a live page is held to member access without the privacy
   // part. It is judged only for a page the privacy part hides, so every other write costs no extra lookup; a soft-deleted
-  // private page stays refused as before, so a write there never republishes it or opens its version history.
+  // private page stays refused as before, so a write there never republishes it or opens its version history. A synthesis
+  // job gets the same for a page it wrote itself (wroteItself): limitToOrigins made that page private and keeps it so.
   let owner: boolean | undefined;
-  const ownerOnLivePage = async () => await storedOwnerWrite(engine, authority)
+  const ownerOnLivePage = async () => (await storedOwnerWrite(engine, authority) || await wroteItself(engine, authority, slug))
     && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [authority.sourceId, slug])).length > 0;
   if (!labelled && excludePrivate) {
     // Privacy is hidden whatever the policy says, and an empty identity is the strictest reading (an identity only
@@ -99,6 +100,13 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   if (!await hiddenUnder(hidePrivate && owner !== true)) return;
   if (hidePrivate && owner === undefined && await ownerOnLivePage() && !await hiddenUnder(false)) return;
   throw pageNotVisibleError();
+}
+
+/** Whether the synthesis job behind this write has a committed write of the page, so a retry or a second version of its own page goes through. */
+async function wroteItself(engine: SqlEngine, a: WriteAuthority, slug: string): Promise<boolean> {
+  if (a.originJobId === undefined) return false;
+  return (await engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND source_id=$3 AND source_incarnation=$4::uuid AND slug=$5
+    AND state='committed' AND authority->>'originJobId'=$6 LIMIT 1`, [a.principal.kind, a.principal.id, a.sourceId, a.sourceIncarnation, slug, String(a.originJobId)])).length > 0;
 }
 
 /**
