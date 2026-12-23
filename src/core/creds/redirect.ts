@@ -52,6 +52,8 @@ export function sniffHeadless(input: SniffInput = {}): boolean {
 export interface ParsedRedirect {
   code: string;
   state: string | null;
+  /** RFC 9207: the sign-in server that sent this answer, if it says so. */
+  iss: string | null;
 }
 
 /**
@@ -81,6 +83,7 @@ export function parsePastedRedirect(pasted: string, expectedState?: string): Par
 
   let code: string | null = null;
   let state: string | null = null;
+  let iss: string | null = null;
   const tryParams = (qs: string): void => {
     const params = new URLSearchParams(qs);
     if (params.get('error') === 'access_denied') {
@@ -88,6 +91,7 @@ export function parsePastedRedirect(pasted: string, expectedState?: string): Par
     }
     code = params.get('code');
     state = params.get('state');
+    iss = params.get('iss');
   };
 
   if (/^https?:\/\//i.test(raw)) {
@@ -115,7 +119,7 @@ export function parsePastedRedirect(pasted: string, expectedState?: string): Par
       throw new CredentialError('state_mismatch');
     }
   }
-  return { code: decodeURIComponent(code), state };
+  return { code: decodeURIComponent(code), state, iss };
 }
 
 // ── Loopback listener ────────────────────────────────────────────────────────
@@ -147,6 +151,8 @@ export function startLoopback(opts: {
   state: string;
   port?: number;
   timeoutMs?: number;
+  /** Whether the answer comes from the sign-in server this attempt went to (RFC 9207 `iss`). */
+  issuerMatches?: (iss: string | null) => boolean;
 }): LoopbackHandle {
   const timeoutMs = opts.timeoutMs ?? 600_000;
   let resolveCode: (code: string) => void;
@@ -177,7 +183,7 @@ export function startLoopback(opts: {
           // Favicon probes etc. — not the redirect.
           return new Response('gbrain oauth callback', { status: 404 });
         }
-        if (params.get('state') !== opts.state) {
+        if (params.get('state') !== opts.state || opts.issuerMatches?.(params.get('iss')) === false) {
           rejectCode(new CredentialError('state_mismatch'));
           return new Response(DENIED_HTML, { headers: { 'content-type': 'text/html' } });
         }
@@ -228,20 +234,21 @@ export function startLoopback(opts: {
 
 // ── Browser opening (best-effort, never fatal) ──────────────────────────────
 
+/** No shell on any platform: a service chooses its sign-in address, and `cmd` would run a `|` or expand a `%NAME%` in it. */
+export function browserCommand(url: string, platform: NodeJS.Platform): string[] {
+  if (platform === 'darwin') return ['open', url];
+  if (platform === 'win32') return ['rundll32', 'url.dll,FileProtocolHandler', url];
+  return ['xdg-open', url];
+}
+
 /**
  * Try to open the system browser. Failure is fine — the caller always prints
  * the URL too. No `open` npm dep (house style: no new dependencies).
  */
 export function openBrowser(url: string, platform: NodeJS.Platform = process.platform): boolean {
-  const argv =
-    platform === 'darwin'
-      ? ['open', url]
-      : platform === 'win32'
-        ? ['cmd', '/c', 'start', '', url.replace(/&/g, '^&')]
-        : ['xdg-open', url];
   try {
-    // The one launch that must stay visible: `cmd /c start` hands the URL to the user's browser (#4992).
-    bunSpawn(argv, { stdout: 'ignore', stderr: 'ignore', stdin: 'ignore', windowsHide: false });
+    // The one launch that must stay visible: it hands the URL to the user's browser (#4992).
+    bunSpawn(browserCommand(url, platform), { stdout: 'ignore', stderr: 'ignore', stdin: 'ignore', windowsHide: false });
     return true;
   } catch {
     return false;

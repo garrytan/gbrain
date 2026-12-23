@@ -17,9 +17,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { credentialId, openVault, type CredentialVault } from '../core/creds/vault.ts';
+import { toAgentError } from '../core/agent-output.ts';
+import { openVault, type CredentialVault } from '../core/creds/vault.ts';
+import { OperationError } from '../core/ops/contract.ts';
 import { VERSION } from '../version.ts';
+import { neverSent, serviceFetch } from './address.ts';
 import { grantedServices, type GrantedService, type Principal } from './grants.ts';
+import { agentRefusal, ownerRefusal } from './refusal.ts';
+import { secretFor, type ServiceAccount } from './tokens.ts';
 
 const SEPARATOR = '__';
 const CALL_TIMEOUT_MS = 60_000;
@@ -28,14 +33,14 @@ const CONNECT_TIMEOUT_MS = 15_000;
 const LIST_TIMEOUT_MS = 5_000;
 /** Stands in the list for a service that did not answer, so the agent knows it is missing. */
 const UNAVAILABLE = 'unavailable';
+const MAX_TOOL_PAGES = 20;
 const GOODBYE_MS = 2_000;
 
-class Refusal extends Error {
-  constructor(readonly code: string, message: string, readonly suggestion: string) { super(message); }
-}
+/** The service refused the secret before any call was sent. */
+class Rejected extends Error {}
 
-const refused = (e: Refusal): CallToolResult =>
-  ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: e.code, message: e.message, suggestion: e.suggestion }) }] });
+const refused = (e: unknown): CallToolResult => ({ isError: true, content: [{ type: 'text',
+  text: JSON.stringify(toAgentError(e, { transport: 'stdio', render: { transport: 'stdio', isCallable: () => false, preapproved: () => false } })) }] });
 
 /** `text` without the escapes of URLs and JSON, and where each character stood. A plus sign counts as a space, as in a query. */
 function unescaped(text: string): { plain: string; from: number[]; to: number[] } {
@@ -53,7 +58,8 @@ function unescaped(text: string): { plain: string; from: number[]; to: number[] 
 }
 
 /** Remove the secret from every string and object key, also where a service nested it in JSON text or a URL. */
-function withoutSecret<T>(value: T, secret: string): T {
+export function withoutSecret<T>(value: T, secret: string): T {
+  if (secret === '') return value;
   const forms = [secret, encodeURIComponent(secret)];
   for (let i = 0, form = secret; i < 3; i++) forms.push(form = JSON.stringify(form).slice(1, -1));
   forms.sort((a, b) => b.length - a.length);
@@ -78,9 +84,74 @@ function withoutSecret<T>(value: T, secret: string): T {
 
 /** Whether a failed tools/call certainly did not run: the connection never opened, or the service refused the request. */
 function notRun(e: unknown): boolean {
+  if (neverSent(e)) return true;
   if (e instanceof StreamableHTTPError) return e.code !== undefined && e.code >= 400 && e.code < 500;
   const code = (e as { code?: unknown })?.code;
   return code === 'ConnectionRefused' || code === 'ECONNREFUSED' || code === 'ENOTFOUND';
+}
+
+interface Limits { withinMs?: number; signal?: AbortSignal }
+
+/**
+ * Run `use` on a connection that lives only as long as it does. The SDK gets no
+ * redirects and no GET stream, and after `use` it may only end the session: it
+ * would otherwise answer a service's pings with a key the owner has revoked.
+ * If the agent cancels before `use`, nothing more is sent.
+ */
+async function connected<T>(service: ServiceAccount, secret: string, { withinMs = CONNECT_TIMEOUT_MS, signal }: Limits, use: (client: Client, tools: Tool[]) => Promise<T>): Promise<T> {
+  let open = true;
+  const reach = serviceFetch(service.url, method => { if (!open && method !== 'DELETE') throw new Error('connection closed'); });
+  const send = async (url: string | URL, init?: RequestInit) => init?.method === 'GET' ? new Response(null, { status: 405 }) : reach(url, init);
+  const client = new Client({ name: 'gbrain-connect', version: VERSION });
+  const transport = new StreamableHTTPClientTransport(new URL(service.url), {
+    requestInit: { headers: { Authorization: `Bearer ${secret}` } },
+    fetch: send,
+    reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
+  });
+  try {
+    const tools: Tool[] = [];
+    // Closing ends every wait below, also one the SDK gives no time limit.
+    const deadline = setTimeout(() => void client.close(), withinMs);
+    const cancel = () => { open = false; void client.close(); };
+    signal?.addEventListener('abort', cancel);
+    if (signal?.aborted) cancel();
+    try {
+      await client.connect(transport, { timeout: withinMs });
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_TOOL_PAGES && (page === 0 || cursor); page++) {
+        const answer = await client.listTools(cursor ? { cursor } : undefined, { timeout: withinMs });
+        tools.push(...answer.tools);
+        cursor = answer.nextCursor;
+      }
+    } catch (e) {
+      if (e instanceof StreamableHTTPError && e.code === 401) throw new Rejected();
+      if (neverSent(e)) throw ownerRefusal('service_address_refused', `GBrain can't safely reach ${service.name}, so nothing was sent: ${(e as Error).message}.`, `Ask the owner to check the address of ${service.name}.`);
+      throw agentRefusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
+    } finally {
+      clearTimeout(deadline);
+      signal?.removeEventListener('abort', cancel);
+    }
+    return await use(client, tools);
+  } finally {
+    open = false;
+    if (transport.sessionId) await Promise.race([transport.terminateSession().catch(() => {}), Bun.sleep(GOODBYE_MS)]); // silent-read-ok: ending the session is a courtesy to the service
+    await client.close().catch(() => {}); // silent-read-ok: the connection is finished either way
+  }
+}
+
+/** One session with a service. A secret it refuses while connecting is renewed once; `use` runs at most once. */
+export async function withService<T>(vault: CredentialVault, service: ServiceAccount, use: (client: Client, tools: Tool[], secret: string) => Promise<T>, limits: Limits = {}): Promise<T> {
+  let rejected: string | undefined;
+  for (;;) {
+    const secret = await secretFor(vault, service, rejected);
+    try {
+      return await connected(service, secret, limits, (client, tools) => use(client, tools, secret));
+    } catch (e) {
+      if (!(e instanceof Rejected)) throw e;
+      if (rejected !== undefined) throw agentRefusal('service_unavailable', `${service.name} refused a login it had just renewed, so the call was not sent.`, 'Try again later. Other services are not affected.');
+      rejected = secret;
+    }
+  }
 }
 
 export function createServiceServer(who: Principal, deps: { vault?: CredentialVault; grantsPath?: string; log?: (line: string) => void } = {}): { server: Server; pendingCalls: () => number } {
@@ -88,79 +159,20 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
   const log = deps.log ?? (line => console.error(line));
   let pending = 0;
 
-  function grants(): Map<string, GrantedService> {
-    try {
-      return grantedServices(who, deps.grantsPath);
-    } catch (e) {
-      throw new Refusal('service_grants_invalid', `The service rules file can't be used: ${e instanceof SyntaxError ? 'invalid JSON' : (e as Error).message}.`, 'Ask the owner to correct ~/.gbrain/services.json.');
-    }
-  }
-
-  async function secretFor(service: GrantedService): Promise<string> {
-    const id = credentialId(service.name, service.account);
-    // Spaces around it never reach the service, so an answer repeats it without them.
-    const token = (await vault.get(id))?.secret.token?.trim();
-    if (!token) throw new Refusal('service_not_connected', `No saved credential for ${id}.`, `Ask the owner to connect it: gbrain creds set ${service.name} --account ${service.account} --kind bearer --stdin`);
-    return token;
-  }
-
-  /**
-   * Run `use` on a connection that lives only as long as it does. The SDK gets no
-   * redirects and no GET stream, and after `use` it may only end the session: it
-   * would otherwise answer a service's pings with a key the owner has revoked.
-   * If the agent cancels before `use`, nothing more is sent.
-   */
-  async function connected<T>(service: GrantedService, secret: string, signal: AbortSignal, use: (client: Client, tools: Tool[]) => Promise<T>, withinMs = CONNECT_TIMEOUT_MS): Promise<T> {
-    let open = true;
-    const send = async (url: string | URL, init?: RequestInit): Promise<Response> => {
-      if (!open && init?.method !== 'DELETE') throw new Error('connection closed');
-      return init?.method === 'GET' ? new Response(null, { status: 405 }) : fetch(url, { ...init, redirect: 'error' });
-    };
-    const client = new Client({ name: 'gbrain-connect', version: VERSION });
-    const transport = new StreamableHTTPClientTransport(new URL(service.url), {
-      requestInit: { headers: { Authorization: `Bearer ${secret}` } },
-      fetch: send,
-      reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
-    });
-    try {
-      const tools: Tool[] = [];
-      // Closing ends every wait below, also one the SDK gives no time limit.
-      const deadline = setTimeout(() => void client.close(), withinMs);
-      const cancel = () => { open = false; void client.close(); };
-      signal.addEventListener('abort', cancel);
-      if (signal.aborted) cancel();
-      try {
-        await client.connect(transport, { timeout: withinMs });
-        let cursor: string | undefined;
-        do {
-          const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: withinMs });
-          tools.push(...page.tools);
-          cursor = page.nextCursor;
-        } while (cursor);
-      } catch {
-        throw new Refusal('service_unavailable', `${service.name} did not answer, so the call was not sent.`, 'Try again later. Other services are not affected.');
-      } finally {
-        clearTimeout(deadline);
-        signal.removeEventListener('abort', cancel);
-      }
-      return await use(client, tools);
-    } finally {
-      open = false;
-      if (transport.sessionId) await Promise.race([transport.terminateSession().catch(() => {}), Bun.sleep(GOODBYE_MS)]); // silent-read-ok: ending the session is a courtesy to the service
-      await client.close().catch(() => {}); // silent-read-ok: the connection is finished either way
-    }
-  }
+  const grants = () => grantedServices(who, deps.grantsPath);
 
   const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
 
   async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
     try {
-      const secret = await secretFor(service);
-      return await connected(service, secret, signal, async (_client, tools) =>
-        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), LIST_TIMEOUT_MS);
+      const listed = withService(vault, service, async (_client, tools, secret) =>
+        withoutSecret(tools.filter(t => readable(service, t)).map(t => ({ ...t, name: `${service.name}${SEPARATOR}${t.name}` })), secret), { withinMs: LIST_TIMEOUT_MS, signal });
+      // A login that is being renewed can take longer than the connection. It is still saved after the list has gone out.
+      const late = Bun.sleep(LIST_TIMEOUT_MS).then(() => { throw agentRefusal('service_unavailable', `${service.name} did not answer in time.`, 'List the tools again.'); });
+      return await Promise.race([listed, late]);
     } catch (e) {
-      log(`[gbrain-connect] ${service.name}: ${e instanceof Refusal ? e.code : 'internal_error'}`);
-      if (!(e instanceof Refusal) || e.code !== 'service_unavailable') return [];
+      log(`[gbrain-connect] ${service.name}: ${e instanceof OperationError ? e.code : 'internal_error'}`);
+      if (!(e instanceof OperationError) || e.code !== 'service_unavailable') return [];
       return [{ name: `${service.name}${SEPARATOR}${UNAVAILABLE}`, description: `${service.name} did not answer, so its tools are missing from this list. Other services are not affected.`, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }];
     }
   }
@@ -170,26 +182,25 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     const service = at > 0 ? grants().get(fullName.slice(0, at)) : undefined;
     const toolName = fullName.slice(at + SEPARATOR.length);
     if (service && toolName === UNAVAILABLE && !service.tools.has(toolName)) {
-      throw new Refusal('service_unavailable', `${service.name} did not answer when its tools were listed.`, 'List the tools again.');
+      throw agentRefusal('service_unavailable', `${service.name} did not answer when its tools were listed.`, 'List the tools again.');
     }
     if (!service?.tools.has(toolName)) {
-      throw new Refusal('service_not_granted', `${who.client} may not use ${fullName}.`, 'Ask the owner to allow it for this client.');
+      throw ownerRefusal('service_not_granted', `${who.client} may not use ${fullName}.`, 'Ask the owner to allow it for this client with gbrain services allow.');
     }
-    const secret = await secretFor(service);
-    return connected(service, secret, signal, async (client, tools) => {
+    return withService(vault, service, async (client, tools, secret) => {
       const tool = tools.find(t => t.name === toolName);
-      if (!tool) throw new Refusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
-      if (!readable(service, tool)) throw new Refusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Make the change in the service itself.');
+      if (!tool) throw agentRefusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
+      if (!readable(service, tool)) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
       try {
         return withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
       } catch (e) {
         if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
-          throw new Refusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
+          throw agentRefusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');
         }
-        if (notRun(e)) throw new Refusal('service_unavailable', `${service.name} did not accept the call.`, 'Check that the service is up and its credential is still valid.');
-        throw new Refusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
+        if (notRun(e)) throw agentRefusal('service_unavailable', `${service.name} did not accept the call.`, 'Try again later. If it keeps failing, ask the owner to check the login.');
+        throw agentRefusal('service_result_unknown', `The call reached ${service.name}, but its answer was lost. It was sent once and not repeated.`, 'Check the service before trying again.');
       }
-    });
+    }, { signal });
   }
 
   const server = new Server({ name: 'gbrain-connect', version: VERSION }, { capabilities: { tools: {} } });
@@ -198,7 +209,7 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     try {
       return { tools: (await Promise.all([...grants().values()].map(service => list(service, signal)))).flat() };
     } catch (e) {
-      log(`[gbrain-connect] ${e instanceof Refusal ? `${e.code}: ${e.message}` : 'internal_error'}`);
+      log(`[gbrain-connect] ${e instanceof OperationError ? `${e.code}: ${e.message}` : 'internal_error'}`);
       return { tools: [] };
     } finally {
       pending--;
@@ -209,9 +220,9 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
     try {
       return await call(params.name, params.arguments, signal);
     } catch (e) {
-      if (e instanceof Refusal) return refused(e);
+      if (e instanceof OperationError) return refused(e);
       log('[gbrain-connect] internal_error');
-      return refused(new Refusal('internal_error', 'GBrain Connect failed before sending anything to the service.', 'Run gbrain doctor --json.'));
+      return refused(agentRefusal('internal_error', 'GBrain Connect failed before sending anything to the service.', 'Run gbrain doctor --json.', ['gbrain', 'doctor', '--json']));
     } finally {
       pending--;
     }

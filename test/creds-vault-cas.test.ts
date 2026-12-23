@@ -8,7 +8,7 @@
  *    disconnect never lets a reconnect reuse.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -239,6 +239,24 @@ describe('refresh lease', () => {
     expect(JSON.parse(readFileSync(join(dir, leaseFile), 'utf-8')).pid).toBe(process.pid);
     release();
     expect(existsSync(join(dir, leaseFile))).toBe(false);
+  });
+
+  test.each([['a dead holder', true], ['no readable holder', false]])('a stale lease with %s is left alone while another process is taking it over', async (_what, named) => {
+    const v = new FileVaultBackend(path);
+    const probe = await v.leaseRefresh('google:a@example.com', 1);
+    const lease = join(dir, readdirSync(dir).find((f) => f.endsWith('.lease'))!);
+    probe();
+    writeFileSync(lease, named ? JSON.stringify({ pid: Bun.spawnSync(['true']).pid, generation: 1, nonce: 'dead', at: Date.now() }) : '');
+    if (!named) utimesSync(lease, new Date(Date.now() - 180_000), new Date(Date.now() - 180_000));
+    const before = readFileSync(lease, 'utf-8');
+    writeFileSync(`${lease}.steal`, '');
+    let held = false;
+    const waiting = v.leaseRefresh('google:a@example.com', 1).then((rel) => { held = true; return rel; });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(held).toBe(false);
+    expect(readFileSync(lease, 'utf-8')).toBe(before);
+    rmSync(`${lease}.steal`);
+    (await waiting)();
   });
 });
 

@@ -15,6 +15,7 @@
 import type { Action, Actor, Effect, ErrorClass } from './agent-output.ts';
 import { FENCE_REASON_CODES } from './fence-repair/reasons.ts';
 import { ENGINE_CAPABILITIES } from './engine-capabilities.ts';
+import { SERVICE_CODES } from './error-registry-services.ts';
 import { SHADOW_SEED_CODES } from './error-registry-shadow-seed.ts';
 
 export interface CodeEntry {
@@ -1646,7 +1647,7 @@ export const CODES = {
   relay_mailbox_e2ee_invalid: { class: 'caller', summary: 'A Relay v2 peer mailbox e2ee_v1 payload failed envelope schema, AAD hash, or Ed25519 ephemeral-key signature verification; nothing was written.', why: 'Relay v2 verifies e2ee_v1 envelope integrity, AAD hash, and sender Ed25519 binding (when the grant carries an Ed25519 key) at ingress without decrypting ciphertext.', suggestion: 'Recompute the e2ee_v1 envelope over the exact thread_id, message_id, principal IDs, and pinned Ed25519 key.' },
   week1_snooze_exhausted: { class: 'caller', exit: 2, actor: 'user', summary: 'The week-one discovery tip has already been snoozed once; nothing changed.', why: 'Snoozing is capped at one +7 day deferral to prevent recurring nags.', suggestion: 'Run gbrain notices week1 dismiss to dismiss the tip or gbrain notices mute week1_discovery to turn discovery tips off.' },
   week1_already_dismissed: { class: 'caller', exit: 2, actor: 'user', summary: 'The week-one discovery tip was already dismissed and cannot be snoozed; nothing changed.', why: 'Once dismissed, the tip is permanently off for this brain.', suggestion: 'Run gbrain features anytime to scan unused features on demand, or gbrain notices week1 status to inspect its state.' },
-  ...SHADOW_SEED_CODES,
+  ...SHADOW_SEED_CODES, ...SERVICE_CODES,
 } as const satisfies Record<string, CodeEntry>;
 
 export type RegistryCode = keyof typeof CODES;

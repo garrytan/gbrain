@@ -32,7 +32,7 @@ const MODULES = new Set(['child_process', 'node:child_process']);
 
 /** Files allowed an explicit `windowsHide: false`. Each entry names its reason; a stale entry fails. */
 const ALLOWLIST: Record<string, string> = {
-  'src/core/creds/redirect.ts': 'openBrowser launches the system browser through `cmd /c start`; the launch stays as visible as before',
+  'src/core/creds/redirect.ts': 'openBrowser hands a sign-in address to the system browser; the launch stays as visible as before',
 };
 
 /**
