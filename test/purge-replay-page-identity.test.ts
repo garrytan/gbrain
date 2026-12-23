@@ -6,12 +6,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import postgres from '#postgres';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
-import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeLinesFromDatabase, purgeMirrorPath, purgeReplayExitCode, readPurgeRecord, replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
+import { appendPurgeWithdrawn, PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeLinesFromDatabase, purgeMirrorPath, purgeReplayExitCode, readPurgeRecord, replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
 import { checkPurgeMirror } from '../src/commands/doctor/checks/purge-mirror.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -162,6 +163,15 @@ async function restored(home: string, root: string): Promise<{ pages: string[]; 
   const { brain, close } = await openFileBeliefBrain(join(root, '.gbrain', 'brain.pglite'), SOURCE, join(home, 'content'));
   try { return await left(brain.engine, SOURCE); } finally { await close(); }
 }
+
+test('a withdrawn purge that an unreadable record cannot be marked for is reported', () => {
+  const home = mkdtempSync(join(tmpdir(), 'purge-withdrawn-'));
+  try {
+    expect(appendPurgeWithdrawn(randomUUID(), home)).toBe(true); // no record, so nothing a replay could apply
+    mkdirSync(join(home, PURGE_MIRROR_FILE));
+    expect(appendPurgeWithdrawn(randomUUID(), home)).toBe(false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 describe('replayed purges (pglite restore)', () => {
   for (const c of CASES) test(c.name, async () => {

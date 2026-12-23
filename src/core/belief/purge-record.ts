@@ -130,7 +130,9 @@ export function appendPurgeCommitted(request: string, home = configDir()): boole
  */
 export function appendPurgeWithdrawn(request: string, home = configDir()): boolean {
   try {
-    if (requestsOf(readWholeRecord(purgeMirrorPath(home)).lines).includes(request)) writeMirrorLine({ kind: 'committed', request, withdrawn: true }, home);
+    const record = readWholeRecord(purgeMirrorPath(home));
+    if (record.state === 'unreadable') return false;
+    if (requestsOf(record.lines).includes(request)) writeMirrorLine({ kind: 'committed', request, withdrawn: true }, home);
     return true;
   } catch { return false; }
 }
