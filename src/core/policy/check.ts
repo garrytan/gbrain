@@ -14,6 +14,7 @@ import { formatLimit, type PolicyLimit, type PolicyRule } from './fence.ts';
 import { CHANGE_NOTICE_MS, resolvePolicy, type PolicyScope, type PolicyState, type ServedPolicy } from './store.ts';
 import { readEnforcement, unverifiedFix, type EnforcementMode, type EnforcementRead } from './enforcement.ts';
 import { requiresApproval, strictness } from './table.ts';
+import { visibleText } from './visible-text.ts';
 import { windowEnd, type BudgetWindow } from '../ledger/totals.ts';
 
 export { APPROVAL_VERBS } from './table.ts';
@@ -65,11 +66,18 @@ function scopeView(p: ServedPolicy): ScopeView {
 
 /** The one next step a non-ok state carries: always a read the agent can run, or the owner's accept. */
 export function stateFix(p: ServedPolicy): Action | null {
+  const served = p.allows_withheld ? 'agents get only the deny and ask rules of the last approved revision, because one of its rules holds an unprintable character'
+    : 'agents still get the last approved revision';
+  if (p.allows_withheld && (p.state === 'malformed' || p.foreign?.revision === 'deleted')) return {
+    argv: ['gbrain', 'policy', 'edit', ...(p.scope === 'company' ? ['--scope', 'company'] : [])], consent: [], actor: 'user', requires_exclusive: false,
+    why: `In the ${p.scope} policy, ${served}. That lasts until the owner approves the rules again.`,
+    user_message: 'Run this in your own terminal, check every rule, and remove the characters your editor shows as ^[ or similar: '
+      + `gbrain policy edit${p.scope === 'company' ? ' --scope company' : ''}` };
   if (p.state === 'malformed') return { argv: ['gbrain', 'policy', 'show', '--check'], consent: [], actor: 'agent', requires_exclusive: false,
-    why: `The ${p.scope} policy page is malformed at line ${p.parse_error?.line}, column ${p.parse_error?.column}, so ${p.authoritative ? 'agents still get the last approved revision' : 'every outside action answers ask'} until it is fixed.` };
+    why: `The ${p.scope} policy page is malformed at line ${p.parse_error?.line}, column ${p.parse_error?.column}, so ${p.authoritative ? served : 'every outside action answers ask'} until it is fixed.` };
   if (p.state === 'changed_outside_gbrain' && p.foreign && p.foreign.revision !== 'deleted') return {
     argv: ['gbrain', 'policy', 'accept', p.foreign.revision, ...(p.scope === 'company' ? ['--scope', 'company'] : [])], consent: [], actor: 'user', requires_exclusive: false,
-    why: `The ${p.scope} policy page was changed outside gbrain (revision ${p.foreign.revision}, by ${p.foreign.author}); agents still get the last approved revision.`,
+    why: `The ${p.scope} policy page was changed outside gbrain (revision ${p.foreign.revision}, by ${p.foreign.author}); ${served}.`,
     user_message: 'Review the change, then run this in your own terminal, outside the agent session, to approve it: '
       + `gbrain policy accept ${p.foreign.revision}${p.scope === 'company' ? ' --scope company' : ''}` };
   if (p.state === 'unapproved' && p.reapproval && p.page_revision) return {
@@ -177,7 +185,7 @@ export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scop
   let unreadable: { scope: PolicyScope; revision: string | null; rule: PolicyRule } | null = null;
   const budgets: BudgetView[] = [];
   for (const p of live) {
-    const windowed = p.authoritative ? p.rules.filter(r => r.verb === q.verb && r.limit && r.window && r.window !== 'per_action') : [];
+    const windowed = p.authoritative ? (p.allows_withheld ? p.approval!.rules : p.rules).filter(r => r.verb === q.verb && r.limit && r.window && r.window !== 'per_action') : [];
     // A usage read that fails is a budget gbrain could not read, which asks; it never ends the check with an error.
     const usage: ReadonlyMap<string, WindowUsage | null> = windowed.length && opts.usage
       ? await opts.usage(windowed, q).catch(() => new Map(windowed.map(r => [r.id, null] as const))) : new Map<string, WindowUsage | null>();
@@ -234,12 +242,12 @@ export async function policyStateForPack(engine: BrainEngine, remote: boolean, n
   const live = served.filter(p => p.state !== 'none');
   if (!live.length) return null;
   const changed = live
-    .filter(p => p.approval && now - Date.parse(p.approval.proof.at) < CHANGE_NOTICE_MS)
+    .filter(p => p.approval && !p.allows_withheld && now - Date.parse(p.approval.proof.at) < CHANGE_NOTICE_MS)
     .sort((a, b) => Date.parse(b.approval!.proof.at) - Date.parse(a.approval!.proof.at))[0];
   const worst = live.reduce((a, b) => (STATE_RANK[b.state] > STATE_RANK[a.state] ? b : a));
   const how = (m: string) => (m === 'terminal' ? 'confirmed in a terminal' : m === 'narrowing_only' ? 'tightened without a code, because it only narrowed what agents may do' : 'approved in the owner session');
   const notice = changed
-    ? `Your agent policy changed: ${changed.approval!.change} by ${changed.approval!.proof.by} (${how(changed.approval!.proof.method)}, ${changed.approval!.proof.at.slice(0, 10)}).`
+    ? `Your agent policy changed: ${visibleText(changed.approval!.change)} by ${changed.approval!.proof.by} (${how(changed.approval!.proof.method)}, ${changed.approval!.proof.at.slice(0, 10)}).`
     : null;
   const fix = stateFix(worst);
   const enforcement = await readEnforcement(engine);
