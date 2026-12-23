@@ -36,6 +36,7 @@ import {
   shouldSpawnAutopilotWorker,
 } from './autopilot.ts';
 import { restartServeAfterSelfUpgrade } from './upgrade-restart.ts';
+import { installRepoFallback } from './autopilot/install-repo.ts';
 
 /**
  * Mutable daemon state shared by the tick loop, the shutdown path and the tick

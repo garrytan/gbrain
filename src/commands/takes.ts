@@ -908,13 +908,13 @@ export function parseTakesBeforeCursor(rest: readonly string[]): { updatedAt: st
  * The Markdown file `takes revisit` opens for the page stored as `slug`. A page that records a file (`pages.source_path`, a
  * `.md` or `.mdx` path) opens that file, placed under its source's root the way sync and `gbrain repair` place it: the source's
  * own checkout, else the configured brain repo (`.sources/<id>` for a source other than `default`); a name-only path from an
- * older import is looked for under the slug's folder. A page that records none opens `<repo>/<slug>.md`. Either path must stay
+ * older import is looked for under the slug's folder. A page that records none opens `<slug>.md` under that same root. Either path must stay
  * inside that root, symlinks followed; one that does not is refused, never opened and never created. A page in a read-only
  * checkout (a mirror, or a clone gbrain pulls) is refused too, since the revisit marker would change a file gbrain never writes.
  */
-type RevisitTarget = { ok: true; filePath: string } | { ok: false; why: 'outside_root' } | { ok: false; why: 'read_only'; sourceId: string; reason: string };
+type RevisitTarget = { ok: true; filePath: string } | { ok: false; why: 'outside_root' | 'no_repo' } | { ok: false; why: 'read_only'; sourceId: string; reason: string };
 
-async function revisitFile(engine: BrainEngine, repoPath: string, slug: string): Promise<RevisitTarget> {
+async function revisitFile(engine: BrainEngine, slug: string): Promise<RevisitTarget> {
   const { join } = await import('node:path');
   const { existsSync, statSync } = await import('node:fs');
   // The page in the `default` source first, then any source; a live page before a deleted one.
@@ -927,13 +927,16 @@ async function revisitFile(engine: BrainEngine, repoPath: string, slug: string):
     const reason = await readOnlyCheckout(engine, row.source_id);
     if (reason) return { ok: false, why: 'read_only', sourceId: row.source_id, reason };
   }
-  const recorded = row?.source_path?.trim();
+  const recorded = row?.source_path?.trim(), sourceId = row?.source_id ?? 'default';
+  // `config set sync.repo_path` and sync store the brain repo in the database; config.json has it only when written by hand.
+  const local = (await engine.getSource(sourceId))?.local_path?.trim();
+  const repoPath = await engine.getConfig('sync.repo_path') || (loadConfig() as { sync?: { repo_path?: string } } | null)?.sync?.repo_path;
+  if (!local && !repoPath) return { ok: false, why: 'no_repo' };
+  const sourceRoot = local ? msysToNativePath(local) : sourceId === 'default' ? repoPath! : join(repoPath!, '.sources', sourceId);
   if (!row || !recorded) {
-    const filePath = join(repoPath, `${slug}.md`);
-    return isWriteTargetContained(filePath, repoPath) ? { ok: true, filePath } : { ok: false, why: 'outside_root' };
+    const filePath = join(sourceRoot, `${slug}.md`);
+    return isWriteTargetContained(filePath, sourceRoot) ? { ok: true, filePath } : { ok: false, why: 'outside_root' };
   }
-  const local = (await engine.getSource(row.source_id))?.local_path;
-  const sourceRoot = local ? msysToNativePath(local) : row.source_id === 'default' ? repoPath : join(repoPath, '.sources', row.source_id);
   const usable = !local || isHostAbsolutePath(sourceRoot) && existsSync(sourceRoot) && statSync(sourceRoot).isDirectory();
   const filePath = usable ? resolveSourceLocalFilePath(sourceRoot, recorded, slug, await scannerSlugRootMode(engine, row.source_id, sourceRoot)) : null;
   return filePath && isWriteTargetContained(filePath, sourceRoot) ? { ok: true, filePath } : { ok: false, why: 'outside_root' };
@@ -957,18 +960,11 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
   const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { execFileSync, spawnSync } = await import('node:child_process');
-  const { loadConfig } = await import('../core/config.ts');
-  const cfg = loadConfig();
-  const repoPath = (cfg as { sync?: { repo_path?: string } } | null)?.sync?.repo_path;
-  if (!repoPath) {
-    process.stderr.write('No brain repo configured. Run `gbrain config set sync.repo_path /path/to/brain`.\n');
-    process.exit(1);
-  }
   // The page the typed name selects (see readSlug) owns the file: its recorded file when it has one, else `<slug>.md`.
   const slug = await readSlug(engine, typed);
-  const target = await revisitFile(engine, repoPath, slug);
+  const target = await revisitFile(engine, slug);
   if (!target.ok) {
-    process.stderr.write(target.why === 'read_only'
+    process.stderr.write(target.why === 'no_repo' ? 'No brain repo configured. Run `gbrain config set sync.repo_path /path/to/brain`.\n' : target.why === 'read_only'
       ? `Refusing to open ${typed}: its source ${target.sourceId} is a read-only checkout (${target.reason}), and the revisit marker would change a file gbrain does not write. Open the file in your editor directly.\n`
       : `Refusing to open the file recorded for ${typed}: it is not a Markdown file inside the source root.\n`);
     process.exit(1);
