@@ -68,11 +68,15 @@ export async function loadConversationExclusions(engine: Pick<BrainEngine, 'getC
 
 /** What synthesize and `dream retriage` read: the owner's patterns, or their default words when none are set. */
 export async function loadSynthesisExclusions(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
-  return (await readSendSetting(engine, EXCLUDE_PATTERNS_KEY)).trim() ? loadConversationExclusions(engine) : [...DEFAULT_EXCLUDE_PATTERNS];
+  return (await readSendSetting(engine, EXCLUDE_PATTERNS_KEY)).trim() ? loadConversationExclusions(engine) : DEFAULT_EXCLUDE_PATTERNS as string[];
 }
 
-/** Identifies a set of exclusions, so work queued under one can tell that they changed. */
-export const exclusionRulesId = (patterns: string[]): string => createHash('sha256').update(JSON.stringify(patterns)).digest('hex').slice(0, 16);
+/**
+ * Identifies a set of exclusions, so work queued under one can tell that they changed. An own list with the same two
+ * words as the defaults is another set: it also covers names and what a prompt quotes from other pages.
+ */
+export const exclusionRulesId = (patterns: readonly string[]): string =>
+  createHash('sha256').update(JSON.stringify(patterns === DEFAULT_EXCLUDE_PATTERNS ? { defaults: patterns } : patterns)).digest('hex').slice(0, 16);
 
 /** Throws when the exclusions are no longer the ones `rules` was taken from (or cannot be read): text allowed then may not be now. */
 export async function requireSameExclusions(engine: Pick<BrainEngine, 'getConfig'>, rules: string | undefined): Promise<void> {

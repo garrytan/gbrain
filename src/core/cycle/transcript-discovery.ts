@@ -201,6 +201,8 @@ interface CompiledExclude {
   re: RegExp;
   /** The pattern as the operator wrote it (`medical`, `^therapy:`), used for reporting. */
   label: string;
+  /** A default word (no list set) is looked for in the text alone, not in names or a page's timeline. */
+  textOnly: boolean;
 }
 
 /**
@@ -210,13 +212,14 @@ interface CompiledExclude {
  */
 export function compileLabeledExcludePatterns(patterns: string[] | undefined): CompiledExclude[] {
   if (!patterns || patterns.length === 0) return [];
+  const textOnly = patterns === DEFAULT_EXCLUDE_PATTERNS;
   const out: CompiledExclude[] = [];
   for (const p of patterns) {
     if (!p) continue;
     try {
       const src = BARE_WORD_PATTERN.test(p) ? `\\b${p}${p.endsWith('-') ? '' : '\\b'}` : p; // no \b after a `-`: it would ask for a word character there
       // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- patterns come from the operator's own local config (dream.synthesize.exclude_patterns), never from remote or page content; a malformed pattern is caught below and skipped
-      out.push({ re: new RegExp(src, 'i'), label: p });
+      out.push({ re: new RegExp(src, 'i'), label: p, textOnly });
     } catch (e) {
       // Bad regex from user config — skip with stderr warning, don't crash.
       const msg = e instanceof Error ? e.message : String(e);
@@ -304,7 +307,7 @@ function excludableTexts(texts: string[], names: Array<string | null | undefined
 /** Labels of every compiled pattern that matches a text or a name (empty when none). */
 export function matchingExcludeLabels(texts: string[], names: Array<string | null | undefined>, patterns: CompiledExclude[]): string[] {
   const tested = excludableTexts(texts, names);
-  return patterns.filter(({ re }) => tested.some(t => re.test(t))).map(({ label }) => label);
+  return patterns.filter(({ re, textOnly }) => (textOnly ? texts.slice(0, 1) : tested).some(t => re.test(t))).map(({ label }) => label);
 }
 
 /** A file's names for the exclusions: its path in each given folder that holds it, or its file name when none does. */

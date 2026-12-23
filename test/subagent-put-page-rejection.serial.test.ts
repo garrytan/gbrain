@@ -50,7 +50,7 @@ async function makeContext(lane: 'anthropic' | 'gateway' | 'oneshot'): Promise<M
     prompt: 'Write a note.', require_writes: true,
     model: lane === 'gateway' ? 'openai:gpt-5.2' : 'anthropic:claude-sonnet-4-6',
     allowed_tools: ['put_page'], allowed_slug_prefixes: ['wiki/personal/reflections/*'],
-    ...(lane === 'oneshot' ? { mode: 'oneshot', oneshot_slug_suffix: 'abc123', exclusion_rules: exclusionRulesId([...DEFAULT_EXCLUDE_PATTERNS]) } : {}),
+    ...(lane === 'oneshot' ? { mode: 'oneshot', oneshot_slug_suffix: 'abc123', exclusion_rules: exclusionRulesId(DEFAULT_EXCLUDE_PATTERNS) } : {}),
   };
   const job = await queue.add('subagent', data, {}, { allowProtectedSubmit: true });
   return {

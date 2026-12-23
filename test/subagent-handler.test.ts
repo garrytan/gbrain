@@ -1050,7 +1050,7 @@ describe('oneshot mode dispatch (#4216)', () => {
   const PREFIXES = ['wiki/personal/reflections/*', 'wiki/originals/*'];
   const SUFFIX = 'abc123';
   // What the synthesize phase stamps on every child; one without it is refused (conversation-exclusions-13603.test.ts).
-  const RULES = exclusionRulesId([...DEFAULT_EXCLUDE_PATTERNS]);
+  const RULES = exclusionRulesId(DEFAULT_EXCLUDE_PATTERNS);
   const SLUG_A = `wiki/personal/reflections/2026-08-16-topic-${SUFFIX}`;
   const SLUG_B = `wiki/originals/ideas/2026-08-16-idea-${SUFFIX}`;
   const VALID = JSON.stringify({
