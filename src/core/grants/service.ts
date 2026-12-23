@@ -132,6 +132,12 @@ export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metad
     ) INSERT INTO oauth_grant_audit (client_id, actor, action, revision, before_grant, after_grant)
       SELECT client_id, ${actor}, 'register', ${grant.revision}, NULL, ${auditDocument(grant, null)}::text::jsonb FROM created
   `;
+  if (grant.takesHolders != null || grant.sourcesNone === true) {
+    await sql`UPDATE oauth_clients SET source_grant = ${grant.sourcesNone === true ? 'none' : null},
+      takes_holders = CASE WHEN ${grant.takesHolders == null} THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(grant.takesHolders ?? [])}::text::jsonb)) END
+      WHERE client_id = ${grant.clientId}`;
+  }
+  await stampPrivateGrants(sql, grant.clientId, grant, {});
   await stampReadShared(sql, grant.clientId, grant.readShared === true, grant.revision, false);
 }
 
@@ -288,13 +294,18 @@ export async function persistGrant(sql: SqlQuery, before: ClientGrant, after: Cl
     ) SELECT client_id FROM audited
   `;
   if (!result.length) throw new GrantError('grant_conflict', 'Client grant changed; review a fresh preview');
+  await stampPrivateGrants(sql, before.clientId, after, before);
+  await stampReadShared(sql, before.clientId, after.readShared === true, after.revision, before.readShared === true);
+}
+
+/** Stores the private-pages and private-facts grants beside the grant write. An unchanged one is not written, so a brain without its column (migration pending) is never touched. */
+async function stampPrivateGrants(sql: SqlQuery, clientId: string, after: ClientGrant, before: Partial<ClientGrant>): Promise<void> {
   if ((after.privatePages ?? 'none') !== (before.privatePages ?? 'none')) {
-    await sql`UPDATE oauth_clients SET private_pages = ${after.privatePages} WHERE client_id = ${before.clientId}`;
+    await sql`UPDATE oauth_clients SET private_pages = ${after.privatePages} WHERE client_id = ${clientId}`;
   }
   if ((after.privateFacts ?? 'none') !== (before.privateFacts ?? 'none')) {
-    await sql`UPDATE oauth_clients SET private_facts = ${after.privateFacts} WHERE client_id = ${before.clientId}`;
+    await sql`UPDATE oauth_clients SET private_facts = ${after.privateFacts} WHERE client_id = ${clientId}`;
   }
-  await stampReadShared(sql, before.clientId, after.readShared === true, after.revision, before.readShared === true);
 }
 
 /**
