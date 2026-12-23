@@ -12,7 +12,7 @@ import { opError } from '../core/ops/contract.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
+import { loadConfig, loadConfigFileForSave, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
 import { clearLegacyMigrationReceipt, stampLegacyMigrationReceiptAfterClose } from '../core/pglite-leftovers-check.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
@@ -1295,15 +1295,16 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     }
     // #13003: takes go last, so a run that fails anywhere before leaves none on the target for the next one to replace.
     if (restLanded && projectionsFailed === 0) {
-      const existingFile = (await import('../core/config.ts')).loadConfigFileForSave() ?? ({} as GBrainConfig);
-      const newConfig: GBrainConfig = {
-        ...existingFile,
+      // Read again at the switch, so a setting another command saves while the takes copy is kept. A config nobody can read stops the run here, before them.
+      const before = loadConfigFileForSave();
+      const switchedConfig = (): GBrainConfig => ({
+        ...(loadConfigFileForSave() ?? before),
         engine: opts.targetEngine,
         ...(opts.targetEngine === 'postgres'
           ? { database_url: targetConfig.database_url, database_path: undefined }
           : { database_path: targetConfig.database_path, database_url: undefined }),
-      };
-      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
+      });
+      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(switchedConfig()); configSwitched = true; }, progress);
     }
     if (configSwitched) {
       // An exported connection-string env var overrides the file config for
