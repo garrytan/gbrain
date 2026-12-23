@@ -161,7 +161,7 @@ describe('contributor-gate', () => {
     expect(r.log).toContain('FAIL: doc-deletion-guard blocked');
   }, 60_000);
 
-  for (const [id, pr] of Object.entries({
+  for (const [id, pr] of Object.entries<Parameters<typeof runJob>[0]>({
     decide: { fork: true, files: { 'part.txt': 'part' } },
     rust: { branch: 'rust-engine/example', files: { 'keep.txt': 'one' } },
     changelog: { files: { 'CHANGELOG.md': 'entry\n' } },
