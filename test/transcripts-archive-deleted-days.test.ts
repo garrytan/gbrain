@@ -228,6 +228,20 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   }, 120_000);
 
+  test.skipIf(!managed)('a day whose first part was never saved is not deleted because another part was', async () => {
+    const slug = await save();
+    const row = (await ledgerRows(engine)).find(r => r.key.includes('.ledger.'))!;
+    const { hash, parts: _parts, messages: _messages, ...rest } = JSON.parse(row.value);
+    const other = await engine.executeRaw<{ id: string }>("SELECT request_id::text AS id FROM persistence_requests WHERE state = 'committed' AND slug <> $1 LIMIT 1", [slug]);
+    expect(other).toHaveLength(1);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [slug]);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+    await engine.setConfig(row.key, JSON.stringify({ ...rest, pending: { requests: other.map(r => r.id), hash, complete: false } }));
+    expect((await archive('2026-11-10T13', [...morning, noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => p.slug)).toEqual([slug]);
+  }, 120_000);
+
   test.skipIf(managed)('a day deleted while the brain was personal stays gone when it becomes shared and archives into the owner\'s source', async () => {
     await engine.setConfig('brain.audience', 'personal');
     await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', ['conversations', home]);

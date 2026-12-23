@@ -5,14 +5,16 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makeContext } from '../src/cli/main.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { allowDeletedDay } from '../src/core/transcripts/archive-deleted.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled, type ArchiveRunOpts } from '../src/core/transcripts/archive.ts';
@@ -81,8 +83,8 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
   const op = (name: string, params: Record<string, unknown>) => local(async () => operations.find(o => o.name === name)!.handler(await makeContext(engine, { source: 'conversations', dry_run: false }), { source_id: 'conversations', ...params }));
   /** A classic Postgres brain deletes and restores a checkout's page by syncing its file. */
   const synced = () => engine.kind === 'postgres' && existsSync(folder);
-  const remove = async (slug: string) => {
-    if (!synced()) return op('delete_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'conversations' }))?.revision });
+  const remove = async (slug: string, bySync = false) => {
+    if (!synced() && !bySync) return op('delete_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'conversations' }))?.revision });
     rmSync(join(folder, `${slug}.md`), { force: true });
     return engine.softDeletePage(slug, { sourceId: 'conversations' });
   };
@@ -130,6 +132,46 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     expect(back).toMatchObject({ errors: [] });
     expect(back.days.find(d => d.day === OLD)?.status).toBe('deleted');
     expect({ pages: await oldDay(), files: files() }).toEqual({ pages: [], files: [] });
+  }, 120_000);
+
+  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const how of ['deleted', 'moved, then deleted', 'deleted in a source with a belief ledger'] as const) test(`${kind}: a day that is ${how} stays gone when its page is purged before the archive runs again`, async () => {
+    const run = await source(kind);
+    await run(`${OLD}T09:00:00Z`, first);
+    let { slug } = (await oldDay())[0]!;
+    if (how === 'moved, then deleted') {
+      if (kind === 'checkout') { mkdirSync(join(folder, 'notes')); renameSync(join(folder, `${slug}.md`), join(folder, 'notes/widget-plan.md')); }
+      await engine.updateSlug(slug, slug = 'notes/widget-plan', { sourceId: 'conversations' });
+    }
+    if (how === 'deleted in a source with a belief ledger') await enableBeliefLedger(engine, 'conversations');
+    await remove(slug, how === 'moved, then deleted');
+    expect((await local(() => purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true }))).slugs).toEqual([slug]);
+    for (const at of [`${OLD}T13:00:00Z`, '2026-02-24T09:00:00Z']) {
+      const back = await run(at, more, at.startsWith(OLD) ? {} : { mode: 'backfill', from: '2026-02-01', to: '2026-02-24' });
+      expect(back).toMatchObject({ errors: [], written: 0 });
+      expect(back.days.find(d => d.day === OLD)?.status).toBe('deleted');
+      expect({ pages: await archivedPages(engine).then(pages => pages.filter(p => !p.slug.startsWith('conversations/days/'))), files: files() }).toEqual({ pages: [], files: [] });
+    }
+  }, 120_000);
+
+  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const between of [false, true]) test(`${kind}: a later part of a long day that was deleted and purged ${between ? 'after' : 'before'} the next run keeps the day as it is`, async () => {
+    const run = await source(kind);
+    await run(`${OLD}T09:00:00Z`, first);
+    const { slug } = (await oldDay())[0]!, part = `${slug}-p2`, file = (name: string) => join(folder, `${name}.md`);
+    await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter) SELECT source_id, $2, type, title, compiled_truth, frontmatter FROM pages WHERE slug = $1", [slug, part]);
+    if (kind === 'checkout') {
+      writeFileSync(file(part), readFileSync(file(slug), 'utf8'));
+      git('add', '-A');
+      git('commit', '-qm', 'part 2');
+    }
+    const record = (await ledgerRows(engine)).find(row => row.key.includes('.ledger.'))!;
+    await engine.setConfig(record.key, JSON.stringify({ ...JSON.parse(record.value), parts: 2 }));
+    await remove(part, true);
+    const before = { pages: (await oldDay()).map(p => [p.slug, p.body]), files: files() };
+    expect(before.pages).toHaveLength(1);
+    if (between) expect((await run(`${OLD}T12:30:00Z`, more)).days.map(d => d.status)).toEqual(['deleted']);
+    expect((await local(() => purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true }))).slugs).toEqual([part]);
+    expect((await run(`${OLD}T13:00:00Z`, more)).days.map(d => d.status)).toEqual(['deleted']);
+    expect({ pages: (await oldDay()).map(p => [p.slug, p.body]), files: files() }).toEqual(before);
   }, 120_000);
 
   for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const mode of ['run', 'backfill'] as const) test(`${kind}: a preview of ${mode} after a page was deleted or restored changes nothing`, async () => {
@@ -196,12 +238,13 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     expect(await read()).toBe(before);
   }, 120_000);
 
-  test('in a checkout a day index somebody is editing is left as it is until the change is committed, and one an earlier run could not commit is written', async () => {
+  for (const [change, edit] of [['a line', (text: string) => `${text}\nmy own line\n`], ['a link', (text: string) => text.replace(/\[\[.+\]\]/, '[[my own line]]')]] as const) test(`in a checkout a day index somebody is editing (${change}) is left as it is until the change is committed, and one an earlier run could not commit is written`, async () => {
     const run = await source('checkout');
     await run(`${OLD}T09:00:00Z`, first);
     const file = join(folder, `${INDEX}.md`);
     const saved = readFileSync(file, 'utf8');
-    const edited = `${saved}\nmy own line\n`;
+    const edited = edit(saved);
+    expect(edited).toContain('my own line');
     writeFileSync(file, edited);
     await remove((await oldDay())[0]!.slug);
     expect((await run(`${OLD}T10:00:00Z`, first, nothing)).index_pages).toEqual([]);

@@ -309,6 +309,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
   assertPurgeAge(olderThanHours);
   const hours = String(Math.floor(olderThanHours));
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
+  const { markPurgedDays } = await import('../transcripts/archive-deleted.ts');
   await prunePurgeParks(engine);
   const run = new ItemRun('purge.recorded_tombstones');
   const out: RecordedExpiry = { slugs: [], exclude: [], blocked: [], failed: 0, parked: 0, reparked: [] };
@@ -378,6 +379,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               for (const [k, v] of Object.entries(scrub.scrubbedBySlug)) { const list = rebuiltTargets.scrubbedBySlug[k] ?? []; list.push(...v); rebuiltTargets.scrubbedBySlug[k] = list; }
             }
             const secrets = await pageSecretOccurrences(tx, [row.id]);
+            await markPurgedDays(tx, [row.id]);
             const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
               [row.id, hours, only ? row.deleted_us : null]);
@@ -1085,6 +1087,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           }
         }
       }
+      if (eligibleIds.length) await (await import('../transcripts/archive-deleted.ts')).markPurgedDays(tx, eligibleIds);
       const purged = eligibleIds.length
         ? await tx.purgeDeletedPages(olderThanHours, { onlyIds: eligibleIds })
         : { slugs: [], count: 0, pages: [] };

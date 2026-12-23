@@ -112,7 +112,8 @@ Every command takes `--json` and `--source <id>` (the archive source, `conversat
 
 - `conversations/<harness>/<YYYY-MM-DD>/<label>-<hash8>`: the messages of one conversation that fall on that local
   day, in the same speaker format as `gbrain transcripts ingest`. A long day splits into `-p2`, `-p3` parts.
-- `conversations/days/<YYYY-MM-DD>`: an index of every conversation archived for that day.
+- `conversations/days/<YYYY-MM-DD>`: an index of every conversation archived for that day. Its `checksum` line is how the
+  archive tells that nobody changed the file.
 
 Frontmatter carries `transcript_archive` (harness, day, timezone, message count, first and last timestamp, whether
 the day is complete) beside the usual `transcript_import` block. Archived transcript pages do not populate `wanted_links`, and Codex `guardian_review` approval rollouts are skipped by default across `archive run`, `archive backfill`, and setup history import unless you pass `--include-guardian` on `archive run` / `archive backfill` or set `transcripts.codex.include_guardian true`.
@@ -123,7 +124,8 @@ grows, and closes once its last message is older than `transcripts.archive.quiet
 ## Deleting a saved chat
 
 Delete the page of a day, for good or for the restore window, and the archive never saves that day of that chat again
-by itself: not on a later run, not on a backfill, and not when you go on with the chat that same day. A later day of the
+by itself: not on a later run, not on a backfill, not when you go on with the chat that same day, and not once the
+deleted page is purged. Of a long day split into parts, deleting one part is enough. A later day of the
 chat is saved as usual.
 
 ```bash
@@ -139,7 +141,7 @@ itself no longer needs do not count as deleted. In a Git checkout, removing the 
 also on another computer; a missing or half-cloned folder deletes nothing. A page of something else that now has the name
 of a chat day is not the day: the archive leaves it as it is, and reports the day as `kept` when it would have saved it.
 The same goes for `conversations/days/<YYYY-MM-DD>`: a page of your own there, or an index file you changed and did not commit,
-stays as it is, and `run` says so.
+stays as it is, and `run` says so. Commit your changes to a chat page: when the chat grows, its file is written again.
 
 Messages you add to a deleted day later are not saved. `run` says how many there were, and for a purged day
 [`gbrain doctor`](memory-boundaries.md#new-messages-in-a-purged-conversation) does too.

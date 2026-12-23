@@ -228,5 +228,15 @@ export function renderDayIndex(day: string, timezone: string, entries: readonly 
   };
   const lines = sorted.map(e => '- [[' + e.slug + ']] (' + e.harness + ', ' + e.messages + ' message' + (e.messages === 1 ? '' : 's') + ')');
   const body = ['# Conversations on ' + day, '', ...lines].join('\n');
+  const checksum = indexChecksum(renderPartContent(frontmatter, body));
+  Object.assign(frontmatter.transcript_archive_index as object, { checksum });
   return { slug: 'conversations/days/' + day, content: renderPartContent(frontmatter, body), frontmatterId: String(frontmatter.id), part: 1, frontmatter, body };
+}
+
+const indexChecksum = (content: string) => createHash('sha256').update(content).digest('hex').slice(0, 16);
+
+/** Is this file a day index exactly as `renderDayIndex` wrote it? Its checksum covers everything but the checksum's own line. */
+export function isUneditedDayIndex(content: string): boolean {
+  const line = /^ +checksum: ['"]?([0-9a-f]{16})['"]?\n/m.exec(content);
+  return !!line && indexChecksum(content.replace(line[0], () => '')) === line[1];
 }
