@@ -33,10 +33,12 @@ import { DAY_HEADER_RE } from '../conversation-parser/parse.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
 import type { ChronicleReasonCode } from './reasons.ts';
 import type { ChronicleSettings } from './config.ts';
+import { pasteCarriedInto, typedLead } from '../transcripts/pasted-turns.ts';
+import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import { chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import {
-  allDroppedReason, buildChronicleEvents, chronicleEventCutoff, chronicleJudgeContext, chronicleJudgedInput, cutoffInputHash, isValidProposal, JUDGE_BODY_CHARS, lastMessageAt, replacesPreviousGeneration,
+  allDroppedReason, buildChronicleEvents, chronicleEventCutoff, chronicleJudgeContext, chronicleJudgedInput, cutoffInputHash, isValidProposal, JUDGE_BODY_CHARS, lastMessageAt, replacesPreviousGeneration, typedJudgePage,
   type ChronicleDropCounts, type ChronicleJudge, type ChronicleJudgeResult,
 } from './extract-events.ts';
 import { endedInviteProposal, markInviteEvents } from './invite-projection.ts';
@@ -285,10 +287,11 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     return done('skipped', 'no_extract');
   }
   const { page, lastMessage, bodyTruncated: leadCut } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
-    : { page: snapshot.page, lastMessage: undefined, bodyTruncated: false };
+    : await typedJudgePage(engine, snapshot.page);
   const auto = row.trigger === 'auto';
+  // The length rule reads the stored page: short typed text beside a paste is judged, or its events would retire unread.
   const eligible = isChronicleEligible({
-    type: page.type, slug: page.slug, body: page.compiled_truth ?? '',
+    type: page.type, slug: page.slug, body: isSegmentedPage(snapshot.page) ? undefined : snapshot.page.compiled_truth ?? '',
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null, changedAt: row.decided_at,
@@ -409,18 +412,24 @@ export type { ChronicleDepthPin };
  * A segmented page as the judge reads it, without materializing its body: `compiled_truth` is the truth's first
  * JUDGE_BODY_CHARS (all the judge and the length rule read), `bodyTruncated` whether the truth is longer than that,
  * and `lastMessage` the latest message time over the truth, parsed block by block; a block starting under a day header
- * from an earlier block parses with that header's date.
+ * from an earlier block parses with that header's date. When a paste starts in that lead or before it, the lead is the first
+ * JUDGE_BODY_CHARS typed characters instead (#13335), collected in the same pass over the blocks; a table in it then counts as
+ * a cut (typedJudgePage).
  */
 async function segmentedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null; bodyTruncated: boolean }> {
   const lead = await truthLead(engine, Number(stored.id), JUDGE_BODY_CHARS + 1);
-  const page = { ...withoutBody(stored), compiled_truth: lead.slice(0, JUDGE_BODY_CHARS), timeline: '' } as Page;
+  const carry = await pasteCarriedInto(engine, stored, lead);
+  const typed = carry || lead.includes('<pasted_content') ? typedLead(JUDGE_BODY_CHARS + 1, carry) : null;
   let day = chroniclePageDate({ effectiveDate: stored.effective_date ?? null, effectiveDateSource: stored.effective_date_source ?? null,
     frontmatter: stored.frontmatter ?? null })?.toISOString().slice(0, 10);
   let lastMessage: Date | null = null;
   for await (const block of bodyBlocks(engine, stored, { regions: ['truth'] })) {
+    typed?.push(block.text);
     const last = lastMessageAt(block.text, day);
     if (last && (!lastMessage || last > lastMessage)) lastMessage = last;
     for (const line of block.text.split('\n')) day = DAY_HEADER_RE.exec(line.trim())?.[1] ?? day;
   }
-  return { page, lastMessage, bodyTruncated: lead.length > JUDGE_BODY_CHARS };
+  const read = typed ? typed.end() : lead;
+  const page = { ...withoutBody(stored), compiled_truth: read.slice(0, JUDGE_BODY_CHARS), timeline: '' } as Page;
+  return { page, lastMessage, bodyTruncated: read.length > JUDGE_BODY_CHARS || (typed !== null && stripProtectedFencesForLlmExtraction(read) !== read) };
 }

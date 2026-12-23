@@ -72,6 +72,7 @@ import { prepareAutomaticLinks } from '../persistence/links-preparation.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
+import { withPastedTurns } from '../transcripts/pasted-turns.ts';
 import { resolveVerifyPrior } from './synthesize-verify-epochs.ts';
 import { anchorDateMs, withRelativeDateKeys } from './synthesize-verify-relative-dates.ts';
 export { readVerifyEpoch, loadChildWriteEpochs, loadPreRunRevision, isDreamOwnedPage, resolveVerifyPrior } from './synthesize-verify-epochs.ts';
@@ -621,7 +622,7 @@ export function statedBySpeaker(content: string, turns: SpeakerTurn[], extract: 
 /** Prepare one transcript for verification. */
 export function groundSource(path: string, content: string, opts: { tolerant?: boolean } = {}): GroundedSource {
   const { norm, map } = normalizeForGrounding(content, { tolerant: opts.tolerant });
-  const turns = parseSpeakerTurns(content);
+  const turns = withPastedTurns(content, parseSpeakerTurns(content), label => label.toLowerCase() in ROLE_ALIASES);
   const name = basename(path);
   const anchor = anchorDateMs(name, content);
   return {

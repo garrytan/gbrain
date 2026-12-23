@@ -104,6 +104,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
+import { pastedTextRule } from '../transcripts/pasted-turns.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -895,7 +896,7 @@ async function runPhaseSynthesizeInner(
         config.originalsPrefix,
         config.mode,
         summaryDate,
-        config.attributionRules, config.dateGrounding,
+        config.attributionRules, config.dateGrounding, pastedTextRule(t.content, chunks, i, config.attributionRules ? 9 : 8),
       ));
       // One atomic check for the whole chunk set, priced per request so aggregate tokens never trigger long_prompt.
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
@@ -2854,7 +2855,7 @@ function buildSynthesisPrompt(
   attributionRules = false,
   // extraction.date_grounding: the transcript's own date is the observation date;
   // the cycle date is never used to resolve relative references.
-  dateGrounding = false,
+  dateGrounding = false, pasteRule = '', // pasteRule: pastedTextRule (#13335)
 ): string {
   const dateHint = t.inferredDate ?? cycleDate;
   const dateContextLine = !dateGrounding
@@ -2906,7 +2907,7 @@ OUTPUT POLICY (ALL of these are required)
 5. Self-contained opening: begin every new page's body with a 2-3 sentence summary that a reader unfamiliar with this transcript could understand on its own, before any quotes or detail. Do not assume the reader has the source conversation for context.
 6. Preserve concrete facts: carry the specific numbers, dates, dollar amounts, names, and who-decided-what OF the salient content you write about, exactly as the transcript states them. Do not add routine logistics for their own sake.
 7. Ground every claim in the transcript. Attribute speculation as speculation ("the user wondered whether..."), and never state a completion state or outcome the transcript does not show.${attributionRules ? `
-${SYNTH_ATTRIBUTION_RULE}` : ''}
+${SYNTH_ATTRIBUTION_RULE}` : ''}${pasteRule}
 
 TASKS
 A. Reflections (self-knowledge, pattern recognition, emotional processing):

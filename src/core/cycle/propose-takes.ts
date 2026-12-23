@@ -60,6 +60,7 @@ import { isConfigTruthy } from '../config.ts';
 import { matchingCloseBracket } from '../llm-json.ts';
 import { TAKE_KIND_VALUES } from '../takes-fence.ts';
 import { publicBody } from '../mentions/aliases.ts';
+import { readTypedPage } from '../transcripts/pasted-turns.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { downgradeAssistantOnlyHolders } from './propose-takes-attribution.ts';
 import { ProposeTakesFailures, PROPOSE_TAKES_HOLD_RUNS, type FailedPage } from './propose-takes-failures.ts';
@@ -1006,8 +1007,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
 
       // Skip pages that have NO prose body (e.g. metadata-only entity stubs).
       const body = page.compiled_truth ?? '';
-      if (body.trim().length === 0) continue;
-      if (skipPagesWithFence && hasCompleteFence(body)) continue;
+      if (body.trim().length === 0 || (skipPagesWithFence && hasCompleteFence(body))) continue;
 
       const ch = proposalKey(body);
       const rawCh = contentHash(body);
@@ -1028,6 +1028,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
         result.cache_hits += 1; continue;
       }
       result.cache_misses += 1;
+      const typed = await readTypedPage(engine, { slug: page.slug, source_id: sourceId }, body); if (!typed.trim()) continue; // #13335: a paste is never the user's claim
 
       // Budget pre-check before the LLM call. Estimate: ~1500 input tokens + 500 output.
       const budget = this.checkBudget({
@@ -1053,7 +1054,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
       try {
         proposals = await extractor({
           pagePath: page.slug,
-          pageBody: publicBody(body),
+          pageBody: publicBody(typed),
           existingTakes,
           modelHint: opts.model,
           // #4494: configurable output caps (see resolution above).
@@ -1104,7 +1105,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
       result.llm_calls_succeeded += 1;
       failures.succeed(sourceId, page.slug, ch);
       llmHalt.reset();
-      if (attributionChecks) proposals = downgradeAssistantOnlyHolders(proposals, body);
+      if (attributionChecks) proposals = downgradeAssistantOnlyHolders(proposals, typed);
       const fold = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
       const heldTakes = existingTakes.filter(take => take.holder !== 'world').map(take => fold(take.claim)).filter(claim => claim.length >= 12);
       proposals = proposals.filter(p => !heldTakes.some(claim => fold(p.claim_text).includes(claim)));

@@ -280,10 +280,35 @@ captured as a fact about you.
   the dream `extract_atoms` phase) removes pastes from each of your turns
   before the extractor sees the text. An assistant reply that restates a
   pasted claim is still ordinary assistant text and can still be extracted.
-- **Retention.** Nothing is deleted. Transcripts, the session corpus files,
-  `gbrain transcripts ingest`, ambient recall and the dream `synthesize`
-  phase (which writes idea pages, not facts about you) still see the pasted
-  text with its tags.
+- **Saved session pages.** The steps that learn from a saved session page
+  (chronicle events, `propose_takes`, conversation facts and `extract_atoms`)
+  read it without the pastes too, so pasted text becomes no event, take, fact
+  or atom, about you or anyone else. What you typed after a long paste is read.
+- **Retention.** Nothing is deleted. The saved session page keeps the paste
+  with its tags and search still finds it. Transcripts, the session corpus
+  files, `gbrain transcripts ingest`, ambient recall and the dream
+  `synthesize` phase (which writes idea pages, not facts about you) still see
+  it too. `synthesize` may take ideas from pasted text, but it is told that
+  someone else wrote it, and a pasted quote presented as yours is removed from
+  the idea page.
+- **Earlier releases.** Upgrading does not remove what was already recorded
+  from a paste on a saved session page. When that page changes, it is read the
+  new way, and what is found replaces the facts, atoms and events recorded
+  from it before. `gbrain extract-conversation-facts --slug <page> --force`
+  does the same for one page's facts now, with a model call: it withdraws every
+  earlier fact from the page, facts you confirmed with `gbrain trust confirm`
+  included ([#13276](https://github.com/garrytan/gbrain/issues/13276)), and
+  records again what you typed. Two things stay: proposed takes, until you
+  reject them, and older records of a page where the new reading finds nothing
+  of that kind. List them and remove the wrong ones.
+- **Listing them.** No command picks out paste-derived records, but each one
+  names its page. For a page whose text holds `<pasted_content id=`:
+  `gbrain recall --session "cli:extract-conversation-facts:<page>"` lists its
+  facts, `gbrain list --type atom --where source_slug=<page>` its atoms, and
+  `gbrain takes propose` the waiting takes with their pages. An event
+  (`gbrain list --type event`) names its page in `event.depth`. Remove a wrong
+  one with `gbrain forget <fact-id>`, `gbrain takes propose --reject <id>` or
+  `gbrain delete <slug>`.
 - **Repair.** Facts extracted from pastes by releases before v0.60.30.0 stay
   active until removed. `gbrain repair captured-facts --include-ambiguous`
   lists likely paste-derived facts (a word-overlap heuristic against the

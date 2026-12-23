@@ -26,6 +26,7 @@
  * directly and is part of the drift-guarded set.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { PasteCarry } from '../transcripts/pasted-turns.ts';
 
 export const ALLOWED_TYPES = Object.freeze([
   'conversation',
@@ -140,4 +141,6 @@ export interface SplitSegmentsOpts {
   maxChars?: number;
   /** Page title rendered into every window header; counted against `maxChars`. */
   pageTitle?: string;
+  /** The message an earlier part page began, when a paste runs over the cut (pasted-turns.ts `pasteCarriedInto`). */
+  pasteCarry?: PasteCarry | null;
 }

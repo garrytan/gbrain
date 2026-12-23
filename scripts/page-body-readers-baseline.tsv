@@ -114,6 +114,7 @@ src/core/by-mention.ts	scanStaleMentions	sql	STREAM
 src/core/chronicle/backfill.ts	runChronicleBackfill	field	STREAM	
 src/core/chronicle/execute.ts	executeChronicleRow	field	LEAD	
 src/core/chronicle/extract-events.ts	chronicleJudgeContext	field	LEAD	
+src/core/chronicle/extract-events.ts	typedJudgePage	field	INLINE	the inline body chronicleJudgeContext already read, less its pastes (#13335); executeChronicleRow sends a segmented page to segmentedJudgePage, and in a direct runChronicleExtract the getter throws page_body_segmented as before
 src/core/chronicle/ledger.ts	decideChronicle	field	LEAD	
 src/core/chronicle/publish.ts	publishChronicleGeneration	call:serializeMarkdown	INLINE	
 src/core/code-chunks.ts	prepareCodeChunks	field	INLINE	
