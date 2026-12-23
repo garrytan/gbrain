@@ -615,7 +615,8 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     : { rows: [], truncated: false };
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
-  await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
+  const replayHideReason = intent.scope === 'page' ? 'explicit page purge (restore replay)' : 'restore replay';
+  await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: replayHideReason });
   if (intent.scope === 'page' && derivedRows.length) {
     const scrub = await scrubDerivedPageFacts(tx, {
       sourceId: src,

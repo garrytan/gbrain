@@ -22,6 +22,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
+import { hydrateHeldDerivedPage } from '../engine-sql/derived-purge-filter.ts';
 import {
   clearHiddenDerivedPageMarks,
   listSourceIncarnations,
@@ -81,6 +82,28 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
   kind: 'hidden-derived-pages',
   embeds: true,
   outcomeItemsLimit: 1000,
+  render(details) {
+    const held = Array.isArray(details.explicit_purge_held_pages)
+      ? details.explicit_purge_held_pages as Array<{
+        source_id: string;
+        slug: string;
+        type: string;
+        mark_reason: string;
+        delete_preview_command: string;
+        restore_preview_command: string;
+      }>
+      : [];
+    if (!held.length) return [];
+    const lines = [
+      `  explicit_purge_held (${held.length}, read-only; NOT included in bulk --apply):`,
+    ];
+    for (const page of held) {
+      lines.push(`    ${page.source_id}:${page.slug} (type=${page.type}, mark=${page.mark_reason})`);
+      lines.push(`      delete preview:  ${page.delete_preview_command}`);
+      lines.push(`      restore preview: ${page.restore_preview_command}`);
+    }
+    return lines;
+  },
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
     const selectedSlugs = normalizeSelectedSlugs(opts?.slugs);
     const command = previewCommand(scope, selectedSlugs);
@@ -120,6 +143,34 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
           class: page.explicit_purge_override ? 'explicit_purge_hidden' : (page.deleted_at ? 'hidden' : 'stale_rederive'),
           detail: `type ${page.type}, live_inputs=${page.live_inputs}, own_facts=${page.own_facts_restorable}, inactive_takes_kept=${page.inactive_takes_kept}, mark=${page.mark_reason}${page.explicit_purge_override ? ' (explicit --slug restore; may still hold purged text)' : ''}`,
         })),
+        ...(scan.held.length > 0
+          ? {
+            details: {
+              explicit_purge_held_pages: scan.held.map(page => {
+                const cmds = hydrateHeldDerivedPage({
+                  id: page.id,
+                  source_id: page.source_id,
+                  slug: page.slug,
+                  type: page.type,
+                  soft_deleted: page.deleted_at !== null,
+                });
+                return {
+                  source_id: page.source_id,
+                  slug: page.slug,
+                  type: page.type,
+                  soft_deleted: page.deleted_at !== null,
+                  marked_at: page.marked_at,
+                  mark_reason: page.mark_reason,
+                  mark_request_id: page.mark_request_id,
+                  delete_preview_command: cmds.delete_preview_command,
+                  delete_command: cmds.delete_command,
+                  restore_preview_command: cmds.restore_preview_command,
+                  restore_apply_command: cmds.restore_apply_command,
+                };
+              }),
+            },
+          }
+          : {}),
       };
     }
     if (!opts.expect) {

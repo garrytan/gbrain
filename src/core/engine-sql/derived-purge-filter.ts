@@ -136,7 +136,7 @@ export async function readHeldDerivedPages(
   }));
 }
 
-function hydrateHeldDerivedPage(row: { id: number; source_id: string; slug: string; type: string; soft_deleted: boolean }): HeldDerivedPage {
+export function hydrateHeldDerivedPage(row: { id: number; source_id: string; slug: string; type: string; soft_deleted: boolean }): HeldDerivedPage {
   const slugArg = shellArg(row.slug);
   const deleteScope = sourceFlag(row.source_id, '--source-id');
   const repairScope = sourceFlag(row.source_id, '--source');
@@ -154,6 +154,8 @@ function hydrateHeldDerivedPage(row: { id: number; source_id: string; slug: stri
   };
 }
 
+const MAX_COMPACT_TYPE_CHARS = 64;
+
 /** Pack held derived pages into a strictly byte-bounded JSON structure for durable write_requests storage. */
 export function packCompactHeldDerivedPages(
   pages: readonly HeldDerivedPage[],
@@ -163,14 +165,17 @@ export function packCompactHeldDerivedPages(
   const packed: CompactHeldDerivedPage[] = [];
   let bytes = 64;
   for (const page of pages) {
+    const compactType = page.type.length > MAX_COMPACT_TYPE_CHARS
+      ? page.type.slice(0, MAX_COMPACT_TYPE_CHARS)
+      : page.type;
     const item: CompactHeldDerivedPage = {
       s: page.source_id,
       p: page.slug,
-      t: page.type,
+      t: compactType,
       ...(page.soft_deleted ? { d: 1 } : {}),
     };
     const itemBytes = Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (packed.length > 0 && bytes + itemBytes > maxBytes) break;
+    if (bytes + itemBytes > maxBytes) break;
     packed.push(item);
     bytes += itemBytes;
   }
@@ -185,7 +190,8 @@ export function packCompactHeldDerivedPages(
 /** Rehydrate a compact durable receipt into the full plain Condition 1 notice after commit or on replay. */
 export function unpackCompactHeldDerivedPages(compact: CompactHeldDerivedPagesNotice | null | undefined): HeldDerivedPagesNotice | null {
   if (!compact || !compact.count) return null;
-  const hydrated = compact.pages.map((item, idx) => hydrateHeldDerivedPage({
+  const rows = Array.isArray(compact.pages) ? compact.pages : [];
+  const hydrated = rows.map((item, idx) => hydrateHeldDerivedPage({
     id: idx + 1,
     source_id: item.s,
     slug: item.p,
@@ -196,17 +202,35 @@ export function unpackCompactHeldDerivedPages(compact: CompactHeldDerivedPagesNo
   return formatHeldDerivedPagesNotice(hydrated, omitted);
 }
 
+/** Hydrate compact stored purge outcome fields into the public plain notice for receipt readers (get_write_request, replay). */
+export function hydratePurgeOutcome(outcome: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!outcome) return outcome;
+  const purge = outcome.purge;
+  if (!purge || typeof purge !== 'object' || Array.isArray(purge)) return outcome;
+  const purgeRec = purge as Record<string, unknown>;
+  const compact = purgeRec.hidden_derived_pages_compact as CompactHeldDerivedPagesNotice | undefined;
+  if (!compact || typeof compact !== 'object') return outcome;
+  const { hidden_derived_pages_compact: _compact, ...purgeRest } = purgeRec;
+  const hydrated = unpackCompactHeldDerivedPages(compact);
+  return {
+    ...outcome,
+    purge: {
+      ...purgeRest,
+      ...(hydrated ? { hidden_derived_pages: hydrated } : {}),
+    },
+  };
+}
+
 /** Build the plain explicit-purge receipt notice for held derived pages. */
 export function formatHeldDerivedPagesNotice(pages: readonly HeldDerivedPage[], omitted = 0): HeldDerivedPagesNotice | null {
   const total = pages.length + Math.max(0, omitted);
   if (!total) return null;
   const listed = pages.map(p => (p.source_id === 'default' ? p.slug : `${p.source_id}:${p.slug}`));
-  const summaryNames = listed.length <= 20
-    ? listed.join(', ')
-    : `${listed.slice(0, 20).join(', ')}, and ${total - 20} more`;
-  const omittedNote = omitted > 0 ? ` (${omitted} more omitted from stored receipt; run gbrain repair hidden-derived-pages to inspect all ${total})` : '';
+  const summaryScope = listed.length === 0
+    ? `${omitted} omitted from stored receipt; run gbrain repair hidden-derived-pages to list all ${total} held pages read-only`
+    : `${listed.length <= 20 ? listed.join(', ') : `${listed.slice(0, 20).join(', ')}, and ${total - 20} more`}${omitted > 0 ? `; ${omitted} more omitted from stored receipt; run gbrain repair hidden-derived-pages to list all ${total} held pages read-only` : ''}`;
   return {
-    summary: `${total} derived page(s) were hidden because they were derived from the purged page and may still hold purged text (${summaryNames})${omittedNote}. Nobody can read them (blocked from get_page, search, exports, include_deleted, and model steps), and automatic 72h retention purges will not delete them on their own. Preview before deleting a page for good or bringing one back.`,
+    summary: `${total} derived page(s) were hidden because they were derived from the purged page and may still hold purged text (${summaryScope}). Nobody can read them (blocked from get_page, search, exports, include_deleted, and model steps), and automatic 72h retention purges will not delete them on their own. Preview before deleting a page for good or bringing one back.`,
     readable: false,
     auto_deleted_after_72h: false,
     count: total,

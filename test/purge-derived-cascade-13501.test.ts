@@ -4,7 +4,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { derivedRowsFrom, hideDerivedRows, recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
-import { readRederiveHeldPages } from '../src/core/engine-sql/derived-purge-filter.ts';
+import { packCompactHeldDerivedPages, readRederiveHeldPages, unpackCompactHeldDerivedPages } from '../src/core/engine-sql/derived-purge-filter.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -1801,6 +1801,189 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
         const expired = await runAutomaticPurge(engine);
         expect(expired).not.toContain('people/legacy-held');
         expect(expired).not.toContain('people/explicit-held');
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Pass 12 regression: get_write_request hydrates compact purge receipt, omitted>0 stays enumerable read-only via repair without bulk-restoring explicit holds`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/fanout900-root', 'Private source with 900 derived notes.');
+        const rootId = await pageIdOf(engine, 'notes/fanout900-root');
+        const count = 900;
+        const slugs: string[] = [];
+        for (let i = 1; i <= count; i++) slugs.push(`notes/fanout900-derived-${String(i).padStart(4, '0')}`);
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          const inserted = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO pages(source_id, slug, type, title, compiled_truth, frontmatter)
+             SELECT 'default', s, 'note', s, 'Derived note body.', '{}'::jsonb
+               FROM unnest($1::text[]) AS s
+             RETURNING id`,
+            [slugs],
+          );
+          expect(inserted.length).toBe(count);
+          await engine.executeRaw(
+            `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+             SELECT 'pages', id::text, 'pages', $2::text, 'default' FROM unnest($1::int[]) AS id`,
+            [inserted.map(r => r.id), rootId],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const snap = await engine.readPageSnapshot('notes/fanout900-root', { sourceId: 'default' });
+        const requestId = randomUUID();
+        const result = await operationsByName.delete_page.handler(ctx, {
+          slug: 'notes/fanout900-root',
+          expected_revision: snap!.revision,
+          purge: true,
+          request_id: requestId,
+        }) as {
+          status: string;
+          purge: {
+            hidden_derived_pages?: { count: number; pages: Array<{ slug: string }>; omitted?: number };
+            hidden_derived_pages_compact?: unknown;
+          };
+        };
+        await settleManagedGitEffects(engine);
+
+        expect(result.status).toBe('purged');
+        expect(result.purge.hidden_derived_pages?.count).toBe(count);
+        expect(result.purge.hidden_derived_pages?.pages.length).toBe(count);
+        expect(result.purge.hidden_derived_pages?.omitted).toBeUndefined();
+        expect(result.purge.hidden_derived_pages_compact).toBeUndefined();
+
+        const polled = await operationsByName.get_write_request.handler(ctx, { request_id: requestId }) as {
+          state: string;
+          outcome?: {
+            purge?: {
+              hidden_derived_pages?: {
+                count: number;
+                readable: boolean;
+                auto_deleted_after_72h: boolean;
+                summary: string;
+                pages: Array<{ slug: string; delete_preview_command: string; restore_preview_command: string }>;
+                omitted?: number;
+              };
+              hidden_derived_pages_compact?: unknown;
+            };
+          };
+        };
+        expect(polled.state).toBe('committed');
+        expect(polled.outcome?.purge?.hidden_derived_pages_compact).toBeUndefined();
+        const hydrated = polled.outcome?.purge?.hidden_derived_pages;
+        expect(hydrated?.count).toBe(count);
+        expect(hydrated?.readable).toBe(false);
+        expect(hydrated?.auto_deleted_after_72h).toBe(false);
+        expect((hydrated?.omitted ?? 0)).toBeGreaterThan(0);
+        expect(hydrated!.pages.length + hydrated!.omitted!).toBe(count);
+        expect(hydrated?.summary).toContain('gbrain repair hidden-derived-pages');
+        expect(hydrated?.pages[0]?.delete_preview_command).toContain('--dry-run');
+
+        const scope = await resolveRepairScope(engine, 'default');
+        const bulkPreview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        expect(bulkPreview.residuals?.restorable).toBe(0);
+        expect(bulkPreview.residuals?.explicit_purge_held).toBe(count);
+        const heldList = (bulkPreview.details as {
+          explicit_purge_held_pages?: Array<{ slug: string; delete_preview_command: string; restore_preview_command: string }>;
+        } | undefined)?.explicit_purge_held_pages ?? [];
+        expect(heldList.length).toBe(count);
+        const lastOmittedSlug = slugs[slugs.length - 1]!;
+        expect(heldList.some(h => h.slug === lastOmittedSlug)).toBe(true);
+        const rendered = hiddenDerivedPagesRepair.render?.(bulkPreview.details ?? {}, { diff: false }) ?? [];
+        expect(rendered.some(line => line.includes('NOT included in bulk --apply'))).toBe(true);
+        expect(rendered.some(line => line.includes(lastOmittedSlug))).toBe(true);
+
+        const bulkApply = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: true,
+          explicit: true,
+          expect: bulkPreview.preview_hash,
+        });
+        expect(bulkApply.applied).toBe(0);
+        expect(await isVisibleViaGetPage(ctx, lastOmittedSlug)).toBe(false);
+
+        const singlePreview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: false,
+          explicit: true,
+          slugs: [lastOmittedSlug],
+        });
+        expect(singlePreview.residuals?.restorable).toBe(1);
+        const singleApply = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: true,
+          explicit: true,
+          slugs: [lastOmittedSlug],
+          expect: singlePreview.preview_hash,
+        });
+        expect(singleApply.applied).toBe(1);
+        expect(await isVisibleViaGetPage(ctx, lastOmittedSlug)).toBe(true);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Pass 12 regression: oversized single-item type (143 KB) and item-0 compact cap never abort delete_page --purge with queue_capacity`, async () => {
+      const tight = packCompactHeldDerivedPages([{
+        id: 1,
+        source_id: 'default',
+        slug: 'notes/long-slug-exceeding-tiny-budget',
+        type: 'x'.repeat(143_000),
+        soft_deleted: true,
+        delete_preview_command: '',
+        delete_command: '',
+        restore_preview_command: '',
+        restore_apply_command: '',
+      }], 80);
+      expect(tight).toEqual({ count: 1, pages: [], omitted: 1 });
+      const unpackedTight = unpackCompactHeldDerivedPages(tight);
+      expect(unpackedTight?.count).toBe(1);
+      expect(unpackedTight?.pages.length).toBe(0);
+      expect(unpackedTight?.omitted).toBe(1);
+      expect(unpackedTight?.summary).not.toContain('()');
+      expect(unpackedTight?.summary).toContain('gbrain repair hidden-derived-pages');
+
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/huge-type-root', 'Private source with oversized-type derived page.');
+        const rootId = await pageIdOf(engine, 'notes/huge-type-root');
+        const hugeType = 't'.repeat(143_000);
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: 'notes/huge-type-derived',
+            type: hugeType,
+            request_id: randomUUID(),
+            content: '---\ntitle: Huge Type Derived\nvisibility: world\n---\nDerived note with huge type.\n',
+          },
+        });
+        const derivedId = await pageIdOf(engine, 'notes/huge-type-derived');
+        await recordDerivationInputs(engine, { table: 'pages', id: String(derivedId), sourceId: 'default' }, [
+          { table: 'pages', id: String(rootId) },
+        ]);
+
+        const snap = await engine.readPageSnapshot('notes/huge-type-root', { sourceId: 'default' });
+        const requestId = randomUUID();
+        const result = await operationsByName.delete_page.handler(ctx, {
+          slug: 'notes/huge-type-root',
+          expected_revision: snap!.revision,
+          purge: true,
+          request_id: requestId,
+        }) as { status: string; purge: { hidden_derived_pages?: { count: number; pages: Array<{ slug: string }> } } };
+        await settleManagedGitEffects(engine);
+
+        expect(result.status).toBe('purged');
+        expect(result.purge.hidden_derived_pages?.count).toBe(1);
+        expect(result.purge.hidden_derived_pages?.pages[0]?.slug).toBe('notes/huge-type-derived');
+
+        const [stored] = await engine.executeRaw<{ bytes: number }>(
+          `SELECT octet_length(outcome::text) AS bytes FROM persistence_requests WHERE request_id = $1::uuid`,
+          [requestId],
+        );
+        expect(Number(stored?.bytes ?? 0)).toBeLessThan(64 * 1024);
+
+        const polled = await operationsByName.get_write_request.handler(ctx, { request_id: requestId }) as {
+          outcome?: { purge?: { hidden_derived_pages?: { count: number; pages: Array<{ slug: string; type: string }> } } };
+        };
+        expect(polled.outcome?.purge?.hidden_derived_pages?.count).toBe(1);
+        expect(polled.outcome?.purge?.hidden_derived_pages?.pages[0]?.slug).toBe('notes/huge-type-derived');
+        expect((polled.outcome?.purge?.hidden_derived_pages?.pages[0]?.type ?? '').length).toBeLessThanOrEqual(64);
       }, { databaseUrl });
     }, 300_000);
   }

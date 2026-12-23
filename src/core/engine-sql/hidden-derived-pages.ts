@@ -27,6 +27,17 @@ export interface RestorableHiddenDerivedPage {
   explicit_purge_override?: boolean;
 }
 
+export interface HeldExplicitPurgePage {
+  id: number;
+  source_id: string;
+  slug: string;
+  type: string;
+  deleted_at: string | null;
+  marked_at: string;
+  mark_reason: string;
+  mark_request_id: string | null;
+}
+
 export interface HiddenDerivedKeptCounts {
   explicit_purge_held: number;
   synthesized_concept: number;
@@ -35,6 +46,7 @@ export interface HiddenDerivedKeptCounts {
 
 export interface HiddenDerivedScan {
   restorable: RestorableHiddenDerivedPage[];
+  held: HeldExplicitPurgePage[];
   kept: HiddenDerivedKeptCounts;
 }
 
@@ -99,7 +111,8 @@ export async function scanHiddenDerivedPages(
   explicitSlugs?: readonly string[],
 ): Promise<HiddenDerivedScan> {
   const kept: HiddenDerivedKeptCounts = { explicit_purge_held: 0, synthesized_concept: 0, restatement: 0 };
-  if (!sourceIds.length) return { restorable: [], kept };
+  const held: HeldExplicitPurgePage[] = [];
+  if (!sourceIds.length) return { restorable: [], held, kept };
   const slugFilter = explicitSlugs?.length ? [...new Set(explicitSlugs.map(s => s.trim()).filter(Boolean))] : null;
 
   const rows = await db.executeRaw<{
@@ -146,7 +159,7 @@ export async function scanHiddenDerivedPages(
     [[...sourceIds], pageId ?? null, slugFilter],
   );
 
-  if (!rows.length) return { restorable: [], kept };
+  if (!rows.length) return { restorable: [], held, kept };
 
   const candidates = [];
   for (const r of rows) {
@@ -155,11 +168,24 @@ export async function scanHiddenDerivedPages(
     // Default bulk repair never restores explicit-purge-hidden pages; explicit --slug allows preview-first opt-in.
     if (!slugFilter && r.mark_reason.startsWith('explicit page purge')) {
       kept.explicit_purge_held++;
+      held.push({
+        id: Number(r.id),
+        source_id: r.source_id,
+        slug: r.slug,
+        type: r.type,
+        deleted_at: r.deleted_at,
+        marked_at: r.marked_at,
+        mark_reason: r.mark_reason,
+        mark_request_id: r.mark_request_id,
+      });
       continue;
     }
     candidates.push(r);
   }
-  if (!candidates.length) return { restorable: [], kept };
+  if (!candidates.length) {
+    held.sort((a, b) => a.source_id.localeCompare(b.source_id) || a.slug.localeCompare(b.slug));
+    return { restorable: [], held, kept };
+  }
 
   const activeSources = [...new Set(candidates.map(c => c.source_id))];
   const candidateIds = candidates.map(c => Number(c.id));
@@ -485,6 +511,16 @@ export async function scanHiddenDerivedPages(
 
     if (explicitHeld && !slugFilter) {
       kept.explicit_purge_held++;
+      held.push({
+        id: pid,
+        source_id: row.source_id,
+        slug: row.slug,
+        type: row.type,
+        deleted_at: row.deleted_at,
+        marked_at: row.marked_at,
+        mark_reason: row.mark_reason,
+        mark_request_id: row.mark_request_id,
+      });
       continue;
     }
 
@@ -508,7 +544,8 @@ export async function scanHiddenDerivedPages(
     });
   }
 
-  return { restorable, kept };
+  held.sort((a, b) => a.source_id.localeCompare(b.source_id) || a.slug.localeCompare(b.slug));
+  return { restorable, held, kept };
 }
 
 /**
