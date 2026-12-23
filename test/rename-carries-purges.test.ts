@@ -282,4 +282,45 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       await engine.executeRaw(`DROP ROLE ${role}`);
     }
   }), 120_000);
+
+  if (backend === 'postgres') test('a scoped login with the documented policies still renames, unless its scopes leave the source out or a purge record cannot be copied', () => plain(async engine => {
+    const role = `gbrain_ren_${randomUUID().slice(0, 8)}`;
+    const recipe = readFileSync(join(import.meta.dir, '../docs/reference/engines-internals.md'), 'utf8').split('<!-- gbrain:ledger-rls-recipe:begin')[1]!.split('```sql')[1]!.split('```')[0]!;
+    const filter = `(current_setting('app.scopes', true) = '*' OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`;
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await unfiled(engine, 'on the plan', 'notes/plan');
+    await engine.executeRaw(`CREATE ROLE ${role}`);
+    try {
+      await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
+      await engine.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`);
+      await engine.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
+      for (const statement of recipe.replaceAll('<writer-role>', role).split(';').filter(sql => sql.trim())) await engine.executeRaw(statement);
+      for (const { name } of await engine.executeRaw<{ name: string }>("SELECT relname AS name FROM pg_class c WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') AND relrowsecurity AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)")) {
+        await engine.executeRaw(`CREATE POLICY ren_${name} ON ${name} FOR ALL TO ${role} USING (${name === 'facts' ? filter : 'true'}) WITH CHECK (true)`);
+      }
+      const rename = (from: string, to: string, scopes: string) => engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+        await tx.executeRaw("SELECT set_config('app.scopes', $1, true)", [scopes]);
+        return tx.updateSlug(from, to, { sourceId: 'default' });
+      });
+      expect(await rename('notes/plan', 'notes/plan-2026', '*')).toBe(1);
+      expect(await rename('notes/plan-2026', 'notes/plan-final', 'other,default')).toBe(1);
+      expect(await contexts(engine)).toEqual({ 'on the plan': 'notes/plan-final' });
+      await expect(rename('notes/plan-final', 'notes/plan', 'other')).rejects.toMatchObject({ code: 'facts_left_behind' });
+      await engine.executeRaw(`CREATE POLICY ren_hidden ON fact_purges AS RESTRICTIVE FOR SELECT TO ${role} USING (visibility = 'world')`);
+      await expect(rename('notes/plan-final', 'notes/plan', '*')).rejects.toMatchObject({ code: 'facts_left_behind' });
+      await engine.executeRaw('DROP POLICY ren_hidden ON fact_purges');
+      await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'notes/plan-final', gbrain_fact_fingerprint($1))`, [CLAIM]);
+      await expect(rename('notes/plan-final', 'notes/plan', '*')).rejects.toMatchObject({ code: 'facts_left_behind' });
+      expect(await contexts(engine)).toEqual({ 'on the plan': 'notes/plan-final' });
+      for (const cmd of ['INSERT TO ROLE WITH CHECK (true)', 'UPDATE TO ROLE USING (true) WITH CHECK (true)']) {
+        await engine.executeRaw(`CREATE POLICY ren_copy_${cmd.slice(0, 6)} ON fact_purges FOR ${cmd.replace('ROLE', role)}`);
+      }
+      expect(await rename('notes/plan-final', 'notes/plan', '*')).toBe(1);
+      expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/plan'")).toEqual([{ n: 1 }]);
+    } finally {
+      await engine.executeRaw(`DROP OWNED BY ${role}`);
+      await engine.executeRaw(`DROP ROLE ${role}`);
+    }
+  }), 120_000);
 });

@@ -123,7 +123,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
     savepoint => moveUnfiledFacts(savepoint, sourceId, oldSlug, newSlug),
     async savepoint => {
-      const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'])} AS readable,
+      const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'], '$1::text')} AS readable,
         EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR ${extractedFromPageSql('f', '$2::text')})) AS behind`, [sourceId, oldSlug]);
       if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
     },
@@ -160,7 +160,7 @@ async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: s
 /** Copies the purge records of `oldSlug` to `newSlug`; refused when this login cannot see or copy every one. */
 export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   try {
-    const [ledgers] = await tx.executeRaw<{ readable: boolean; held: boolean }>(`SELECT ${readsCompleteSql(['fact_purges', 'take_purges', 'page_purges'])} AS readable,
+    const [ledgers] = await tx.executeRaw<{ readable: boolean; held: boolean }>(`SELECT ${readsCompleteSql(['fact_purges', 'take_purges', 'page_purges'], '$1::text')} AS readable,
       EXISTS (SELECT 1 FROM fact_purges WHERE source_id = $1 AND subject = $2) OR EXISTS (SELECT 1 FROM take_purges WHERE source_id = $1 AND subject = $2) AS held`, [sourceId, oldSlug]);
     if (ledgers?.readable === false) throw purgesStayBehind(sourceId, oldSlug, newSlug);
     if (ledgers?.held) await carryGuards(tx, sourceId, oldSlug, newSlug);

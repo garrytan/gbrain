@@ -439,6 +439,11 @@ updates that row in `facts`, and the write role then needs a permissive `UPDATE`
 `facts` covering the row, beside its `SELECT` policy, or the guard refuses the insert with the
 same `writer_coordinator_required` error.
 
+Renaming a page copies its rows in `fact_purges` and `take_purges` to the new name. A scoped write role
+that renames a page with such rows also needs `INSERT` and `UPDATE` policies on those two tables, or the rename is
+refused with `facts_left_behind`. A rename needs these ledgers and `facts` readable through `USING (true)` or
+the exact predicate above: under any other policy it is refused too, because rows could stay behind unseen.
+
 **Check that the upgrade replaced every guard.** Migrations v318, v321 and v350 can only replace a guard
 function the role running them owns. A guard owned by another role is left as it was, and each
 migration only names it in one stderr line. Left by v318, it still lets a scoped writer without
