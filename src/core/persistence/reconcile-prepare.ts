@@ -20,7 +20,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { authorizeStoredRequest } from './authority.ts';
-import { materializeTimeline, prepareCanonicalProjections } from './canonical-projections.ts';
+import { materializeTimeline, prepareCanonicalProjections, timelineRowsWithheld } from './canonical-projections.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { digest, sha256 } from './digest.ts';
 import { mergeReconcile, reconcileCanonical, type ReconcileDecision } from './reconcile-merge.ts';
@@ -159,7 +159,8 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
   // #5567: reconcile renders from the merged database state; an operator-approved
   // body decision edits the file side, every other merge preserves history.
   const writer = decisions.some(d => d.path === '/timeline' || d.path === '/compiled_truth') ? 'editing' : 'preserving';
-  result.timeline = (await materializeTimeline(engine, result, state.pins.slug, state.snapshot, writer)).timeline;
+  const materialized = await materializeTimeline(engine, result, state.pins.slug, state.snapshot, writer);
+  result.timeline = materialized.timeline;
   const content = serializePageToMarkdown({ ...state.snapshot.page, ...result }, result.tags);
   let ready: PreparedContentImport | undefined;
   const imported = await importFromContent(engine, state.pins.slug, content, {
@@ -177,7 +178,7 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
   if (ready.observedRevision !== state.snapshot.revision) staleReconcile('revision changed during policy assessment');
   const resolved = reconcileCanonical(ready.parsedPage, [...new Set([...state.snapshot.tags, ...ready.parsedPage.tags])]);
   const project = await prepareCanonicalProjections(engine, resolved, state.pins.slug, state.pins.source_id, state.snapshot, writer);
-  return { ...merged, result: resolved, ready, project };
+  return { ...merged, result: resolved, ready, project, timelineRows: materialized.rows };
 }
 
 /**
@@ -239,6 +240,7 @@ export async function prepareReconcileMutation(engine: BrainEngine, row: WriteRe
       assertReconcilePins(artifact.preconditions, (await readReconcileState(tx, row.source_id, row.slug, artifact.preconditions.assessment_at, adopt)).pins);
       verifyReconcileBackup(reference, artifact);
       await ready.validate(tx);
+      if (await timelineRowsWithheld(tx, prepared.timelineRows ?? [])) staleReconcile('timeline entries changed');
     },
     apply: async tx => {
       const installed = await ready.apply(tx);

@@ -21,7 +21,7 @@ import { isAbsolute } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
 import { socks5HttpGet } from '../net/socks5-http.ts';
 import { parseSocksProxy } from '../apple-contacts/source-config.ts';
-import { directFetch } from './direct-fetch.ts';
+import { directFetch, HelperNotOursError } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 import type { AppleContact, AppleContactChange, AppleContactsPage, AppleContactsSourceConfig, AppleLabeledValue } from '../apple-contacts/types.ts';
 
@@ -122,6 +122,8 @@ export function appleContactsHelper(opts: AppleContactsHelperOpts): AppleContact
         last = 'the helper answered 503';
       } catch (error) {
         if (signal?.aborted) throw error;
+        if (error instanceof HelperNotOursError) throw appleContactsError('apple_contacts_unreachable', `Apple Contacts source ${sourceId}: ${error.message}. Nothing more was imported; the saved cursor is unchanged.`,
+          `Run gbrain as the macOS user who installed GBrain Helper, and check that the helper is running. Then run: gbrain sync --source ${sourceId}`);
         last = (error as { name?: string })?.name === 'TimeoutError' ? 'the request timed out' : 'no connection could be made';
       }
       if (attempt >= delays.length) break;
