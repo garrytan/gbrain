@@ -527,8 +527,8 @@ Summary of all 1072 registered error codes in [`docs/contracts/public-surface.js
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 973 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +968 more |
-| 2 | 51 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +46 more |
+| 1 | 972 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +967 more |
+| 2 | 52 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +47 more |
 | 3 | 23 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `custody_unprotected_loss`, `downgrade_blocked_deferred_writes`, +18 more |
 | 4 | 1 | `push_unconfirmed` |
 | 10 | 1 | `write_pending` |

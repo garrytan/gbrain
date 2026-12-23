@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import type { CustodyDeps } from '../src/commands/custody.ts';
 import type { Edited } from '../src/core/custody/edit-session.ts';
 import { pickEditor } from '../src/core/custody/editor.ts';
-import { swapIsReadable } from '../src/core/custody/memory-folder.ts';
+import { foldersLeft, swapIsReadable } from '../src/core/custody/memory-folder.ts';
 import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
 import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 import { launchTty, ptySupported, type TtySession } from './helpers/tty-harness.ts';
@@ -17,8 +17,10 @@ const foldersNow = (): string[] => readdirSync(PLACE).filter(name => name.starts
 /** Those of another process on this machine don't count. */
 const elsewhere = new Set(foldersNow());
 const editFolders = (): string[] => foldersNow().filter(path => !elsewhere.has(path));
+/** With the line that gbrain itself names. */
+const clearFolders = (): void => { for (const left of foldersLeft()) if (!elsewhere.has(left.path)) expect(Bun.spawnSync(['bash', '-c', left.fix]).exitCode).toBe(0); };
 const sessions: TtySession[] = [];
-afterEach(async () => { __trustFoldersAboveForTest(null); for (const session of sessions.splice(0)) await session.close(); for (const path of editFolders()) { if (process.platform === 'darwin') Bun.spawnSync(['umount', '-f', join(path, 'disk')]); rmSync(path, { recursive: true, force: true }); } cleanMachines(); });
+afterEach(async () => { __trustFoldersAboveForTest(null); for (const session of sessions.splice(0)) await session.close(); clearFolders(); cleanMachines(); });
 
 const closed = (text: string | Buffer): Edited => ({ end: 'closed', text: Buffer.from(text), why: null, left: { folder: null, processes: [] } });
 interface Sitting { done: Answer; shown: string[]; asked: string[]; said: string }
@@ -241,7 +243,8 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
     if (part === 'beside' && signal === 'SIGKILL') {
       expect(editFolders()).toEqual(folders);
       expect([session.visible().replace(/\s/g, '').includes(folders[0]!), JSON.stringify((await m.run(['status'])).json.leftovers).includes(folders[0]!)]).toEqual([true, true]);
-      for (const folder of folders) { if (process.platform === 'darwin') Bun.spawnSync(['umount', '-f', join(folder, 'disk')]); rmSync(folder, { recursive: true }); }
+      clearFolders();
+      expect(editFolders()).toEqual([]);
     } else expect(await until(() => editFolders().length === 0)).toBe(true);
     expect(await text(m, 'demo', key)).toBe(`${canary} ${goesOn ? 'other words' : 'on disk only'}\n`);
   }, 90_000);

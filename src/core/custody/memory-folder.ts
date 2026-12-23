@@ -78,7 +78,8 @@ function onMac(place: string): MemoryFolder | null {
   remove();
   return null;
 }
-const isMounted = (path: string): boolean => run('mount').out.includes(` on ${path} (`) || run('mount').out.includes(` on /private${path} (`);
+const mountedFrom = (path: string): string | null => run('mount').out.split('\n').find(line => line.includes(` on ${path} (`) || line.includes(` on /private${path} (`))?.split(' on ')[0] ?? null;
+const isMounted = (path: string): boolean => mountedFrom(path) !== null;
 
 /** Null when this computer has no place in memory that only its owner can use. */
 export function makeMemoryFolder(): MemoryFolder | null {
@@ -120,8 +121,8 @@ export function foldersLeft(): LeftOpen[] {
     for (const name of names) {
       const path = join(place, name), stat = lstatSync(path, { throwIfNoEntry: false });
       if (!stat?.isDirectory() || stat.uid !== process.getuid!() || isRunning(path)) continue;
-      const disk = join(path, 'disk'), processes = usersOf(MAC ? disk : path);
-      found.push({ path, processes, fix: MAC ? `umount -f ${shellPath(disk)}; rm -r -- ${shellPath(path)}` : `rm -r -- ${shellPath(path)}` });
+      const disk = join(path, 'disk'), from = MAC ? mountedFrom(disk) : null, processes = usersOf(from ? disk : path);
+      found.push({ path, processes, fix: `${from ? `umount -f ${shellPath(disk)} && hdiutil detach ${shellPath(from)} && ` : ''}rm -r -- ${shellPath(path)}` });
     }
   }
   return found;

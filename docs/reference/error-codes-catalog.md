@@ -1803,7 +1803,7 @@ More: [docs/guides/repair.md#managed-sync-orphans](../../docs/guides/repair.md#m
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| This computer has no way to open the credential in an editor without leaving a readable copy; nothing was opened. | The open text is kept only in memory, and only in an editor that saves no copies of its own. | Pipe the new value into gbrain custody put instead. | agent | `repeat the read that failed` | 1 | no |
+| This computer has no way to open the credential in an editor without leaving a readable copy; nothing was opened. | The open text is kept only in memory, and only in an editor that saves no copies of its own. | Pipe the new value into gbrain custody put instead. | agent | `repeat the read that failed` | 2 | no |
 
 Reasons: `no_editor`, `no_memory_folder`, `no_supervisor`.
 
