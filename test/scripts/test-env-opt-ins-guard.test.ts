@@ -13,15 +13,16 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { expectCleanOrShown } from '../helpers/check-shown.ts';
 
 const REPO = resolve(import.meta.dir, '..', '..');
 const GUARD = join(REPO, 'scripts', 'check-test-env-opt-ins.ts');
 const FIXTURES = join(REPO, 'test', 'fixtures', 'guards', 'check-test-env-opt-ins.ts');
 
-function run(root?: string) {
+function run(root: string) {
   return spawnSync('bun', [GUARD], {
     encoding: 'utf8',
-    env: { ...process.env, ...(root ? { GBRAIN_GUARD_ROOT: root } : {}) },
+    env: { ...process.env, GBRAIN_GUARD_ROOT: root },
   });
 }
 
@@ -77,9 +78,7 @@ describe('check-test-env-opt-ins', () => {
     expect(r.stderr).not.toContain('cold.serial.test.ts');
   });
 
-  test('the real tree is clean', () => {
-    const r = run();
-    expect(r.stderr).toBe('');
-    expect(r.status).toBe(0);
+  test('the real tree has no test that can never run', () => {
+    expectCleanOrShown(['bun', GUARD]);
   });
 });

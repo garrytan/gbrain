@@ -15,6 +15,7 @@ import { describe, expect, it, afterAll } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const tmpRoots: string[] = [];
@@ -101,11 +102,7 @@ describe('check-skill-refs outside-root links (#6198)', () => {
 });
 
 describe('check-skill-refs on the shipped trees', () => {
-  it('passes on skills/, plugin/skills and plugin-variants/*/skills', () => {
-    const r = Bun.spawnSync(['bun', 'scripts/check-skill-refs.mjs'], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
-    const out = `${r.stdout}${r.stderr}`;
-    expect(out).not.toContain('FAIL');
-    expect(out).not.toContain('could not load --tools-json');
-    expect(r.exitCode).toBe(0);
+  it('finds nothing that blocks in skills/, plugin/skills and plugin-variants/*/skills', () => {
+    expectCleanOrShown(['bun', 'scripts/check-skill-refs.mjs']);
   });
 });

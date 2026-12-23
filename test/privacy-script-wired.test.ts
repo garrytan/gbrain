@@ -41,6 +41,22 @@ function runPrivacy(root: string, args: string[] = [], env: Record<string, strin
 
 describe('check-privacy.sh', () => {
 
+  it('scans every text type this repository publishes, not only docs and TypeScript', () => {
+    for (const ext of ['rs', 'toml', 'html', 'tsv', 'jsonl', 'ndjson', 'template', 'sql', 'swift', 'cfg']) {
+      for (const text of [bannedName, bannedPath]) {
+        const root = privacyFixture({ [`src/sample.${ext}`]: `first line\n${text}\n` });
+        try {
+          const r = runPrivacy(root);
+          expect(r.status, ext).toBe(1);
+          expect(r.stderr).toContain(`src/sample.${ext}`);
+          expect(r.stderr).toContain('2:');
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    }
+  });
+
   it('reports every name and path violation with its original line number', () => {
     const root = privacyFixture({
       'docs/a file.md': `safe\n${bannedName.toUpperCase()}\n${bannedPath}\n`,
