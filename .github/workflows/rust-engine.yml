@@ -228,7 +228,9 @@ jobs:
   # pull request every output is the full set. On a pull request whose file list cannot be read
   # (the API stops at 3000 files, or the call fails), everything runs.
   scope:
-    runs-on: ubuntu-latest
+    # Every other job waits for this one, and rust-engine-tree ends the run. GitHub's shared runners held each of
+    # them for minutes when several full runs overlapped, so trusted runs use Ubicloud.
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     permissions:
       contents: read
@@ -255,7 +257,7 @@ jobs:
             scripts/ci-manifest-diff.sh
           sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
-        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.checkout.outcome == 'failure'
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
@@ -452,7 +454,8 @@ jobs:
       && needs.scope.outputs.dedup_eligible == 'true'
       && (vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow') != 'off'
       && vars.GBRAIN_DISPATCH_DEDUP != '0' }}
-    runs-on: ubuntu-latest
+    # Same runner image as checks, whose image version it compares.
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -553,8 +556,8 @@ jobs:
     # that changes nothing this job reads, or when reuse-join verified an identical Linux run in active mode.
     # A scope or reuse-join job that failed or timed out leaves the output empty, so the job runs.
     if: ${{ !cancelled() && needs.scope.outputs.checks != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
-    # A cold cargo test takes about 21 minutes on these runners, after about 4 minutes of cache restore.
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
+    # On GitHub's 4-core runner this took 23 minutes (median of 63 passed runs, December 19 to 22).
     timeout-minutes: 45
     outputs:
       runner_image_version: ${{ steps.runner_image.outputs.version }}
@@ -1664,7 +1667,7 @@ jobs:
       && needs.shadow-follow-pg.result == 'success'
       && needs.keyword-goldens.result == 'success'
       && needs.without-rust.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - id: checkout
