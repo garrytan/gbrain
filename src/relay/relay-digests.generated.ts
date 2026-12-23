@@ -9,17 +9,19 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/ghome-reconciler.ts", "e966f1c8a313813b31c40d012b2238a186c252e92101b0f6bea62661e4b36051"],
 
-  ["harness/openclaw-adapter.ts", "3e8df763f5b91e8424b66884098225c3dbb380951d21b259f8cbe074416ea377"],
+  ["harness/openclaw-adapter.ts", "978ec7bda78f501e1e26be48ab0d0f1dc362e6ec368803aae708cec21b8357c4"],
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "2458ca0a5c1d4dff3727c90d88a75f667c834538636f00c4b6839db4b5452ff4"],
+  ["listener.ts", "11d7e176cfaca999b5dd17c3a8ca8dc0943a5c6d0c5cac10406f380354d92dc0"],
 
   ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
   ["net-guard.ts", "4bf543dc9f4f1e28c948c2d73b6111ddcba220875d07da55fb3eb13b0068a98e"],
 
   ["operations.ts", "8c9315bf6abcad5a57513c9d0bd6dff2205ca1463aa1c0aa5ccacf78c3b3536b"],
+
+  ["parent-card-intents.ts", "65c5444f11f9f5ce92287b704b6a4bcb30b2c7423d82ff92da9e1c933ce9ca87"],
 
   ["relay-files.ts", "c8826a42b6e59595ee12fab93ca477f6095020d06d3605abf5d4c46f6f5e701a"],
 
@@ -29,7 +31,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["schema.ts", "c7657d2f268d873b84ef8ef1cdea675747ad40160e4e83f5263b4175ad2340e9"],
 
-  ["store-sqlite-messages.ts", "196414e3eae97b8b5e86398773a742c709064303e45a42e16511c3a8d7ccce32"],
+  ["store-sqlite-messages.ts", "58e6a289e09308089983cef0bca9fc4a2eeae7eb1281cc6b5f13bdcfa11b7a1c"],
 
   ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
@@ -40,6 +42,8 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
   ["types.ts", "bd9bd687c2eea0613338b95c296c7a72a8cc22324a32232c84a224938196f312"],
+
+  ["undelivered-cards.ts", "ff7a6bbfd7323433f921590775635a63e395756da548a9d3ead2d28b06711784"],
 
   ["upstream-ipc.ts", "953af500d7b6af468a5c8360636423fc96b3c9c992d1817f58a75d02ece1bdf6"],
 

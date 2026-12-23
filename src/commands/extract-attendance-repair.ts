@@ -170,7 +170,7 @@ export async function runAttendanceRepairCli(args: string[], brainFlag: string |
   } else {
     const mount = loadMounts().find(entry => entry.id === brainId && entry.enabled !== false);
     if (!mount) throw new Error('Attendance repair requires an existing direct local mount');
-    connection = { engine: mount.engine, database_url: mount.database_url, database_path: mount.database_path };
+    connection = { engine: mount.engine, database_url: mount.database_url, database_path: mount.database_path, mounted: true };
   }
   if (connection.engine === 'pglite') {
     if (!connection.database_path || !existsSync(join(connection.database_path, 'PG_VERSION')))

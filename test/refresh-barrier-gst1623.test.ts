@@ -101,13 +101,17 @@ const ownerHost = async (f: RefreshFixture) => (await f.engine.executeRaw<{ owne
 /** Drives this process's consumer on `row` for up to `ms`: until it settles, or (a write held again) until the wait ends. */
 const drive = async (f: RefreshFixture, row: WriteRequest, ms = 5_000) => waitForWrite(f.engine, (await getWriteRequestById(f.engine, row.id))!, { engine: f.engine.kind } as never, ms);
 
-/** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md by default. `at` runs at every later boundary. */
+/** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md by default. `at` runs at every later boundary.
+ * Stops the consumer that the member syncs started just before the release, so no released write is claimed until the test drives one. */
 async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')],
   at?: (point: RefreshBoundary) => Promise<void>) {
   f.push(...change);
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
   let reached!: () => void; const drained = new Promise<void>(resolve => { reached = resolve; });
-  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => { if (point === 'drained') { reached(); await gate; } else await at?.(point); } } });
+  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => {
+    if (point === 'drained') { reached(); await gate; } else await at?.(point);
+    if (point === 'synced') await disposePersistenceConsumer(f.engine);
+  } } });
   await drained;
   try { await fn(); } catch (error) { release(); await refresh.catch(() => undefined); throw error; }
   release();

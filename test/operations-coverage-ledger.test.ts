@@ -267,6 +267,9 @@ const LEDGER: Record<string, string> = {
   get_memory_settings: 'test/memory-settings.test.ts',
   set_memory_writeback: 'test/memory-settings.test.ts',
   memory_conversation_mode: 'test/memory-settings.test.ts',
+  // GBLIB-289767: external reference libraries.
+  library_list: 'test/libraries/d2-multisource-coverage.test.ts',
+  library_cite: 'test/libraries/d2-multisource-coverage.test.ts',
 };
 
 /**
