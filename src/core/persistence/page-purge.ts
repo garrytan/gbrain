@@ -443,16 +443,16 @@ async function journalLookup<T>(row: WriteRequest, point: PurgeLookupPoint, slug
 
 /** The text-free tombstones of an owner-requested page purge: its facts, takes, and the content hash of the page and every retained version. */
 async function tombstonePage(tx: BrainEngine, sourceId: string, slug: string, pageId: number, snapshot: PageSnapshot, requestId: string, actor: string,
-  stored: { hash: string | null; generation: number }, hashes: Set<string>, candidates: readonly PageFactCandidate[]): Promise<PageFactCandidate[]> {
+  stored: { hash: string | null; generation: number }, hashes: Set<string>, candidates: readonly PageFactCandidate[],
+  versions: readonly Record<string, unknown>[]): Promise<PageFactCandidate[]> {
   const page = snapshot.page;
   const tombstonedFacts = await tombstonePageFactsWithoutSurvivors(tx, sourceId, slug, requestId, actor, candidates);
   await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id)
     SELECT DISTINCT $1,$2,gbrain_fact_fingerprint(claim),$4::uuid FROM takes WHERE page_id=$3 ON CONFLICT DO NOTHING`, [sourceId, slug, pageId, requestId]);
-  // Tombstone the content hash of the page and of every retained version, each as an import of that body would
-  // compute it and as the purge overlay leaves it (the overlay now drops this page's tombstoned fence rows), so
-  // neither the stale file nor an older version of it imports again under any slug.
-  const versions = await tx.executeRaw<Record<string, unknown>>(`SELECT title,type,compiled_truth,timeline,frontmatter,tags,body_storage,body_generation,content_hash
-    FROM page_versions WHERE page_id=$1 ORDER BY id DESC LIMIT 1000`, [pageId]);
+  // Tombstone the content hash of the page and of every retained version (captured before derived scrubbing can
+  // redact inline versions), each as an import of that body would compute it and as the purge overlay leaves it
+  // (the overlay now drops this page's tombstoned fence rows), so neither the stale file nor an older version of
+  // it imports again under any slug.
   const meta = (v: Record<string, unknown>) => ({ title: String(v.title ?? ''), type: v.type as never, frontmatter: (v.frontmatter ?? {}) as Record<string, unknown>,
     tags: Array.isArray(v.tags) ? v.tags.map(String) : [] });
   if (stored.hash) hashes.add(stored.hash);
@@ -711,6 +711,10 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
+  // Snapshot retained page_versions before scrubDerivedPageFacts can rewrite inline versions source-wide so
+  // tombstonePage hashes every original historical body as well as its purge-overlaid variant.
+  const preScrubVersions = retention ? [] : await tx.executeRaw<Record<string, unknown>>(`SELECT title,type,compiled_truth,timeline,frontmatter,tags,body_storage,body_generation,content_hash
+    FROM page_versions WHERE page_id=$1 ORDER BY id DESC LIMIT 1000`, [page.id]);
   const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: 'page purge' });
   const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
     sourceId,
@@ -735,7 +739,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     f.visibility, COALESCE(f.entity_slug,'*') AS subject FROM facts f WHERE f.source_id=$1 AND ${pageFactsSql('f', '$2')} AND NOT ${outcomeMarkerSql('f')}`, [sourceId, slug]);
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
-  const mirrorFacts = retention ? [] : await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes, factCandidates);
+  const mirrorFacts = retention ? [] : await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes, factCandidates, preScrubVersions);
   if (!retention && derivedScrub.tombstonedFactIds.length) {
     noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
   }

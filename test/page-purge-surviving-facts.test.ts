@@ -30,6 +30,7 @@ import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { purgeMirrorPath, readPurgeMirror, type PurgeMirrorIntent } from '../src/core/belief/purge-mirror.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { contentHash } from '../src/core/utils.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -332,6 +333,89 @@ for (const kind of testBackends()) {
           { dimension: 'location', value: 'Portland' },
           { dimension: 'role', value: 'Principal Engineer' },
         ]);
+      }, opts), 180_000);
+
+    test('explicit delete --purge preserves pre-scrub historical page_versions content hash when derived scrubbing rewrites versions', () =>
+      managedBrain(async ({ engine, ctx }) => {
+        __resetPrivateVisibilityCacheForTests();
+        const ORIGIN = 'people/origin-ver-example';
+        const DERIVED = 'people/derived-ver-example';
+        const CLAIM = 'Origin Ver Example holds badge 4421.';
+
+        await putManaged(ctx, ORIGIN, pageDoc('person', 'Origin Ver Example', 'Initial note.'));
+        await callLocal(engine, 'remember', {
+          fact: CLAIM,
+          entity: ORIGIN,
+          provenance: 'direct',
+          visibility: 'world',
+        });
+        const v1Snap = (await engine.readPageSnapshot(ORIGIN, { sourceId: 'default' }))!;
+        const v1Hash = contentHash({
+          title: v1Snap.page.title,
+          type: v1Snap.page.type as never,
+          compiled_truth: v1Snap.page.compiled_truth,
+          timeline: v1Snap.page.timeline ?? '',
+          frontmatter: v1Snap.page.frontmatter,
+          tags: v1Snap.tags,
+        });
+
+        // Edit ORIGIN so the body containing CLAIM becomes an older inline page_versions row.
+        const updatedBody = pageDoc('person', 'Origin Ver Example', 'x').replace('x\n', '')
+          + v1Snap.page.compiled_truth.replace(/^# Origin Ver Examples*/, '').replace('Initial note.', 'Second note.');
+        await putManaged(ctx, ORIGIN, updatedBody, v1Snap.revision);
+
+        // Put a derived copy of CLAIM about ORIGIN onto DERIVED backed solely by ORIGIN's page/fact row.
+        await putManaged(ctx, DERIVED, pageDoc('person', 'Derived Ver Example', 'Derived notes.'));
+        await callLocal(engine, 'remember', {
+          fact: CLAIM,
+          entity: DERIVED,
+          provenance: 'derived',
+          visibility: 'world',
+        });
+        const [originPage] = await engine.executeRaw<{ id: number }>(
+          'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+          ['default', ORIGIN],
+        );
+        const [derivedFact] = await engine.executeRaw<{ id: number }>(
+          'SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND fact = $3',
+          ['default', DERIVED, CLAIM],
+        );
+        await fixtureSql(engine, 'UPDATE facts SET entity_slug = $1 WHERE id = $2', [ORIGIN, Number(derivedFact!.id)]);
+        await recordDerivationInputs(engine, { table: 'facts', id: Number(derivedFact!.id), sourceId: 'default' }, [
+          { table: 'pages', id: Number(originPage!.id) },
+        ]);
+
+        // Verify the historical inline version row of ORIGIN matches v1Hash before purge.
+        const preVersions = await engine.executeRaw<{ title: string; type: string; compiled_truth: string; timeline: string | null; frontmatter: Record<string, unknown>; tags: string[] | null }>(
+          'SELECT v.title, v.type, v.compiled_truth, v.timeline, v.frontmatter, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = $1 AND p.slug = $2',
+          ['default', ORIGIN],
+        );
+        const preVersionHashes = new Set(preVersions.map(v => contentHash({
+          title: v.title,
+          type: v.type as never,
+          compiled_truth: v.compiled_truth,
+          timeline: v.timeline ?? '',
+          frontmatter: v.frontmatter ?? {},
+          tags: Array.isArray(v.tags) ? v.tags.map(String) : [],
+        })));
+        expect(preVersionHashes.has(v1Hash)).toBe(true);
+
+        const purged = await deleteManaged(engine, ctx, ORIGIN, true) as { status?: string };
+        expect(purged.status).toBe('purged');
+
+        // Original pre-scrub historical version hash must be tombstoned in page_purges and the purge mirror.
+        const pagePurgeRows = await engine.executeRaw<{ content_hash: string }>(
+          'SELECT content_hash FROM page_purges WHERE source_id = $1 AND slug = $2',
+          ['default', ORIGIN],
+        );
+        expect(pagePurgeRows.some(r => r.content_hash === v1Hash)).toBe(true);
+
+        const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter(
+          (l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page' && l.slug === ORIGIN,
+        );
+        if (mirrorIntents.length) {
+          expect(mirrorIntents.some(i => i.content_hashes?.includes(v1Hash))).toBe(true);
+        }
       }, opts), 180_000);
 
     if (kind === 'postgres') {
