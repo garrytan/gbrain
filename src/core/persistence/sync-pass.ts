@@ -18,7 +18,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hardenedGitStream, hardenedStreamComplete, NulRecordSplitter } from '../hardened-git.ts';
-import { matchesAnyGlob, isSyncable, readMetafilePagesMode } from '../sync.ts';
+import { isImageFilePath, matchesAnyGlob, isSyncable, readMetafilePagesMode } from '../sync.ts';
 import { levelMetafilePages } from '../sync-metafile-pages.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { resolveSlugRootMode } from '../sync-anchor.ts';
@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { dbOnlyVerdict, hasUnresolvedDbOnlyDeclaration, isDeclaredDbOnlySlug, isKeepDbSlug, loadStorageConfig } from '../storage-config.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../company-brain/profile.ts';
-import { sha256 } from './digest.ts';
+import { gitBlobOid, sha256 } from './digest.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { colonFileRefusal, COLON_REFUSAL_MESSAGES, readSyncFile, resolveManagedSyncContext, syncExcludePatterns, syncGitAsync, type ManagedSyncContext, type SyncFileRefusal } from './sync-discovery.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
@@ -698,11 +698,63 @@ async function reclassifyByOrigin(gitRoot: string, tips: Array<string | null | u
  * loads and resolves its folder (#8007), and (GST-2568) a live page whose file is gone once gbrain.yml declares its folder
  * database-only, which is no drift.
  */
-function releasableHold(hold: GitHoldRecord, inDomain: boolean, inSelection: boolean, present: boolean, dbOnlyUnknown: boolean, storage: Parameters<typeof dbOnlyVerdict>[1]): boolean {
-  if (!inDomain) return !(hold.meta.rename_from && (!inSelection || present));
+function releasableHold(hold: GitHoldRecord, inDomain: boolean, dbOnlyUnknown: boolean, storage: Parameters<typeof dbOnlyVerdict>[1]): boolean {
+  if (!inDomain) return true;
   if (dbOnlyUnknown || hold.code !== 'file_drift') return false;
   if (hold.meta.reason === 'storage_invalid') return !hold.slug || dbOnlyVerdict(hold.slug, storage) !== 'unknown';
   return hold.meta.state === 'file_gone' && !!hold.slug && dbOnlyVerdict(hold.slug, storage) === true;
+}
+
+async function computeReleasableHolds(holds: readonly GitHoldRecord[], input: {
+  domain: ReadonlySet<string>; eligible: (gitPath: string) => boolean; toGit: (path: string) => string; sourceRelative: (gitPath: string) => string;
+  heldRenames: ShadowLevel['heldRenames']; exclude: readonly string[]; mode: 'committed' | 'working'; root: string; gitRoot: string; head: string; scope: string;
+  index: ReadonlyMap<string, GitIndexEntry>; signal?: AbortSignal; dbOnlyUnknown: boolean; storage: Parameters<typeof dbOnlyVerdict>[1];
+}): Promise<string[]> {
+  const { domain, eligible, toGit, sourceRelative, heldRenames, exclude, mode, root, gitRoot, head, scope, index, signal, dbOnlyUnknown, storage } = input;
+  const renameByPath = new Map(heldRenames.map(row => [row.path, row]));
+  let loaded = false, failed = false;
+  const exTree = new Map<string, GitTreeEntry>(), exWork: Array<{ path: string; oid: string; sha: string }> = [];
+  const loadExcluded = async () => {
+    if (loaded) return;
+    loaded = true;
+    try { // silent-read-ok: unreadable tree or untracked listing fails closed by keeping the rename hold
+      for (const [p, entry] of await readTreeLevel(gitRoot, head, scope, undefined, signal)) if (!eligible(p) && matchesAnyGlob(sourceRelative(p), exclude)) exTree.set(p, entry);
+      if (mode !== 'working') return;
+      const format: 'sha1' | 'sha256' = head.length === 64 ? 'sha256' : 'sha1', seen = new Set<string>();
+      for (const p of [...exTree.keys(), ...index.keys(), ...await readUntracked(gitRoot, scope, signal)]) {
+        if (seen.has(p) || (scope && !p.startsWith(`${scope}/`)) || eligible(p) || !matchesAnyGlob(sourceRelative(p), exclude)) continue;
+        seen.add(p);
+        let bytes: Buffer | null = null;
+        try { bytes = readSyncFile(root, sourceRelative(p)); } catch { continue; } // silent-read-ok: non-regular excluded path cannot carry held bytes
+        if (bytes) exWork.push({ path: p, oid: gitBlobOid(bytes, format), sha: sha256(bytes) });
+      }
+    } catch { failed = true; } // silent-read-ok: unreadable tree or untracked listing fails closed by keeping the rename hold
+  };
+  const released: string[] = [];
+  for (const hold of holds) {
+    const gitPath = toGit(hold.path), inDomain = domain.has(gitPath);
+    if (!inDomain && hold.meta.rename_from) {
+      if (!eligible(gitPath) || readPresent(root, gitPath, scope)) continue;
+      const row = renameByPath.get(gitPath);
+      if (row && row.originLevel === null && row.originSha === null && exclude.length > 0) {
+        await loadExcluded();
+        if (failed) continue;
+        const isImg = isImageFilePath(row.path);
+        const exEntries = [...exTree.entries()].filter(([p]) => isImageFilePath(p) === isImg);
+        const carried = mode === 'working'
+          ? exWork.some(item => isImageFilePath(item.path) === isImg && heldRenameRowMatches(row, item.path, item.oid, item.sha))
+          : exEntries.some(([p, e]) => heldRenameRowMatches(row, p, e.oid, null));
+        if (carried) continue;
+        if (mode === 'committed' && row.workingHash && exEntries.length) {
+          const blobs = await readBlobs(gitRoot, [...new Set(exEntries.map(([, e]) => e.oid))], LEVEL_BLOB_MAX_BYTES);
+          if (exEntries.some(([p, e]) => blobs.has(e.oid) && heldRenameRowMatches(row, p, e.oid, sha256(blobs.get(e.oid)!)))) continue;
+        }
+      }
+      released.push(hold.path); continue;
+    }
+    if (releasableHold(hold, inDomain, dbOnlyUnknown, storage)) released.push(hold.path);
+  }
+  return released;
 }
 
 function deletionCandidates(holds: readonly GitHoldRecord[], gone: (path: string) => boolean, toGit: (path: string) => string): DeletionCandidate[] {
@@ -1005,7 +1057,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     if (!colonRefused.size) cache.domain = domainCache(levelD, treeKey);
   }
   return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers, heldRenames,
-    releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), eligible(toGit(hold.path)), readPresent(root, toGit(hold.path), scope), dbOnlyUnknown, storage)).map(hold => hold.path),
+    releasableHolds: await computeReleasableHolds(holds, { domain, eligible, toGit, sourceRelative, heldRenames, exclude, mode, root, gitRoot, head, scope, index, signal: passSignal, dbOnlyUnknown, storage }),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
     paths, reconcilable, openWrites: open.writes, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,

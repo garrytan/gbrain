@@ -3983,6 +3983,40 @@ for (const backend of testBackends()) {
               if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
             }
           }
+
+          // H1b (V1 + V5): mv b -> live c while ONLY c is excluded (via --exclude flag or sync.exclude config), then normal sync.
+          for (const viaConfig of [false, true]) {
+            const { sourceId, root } = await setupManagedSource({ [a]: secretBytes, [c]: publicBytes, 'README.md': '# Seed\n' });
+            await addRule(sourceId);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+            const origPageC = await engine.getPage(c, { sourceId });
+            expect(origPageC).not.toBeNull();
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              if (mode === 'working') renameSync(join(root, a), join(root, b));
+              else { git(root, 'mv', a, b); commit(root, 'h1b2 move a to b'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              renameSync(join(root, b), join(root, c));
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'h1b2 move b over live c'); }
+              if (viaConfig) {
+                await engine.setConfig('sync.exclude', c);
+                expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+                await engine.setConfig('sync.exclude', '');
+              } else {
+                expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true, exclude: [c] })).status);
+              }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect((await engine.getPage(c, { sourceId }))?.content_hash).toBe(origPageC!.content_hash);
+              expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+              const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+              expect(holdC).toMatchObject({ path: c, code: 'rename_held', meta: { rename_from: { slug: a } } });
+              const bobC = await withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: c }, true)) as { content_hash?: string } | null;
+              expect(bobC?.content_hash).toBe(origPageC!.content_hash);
+            } finally {
+              if (viaConfig) await engine.setConfig('sync.exclude', '');
+              if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
         }
       }), 240_000);
   });
