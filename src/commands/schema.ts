@@ -56,6 +56,7 @@ import type { SchemaPackManifest, PackPrimitive } from '../core/schema-pack/mani
 import { PACK_PRIMITIVES } from '../core/schema-pack/manifest-v1.ts';
 import { bundledPackPath } from '../core/schema-pack/bundled-assets.ts';
 import { gbrainPath, loadConfig, saveConfig, configPath, toEngineConfig, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { readConfigFileStrict } from '../core/gbrain-home-guard.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readDbSchemaPack } from '../core/schema-pack/best-effort.ts';
 import { sanitizeTypeForDisplay } from '../core/schema-pack/type-usage.ts';
@@ -380,6 +381,11 @@ function runValidate(args: string[]): void {
   }
 }
 
+/** Changes schema_pack and nothing else: loadConfig() would add this process's env settings to the file, and an engine without a path is an in-memory brain. */
+function saveSchemaPack(pack: string): void {
+  saveConfig({ ...readConfigFileStrict(configPath), schema_pack: pack } as GBrainConfig);
+}
+
 function runUse(args: string[]): void {
   const packName = args[0];
   if (!packName) {
@@ -402,10 +408,8 @@ function runUse(args: string[]): void {
   // Write to file-plane config (~/.gbrain/config.json schema_pack field).
   // Tier 6 in the resolution chain — tiers 1-5 (per-call, env, DB) can
   // still override this without editing the file.
-  const cfg = loadConfig() ?? { engine: 'pglite' as const };
-  const updated = { ...cfg, schema_pack: packName };
   const cfgPath = configPath();
-  saveConfig(updated);
+  saveSchemaPack(packName);
   console.log(`✓ Active schema pack set to: ${packName}`);
   console.log(`  Written to: ${cfgPath}`);
   console.log(`\nRun \`gbrain schema active\` to verify resolution.`);
@@ -930,10 +934,8 @@ async function runDowngradeCmd(args: string[]): Promise<void> {
   if (!restoredTo) {
     restoredTo = 'gbrain-base';
   }
-  const cfg = loadConfig();
-  const updated = { ...cfg, schema_pack: restoredTo } as GBrainConfig;
   const path = configPath();
-  saveConfig(updated);
+  saveSchemaPack(restoredTo);
   if (json) {
     console.log(JSON.stringify({ schema_version: 1, downgraded_to: restoredTo }, null, 2));
     return;
