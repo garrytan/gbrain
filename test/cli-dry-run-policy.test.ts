@@ -125,6 +125,8 @@ describe('the preview table', () => {
     for (const line of ['git commit-push -m --dry-run=true -- notes.md', 'git commit-push --dry-run=true -m x', 'embed --stale --dry-run=false', 'sync --dry-run=']) {
       expect(refused(line)?.suggestion).toBe('Write --dry-run on its own.');
     }
+    expect(refused('skillpack reference ask-user --apply-clean-hunks --dry-run=false')?.message).toContain('(--dry-run=false)');
+    expect(refused('embed --stale --dry-run=sk-example-secret')?.message).toContain('(--dry-run=…)');
   });
 
   test('a managed source command still previews with --dry-run after another flag, and not with it as a value', () => {
