@@ -494,6 +494,9 @@ export class ConnectionManager {
       await endPoolBounded(pool);
       throw Object.assign(new Error('connection-manager: the direct pool finished opening after this manager was closed'), { code: 'CONNECTION_ENDED' });
     }
+    if (this._directUrl && this._readPool && !this.opts.settingsConnection) {
+      try { keepAddress(this._directUrl, pool); } catch (err) { await endPoolBounded(pool); throw err; }
+    }
     this._directPool = pool;
     return pool;
   }
@@ -556,7 +559,6 @@ export class ConnectionManager {
           requireServerProof: true,
         });
       }
-      if (this._readPool && !this.opts.settingsConnection) keepAddress(this._directUrl, pool);
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',

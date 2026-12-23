@@ -101,6 +101,14 @@ describe('keepAddress', () => {
     expect([again.database, again.user, again.pass]).toEqual(['first', 'first-user', 'new']);
   });
 
+  test('an address without a host and one that names a host stay apart', async () => {
+    const [bare, named] = ['postgres:/apart', 'postgresql://postgres:/apart'];
+    await withEnv(first, async () => keepAddress(bare, postgres(bare)));
+    const at = (url: string) => withEnv(later, async () => (postgres(url, withPgTls(url, {}) as never)).options.host);
+    expect(await at(named)).toEqual(['postgres']);
+    expect(await at(bare)).toEqual(['first.example.com']);
+  });
+
   test('the TLS default follows the host that connected first', async () => {
     const url = 'postgresql:///?application_name=tls';
     await withEnv({ ...first, PGHOST: 'db.example.com' }, async () => keepAddress(url, postgres(url)));

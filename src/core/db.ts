@@ -22,6 +22,8 @@ import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type 
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
+/** The creator's open while it runs; borrowers wait for it. */
+let opening: Promise<void> | null = null;
 
 export { POOL_END_TIMEOUT_SECONDS };
 
@@ -575,6 +577,7 @@ function redactMismatchUrl(url: string): string {
  * while the singleton already exists) get `false` and must NOT disconnect it.
  *
  * Back-compat: callers that ignore the return value are unaffected.
+ * A borrower waits until the creator's pool is open, and fails with it: a pool that never opened led nowhere (#13736).
  * `directPlaces` is where the brain's direct addresses lead now; they stay there with the main one.
  */
 export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}, directPlaces?: Map<string, Place>): Promise<boolean> {
@@ -588,10 +591,20 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {},
         'database_url_mismatch',
       );
     }
-    assertSameAddress(config, sql);
+    const joined = assertSameAddress(config, sql);
+    await opening;
+    if (sql !== joined) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
     return false; // joined an existing singleton — caller is a borrower
   }
 
+  const work = openSingleton(config, hooks, directPlaces);
+  opening = work;
+  try { await work; } finally { if (opening === work) opening = null; }
+  return true; // we created the singleton — caller is the owner
+}
+
+/** Creates the singleton. Runs up to `sql = created` without an await, so `connect` stays atomic. */
+async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, directPlaces?: Map<string, Place>): Promise<void> {
   const url = config.database_url;
   if (!url) {
     throw new GBrainError(
@@ -649,7 +662,6 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {},
 
     await setSessionDefaults(created);
     if (sql === created) keepAddress(url, created, directPlaces);
-    return true; // we created the singleton — caller is the owner
   } catch (e: unknown) {
     if (created && sql === created) {
       sql = null;

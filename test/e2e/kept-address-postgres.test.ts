@@ -95,10 +95,13 @@ describeDb('the first connection to an address decides where it leads', () => {
       const joined = await inDatabase(a, async () => {
         const owner = new PostgresEngine().connect({ database_url: wrong.toString() }).then(() => null, error => error as Error);
         const borrower = new PostgresEngine();
-        await borrower.connect({ database_url: wrong.toString() }).catch(() => undefined);
+        const joining = borrower.connect({ database_url: wrong.toString() }).then(() => null, error => error as Error);
         expect(await owner).toBeInstanceOf(Error);
+        expect(await joining).toBeInstanceOf(Error);
         return borrower;
       }, { GBRAIN_DIRECT_DATABASE_URL: wrong.toString() });
+      await inDatabase(b, () => joined.reconnect(), { PGPASSWORD: right.password });
+      await expect(joined.executeRaw('SELECT 1')).rejects.toThrow();
       await joined.disconnect();
       const retry = await openAt(right.toString(), b);
       expect(await databaseOf(retry)).toBe(b);
@@ -108,39 +111,28 @@ describeDb('the first connection to an address decides where it leads', () => {
     }
   }, 60_000);
 
-  test('an engine that worked through the main connection never moves to the database another one reached first', async () => {
+  test('an engine that joins a main connection works only once that is open, and fails with it', async () => {
     const url = address();
-    const locked = new URL(DATABASE_URL!);
-    locked.pathname = `/${a}`;
-    const holder = postgres(locked.toString(), { max: 1 });
+    const holder = postgres(named(a), { max: 1 });
     await holder`CREATE TABLE config (key text PRIMARY KEY, value text)`;
     const lock = await holder.reserve();
     try {
       await lock`BEGIN`;
       await lock`LOCK TABLE config IN ACCESS EXCLUSIVE MODE`;
       const borrower = new PostgresEngine();
-      const owner = inDatabase(a, async () => {
-        const opening = new PostgresEngine().connect({ database_url: url }).then(() => null, error => error as Error);
-        await borrower.connect({ database_url: url });
-        return { opening };
-      });
-      const { opening } = await owner;
-      expect(await databaseOf(borrower)).toBe(a);
+      let joined = false;
+      const { opening, joining } = await inDatabase(a, async () => ({
+        opening: new PostgresEngine().connect({ database_url: url }).then(() => null, error => error as Error),
+        joining: borrower.connect({ database_url: url }).then(() => { joined = true; return null; }, error => error as Error),
+      }));
       const elsewhere = await openAt(url, b, 1);
       expect(await databaseOf(elsewhere)).toBe(b);
+      expect(joined).toBe(false);
       await lock`COMMIT`;
-      expect((await opening)?.message).toContain('Database connection address mismatch');
-      await db.disconnect();
-      await inDatabase(b, async () => {
-        await expect(borrower.reconnect()).rejects.toThrow('Database connection address mismatch');
-        await expect(borrower.executeRaw('SELECT 1')).rejects.toThrow();
-        const client = await borrower.connectionManager!.openDedicatedDdlClient().catch(() => null);
-        if (client) {
-          const [row] = await client.sql`SELECT current_database() AS name`;
-          await client.close();
-          expect(row?.name).toBe(a);
-        }
-      });
+      for (const failed of [opening, joining]) expect((await failed)?.message).toContain('Database connection address mismatch');
+      await inDatabase(b, () => borrower.reconnect());
+      await expect(borrower.executeRaw('SELECT 1')).rejects.toThrow();
+      expect(borrower.connectionManager).toBeNull();
       await elsewhere.disconnect();
     } finally {
       lock.release();
@@ -183,6 +175,21 @@ describeDb('the first connection to an address decides where it leads', () => {
     const brain = await openAt(direct, a, 1);
     expect(await databaseOf(brain)).toBe(a);
     for (const engine of [main, brain]) await engine.disconnect();
+  }, 60_000);
+
+  test('a direct connection closed before it was open decides nothing', async () => {
+    const direct = address();
+    const main = new PostgresEngine();
+    await inDatabase(a, async () => {
+      await main.connect({ database_url: named(a), poolSize: 1 });
+      const opening = main.connectionManager!.ddl().then(() => null, error => error as { code?: string });
+      await main.connectionManager!.disconnect();
+      expect((await opening)?.code).toBe('CONNECTION_ENDED');
+    }, { GBRAIN_DIRECT_DATABASE_URL: direct });
+    await main.disconnect();
+    const brain = await openAt(direct, b, 1);
+    expect(await databaseOf(brain)).toBe(b);
+    await brain.disconnect();
   }, 60_000);
 
   test('a direct address refused for leading elsewhere works after the variable is corrected, and stays there', async () => {
