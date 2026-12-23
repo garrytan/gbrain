@@ -20,12 +20,13 @@ import { SyncLockBusyError } from '../sync-lock.ts';
 import { withAdmissionOrigin } from './admission-origin.ts';
 import { submissionAuthority } from './authority.ts';
 import { isConnectorSourceKind } from './connector-kinds.ts';
-import { controlHostedRun, hasHostedRun, hostedCaller, hostedClientVisible, hostedRunAbandon, hostRun, readHostedStart } from './hosted-run.ts';
+import { controlHostedRun, hasHostedRun, hostedCaller, hostedClientVisible, hostedRunAbandon, hostRun, readHostedStart, type HostedPoll } from './hosted-run.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { syncOutcome } from './sync-drain.ts';
 import { isWriteRequestId } from './types.ts';
 
 export const sourceSyncAbandon = hostedRunAbandon;
+export type SourceSyncPoll = HostedPoll;
 /** Modes that are not one run of one source; the CLI keeps its own path for them. */
 const NOT_HOSTED = ['--all', '--watch', '--acknowledge-managed', '--break-lock', '--force-break-lock', '--status', '--help', '-h'];
 
