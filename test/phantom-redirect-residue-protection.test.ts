@@ -55,6 +55,7 @@ import { deferDreamWrite } from '../src/core/cycle/dream-write-deferral.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
+import { recordRenameAlias, recordSlugLineAlias } from '../src/core/page-state/rename-alias.ts';
 import { aliasesRepair } from '../src/core/repair/aliases.ts';
 import { resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { runPages } from '../src/commands/pages.ts';
@@ -1451,9 +1452,10 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
         [d1Fact.id, d1Stub.id, sourceId],
       );
       await engine.executeRaw(
-        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, $3, 'frontmatter_slug_line')",
-        [sourceId, d1StubSlug, d1CanonSlug],
+        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at) VALUES ($1, $2, 'ideas/prior-d1alias', 'frontmatter_slug_line', now() - interval '10 days')",
+        [sourceId, d1StubSlug],
       );
+      await engine.transaction(tx => recordRenameAlias(tx, sourceId, d1StubSlug, d1CanonSlug));
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [d1Stub.id]);
 
       //     (ii) legacy non-rename alias tombstone carrying unmoved raw_data -> HELD on automatic purge (even after canonical is purged!)
@@ -1469,9 +1471,10 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       const d1HoldStub = (await engine.getPage(d1HoldStubSlug, { sourceId }))!;
       await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'enrich:d1hold', '{}'::jsonb)", [d1HoldStub.id]);
       await engine.executeRaw(
-        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, $3, 'frontmatter_slug_line')",
-        [sourceId, d1HoldStubSlug, d1HoldCanonSlug],
+        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at) VALUES ($1, $2, 'ideas/prior-d1hold', 'frontmatter_slug_line', now() - interval '10 days')",
+        [sourceId, d1HoldStubSlug],
       );
+      await engine.transaction(tx => recordRenameAlias(tx, sourceId, d1HoldStubSlug, d1HoldCanonSlug));
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [d1HoldStub.id]);
       await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [d1HoldCanon.id]);
 
@@ -1496,6 +1499,211 @@ describe('unmanaged phantom redirect residue protection & purge-boundary holds (
       expect(d1AutoPurge2.slugs).not.toContain(d1HoldStubSlug);
       expect((await engine.executeRaw('SELECT 1 FROM raw_data WHERE page_id = $1', [d1HoldStub.id])).length).toBe(1);
       await purgeDeletedPagesCoordinated(engine, 72, { automatic: false, allowBulkPurge: true, only: p => p.source_id === sourceId && p.slug === d1HoldStubSlug });
+    }
+  }, 180_000);
+
+  test('user-deleted root pages with reused or post-delete aliases purge past retention while genuine legacy phantom redirects stay held', async () => {
+    for (const { label, engine } of unmanagedTargets) {
+      const sourceId = `reused-root-${label}-${randomUUID().slice(0, 6)}`;
+      await engine.executeRaw('INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb)', [sourceId, sourceId, '{}']);
+
+      // 1. Reused root name after an earlier rename (untitled -> ideas/garden-plan):
+      //    Later new untitled with tags, custom frontmatter date, attachment, and readable_by is deleted by the user.
+      //    Past 72h, automatic purge MUST remove it with zero phantom-redirect hold or warning.
+      await engine.putPage('untitled', {
+        title: 'Old Untitled', type: 'note' as never, compiled_truth: '# Old Untitled\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await engine.updateSlug('untitled', 'ideas/garden-plan', { sourceId });
+      // Age the earlier rename alias + rename history so they predate the newly created untitled page
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '14 days' WHERE source_id = $1 AND alias_slug = 'untitled'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '14 days' WHERE source_id = $1 AND old_slug = 'untitled'",
+        [sourceId],
+      );
+      await engine.putPage('untitled', {
+        title: 'Private Note',
+        type: 'note' as never,
+        compiled_truth: '# Private Note\n\nUser-authored body.\n',
+        frontmatter: { date: '2026-12-01', tags: ['draft'], readable_by: ['member:owner'] },
+        timeline: '',
+      }, { sourceId });
+      const newUntitled = (await engine.getPage('untitled', { sourceId }))!;
+      await engine.addTag('untitled', 'draft', { sourceId });
+      await engine.executeRaw(
+        "INSERT INTO files (source_id, page_id, page_slug, filename, storage_path, content_hash, metadata) VALUES ($1, $2, 'untitled', 'receipt.pdf', $3, 'h-untitled', '{}'::jsonb)",
+        [sourceId, newUntitled.id, `${sourceId}/receipt.pdf`],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '5 days', updated_at = now() - interval '5 days', deleted_at = now() - interval '96 hours' WHERE id = $1",
+        [newUntitled.id],
+      );
+
+      // Even if the earlier rename target (ideas/garden-plan) is purged first, PRESERVE_PHANTOM_TOMBSTONE_MARKERS_SQL
+      // must NOT stamp a phantom-redirect-tombstone marker onto the user-deleted untitled page.
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '14 days', updated_at = now() - interval '14 days', deleted_at = now() - interval '96 hours' WHERE source_id = $1 AND slug = 'ideas/garden-plan'",
+        [sourceId],
+      );
+      const targetPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'ideas/garden-plan',
+      });
+      expect(targetPurge.slugs).toContain('ideas/garden-plan');
+      expect((await engine.executeRaw(
+        "SELECT 1 FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = $1::text",
+        [newUntitled.id],
+      )).length).toBe(0);
+
+      expect(await isPhantomResidueTombstone(engine, newUntitled.id)).toBe(false);
+      expect((await readPhantomResidueTombstones(engine, 72)).some(r => r.id === newUntitled.id)).toBe(false);
+      const untitledPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'untitled',
+      });
+      expect(untitledPurge.slugs).toContain('untitled');
+      expect(untitledPurge.blocked.filter(b => b.source_id === sourceId)).toEqual([]);
+      expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [newUntitled.id])).length).toBe(0);
+
+      // 2. Reused root name still having an active earlier alias (canonical NOT purged) + derived fact on earlier target:
+      //    User-deleted reused note must purge past 72h AND must NOT falsely repoint its derived fact onto the earlier rename target.
+      await engine.putPage('scratch', {
+        title: 'Old Scratch', type: 'note' as never, compiled_truth: '# Old Scratch\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await engine.updateSlug('scratch', 'ideas/old-scratch', { sourceId });
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '14 days' WHERE source_id = $1 AND alias_slug = 'scratch'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '14 days' WHERE source_id = $1 AND old_slug = 'scratch'",
+        [sourceId],
+      );
+      await engine.putPage('scratch', {
+        title: 'New Scratch', type: 'note' as never, compiled_truth: '# New Scratch\n', frontmatter: { date: '2026-12-02' }, timeline: '',
+      }, { sourceId });
+      const newScratch = (await engine.getPage('scratch', { sourceId }))!;
+      const oldScratchTarget = (await engine.getPage('ideas/old-scratch', { sourceId }))!;
+      const [scratchDerivedFact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, row_num, confidence, visibility, source)
+         VALUES ($1, 'ideas/old-scratch', 'Derived from new scratch only', 'ideas/old-scratch', 1, 0.9, 'world', 'manual') RETURNING id`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1::text, 'pages', $2::text, $3)",
+        [scratchDerivedFact.id, newScratch.id, sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '5 days', updated_at = now() - interval '5 days', deleted_at = now() - interval '96 hours' WHERE id = $1",
+        [newScratch.id],
+      );
+      expect(await isPhantomResidueTombstone(engine, newScratch.id)).toBe(false);
+      const scratchPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'scratch',
+      });
+      expect(scratchPurge.slugs).toContain('scratch');
+      expect(scratchPurge.blocked.filter(b => b.source_id === sourceId)).toEqual([]);
+      expect((await engine.executeRaw(
+        "SELECT 1 FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_table = 'pages' AND input_id = $2::text",
+        [scratchDerivedFact.id, oldScratchTarget.id],
+      )).length).toBe(0);
+
+      // 3. Restored / overwritten phantom later deleted by the user (same pages.id & created_at, newer updated_at + deleted_at):
+      //    Must purge past 72h instead of sticking forever under the earlier redirect's alias.
+      await engine.putPage('people/revive-example', {
+        title: 'Revive Example', type: 'person' as never, compiled_truth: '# Revive Example\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      await engine.putPage('revive', {
+        title: 'revive', type: 'person' as never, compiled_truth: '# revive\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const revivePage = (await engine.getPage('revive', { sourceId }))!;
+      await engine.transaction(tx => recordRenameAlias(tx, sourceId, 'revive', 'people/revive-example'));
+      await engine.softDeletePage('revive', { sourceId });
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '10 days', updated_at = now() - interval '10 days', deleted_at = now() - interval '9 days' WHERE id = $1",
+        [revivePage.id],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_aliases SET created_at = now() - interval '9 days' WHERE source_id = $1 AND alias_slug = 'revive'",
+        [sourceId],
+      );
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '9 days' WHERE source_id = $1 AND old_slug = 'revive'",
+        [sourceId],
+      );
+      // User restores and edits revive, attaches a tag, then deliberately deletes it
+      await engine.restorePage('revive', { sourceId });
+      await engine.addTag('revive', 'user-owned', { sourceId });
+      await engine.softDeletePage('revive', { sourceId });
+      await engine.executeRaw(
+        "UPDATE pages SET updated_at = now() - interval '5 days', deleted_at = now() - interval '96 hours' WHERE id = $1",
+        [revivePage.id],
+      );
+      expect(await isPhantomResidueTombstone(engine, revivePage.id)).toBe(false);
+      const revivePurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'revive',
+      });
+      expect(revivePurge.slugs).toContain('revive');
+      expect(revivePurge.blocked.filter(b => b.source_id === sourceId)).toEqual([]);
+
+      // 4. Stray frontmatter_slug_line alias added AFTER user deletes a root note (no slug_rename_history):
+      //    Must purge past 72h instead of blaming a phantom redirect.
+      await engine.putPage('straynote', {
+        title: 'Stray Note', type: 'note' as never, compiled_truth: '# Stray Note\n', frontmatter: { date: '2026-12-03' }, timeline: '',
+      }, { sourceId });
+      const strayNote = (await engine.getPage('straynote', { sourceId }))!;
+      await engine.softDeletePage('straynote', { sourceId });
+      await engine.transaction(tx => recordSlugLineAlias(tx, sourceId, 'straynote', 'ideas/unrelated-note'));
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '5 days', updated_at = now() - interval '5 days', deleted_at = now() - interval '96 hours' WHERE id = $1",
+        [strayNote.id],
+      );
+      expect(await isPhantomResidueTombstone(engine, strayNote.id)).toBe(false);
+      const strayPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'straynote',
+      });
+      expect(strayPurge.slugs).toContain('straynote');
+      expect(strayPurge.blocked.filter(b => b.source_id === sourceId)).toEqual([]);
+
+      // 5. Control: genuine legacy phantom redirect over an older pre-existing alias (recorded via recordRenameAlias)
+      //    with unmoved raw_data MUST STILL be held out of automatic retention purge.
+      await engine.executeRaw(
+        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at) VALUES ($1, 'legacylive', 'ideas/older-target', 'frontmatter_slug_line', now() - interval '20 days')",
+        [sourceId],
+      );
+      await engine.putPage('legacylive', {
+        title: 'legacylive', type: 'person' as never, compiled_truth: '# legacylive\n', frontmatter: {}, timeline: '',
+      }, { sourceId });
+      const legacyStub = (await engine.getPage('legacylive', { sourceId }))!;
+      await engine.putRawData('legacylive', 'enrich:keep', { important: true }, { sourceId });
+      await engine.executeRaw(
+        "UPDATE pages SET created_at = now() - interval '5 days', updated_at = now() - interval '5 days' WHERE id = $1",
+        [legacyStub.id],
+      );
+      await engine.transaction(tx => recordRenameAlias(tx, sourceId, 'legacylive', 'people/legacylive-example'));
+      await engine.executeRaw(
+        "UPDATE slug_rename_history SET created_at = now() - interval '96 hours' WHERE source_id = $1 AND old_slug = 'legacylive' AND new_slug = 'people/legacylive-example'",
+        [sourceId],
+      );
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [legacyStub.id]);
+      expect(await isPhantomResidueTombstone(engine, legacyStub.id)).toBe(true);
+      const legacyPurge = await purgeDeletedPagesCoordinated(engine, 72, {
+        automatic: true,
+        allowBulkPurge: true,
+        only: p => p.source_id === sourceId && p.slug === 'legacylive',
+      });
+      expect(legacyPurge.slugs).not.toContain('legacylive');
+      expect(legacyPurge.blocked.some(b => b.source_id === sourceId && b.slug === 'legacylive' && b.code === 'phantom_redirect_residue_unreviewed')).toBe(true);
     }
   }, 180_000);
 
@@ -2354,16 +2562,18 @@ for (const backend of backends) {
           [roryFact.id, roryStub.id, sourceId],
         );
         await engine.executeRaw(
-          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, 'rory', 'people/rory-example', 'frontmatter_slug_line')",
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at) VALUES ($1, 'rory', 'ideas/prior-rory', 'frontmatter_slug_line', now() - interval '10 days')",
           [sourceId],
         );
+        await engine.transaction(tx => recordRenameAlias(tx, sourceId, 'rory', 'people/rory-example'));
         await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [roryStub.id]);
 
         await engine.executeRaw("INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'enrich:sara', '{}'::jsonb)", [saraStub.id]);
         await engine.executeRaw(
-          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, 'sara', 'people/sara-example', 'frontmatter_slug_line')",
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes, created_at) VALUES ($1, 'sara', 'ideas/prior-sara', 'frontmatter_slug_line', now() - interval '10 days')",
           [sourceId],
         );
+        await engine.transaction(tx => recordRenameAlias(tx, sourceId, 'sara', 'people/sara-example'));
         await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [saraStub.id]);
 
         let [taraFact] = await engine.executeRaw<{ id: number }>(

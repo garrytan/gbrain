@@ -153,11 +153,13 @@ WHERE (
  * retention ($1::text hours) that carry unmoved residue rows.
  *
  * Matches ONLY unprefixed root pages soft-deleted by phantom redirect (via
- * durable op_checkpoints phantom-redirect-tombstone marker, slug_aliases row
- * for the root slug regardless of notes, or uncompacted committed
+ * durable op_checkpoints phantom-redirect-tombstone marker keyed to exact
+ * deleted_at, legacy prefixed slug_aliases rename or slug_rename_history row
+ * recorded at or after the page's last live write, or uncompacted committed
  * managed_maintenance_phantom_delete receipt), excluding origin_twin tombstones
  * (twin-merge intentionally leaves import-owned frontmatter tags on the twin)
- * and intentional user deletes.
+ * and intentional user deletes (including reused root names after an earlier
+ * rename, restored-then-deleted pages, and post-delete non-rename aliases).
  */
 export const PHANTOM_REDIRECT_TOMBSTONE_OP = 'phantom-redirect-tombstone';
 
@@ -177,7 +179,19 @@ WHERE p.deleted_at IS NOT NULL
     )
     OR EXISTS (
       SELECT 1 FROM slug_aliases sa
-      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug
+      WHERE sa.source_id = p.source_id
+        AND sa.alias_slug = p.slug
+        AND sa.canonical_slug LIKE '%/%'
+        AND (
+          (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+          OR EXISTS (
+            SELECT 1 FROM slug_rename_history h
+            WHERE h.source_id = p.source_id
+              AND h.old_slug = p.slug
+              AND h.new_slug = sa.canonical_slug
+              AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+          )
+        )
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -187,7 +201,7 @@ WHERE p.deleted_at IS NOT NULL
         AND pr.completed_at >= p.deleted_at
     )
     OR EXISTS (
-      SELECT 1 FROM pg_catalog.unnest(ARRAY['op_checkpoints','slug_aliases','persistence_requests']::text[]) AS rls_o(rel)
+      SELECT 1 FROM pg_catalog.unnest(ARRAY['op_checkpoints','slug_aliases','slug_rename_history','persistence_requests']::text[]) AS rls_o(rel)
       WHERE pg_catalog.row_security_active(rls_o.rel)
     )
   )
@@ -261,7 +275,19 @@ WHERE p.id = $1::int
     )
     OR EXISTS (
       SELECT 1 FROM slug_aliases sa
-      WHERE sa.source_id = p.source_id AND sa.alias_slug = p.slug
+      WHERE sa.source_id = p.source_id
+        AND sa.alias_slug = p.slug
+        AND sa.canonical_slug LIKE '%/%'
+        AND (
+          (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+          OR EXISTS (
+            SELECT 1 FROM slug_rename_history h
+            WHERE h.source_id = p.source_id
+              AND h.old_slug = p.slug
+              AND h.new_slug = sa.canonical_slug
+              AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+          )
+        )
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -271,7 +297,7 @@ WHERE p.id = $1::int
         AND pr.completed_at >= p.deleted_at
     )
     OR EXISTS (
-      SELECT 1 FROM pg_catalog.unnest(ARRAY['op_checkpoints','slug_aliases','persistence_requests']::text[]) AS rls_o(rel)
+      SELECT 1 FROM pg_catalog.unnest(ARRAY['op_checkpoints','slug_aliases','slug_rename_history','persistence_requests']::text[]) AS rls_o(rel)
       WHERE pg_catalog.row_security_active(rls_o.rel)
     )
   )
@@ -393,9 +419,20 @@ JOIN pages p
  AND p.slug = sa.alias_slug
 WHERE sa.source_id = $1::text
   AND sa.canonical_slug = ANY($2::text[])
+  AND sa.canonical_slug LIKE '%/%'
   AND p.deleted_at IS NOT NULL
   AND p.slug NOT LIKE '%/%'
   AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+  AND (
+    (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+    OR EXISTS (
+      SELECT 1 FROM slug_rename_history h
+      WHERE h.source_id = p.source_id
+        AND h.old_slug = p.slug
+        AND h.new_slug = sa.canonical_slug
+        AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+    )
+  )
   AND NOT (p.slug = ANY($2::text[]))
 ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()
 `;
@@ -461,7 +498,7 @@ export async function preservePhantomTombstoneMarkersForCanonicalSlugs(
   if (!canonicalSlugs.length) return;
   if (opts.ifPresent) {
     const [present] = await exec.executeRaw<{ ok: boolean }>(
-      "SELECT to_regclass('op_checkpoints') IS NOT NULL AND to_regclass('slug_aliases') IS NOT NULL AS ok",
+      "SELECT to_regclass('op_checkpoints') IS NOT NULL AND to_regclass('slug_aliases') IS NOT NULL AND to_regclass('slug_rename_history') IS NOT NULL AS ok",
     );
     if (!present?.ok) return;
   }
@@ -510,6 +547,7 @@ WHERE p.id = $1::int
   AND NOT pg_catalog.row_security_active('facts')
   AND NOT pg_catalog.row_security_active('derivation_inputs')
   AND NOT pg_catalog.row_security_active('slug_aliases')
+  AND NOT pg_catalog.row_security_active('slug_rename_history')
   AND NOT pg_catalog.row_security_active('persistence_requests')
   AND NOT pg_catalog.row_security_active('access_rules')
   AND NOT pg_catalog.row_security_active('access_pending_coverage')
@@ -530,6 +568,16 @@ WHERE p.id = $1::int
       WHERE sa.source_id = p.source_id
         AND sa.alias_slug = p.slug
         AND sa.canonical_slug = c.slug
+        AND (
+          (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+          OR EXISTS (
+            SELECT 1 FROM slug_rename_history h
+            WHERE h.source_id = p.source_id
+              AND h.old_slug = p.slug
+              AND h.new_slug = c.slug
+              AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+          )
+        )
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -539,6 +587,7 @@ WHERE p.id = $1::int
         AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
         AND pr.page_id = p.id
         AND pr.intent->>'canonical_slug' = c.slug
+        AND pr.completed_at >= p.deleted_at
     )
   )
 `;
@@ -567,6 +616,7 @@ WHERE p.deleted_at IS NOT NULL
   AND NOT pg_catalog.row_security_active('facts')
   AND NOT pg_catalog.row_security_active('derivation_inputs')
   AND NOT pg_catalog.row_security_active('slug_aliases')
+  AND NOT pg_catalog.row_security_active('slug_rename_history')
   AND NOT pg_catalog.row_security_active('persistence_requests')
   AND NOT pg_catalog.row_security_active('access_rules')
   AND NOT pg_catalog.row_security_active('access_pending_coverage')
@@ -587,6 +637,16 @@ WHERE p.deleted_at IS NOT NULL
       WHERE sa.source_id = p.source_id
         AND sa.alias_slug = p.slug
         AND sa.canonical_slug = c.slug
+        AND (
+          (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+          OR EXISTS (
+            SELECT 1 FROM slug_rename_history h
+            WHERE h.source_id = p.source_id
+              AND h.old_slug = p.slug
+              AND h.new_slug = c.slug
+              AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+          )
+        )
     )
     OR EXISTS (
       SELECT 1 FROM persistence_requests pr
@@ -596,6 +656,7 @@ WHERE p.deleted_at IS NOT NULL
         AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
         AND pr.page_id = p.id
         AND pr.intent->>'canonical_slug' = c.slug
+        AND pr.completed_at >= p.deleted_at
     )
   )
 ORDER BY p.id ASC
@@ -627,6 +688,7 @@ WHERE p.id = ANY($1::int[])
     AND NOT pg_catalog.row_security_active('facts')
     AND NOT pg_catalog.row_security_active('derivation_inputs')
     AND NOT pg_catalog.row_security_active('slug_aliases')
+    AND NOT pg_catalog.row_security_active('slug_rename_history')
     AND NOT pg_catalog.row_security_active('persistence_requests')
     AND NOT pg_catalog.row_security_active('access_rules')
     AND NOT pg_catalog.row_security_active('access_pending_coverage')
@@ -647,6 +709,16 @@ WHERE p.id = ANY($1::int[])
         WHERE sa.source_id = p.source_id
           AND sa.alias_slug = p.slug
           AND sa.canonical_slug = t.slug
+          AND (
+            (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+            OR EXISTS (
+              SELECT 1 FROM slug_rename_history h
+              WHERE h.source_id = p.source_id
+                AND h.old_slug = p.slug
+                AND h.new_slug = t.slug
+                AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+            )
+          )
       )
       OR EXISTS (
         SELECT 1 FROM persistence_requests pr
@@ -656,6 +728,7 @@ WHERE p.id = ANY($1::int[])
           AND pr.intent->>'kind' = 'managed_maintenance_phantom_delete'
           AND pr.page_id = p.id
           AND pr.intent->>'canonical_slug' = t.slug
+          AND pr.completed_at >= p.deleted_at
       )
     )
   ), false)
