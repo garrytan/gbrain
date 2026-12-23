@@ -63,6 +63,7 @@ describe('CI runner routing', () => {
       'production-soak-schedule.yml',
     ];
     for (const file of freeWorkflows) {
+      // The jobs that move to Ubicloud for this repository's own pull requests have an expression, checked below.
       for (const [name, job] of Object.entries(load(file).jobs)) {
         const runner = job['runs-on'];
         if (!runner || runner.startsWith('${{')) continue;
@@ -72,7 +73,6 @@ describe('CI runner routing', () => {
     // Mixed workflows: planning/helper jobs run on ubuntu-latest while scale/soak/macOS jobs keep their dedicated runners.
     expect(load('macos-validation.yml').jobs.changes!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs['dynamic-ci']).toBeUndefined();
-    expect(load('scale-tier.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
@@ -180,6 +180,26 @@ describe('CI runner routing', () => {
     for (const name of ['prepare-e2e', 'e2e-status']) expect(load('e2e.yml').jobs[name]!['runs-on'], name).toBe(small);
     expect(load('test.yml').jobs['coverage-report']!['runs-on']).toBe(report);
     expect(load('e2e.yml').jobs['coverage-full-report']!['runs-on']).toBe(report);
+  });
+
+  test('small pull request checks use Ubicloud only for this repository\'s own branches, only without secrets or write rights, and one repository variable sends them back', () => {
+    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'readme-quickstart.yml': 'readme-quickstart', 'actionlint.yml': 'actionlint' };
+    const own = 'garrytan/gbrain';
+    const runner = (expression: string, repository: string, head: string | undefined, vars: Record<string, string>) =>
+      runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace('github.event.pull_request.head.repo.full_name', 'head'), { github: { repository }, head, vars }, { timeout: 100 });
+    for (const [file, name] of Object.entries(moved)) {
+      const workflow = loadYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job & { permissions?: Record<string, string> }> };
+      const job = workflow.jobs[name]!;
+      const expression = job['runs-on']!;
+      expect(runner(expression, own, own, {}), file).toBe(small);
+      expect(runner(expression, own, own, { LINUX_JOBS_ON_GITHUB: 'true' }), file).toBe('ubuntu-latest');
+      expect(runner(expression, own, 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
+      expect(runner(expression, 'outside-example/gbrain', 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
+      expect(runner(expression, own, undefined, {}), `${file} without a pull request`).toBe('ubuntu-latest');
+      expect(Object.keys(workflow.on), file).not.toContain('pull_request_target');
+      expect(Object.values(job.permissions ?? workflow.permissions).every(access => access === 'read'), file).toBe(true);
+      expect(JSON.stringify(job), file).not.toContain('secrets.');
+    }
   });
 
   test('rust-engine.yml routes its long, first and last Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
