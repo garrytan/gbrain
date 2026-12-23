@@ -274,6 +274,8 @@ export interface MinionWorkerOpts {
   /** GST-2529: how long a watchdog-marked job waits before this worker stops claiming to drain and run it alone. Default 60000.
    *  The worker looks for such a job at most every 5 s and otherwise claims in plain priority order. */
   watchdogSuspectWaitMs?: number;
+  /** Claim only this job and its descendants (#12400): an in-process worker started for one job never runs the rest of the queue. */
+  onlyJobTree?: number;
 }
 
 // --- Job Context (passed to handlers) ---
