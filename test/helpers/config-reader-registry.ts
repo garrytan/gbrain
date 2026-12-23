@@ -24,6 +24,7 @@ export interface InternalConfigState {
 }
 
 export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
+  { key: 'restore.', prefix: true, reason: 'what each backup restore detached (backup/quarantine.ts, rust-snapshot.ts), one record per restore; backup/restored-sources.ts reads the settings an older restore dropped from a skills source' },
   { key: 'dedupe.exa_spent_usd', reason: 'the running total gbrain dedupe --exa has paid Exa (entities/evidence/exa.ts); the total cap dedupe.exa_total_cap_usd is checked against it' },
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
