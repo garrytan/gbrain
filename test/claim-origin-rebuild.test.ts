@@ -7,7 +7,7 @@
  * and the database's context stays without it; a replaced and a forgotten row keep their note last; a brain built from
  * the files (import, managed sync and the extract_facts reconcile) trusts every row as the first one did; a claim the
  * owner confirmed loses its note and comes back as his own; a note never raises a row, only its exact words count, and
- * a table that also holds a person's text keeps it. Runs on PGLite and, with DATABASE_URL, on Postgres.
+ * a table that also holds a person's text keeps it; confirming never overwrites a newer edit of the file. Runs on PGLite and, with DATABASE_URL, on Postgres.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -176,6 +176,42 @@ for (const backend of testBackends()) describe(`a rebuilt brain (${backend})`, (
     await managedWith(backend, copy, async b => {
       await sync(b.engine, b.root);
       expect(await seen(b.engine)).toEqual(expected);
+    });
+  }, 240_000);
+
+  test('without a write coordinator, confirming changes one cell of the file and never a newer edit', async () => {
+    const root = mkdtempSync(join(work, 'plain-'));
+    mkdirSync(join(root, 'companies'), { recursive: true });
+    const row: ParsedFact = { rowNum: 2, claim: 'Elm Supply Example takes returns for 14 days.', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', source: 'chat', origin: 'outside', active: true };
+    writeFileSync(file(root), PAGE.replace('type: company', '# my own remark\ntype:   "company"').replace(/<!--- gbrain:facts:begin[\s\S]*end -->/, table => renderFactsTable([...parseFactsFence(table).facts, row, { ...row, rowNum: 3, claim: 'Elm Supply Example is for sale.' }])));
+    commitAll(root);
+    await withEnv({ GBRAIN_HOME: mkdtempSync(join(work, 'home-')) }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL! : undefined);
+      try {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [root]);
+        await sync(engine, root);
+        await runExtractFacts(engine, { slugs: [SLUG], sourceId: 'default' });
+        const b = { engine, ctx: { config: { engine: engine.kind } } } as unknown as ManagedBrain;
+        const idOf = async (text: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact LIKE $1', [`%${text}%`]))[0]!.id);
+        const tierOf = async (id: number) => (await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM facts WHERE id = $1', [id]))[0]!.trust_tier;
+        const [first, second] = [await idOf('takes returns'), await idOf('is for sale')];
+        expect([await tierOf(first), await tierOf(second)]).toEqual(['external_untrusted', 'external_untrusted']);
+        const saved = readFileSync(file(root), 'utf8');
+        expect(rowLine(saved, 'takes returns')).toEndWith('| chat | origin: outside text |');
+
+        await confirm(b, first);
+        const line = rowLine(saved, 'takes returns');
+        const confirmed = saved.replace(line, line.replace('origin: outside text', ''));
+        expect(await tierOf(first)).toBe('user_confirmed');
+        expect(readFileSync(file(root), 'utf8')).toBe(confirmed);
+
+        const edited = `${confirmed}\nA line typed just now.\n`;
+        writeFileSync(file(root), edited);
+        await confirm(b, second);
+        expect(await tierOf(second)).toBe('user_confirmed');
+        expect(readFileSync(file(root), 'utf8')).toBe(edited);
+      } finally { await close(); }
     });
   }, 240_000);
 });
