@@ -90,7 +90,6 @@ describeDb('writes on a pooled connection another client left read-only', () => 
     ['mergeOntologyFact', () => engine.mergeOntologyFact({ entitySlug: 'people/alice-example', dimension: 'role', value: 'founder', source: 'notes/a', validFrom: '2026-01-01' }), () => count("facts WHERE dimension = 'role' AND valid_until IS NULL"), 1],
     ['mergeOntologyFact, superseding', () => engine.mergeOntologyFact({ entitySlug: 'people/alice-example', dimension: 'role', value: 'advisor', source: 'notes/b', validFrom: '2026-02-01' }), () => count("facts WHERE dimension = 'role' AND valid_until IS NULL"), 1],
     ['migrateFactsToCanonical', () => engine.migrateFactsToCanonical('notes/none', 'notes/a', 'default'), async () => null, null],
-    ['runMigration', () => engine.runMigration(0, 'CREATE TABLE leak_probe (id int); INSERT INTO leak_probe VALUES (1)'), () => count('leak_probe'), 1],
     ['softDeletePage', () => engine.softDeletePage('notes/b'), () => count("pages WHERE slug = 'notes/b' AND deleted_at IS NOT NULL"), 1],
   ];
   for (const [name, write, stored, expected] of writes) {
@@ -105,6 +104,12 @@ describeDb('writes on a pooled connection another client left read-only', () => 
     expect(await engine.sweepContradictionCache()).toBe(0);
     expect(await engine.deleteEvalCandidatesBefore(new Date(0))).toBe(0);
     await engine.deleteCodeEdgesForChunks([1]);
+  });
+
+  test('a migration batch is refused by name and never rerun: a COMMIT inside it would store the first part twice', async () => {
+    await direct.executeRaw('CREATE TABLE leak_probe (id int)');
+    await expect(engine.runMigration(0, 'SET TRANSACTION READ WRITE; INSERT INTO leak_probe VALUES (1); COMMIT; INSERT INTO leak_probe VALUES (2)')).rejects.toMatchObject({ code: '25006' });
+    expect(await count('leak_probe')).toBe(1);
   });
 
   test('a code import stores the call graph with the page', async () => {

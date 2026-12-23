@@ -2498,8 +2498,6 @@ export class PostgresEngine implements BrainEngine {
   updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]) { return timelineImpl.updateTimelineDetails(this.autocommitSql, pageId, rows); }
 
   async mergeOntologyFact(obs: OntologyObservationInput): Promise<OntologyMergeResult> {
-    // One read-write transaction: a refusal between the insert and the UPDATE that closes the prior row left two open rows.
-    if (!this._pageTransaction) return this.transaction(tx => tx.mergeOntologyFact(obs));
     const sql = this.sql;
     const sourceId = obs.sourceId ?? 'default';
     const dimension = normalizeDimension(obs.dimension);
@@ -2523,9 +2521,9 @@ export class PostgresEngine implements BrainEngine {
        LIMIT 1`;
     const current = cur[0];
     // GBRA-574 B2: a conversation fact holding this exact stint key gives up its slot, so the observation is stored.
-    const freeKey = () => validFrom == null ? null : sql`UPDATE facts SET dimension = NULL, value = NULL, value_hash = NULL, dim_status = NULL
+    const freeKey = () => validFrom == null ? null : this.autocommit(async sql => await sql`UPDATE facts SET dimension = NULL, value = NULL, value_hash = NULL, dim_status = NULL
       WHERE source_id = ${sourceId} AND entity_slug = ${obs.entitySlug} AND dimension = ${dimension} AND value_hash = ${vh}
-        AND source_markdown_slug = ${obs.source} AND valid_from = ${validFrom}::timestamptz AND ${sql.unsafe(CONVERSATION_SLOT_SQL)}`;
+        AND source_markdown_slug = ${obs.source} AND valid_from = ${validFrom}::timestamptz AND ${sql.unsafe(CONVERSATION_SLOT_SQL)}`);
 
     if (current && current.value_hash === vh && !isBackdatedObservation(validFrom, current.valid_from)) {
       // Same value → corroboration, or noop when this provenance already
@@ -2538,28 +2536,28 @@ export class PostgresEngine implements BrainEngine {
          LIMIT 1`;
       if (seen.length) return { action: 'noop', factId: null, supersededId: null };
       await freeKey();
-      const ins = await sql<{ id: number }[]>`
+      const ins = await this.autocommit(async sql => await sql<{ id: number }[]>`
         INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status,
                            confidence, source, source_markdown_slug, valid_from, valid_until, expired_at, consolidated_into)
         VALUES (${sourceId}, ${obs.entitySlug}, ${factText}, 'fact', ${visibility}, ${dimension}, ${obs.value}, ${vh}, ${status},
                 ${conf}, ${obs.source}, ${obs.source}, COALESCE(${validFrom}::timestamptz, now()), ${validUntil}, now(), ${current.id})
         ON CONFLICT (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE dimension IS NOT NULL
         DO NOTHING
-        RETURNING id`;
+        RETURNING id`);
       return ins.length
         ? { action: 'corroborated', factId: Number(ins[0].id), supersededId: null }
         : { action: 'noop', factId: null, supersededId: null };
     }
 
     await freeKey();
-    const ins = await sql<{ id: number }[]>`
+    const ins = await this.autocommit(async sql => await sql<{ id: number }[]>`
       INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status,
                          confidence, source, source_markdown_slug, valid_from, valid_until)
       VALUES (${sourceId}, ${obs.entitySlug}, ${factText}, 'fact', ${visibility}, ${dimension}, ${obs.value}, ${vh}, ${status},
               ${conf}, ${obs.source}, ${obs.source}, COALESCE(${validFrom}::timestamptz, now()), ${validUntil})
       ON CONFLICT (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE dimension IS NOT NULL
       DO NOTHING
-      RETURNING id`;
+      RETURNING id`);
     if (!ins.length) return { action: 'noop', factId: null, supersededId: null };
     const newId = Number(ins[0].id);
 
@@ -2569,8 +2567,8 @@ export class PostgresEngine implements BrainEngine {
         || new Date(validFrom).getTime() >= new Date(current.valid_from).getTime();
       if (forward) {
         // Close the prior row's valid window at the new fact's valid_from (or now()).
-        const closed = await sql`UPDATE facts SET valid_until = COALESCE(${validFrom}::timestamptz, now()), superseded_by = ${newId}
-                   WHERE id = ${current.id} AND valid_until IS NULL${sql.unsafe(ONTOLOGY_SUPERSEDE_GUARD)} RETURNING id`;
+        const closed = await this.autocommit(async sql => await sql`UPDATE facts SET valid_until = COALESCE(${validFrom}::timestamptz, now()), superseded_by = ${newId}
+                   WHERE id = ${current.id} AND valid_until IS NULL${sql.unsafe(ONTOLOGY_SUPERSEDE_GUARD)} RETURNING id`);
         supersededId = closed.length ? Number(current.id) : null;
       }
     }
@@ -2656,18 +2654,19 @@ export class PostgresEngine implements BrainEngine {
     // v0.31.8 (D21): two-branch INSERT-SELECT. Without opts.sourceId, the
     // page-id lookup matches every same-slug page (pre-v0.31.8 behavior).
     // With opts.sourceId, the lookup is source-scoped.
-    if (opts?.sourceId) {
+    const sourceId = opts?.sourceId;
+    if (sourceId) {
       const result = await this.autocommit(async sql => await sql`
         INSERT INTO raw_data (page_id, source, data)
         SELECT id, ${source}, ${sql.json(data as Parameters<typeof sql.json>[0])}
-        FROM pages WHERE slug = ${slug} AND source_id = ${opts.sourceId}
+        FROM pages WHERE slug = ${slug} AND source_id = ${sourceId}
         ON CONFLICT (page_id, source) DO UPDATE SET
           data = EXCLUDED.data,
           fetched_at = now()
         RETURNING id
       `);
       if (result.length === 0) {
-        throw new Error(`putRawData failed: page "${slug}" (source=${opts.sourceId}) not found`);
+        throw new Error(`putRawData failed: page "${slug}" (source=${sourceId}) not found`);
       }
       return;
     }
@@ -3453,7 +3452,9 @@ export class PostgresEngine implements BrainEngine {
 
   // Migration support
   async runMigration(_version: number, sqlStr: string): Promise<void> {
-    await this.autocommit(async sql => await sql.unsafe(sqlStr));
+    // Never rerun: the text may hold several statements and a COMMIT between them. A refusal (25006) reaches the caller.
+    const conn = this.sql;
+    await conn.unsafe(sqlStr);
   }
 
   async getChunksWithEmbeddings(slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
@@ -3705,15 +3706,15 @@ export class PostgresEngine implements BrainEngine {
     return { ...refuseAborted(this.engineSql), executeRaw: (sql, params, opts) => this.executeRawDirect(sql, params, opts) };
   }
   async acquireCycleLock(lockId: string, opts: Parameters<BrainEngine['acquireCycleLock']>[1]) {
-    const held = await retryReadOnlyAutocommit(this.sql, c => cycleLocksImpl.acquireCycleLock(this.engineSqlOn(c), lockId, opts));
+    const held = await cycleLocksImpl.acquireCycleLock(this.engineSql, lockId, opts);
     if (held) noteDirectPoolLease();
     return held;
   }
   async refreshCycleLock(lockId: string, opts: Parameters<BrainEngine['refreshCycleLock']>[1], queryOpts?: { signal?: AbortSignal }) { return cycleLocksImpl.refreshCycleLock(this.directEngineSql, lockId, opts, queryOpts); }
-  async releaseCycleLock(lockId: string, opts: Parameters<BrainEngine['releaseCycleLock']>[1]) { return retryReadOnlyAutocommit(this.sql, c => cycleLocksImpl.releaseCycleLock(this.engineSqlOn(c), lockId, opts)); }
+  async releaseCycleLock(lockId: string, opts: Parameters<BrainEngine['releaseCycleLock']>[1]) { return cycleLocksImpl.releaseCycleLock(this.engineSql, lockId, opts); }
   async readCycleLocks(filter: CycleLockFilter) { return cycleLocksImpl.readCycleLocks(unscopedExecutor(this.engineSql, 'cycle locks: unscoped on master (db-lock selectLockRows)'), filter); }
-  async deleteCycleLock(lockId: string, opts: Parameters<BrainEngine['deleteCycleLock']>[1]) { return retryReadOnlyAutocommit(this.sql, c => cycleLocksImpl.deleteCycleLock(this.engineSqlOn(c), lockId, opts)); }
-  async deleteCycleLockIfStale(lockId: string, opts: Parameters<BrainEngine['deleteCycleLockIfStale']>[1]) { return retryReadOnlyAutocommit(this.sql, c => cycleLocksImpl.deleteCycleLockIfStale(this.engineSqlOn(c), lockId, opts)); }
+  async deleteCycleLock(lockId: string, opts: Parameters<BrainEngine['deleteCycleLock']>[1]) { return cycleLocksImpl.deleteCycleLock(this.engineSql, lockId, opts); }
+  async deleteCycleLockIfStale(lockId: string, opts: Parameters<BrainEngine['deleteCycleLockIfStale']>[1]) { return cycleLocksImpl.deleteCycleLockIfStale(this.engineSql, lockId, opts); }
   /** The page embedding lease: on the engine's own executor, as its `executeRaw` statements ran (page-embedding-lease.ts). */
   takePageEmbeddingLease(leaseId: string, opts: Parameters<BrainEngine['takePageEmbeddingLease']>[1]) { return cycleLocksImpl.takePageEmbeddingLease(refuseAborted(this.autocommitSql), leaseId, opts); }
   renewPageEmbeddingLease(leaseId: string, opts: Parameters<BrainEngine['renewPageEmbeddingLease']>[1]) { return cycleLocksImpl.renewPageEmbeddingLease(refuseAborted(this.autocommitSql), leaseId, opts); }

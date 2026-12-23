@@ -17,7 +17,9 @@ import { reportJobProgress } from './job-progress.ts';
  * and stops starting phases when the job deadline would cut the next one off
  * (using that phase's last measured duration). The next job resumes at the
  * recorded phase. A phase that was running when a job died (timeout or crash)
- * is skipped for the rest of that pass so later phases still run; doctor's
+ * is skipped for the rest of that pass so later phases still run; the row
+ * names it as the resume point too, so finished phases are not repeated.
+ * No phase starts unless the row was read and saved. Doctor's
  * `global_maintenance_timeouts` check reports it and names
  * `gbrain dream --phase <name>` to run it without the job deadline.
  *
@@ -104,8 +106,12 @@ export interface GlobalMaintenanceProgress {
 }
 
 export async function readGlobalMaintenanceProgress(engine: BrainEngine): Promise<GlobalMaintenanceProgress> {
+  try { return parseProgress(await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY)); }
+  catch { return {}; }
+}
+
+function parseProgress(raw: string | null): GlobalMaintenanceProgress {
   try {
-    const raw = await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
     return parsed && typeof parsed === 'object' ? parsed as GlobalMaintenanceProgress : {};
   } catch { return {}; }
@@ -171,7 +177,7 @@ function backoffUntil(key: string, count: number, lastAt: string, floorMin: numb
  * No source_id → uses the legacy global cycle lock; stamps autopilot.last_global_at
  * when a pass completes without a blocking phase so the dispatch gate backs off.
  */
-export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle } = {}): MinionHandler {
+export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle; saveRetryDelaysMs?: readonly number[] } = {}): MinionHandler {
   return async (job) => {
     const cycle = await import('../../cycle.ts');
     const { MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } = cycle;
@@ -192,12 +198,22 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       : MAINTENANCE_PHASES;
     const phases = (requested.length > 0 ? requested : MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
 
-    const progress = await readGlobalMaintenanceProgress(engine);
-    /** The error that kept the progress row from being saved, or null. */
-    const save = async (): Promise<unknown> => {
-      try { await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, JSON.stringify(progress)); return null; }
-      catch (e) { console.warn(`[autopilot-global-maintenance] failed to record progress: ${e instanceof Error ? e.message : String(e)}`); return e ?? new Error('unknown storage error'); }
+    // A failed read stops the job: read as an empty row, it would repeat the finished phases and overwrite the cursor.
+    const progress = parseProgress(await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY));
+    /** Saves one row, trying again after a passing error: what stays unsaved is repeated, and paid for, by a later job. Returns the last error, or null. */
+    const persist = async (key: string, value: () => string, what: string): Promise<unknown> => {
+      const delays = [...(deps.saveRetryDelaysMs ?? [500, 2_000])];
+      for (;;) {
+        try { await engine.setConfig(key, value()); return null; }
+        catch (e) {
+          console.warn(`[autopilot-global-maintenance] failed to ${what}: ${e instanceof Error ? e.message : String(e)}`);
+          const delayMs = delays.shift();
+          if (delayMs === undefined || job.signal?.aborted) return e ?? new Error('unknown storage error');
+          await new Promise(resolve => setTimeout(resolve, delayMs));
+        }
+      }
     };
+    const save = () => persist(GLOBAL_MAINTENANCE_PROGRESS_KEY, () => JSON.stringify(progress), 'record progress');
     progress.durations ??= {};
     progress.timeouts ??= {};
     progress.skip_this_pass ??= [];
@@ -302,9 +318,16 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       }
       progress.running_phase = phase;
       progress.running_job = runToken;
-      // Without the saved row the next job repeats finished phases and pays for them again, so nothing starts.
+      progress.next_phase = phase; // a job that dies from here on resumes at this phase, not at the finished ones
+      // Nothing starts without the saved row: the next job would repeat finished phases and pay for them again.
       const unsaved = await save();
-      if (unsaved) return stopRun(unsaved, phase);
+      if (unsaved) {
+        // The phase never ran and the pass has not failed: the last try stores that, so the next job starts right here.
+        progress.running_phase = undefined;
+        progress.running_job = undefined;
+        await save();
+        throw unsaved;
+      }
       await reportJobProgress(job, { phase, phase_index: i, phase_count: phases.length, started_at: new Date().toISOString() });
       let report: CycleReport;
       try {
@@ -387,7 +410,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       progress.next_phase = undefined;
       progress.skip_this_pass = [];
     }
-    let writeFailure = await save();
+    let writeFailure: unknown = await save();
 
     const totals = { ...(reports[0]?.totals ?? {}) } as CycleReport['totals'];
     for (const report of reports.slice(1)) {
@@ -420,13 +443,9 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     if (passComplete && !progress.pass_failed && reports.length > 0
       && (status === 'ok' || status === 'clean' || status === 'partial')
       && report.reason !== 'aborted' && report.reason !== 'lock_stolen') {
-      try {
-        await engine.setConfig(LAST_GLOBAL_AT_KEY, new Date().toISOString());
-        stamped = true;
-      } catch (e) {
-        console.warn(`[autopilot-global-maintenance] failed to stamp last_global_at: ${e instanceof Error ? e.message : String(e)}`);
-        writeFailure ??= e;
-      }
+      const unstamped = await persist(LAST_GLOBAL_AT_KEY, () => new Date().toISOString(), 'stamp last_global_at');
+      stamped = unstamped === null;
+      writeFailure ??= unstamped;
     }
     if (writeFailure) {
       // The phases ran, but the next job cannot see it: never a success (cycle.ts does the same for a source's stamp).

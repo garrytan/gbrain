@@ -221,5 +221,8 @@ describe('#5001 importCodeFile persists the module-chunk edges (shared edge mapp
       { from_chunk_id: 2, to_chunk_id: null, from_symbol_qualified: 'f::__module__', to_symbol_qualified: 'b', edge_type: 'calls', source_id: 'src1', edge_metadata: { member_call: true } },
     ]);
     expect(mapCodeEdges(edges, source, [{ id: 1, startLine: 1, endLine: 3, symbol_name_qualified: null }], 'src1')).toEqual([]);
+    // A symbol over an index entry's size would refuse the whole file's graph; only that edge is dropped.
+    const long = [{ callSiteByteOffset: 0, toSymbol: `data:${'x'.repeat(5_000)}.f`, edgeType: 'calls' as const }, edges[1]!];
+    expect(mapCodeEdges(long, source, ranges, 'src1').map(edge => edge.to_symbol_qualified)).toEqual(['b']);
   });
 });

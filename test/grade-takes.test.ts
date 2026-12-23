@@ -642,12 +642,29 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     (engine as unknown as Record<string, unknown>).setConfig = async () => { throw new Error('cannot execute INSERT in a read-only transaction'); };
     let judgeCalls = 0;
     const result = await runPhaseGradeTakes(buildCtx(engine), {
+      saveRetryDelaysMs: [0, 0],
       evidenceRetriever: async () => 'ev',
       judge: async () => { judgeCalls += 1; throw new JudgeParseError({ responseChars: 3 }); },
     });
     expect(judgeCalls).toBe(1);
     expect(result.status).toBe('warn');
     expect((result.details.warnings as string[]).join('\n')).toContain('could not be saved: cannot execute INSERT in a read-only transaction');
+  });
+
+  test('a backoff save that fails once is tried again, so no take is paid for twice', async () => {
+    const { JudgeParseError } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const { engine } = buildMockEngine({ takes: [buildTake({ id: 911, sinceDate: '2025-01-01' }), buildTake({ id: 912, sinceDate: '2025-01-01' })] });
+    const store = new Map<string, string>();
+    let saves = 0;
+    (engine as unknown as Record<string, unknown>).getConfig = async (k: string) => store.get(k) ?? null;
+    (engine as unknown as Record<string, unknown>).setConfig = async (k: string, v: string) => { if (++saves === 1) throw new Error('could not serialize access'); store.set(k, v); };
+    const judged: number[] = [];
+    const run = (nowMs: number) => runPhaseGradeTakes(buildCtx(engine), { nowMs, saveRetryDelaysMs: [0, 0],
+      evidenceRetriever: async () => 'ev', judge: async ({ take }) => { judged.push(take.id); throw new JudgeParseError({ responseChars: 3 }); } });
+    const start = Date.parse('2026-06-01T00:00:00.000Z');
+    await run(start);
+    await run(start + 3_600_000);
+    expect(judged.sort()).toEqual([911, 912]);
   });
 
   test('exponential parse-failure backoff progresses 24h -> 48h -> 96h -> parked at attempt 4, skips retrieval during cooldown/parking, and resets on model change', async () => {

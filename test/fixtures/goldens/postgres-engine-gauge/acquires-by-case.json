@@ -346,15 +346,9 @@
     "markSourceSynced#default": {
       "raw": 1
     },
-    "mergeOntologyFact#corroborate": {
-      "tx": 1
-    },
-    "mergeOntologyFact#insert": {
-      "tx": 1
-    },
-    "mergeOntologyFact#supersede": {
-      "tx": 1
-    },
+    "mergeOntologyFact#corroborate": {},
+    "mergeOntologyFact#insert": {},
+    "mergeOntologyFact#supersede": {},
     "migrateFactsToCanonical#default": {
       "raw": 1
     },

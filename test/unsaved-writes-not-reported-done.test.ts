@@ -6,12 +6,15 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { LAST_GLOBAL_AT_KEY } from '../src/core/cycle.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { enrichEntity } from '../src/core/enrichment-service.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importCodeFile } from '../src/core/import-file.ts';
 import { GLOBAL_MAINTENANCE_PROGRESS_KEY, makeAutopilotGlobalMaintenanceHandler } from '../src/core/minions/handlers/autopilot-global-maintenance.ts';
+import { drainProjections } from '../src/core/page-state/projections.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { waitFor } from './helpers/wait-for.ts';
 
 const refusal = () => Object.assign(new Error('cannot execute INSERT in a read-only transaction'), { code: '25006' });
 let engine: PGLiteEngine;
@@ -31,15 +34,42 @@ describe('importCodeFile', () => {
   const code = 'export function alpha() { return beta(); }\n\nexport function beta() { return 1; }\n';
   const edges = async () => (await engine.executeRaw('SELECT id FROM code_edges_symbol')).length;
 
-  test('a refused call graph fails the file and leaves no page, so the next import is not skipped', async () => {
+  test('a refused call graph keeps the page and is queued with it, and the queue rebuilds the graph', async () => {
     const spy = spyOn(PGLiteEngine.prototype, 'addCodeEdges').mockRejectedValue(refusal());
     spies.push(spy);
-    await expect(importCodeFile(engine, 'src/x.ts', code, { noEmbed: true })).rejects.toMatchObject({ code: '25006' });
-    expect(spy).toHaveBeenCalled();
-    expect(await engine.getPage('src-x-ts')).toBeNull();
-    spy.mockRestore();
     expect((await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true })).status).toBe('imported');
+    expect(spy).toHaveBeenCalled();
+    expect(await engine.getPage('src-x-ts')).not.toBeNull();
+    expect(await engine.executeRaw('SELECT slug, reason FROM page_projection_jobs')).toEqual([{ slug: 'src-x-ts', reason: 'code_graph_failed' }]);
+    spy.mockRestore();
+    expect(await drainProjections(engine)).toMatchObject({ rebuilt: 1, remaining: 0 });
     expect(await edges()).toBe(1);
+  });
+
+  test('a graph that fails on the server rolls back alone, and the vectors just bought are kept', async () => {
+    await engine.executeRaw(`CREATE FUNCTION refuse_edge() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'could not serialize access' USING ERRCODE='40001'; END $f$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_edge BEFORE INSERT ON code_edges_symbol FOR EACH ROW EXECUTE FUNCTION refuse_edge()');
+    let bought = 0;
+    configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { bought += values.length; return { values, embeddings: values.map(() => Array.from({ length: 1536 }, () => 0.1)), usage: { tokens: 1 }, warnings: [] }; }) as never);
+    const vectors = async () => (await engine.executeRaw('SELECT id FROM content_chunks WHERE embedding IS NOT NULL')).length;
+    try {
+      await importCodeFile(engine, 'src/x.ts', code, {});
+      expect(await edges()).toBe(0);
+      const paid = bought;
+      expect(paid).toBeGreaterThan(0);
+      expect(await vectors()).toBe(paid);
+      await engine.executeRaw('DROP FUNCTION refuse_edge() CASCADE');
+      await drainProjections(engine);
+      expect(await edges()).toBe(1);
+      expect(await vectors()).toBe(paid);
+      expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('skipped');
+      expect(bought).toBe(paid);
+    } finally {
+      __setEmbedTransportForTests(null);
+      resetGateway();
+      await engine.executeRaw('DROP FUNCTION IF EXISTS refuse_edge() CASCADE');
+    }
   });
 
   test('a changed file replaces its call graph', async () => {
@@ -70,7 +100,7 @@ describe('autopilot-global-maintenance', () => {
     return { schema_version: '1', timestamp: '', duration_ms: 1, status: 'ok', brain_dir: null, totals: {},
       phases: opts.phases.map(phase => ({ phase, status: 'ok', duration_ms: 1, summary: '', details: {} })) };
   };
-  const run = () => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never })({ id: 1, attempts_made: 0,
+  const run = (attempt = 0) => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [0, 0] })({ id: 1, attempts_made: attempt,
     data: { repoPath: '/tmp', phases: ['orphans', 'purge'] } } as never) as Promise<any>;
   /** Refuses the setConfig calls `refuses` picks. */
   const refuseConfig = (refuses: (key: string, value: string) => boolean) => {
@@ -91,8 +121,39 @@ describe('autopilot-global-maintenance', () => {
     await expect(run()).rejects.toMatchObject({ code: '25006' });
     expect(ran).toEqual(['orphans']);
     refuse = false;
-    await run();
+    expect(await run(1)).toMatchObject({ status: 'ok' });
     expect(ran).toEqual(['orphans', 'purge']);
+    expect(await engine.getConfig(LAST_GLOBAL_AT_KEY)).not.toBeNull();
+  });
+
+  test('a save that fails twice in a row is tried again, and the pass finishes', async () => {
+    let failures = 2;
+    refuseConfig((key, value) => key === GLOBAL_MAINTENANCE_PROGRESS_KEY && JSON.parse(value).running_phase === 'purge' && failures-- > 0);
+    expect(await run()).toMatchObject({ status: 'ok' });
+    expect(ran).toEqual(['orphans', 'purge']);
+    expect(await engine.getConfig(LAST_GLOBAL_AT_KEY)).not.toBeNull();
+  });
+
+  test('a job that dies in a phase leaves the cursor there: the next job repeats no finished phase', async () => {
+    const died = makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: (async (e: unknown, o: { phases: string[] }) => {
+      if (o.phases[0] === 'purge') return new Promise(() => undefined);
+      return runCycle(e, o);
+    }) as never })({ id: 1, attempts_made: 0, data: { repoPath: '/tmp', phases: ['orphans', 'purge', 'embed'] } } as never);
+    void died;
+    await waitFor(async () => JSON.parse((await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY)) ?? '{}').running_phase === 'purge', { timeoutMs: 10_000, label: 'purge started' });
+    await makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never })({ id: 1, attempts_made: 1, data: { repoPath: '/tmp', phases: ['orphans', 'purge', 'embed'] } } as never);
+    expect(ran).toEqual(['orphans', 'embed']);
+  });
+
+  test('a progress row that cannot be read stops the job instead of starting the pass again', async () => {
+    await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, JSON.stringify({ next_phase: 'purge' }));
+    const original = engine.getConfig.bind(engine);
+    const spy = spyOn(engine, 'getConfig').mockImplementation(async key => { if (key === GLOBAL_MAINTENANCE_PROGRESS_KEY) throw new Error('connection lost'); return original(key); });
+    spies.push(spy);
+    await expect(run()).rejects.toThrow('connection lost');
+    expect(ran).toEqual([]);
+    spy.mockRestore();
+    expect(JSON.parse((await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY))!)).toEqual({ next_phase: 'purge' });
   });
 
   test('is partial, not ok, when the finished pass cannot be stamped', async () => {
@@ -117,16 +178,13 @@ describe('autopilot-global-maintenance', () => {
 
 describe('PostgresEngine writes on its pool', () => {
   const WRITE = /`\s*(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|ALTER|DROP)\b/;
-  /** Members whose tagged writes run only on a transaction handle. */
-  const IN_TRANSACTION = new Set(['mergeOntologyFact']);
-
   /** Every tagged-template write outside `this.autocommit(...)`, as `member: statement`. */
   function unprotected(source: string): string[] {
     const found: string[] = [];
     let member = '';
     for (const line of source.replace(/`\s*\n\s*/g, '`').split('\n')) {
       member = /^ {2}(?:private |protected |async |get )*(\w+)(?:<[^(]*>)?\(/.exec(line)?.[1] ?? member;
-      if (/\bsql(?:<[^`]*>)?`/.test(line) && WRITE.test(line) && !line.includes('this.autocommit(') && !IN_TRANSACTION.has(member)) found.push(`${member}: ${line.trim().slice(0, 80)}`);
+      if (/\bsql(?:<[^`]*>)?`/.test(line) && WRITE.test(line) && !line.includes('this.autocommit(')) found.push(`${member}: ${line.trim().slice(0, 80)}`);
     }
     return found;
   }
@@ -136,7 +194,7 @@ describe('PostgresEngine writes on its pool', () => {
     expect(unprotected('  async good(): Promise<void> {\n    await this.autocommit(async sql => await sql`\n      INSERT INTO t VALUES (1)`);\n  }')).toEqual([]);
   });
 
-  test('all go through the read-only retry or a transaction', () => {
+  test('all go through the read-only retry', () => {
     expect(unprotected(readFileSync(new URL('../src/core/postgres-engine.ts', import.meta.url), 'utf8'))).toEqual([]);
   });
 });

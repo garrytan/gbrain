@@ -908,11 +908,7 @@
       "mergeOntologyFact": {
         "corroborate": [
           {
-            "event": "begin",
-            "lane": "tx"
-          },
-          {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -922,7 +918,7 @@
             "textSha256": "b5e12b3a6e5e10bb176800066834ee4de22a49bcaf8a3b19212a41a3924ecce8"
           },
           {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -935,7 +931,7 @@
             "textSha256": "9010e048d58921126b1c54bae3e2105ee2070e30111eefb5738aa5f0c1b23ac8"
           },
           {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -954,19 +950,11 @@
             ],
             "sql": "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, valid_from, valid_until, expired_at, consolidated_into) VALUES ($1, $2, $3, 'fact', $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::timestamptz, now()), $13, now(), $14) ON CONFLICT (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE dimension IS NOT NULL DO NOTHING RETURNING id",
             "textSha256": "eee69b1f24c9d807286751d465e4c3554a02c791c005f44910b9051ff154b27e"
-          },
-          {
-            "event": "commit",
-            "lane": "tx"
           }
         ],
         "insert": [
           {
-            "event": "begin",
-            "lane": "tx"
-          },
-          {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -976,7 +964,7 @@
             "textSha256": "b5e12b3a6e5e10bb176800066834ee4de22a49bcaf8a3b19212a41a3924ecce8"
           },
           {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -994,19 +982,11 @@
             ],
             "sql": "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status, confidence, source, source_markdown_slug, valid_from, valid_until) VALUES ($1, $2, $3, 'fact', $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::timestamptz, now()), $13) ON CONFLICT (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE dimension IS NOT NULL DO NOTHING RETURNING id",
             "textSha256": "e4dc11b7834659b03a715161d988838ae5f07aa3cdaa8bb1982a4545085ab9d4"
-          },
-          {
-            "event": "commit",
-            "lane": "tx"
           }
         ],
         "supersede": [
           {
-            "event": "begin",
-            "lane": "tx"
-          },
-          {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -1016,7 +996,7 @@
             "textSha256": "b5e12b3a6e5e10bb176800066834ee4de22a49bcaf8a3b19212a41a3924ecce8"
           },
           {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "string",
               "string",
@@ -1036,7 +1016,7 @@
             "textSha256": "e4dc11b7834659b03a715161d988838ae5f07aa3cdaa8bb1982a4545085ab9d4"
           },
           {
-            "lane": "tx",
+            "lane": "pool",
             "params": [
               "null",
               "number",
@@ -1044,10 +1024,6 @@
             ],
             "sql": "UPDATE facts SET valid_until = COALESCE($1::timestamptz, now()), superseded_by = $2 WHERE id = $3 AND valid_until IS NULL AND (CASE trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) <= (CASE COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown') WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) RETURNING id",
             "textSha256": "4218a76afc44d5d7726c406411a296b2610a7a0cdab505911e0af63de082e291"
-          },
-          {
-            "event": "commit",
-            "lane": "tx"
           }
         ]
       },

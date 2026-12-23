@@ -7,7 +7,7 @@
  * text is the text `db-lock.ts` ran on PGLite (positional parameters); Postgres ran the same statements as tagged
  * templates, so the two engines now share one copy. Only the transport differs and stays with each engine:
  *
- *   acquire / release / delete   Postgres runs them through `retryReadOnlyAutocommit` on the transaction pool
+ *   acquire / release / delete   Postgres runs them on `engineSql`, which retries on the transaction pool
  *                                (a pooler that inherited a read-only default), PGLite on its database handle.
  *   renew                        Postgres routes it to the direct session pool (`executeRawDirect`, #1794) so a
  *                                pooler exhaustion cannot kill the heartbeat; the caller's AbortSignal cancels the

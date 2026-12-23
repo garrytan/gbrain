@@ -7,6 +7,10 @@ import { credentialSafeProjection } from './credential-projection.ts';
 import { isEmbedSkipped } from './embed-skip.ts';
 import { isQuarantined } from './quarantine.ts';
 
+/** Both symbols of an edge are B-tree keys, whose entries end at 2,704 bytes; a longer "name" (a module imported from a data: URL) is no symbol anyone looks up. */
+const MAX_SYMBOL_BYTES = 1024;
+const indexable = (symbol: string) => Buffer.byteLength(symbol) <= MAX_SYMBOL_BYTES;
+
 export async function prepareCodeChunks(page: { compiled_truth: string; frontmatter?: Record<string, unknown> | null }, path: string) {
   const content = credentialSafeProjection(sanitizeRemoteBody(page.compiled_truth));
   const prepared = isEmbedSkipped(page.frontmatter) || isQuarantined(page.frontmatter)
@@ -36,9 +40,9 @@ export async function installCodeChunkEdges(engine: BrainEngine, slug: string, s
 }
 
 /**
- * The one mapping from extracted call sites to `code_edges_symbol` rows, written by `installCodeChunkEdges`. An edge hangs on the innermost persisted chunk
- * whose line range holds the call site; a site in a chunk with no id or no qualified symbol (a `merged` run) is
- * dropped. #5001: a site in a top-level statement lands on the file's `__module__` chunk. `source_id` is stamped from
+ * The one mapping from extracted call sites to `code_edges_symbol` rows, written by `installCodeChunkEdges`. An edge
+ * hangs on the innermost persisted chunk whose line range holds the call site; a site in a chunk with no id or no
+ * qualified symbol (a `merged` run) is dropped, and so is an edge with a symbol too long to index. #5001: a site in a top-level statement lands on the file's `__module__` chunk. `source_id` is stamped from
  * the normalized import source ('default' for an unscoped import, never null): `getCallersOf` / `getCalleesOf` add
  * `AND source_id = <scoped>` under a worktree pin or `--source`, and a NULL stamp matched nothing.
  */
@@ -50,7 +54,7 @@ export function mapCodeEdges(edges: ExtractedEdge[], content: string,
   for (const edge of edges) {
     const index = locate(edge.callSiteByteOffset);
     const from = index === null ? undefined : ranges[index];
-    if (!from?.id || !from.symbol_name_qualified) continue;
+    if (!from?.id || !from.symbol_name_qualified || !indexable(from.symbol_name_qualified) || !indexable(edge.toSymbol)) continue;
     out.push({ from_chunk_id: from.id, to_chunk_id: null, from_symbol_qualified: from.symbol_name_qualified,
       to_symbol_qualified: edge.toSymbol, edge_type: edge.edgeType, source_id: sourceId,
       ...(edge.memberCall ? { edge_metadata: { member_call: true } } : {}) });

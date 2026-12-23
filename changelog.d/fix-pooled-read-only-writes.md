@@ -5,11 +5,11 @@ important: data-loss
 **Writes now get through on a pooled Postgres connection another program left read-only, and work whose result was not saved is no longer reported as done.**
 
 ### Fixed
-- A pooler such as Supabase's shares its server connections, and a plain `SET default_transaction_read_only = on` from any other program stays on them. GBrain already worked around that for part of its writes. Now every single write the engine sends does: saving settings, links, timeline entries, page deletion, source settings, the ingest log, stored connector data and call graphs. If the database really is read-only, the write still stops with `connection_inherited_read_only`.
-- Importing a code file saves its call graph together with the page. Before, the page could be saved without it, and because the file looked unchanged, later imports skipped it and its callers and callees stayed missing.
-- Brain-wide maintenance starts no phase when it can't save its progress, because the next run would repeat that work and pay for it again. A run that can't save that it finished ends as `partial` instead of `ok`.
-- Grading predictions stops after an unreadable model answer when the waiting time before the next try can't be saved. Before, the next run paid for the same answer again.
-- A changed fact about a person or company (`role`, `employer` and so on) and the end date of the fact it replaces are saved together, so an interruption no longer leaves both open.
+- A pooler such as Supabase's shares its server connections, and a plain `SET default_transaction_read_only = on` from any other program stays on them. GBrain already worked around that for part of its writes. Now every single write the engine sends does: saving settings, links, timeline entries, page deletion, source settings, the ingest log, stored connector data and call graphs. If the database really is read-only, the write still stops with `connection_inherited_read_only`. Setting up or upgrading the schema over such a connection also still stops with that error.
+- Importing a code file saves its call graph together with the page. If only the call graph can't be saved, it is queued and rebuilt from the stored page, without new embedding calls. Before, the page could be saved without it, and because the file looked unchanged, later imports skipped it and its callers and callees stayed missing.
+- A call to a name over 1 KB, such as a module imported from a `data:` URL, no longer costs a code file its whole call graph. Only that call is left out.
+- Brain-wide maintenance starts no phase when it can't read or save its progress, because the next run would repeat that work and pay for it again. It tries a refused save three times first. A run that can't save that it finished ends as `partial` instead of `ok`, and a job that dies no longer makes the next one repeat the finished phases.
+- Grading predictions stops after an unreadable model answer when the waiting time before the next try can't be saved after three tries. Before, the next run paid for the same answer again.
 - A link that couldn't be saved while reading promises from email is logged and counted as `links_failed`. Entity extraction stops when the database refuses its links or timeline entries, instead of going on without them.
 
 ### For users of a shared Postgres pooler

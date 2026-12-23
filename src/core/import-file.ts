@@ -1410,8 +1410,18 @@ export async function importCodeFile(
     await tx.setChunkerVersion(slug, MARKDOWN_CHUNKER_VERSION, txOpts);
     await sealPageTextProjection(tx, slug, txOpts.sourceId);
     // The call graph commits with the page: edges written afterwards could fail alone, and the unchanged content hash then
-    // skipped the file on every later import, so its callers and callees stayed missing.
-    await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
+    // skipped the file on every later import, so its callers and callees stayed missing. A prepared apply fails whole; it
+    // calls no provider. Here the transaction holds vectors just paid for, so a refused graph leaves the page and its
+    // vectors, and the projection queue rebuilds the graph from the stored page.
+    if (opts.prepare) await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
+    else {
+      try {
+        await tx.transaction(graph => installCodeChunkEdges(graph, slug, txOpts.sourceId, code));
+      } catch (error) {
+        await queuePageProjection(tx, txOpts.sourceId, slug, 'code_graph_failed');
+        console.warn(`[gbrain] call graph of ${slug} not saved; queued for gbrain projections drain: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     // Read-back inside the transaction, as the markdown path does (#6011): a page is not written until it reads back,
     // and a concurrent writer that commits after this transaction can no longer fail an import that committed.
     if (!opts.prepare) await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile');

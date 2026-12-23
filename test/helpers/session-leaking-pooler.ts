@@ -42,7 +42,7 @@ async function connectServer(url: URL, onMessages: (server: ServerConn, batch: A
   await new Promise<void>((resolve, reject) => {
     let ready = false, clientFirst = '';
     server.sock.once('close', () => reject(new Error('server connection closed during login')));
-    server.sock.on('data', data => {
+    server.sock.on('data', (data: Buffer) => {
       server.buf = Buffer.concat([server.buf, data]);
       const batch: Array<{ type: string; raw: Buffer }> = [];
       for (const { type, raw } of messages(server)) {
@@ -109,7 +109,7 @@ export async function startSessionLeakingPooler(databaseUrl: string, servers = 1
       client.server.unanswered++;
       client.server.sock.write(message('Q', Buffer.from('ROLLBACK\0')));
     });
-    sock.on('data', data => {
+    sock.on('data', (data: Buffer) => {
       client.buf = Buffer.concat([client.buf, data]);
       while (!client.started && client.buf.length >= 8) {
         const length = client.buf.readInt32BE(0);

@@ -2799,34 +2799,34 @@
       },
       "mergeOntologyFact#corroborate": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "mergeOntologyFact#insert": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "mergeOntologyFact#supersede": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
