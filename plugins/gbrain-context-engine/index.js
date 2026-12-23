@@ -40,22 +40,26 @@ function configSwitch(key) {
 function switchWord(key, raw) {
   const word = onOffWord(raw);
   const entry = configSwitch(key);
-  if (raw == null || raw.trim() === "" || word === false || !entry?.stored_on)
+  if (raw == null || word === false || !entry?.stored_on)
     return word;
-  if (entry.stored_on.includes(entry.any_case ? raw.trim().toLowerCase() : raw))
+  const lower = raw.toLowerCase();
+  if (entry.stored_on.includes(entry.any_case === "trimmed" ? lower.trim() : entry.any_case ? lower : raw))
     return true;
   return entry.held === "unset" ? undefined : false;
 }
 async function readSwitch(engine, key, fallback) {
   return switchWord(key, await engine.getConfig(key)) ?? fallback;
 }
-var ON_WORDS, OFF_WORDS, ON_OFF, TRUE_ONLY, SEARCH_WORDS, plain = (...keys) => Object.fromEntries(keys.map((key) => [key, {}])), paid = (costs, more = {}) => ({ costs, ...more }), CONFIG_SWITCHES, SWITCH_FAMILIES;
+var ON_WORDS, OFF_WORDS, ON_OFF, TRUE_ONLY, SEARCH_WORDS, plain = (...keys) => Object.fromEntries(keys.map((key) => [key, {}])), paid = (costs, more = {}) => ({ costs, ...more }), REMOTE_PRIVACY, CONFIG_SWITCHES, SWITCH_FAMILIES;
 var init_config_switches = __esm(() => {
   ON_WORDS = ["true", "1", "yes", "on"];
   OFF_WORDS = ["false", "0", "no", "off"];
   ON_OFF = { spelling: ["on", "off"] };
   TRUE_ONLY = { stored_on: ["true"] };
   SEARCH_WORDS = { stored_on: ["true", "1"], any_case: true };
+  REMOTE_PRIVACY = [
+    ["search.remote_private_pages", { stored_on: ["visible", "true", "1"], spelling: ["visible", "private"] }]
+  ];
   CONFIG_SWITCHES = {
     "autopilot.auto_drain.enabled": paid("autopilot pays your chat model to extract atoms from new pages, up to its daily cap"),
     "cycle.standing_questions.enabled": paid("the nightly cycle pays your chat model to answer pinned questions again"),
@@ -65,7 +69,7 @@ var init_config_switches = __esm(() => {
     "cycle.enrich_thin.enabled": paid("the nightly cycle pays your chat model to fill thin pages"),
     "takes.auto_embed": paid("new takes are embedded with your embedding provider"),
     "dream.synthesize.enabled": paid("each night your chat model writes pages from new transcripts", { ...TRUE_ONLY, held: "unset" }),
-    "dream.synthesize.conversation_pages": paid("imported conversations are also given to nightly synthesis, which pays your chat model", { ...TRUE_ONLY, any_case: true, held: "unset" }),
+    "dream.synthesize.conversation_pages": paid("imported conversations are also given to nightly synthesis, which pays your chat model", { ...TRUE_ONLY, any_case: "trimmed", held: "unset" }),
     "dream.patterns.enabled": paid("the nightly cycle pays your chat model to look for patterns", TRUE_ONLY),
     "dream.drift.enabled": paid("the nightly cycle pays your chat model to recheck takes", TRUE_ONLY),
     "dream.auto_think.enabled": paid("the nightly cycle pays your chat model to answer your saved questions", TRUE_ONLY),
@@ -78,7 +82,7 @@ var init_config_switches = __esm(() => {
     "autopilot.nightly_quality_probe.enabled": paid("autopilot runs a paid quality test each night", TRUE_ONLY),
     "autopilot.conversation_parser_probe.enabled": paid("autopilot runs a paid parser test each night", TRUE_ONLY),
     "takes.bootstrap_enabled": paid("a takes bootstrap run sends your pages to your chat model", { stored_on: ["true", "1"] }),
-    "dedupe.exa": paid("gbrain dedupe --exa pays Exa for web searches", { stored_on: ["on"], any_case: true, spelling: ["on", "off"] }),
+    "dedupe.exa": paid("gbrain dedupe --exa pays Exa for web searches", { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] }),
     embedding_image_ocr: paid("text in imported images is read by a paid model", TRUE_ONLY),
     embedding_multimodal: paid("imported images are embedded with your multimodal provider", TRUE_ONLY),
     "search.reranker.enabled": paid("searches send their results to your reranker", SEARCH_WORDS),
@@ -93,17 +97,17 @@ var init_config_switches = __esm(() => {
     "fences.repair.llm": paid("fence repair may ask your chat model, up to its daily cap"),
     "access.owner_reads_restricted": { stored_on: ["1"], spelling: ["1", "0"] },
     "access.members_read_lineage": { stored_on: ["1"], spelling: ["1", "0"] },
-    "search.remote_private_pages": { stored_on: ["visible", "true", "1"], spelling: ["visible", "private"] },
+    ...Object.fromEntries(REMOTE_PRIVACY),
     "mcp.publish_skills": TRUE_ONLY,
     "mcp.publish_advisor": TRUE_ONLY,
     "mcp.publish_episodes": TRUE_ONLY,
     "mcp.publish_memory_settings": TRUE_ONLY,
-    "apple_contacts.destructive_writes": { stored_on: ["on"], any_case: true, spelling: ["on", "off"] },
-    "apple_contacts.enrich.create_cards": { stored_on: ["true", "on"], any_case: true },
+    "apple_contacts.destructive_writes": { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] },
+    "apple_contacts.enrich.create_cards": { stored_on: ["true", "on"], any_case: "trimmed" },
     "dream.auto_think.allow_unpriced": TRUE_ONLY,
     "dream.auto_think.auto_commit": TRUE_ONLY,
     "dream.drift.auto_update": TRUE_ONLY,
-    "sync.apply_held_deletions": { stored_on: ["true"], any_case: true },
+    "sync.apply_held_deletions": { stored_on: ["true"], any_case: "trimmed" },
     "context.at_risk": ON_OFF,
     "graph.edge_validity": ON_OFF,
     "google_contacts.identity_links": ON_OFF,
@@ -120,7 +124,7 @@ var init_config_switches = __esm(() => {
     [/^minions\.coalesce_params\..+$/, {}],
     [/^persistence\.adopt_local_edits\.source\..+$/, {}],
     [/^sources\.auto_reconcile\.source\..+$/, {}],
-    [/^sync\.apply_held_deletions\.source\..+$/, { stored_on: ["true"], any_case: true }]
+    [/^sync\.apply_held_deletions\.source\..+$/, { stored_on: ["true"], any_case: "trimmed" }]
   ];
 });
 

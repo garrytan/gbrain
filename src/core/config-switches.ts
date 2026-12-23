@@ -17,9 +17,9 @@ export interface ConfigSwitch {
   costs?: string;
   /** The stored words that turn it on, written exactly so. Absent: every on word does. */
   stored_on?: readonly string[];
-  /** The stored words count in any case, as they did for the reader of the release that stored them. */
-  any_case?: true;
-  /** What another stored on word reads as: `off` (the default) or `unset` (the setting's own default). */
+  /** The stored words count in any case, or in any case and with spaces around them, as they did for the reader of the release that stored them. */
+  any_case?: true | 'trimmed';
+  /** What any other stored value that is no off word reads as, a blank one included: `off` (the default) or `unset` (the setting's own default). */
   held?: 'off' | 'unset';
   /** The spelling `config set` stores, on first; `true` and `false` when absent. */
   spelling?: readonly [on: string, off: string];
@@ -58,7 +58,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   'takes.auto_embed': paid('new takes are embedded with your embedding provider'),
   // Paid work that a stored on word other than these did not start.
   'dream.synthesize.enabled': paid('each night your chat model writes pages from new transcripts', { ...TRUE_ONLY, held: 'unset' }),
-  'dream.synthesize.conversation_pages': paid('imported conversations are also given to nightly synthesis, which pays your chat model', { ...TRUE_ONLY, any_case: true, held: 'unset' }),
+  'dream.synthesize.conversation_pages': paid('imported conversations are also given to nightly synthesis, which pays your chat model', { ...TRUE_ONLY, any_case: 'trimmed', held: 'unset' }),
   'dream.patterns.enabled': paid('the nightly cycle pays your chat model to look for patterns', TRUE_ONLY),
   'dream.drift.enabled': paid('the nightly cycle pays your chat model to recheck takes', TRUE_ONLY),
   'dream.auto_think.enabled': paid('the nightly cycle pays your chat model to answer your saved questions', TRUE_ONLY),
@@ -71,7 +71,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   'autopilot.nightly_quality_probe.enabled': paid('autopilot runs a paid quality test each night', TRUE_ONLY),
   'autopilot.conversation_parser_probe.enabled': paid('autopilot runs a paid parser test each night', TRUE_ONLY),
   'takes.bootstrap_enabled': paid('a takes bootstrap run sends your pages to your chat model', { stored_on: ['true', '1'] }),
-  'dedupe.exa': paid('gbrain dedupe --exa pays Exa for web searches', { stored_on: ['on'], any_case: true, spelling: ['on', 'off'] }),
+  'dedupe.exa': paid('gbrain dedupe --exa pays Exa for web searches', { stored_on: ['on'], any_case: 'trimmed', spelling: ['on', 'off'] }),
   embedding_image_ocr: paid('text in imported images is read by a paid model', TRUE_ONLY),
   embedding_multimodal: paid('imported images are embedded with your multimodal provider', TRUE_ONLY),
   'search.reranker.enabled': paid('searches send their results to your reranker', SEARCH_WORDS),
@@ -91,10 +91,10 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   'access.members_read_lineage': { stored_on: ['1'], spelling: ['1', '0'] },
   ...Object.fromEntries(REMOTE_PRIVACY),
   'mcp.publish_skills': TRUE_ONLY, 'mcp.publish_advisor': TRUE_ONLY, 'mcp.publish_episodes': TRUE_ONLY, 'mcp.publish_memory_settings': TRUE_ONLY,
-  'apple_contacts.destructive_writes': { stored_on: ['on'], any_case: true, spelling: ['on', 'off'] },
-  'apple_contacts.enrich.create_cards': { stored_on: ['true', 'on'], any_case: true },
+  'apple_contacts.destructive_writes': { stored_on: ['on'], any_case: 'trimmed', spelling: ['on', 'off'] },
+  'apple_contacts.enrich.create_cards': { stored_on: ['true', 'on'], any_case: 'trimmed' },
   'dream.auto_think.allow_unpriced': TRUE_ONLY, 'dream.auto_think.auto_commit': TRUE_ONLY, 'dream.drift.auto_update': TRUE_ONLY,
-  'sync.apply_held_deletions': { stored_on: ['true'], any_case: true },
+  'sync.apply_held_deletions': { stored_on: ['true'], any_case: 'trimmed' },
   // Documented with on and off.
   'context.at_risk': ON_OFF, 'graph.edge_validity': ON_OFF, 'google_contacts.identity_links': ON_OFF, 'pages.segmented_storage': ON_OFF,
   'recall.confidence_weighting': ON_OFF, 'recall.group_by_entity': ON_OFF, 'rules.session_start': ON_OFF, 'search.use_chunk_fts': ON_OFF,
@@ -139,19 +139,20 @@ const SWITCH_FAMILIES: ReadonlyArray<readonly [RegExp, ConfigSwitch]> = [
   [/^minions\.coalesce_params\..+$/, {}],
   [/^persistence\.adopt_local_edits\.source\..+$/, {}],
   [/^sources\.auto_reconcile\.source\..+$/, {}],
-  [/^sync\.apply_held_deletions\.source\..+$/, { stored_on: ['true'], any_case: true }],
+  [/^sync\.apply_held_deletions\.source\..+$/, { stored_on: ['true'], any_case: 'trimmed' }],
 ];
 
 export function configSwitch(key: string): ConfigSwitch | undefined {
   return Object.hasOwn(CONFIG_SWITCHES, key) ? CONFIG_SWITCHES[key] : SWITCH_FAMILIES.find(([family]) => family.test(key))?.[1];
 }
 
-/** How a stored value reads: true, false, or undefined when it is unset or no on/off word (the reader's default applies). A setting with `stored_on` reads any word but those as `held` says. */
+/** How a stored value reads: true, false, or undefined when it is unset or no on/off word (the reader's default applies). A setting with `stored_on` reads any other value, a blank one included, as `held` says. */
 export function switchWord(key: string, raw: string | null | undefined): boolean | undefined {
   const word = onOffWord(raw);
   const entry = configSwitch(key);
-  if (raw == null || raw.trim() === '' || word === false || !entry?.stored_on) return word;
-  if (entry.stored_on.includes(entry.any_case ? raw.trim().toLowerCase() : raw)) return true;
+  if (raw == null || word === false || !entry?.stored_on) return word;
+  const lower = raw.toLowerCase();
+  if (entry.stored_on.includes(entry.any_case === 'trimmed' ? lower.trim() : entry.any_case ? lower : raw)) return true;
   return entry.held === 'unset' ? undefined : false;
 }
 

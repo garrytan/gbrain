@@ -109,9 +109,10 @@ describe('paid phases', () => {
     }, 60_000);
 
     keylessDreamTest(`${key}: an on word stored before the upgrade starts nothing new`, async () => {
-      for (const word of ['on', 'yes']) {
+      for (const word of ['on', 'yes', '', ' ', ' true ']) {
         await engine.setConfig(key, word);
-        expect(await running(), word).toBe(STORED_ON_BEFORE[key]!);
+        const padded = word === ' true ' && key === 'dream.synthesize.conversation_pages'; // that reader already trimmed
+        expect(await running(), `stored '${word}'`).toBe(padded || STORED_ON_BEFORE[key]!);
       }
     }, 60_000);
   }
@@ -154,6 +155,12 @@ describe('search', () => {
     for (const word of ['true', 'TRUE', '1']) expect(resolved('reranker_enabled', 'search.reranker.enabled', word)).toBe(true);
     await set('search.reranker.enabled', 'on');
     expect(resolved('reranker_enabled', 'search.reranker.enabled', (await engine.getConfig('search.reranker.enabled'))!)).toBe(true);
+  });
+
+  test('a blank or padded value stored by an older release turns on no paid search step', () => {
+    const paid = knobs.filter(knob => configSwitch(KNOB_CONFIG_KEY[knob] as string)?.costs);
+    for (const knob of ['reranker_enabled', 'expansion', 'unified_multimodal'] as const) expect(paid).toContain(knob);
+    for (const knob of paid) for (const word of ['', ' ', ' true ', '1 ']) expect(resolved(knob, KNOB_CONFIG_KEY[knob] as string, word), `${knob} '${word}'`).toBe(false as never);
   });
 
   test('search.mcp_keyword_only keeps the query from the embedding provider', async () => {
@@ -272,6 +279,8 @@ describe('doctor config_switch_words', () => {
   });
 });
 
+/** Migration v235 reads the words of the release that shipped it; its three settings have the same words in CONFIG_SWITCHES. */
+const SHIPPED_MIGRATION = 'src/core/questions/auto-think-migration.ts';
 /** Rows gbrain writes itself and compares with the one word it wrote. */
 const MARKERS = ['memory.auto_writeback_notice_shown', 'search.mode_upgrade_notice_shown', 'mcp.publish_skills_prompted', 'minions.ttl_notice_shown'];
 /** Read in one loop with an on/off sibling; each has its own number check. */
@@ -311,7 +320,7 @@ describe('a new switch cannot be forgotten', () => {
     const partial = reads.filter(r => {
       const has = (words: readonly string[]) => words.filter(w => r.words.includes(w)).length;
       const complete = [0, 4].includes(has(['true', '1', 'yes', 'on'])) && [0, 4].includes(has(['false', '0', 'no', 'off']));
-      if (complete || readKeys(r).some(key => MARKERS.includes(key))) return false;
+      if (complete || readKeys(r).some(key => MARKERS.includes(key)) || r.file === SHIPPED_MIGRATION) return false;
       const strict = readKeys(r).every(key => r.words.every(w => configSwitch(key)?.stored_on?.includes(w)));
       return r.target.kind === 'keys' ? !strict && (boolean(r.words) || readKeys(r).some(key => configSwitch(key))) : boolean(r.words);
     });
