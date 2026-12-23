@@ -856,14 +856,32 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
       concepts: [],
     };
 
-    // Red Team T9 empty variant: sibling excluded array quoting code + empty events/atoms (bare & fenced) must refuse
+    // Red Team T9 empty variant: sibling excluded array (with or without quoted code) + empty events/atoms/messages must refuse
     const bareEmptyEvents = JSON.stringify({ excluded: [excludedEventWithCode], events: [] });
     expect(parseJudgeJson(bareEmptyEvents)).toBeNull();
     expect(parseJudgeJson(fence(bareEmptyEvents))).toBeNull();
 
+    const plainEmptyEvents = JSON.stringify({
+      excluded: [{ when: '2026-12-10', who: [], what: 'Excluded', kind: 'decision' }],
+      events: [],
+    });
+    expect(parseJudgeJson(plainEmptyEvents)).toBeNull();
+
     const bareEmptyAtoms = JSON.stringify({ excluded: [excludedAtomWithCode], atoms: [] });
     expect(parseAtomsOutcome(bareEmptyAtoms).ok).toBe(false);
     expect(parseAtomsOutcome(fence(bareEmptyAtoms)).ok).toBe(false);
+
+    const plainEmptyAtoms = JSON.stringify({
+      excluded: [{ title: 'Excluded', atom_type: 'insight', body: 'B', concepts: [] }],
+      atoms: [],
+    });
+    expect(parseAtomsOutcome(plainEmptyAtoms).ok).toBe(false);
+
+    const plainEmptyMsgs = JSON.stringify({
+      excluded: [{ role: 'user', text: 'Excluded' }],
+      messages: [],
+    });
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(plainEmptyMsgs, { array: true })).toBeNull();
 
     // Outside Voice T10: lead-in sentence + single record containing who:[]/concepts:[] + excluded array must refuse
     const realSingleEvent = { when: '2026-12-10', what: 'REAL', who: [], kind: 'work' };

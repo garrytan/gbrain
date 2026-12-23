@@ -336,7 +336,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   const text = raw.trim();
   if (depth >= MAX_FENCE_PEELS) return text;
   const first = firstFence(text);
-  if (!first) return text;
+  if (!first) return namedAnswerText(text);
 
   const spannedLeading = valueAcrossTick(text, 0, first.fenceStart);
   if (spannedLeading !== null) return namedAnswerText(spannedLeading);
@@ -609,6 +609,10 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
     }
   }
   const cleaned = (fenceMatch ? fenceMatch[1] : raw).trim();
+  if (opts.array && cleaned.startsWith('{')) {
+    const named = extractNamedAnswerArray(cleaned);
+    if (named !== null) return named.kind === 'found' ? (named.array as T) : null;
+  }
   try {
     const direct = JSON.parse(cleaned);
     if (opts.array && Array.isArray(direct)) return direct as T;
