@@ -21,7 +21,9 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
-import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { localHostId, registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import * as unimported from '../src/core/persistence/unimported-file.ts';
 import { readSegmentedBody } from '../src/core/page-body/ingest.ts';
 import { TAKES_FENCE_BEGIN as TB, TAKES_FENCE_END as TE, parseTakesFence } from '../src/core/takes-fence.ts';
@@ -347,6 +349,14 @@ for (const [what, edit, accepted] of [
     if (!accepted) {
       await expect(timelineEntry(ctx)).rejects.toMatchObject({ code: 'source_changed' });
       expect(readFileSync(path, 'utf8')).toBe(before);
+      if (parseFactsFence(before).warnings.length) return; // a table that can't be read stays held
+      const repair = async (expect?: string) => withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () =>
+        (await repairRunner(engine, { apply: expect !== undefined, logger: { info() {}, warn() {}, error() {} } as never })).run('file-drift', await resolveRepairScope(engine, 'default'),
+          { explicit: true, sourceFlag: 'default', slugs: [slug], prefer: 'file', ...(expect ? { expect } : {}) })) as Promise<{ preview_hash?: string; outcomes?: Record<string, number> }>;
+      expect((await repair((await repair()).preview_hash!)).outcomes).toEqual({ repaired: 1 });
+      expect(readFileSync(path, 'utf8')).toBe(before);
+      expect((await stored(engine)).live).toBe(before.slice(before.indexOf('# Alice')).trim());
+      await timelineEntry(ctx);
       return;
     }
     await timelineEntry(ctx);
