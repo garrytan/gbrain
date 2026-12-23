@@ -124,6 +124,8 @@ gbrain custody edit new-token --type secret_file    # makes a new one
 - If both gbrain processes are killed at once, the text stays in memory until a restart. Every later command names the folder and
   the line that deletes it.
 - On Linux, memory can be written to swap. gbrain asks you first when that isn't encrypted.
+- **What gbrain can't rule out:** a computer that hibernates writes its whole memory to disk. On macOS a helper that an editor
+  starts, that detaches itself at once and has nothing open in that folder, can go on running with text in its memory.
 
 **One that programs read from an ordinary file** you change in that file, with your own editor. gbrain encrypts the new version
 and keeps the one before, as the next part says. `edit` opens only its description, and gbrain never writes your file.

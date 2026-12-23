@@ -256,14 +256,18 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
   }, 90_000);
 
   test('all of it killed at once: every later command names the folder, what still runs, and the line that clears it', async () => {
-    const open = await openReal(), { m, session } = open, [beside, editor, folders] = [open.beside(), open.editor(), editFolders()];
+    const open = await openReal(), { m, session } = open;
+    session.send('helper\r'); await session.waitFor(/HELPER \d+\./, { timeoutMs: 10_000 }); await Bun.sleep(200);
+    const helper = Number(/HELPER (\d+)\./.exec(session.visible())![1]), [beside, editor, folders] = [open.beside(), open.editor(), editFolders()];
     process.kill(beside, 'SIGSTOP'); process.kill(session.pid()!, 'SIGKILL'); process.kill(beside, 'SIGKILL');
     await until(() => !ps().some(item => item.id === beside));
     const { leftovers } = (await m.run(['status'])).json, [left] = leftovers;
-    expect([leftovers.length, left.kind, left.path, left.processes.includes(editor)]).toEqual([1, 'open_edit', folders[0], true]);
+    expect([leftovers.length, left.kind, left.path, left.processes.includes(helper)]).toEqual([1, 'open_edit', folders[0], true]);
     expect((await m.run(['status', '--require-protected'])).exit).toBe(1);
     expect(existsSync(folders[0]!)).toBe(true);
-    process.kill(editor, 'SIGKILL'); await until(() => !ps().some(item => item.id === editor));
+    // Without a terminal the editor may have ended by itself.
+    for (const id of [editor, helper]) try { process.kill(id, 'SIGKILL'); } catch (error) { expect((error as NodeJS.ErrnoException).code).toBe('ESRCH'); }
+    await until(() => !ps().some(item => [editor, helper].includes(item.id)));
     expect(Bun.spawnSync(['bash', '-c', left.clear]).exitCode).toBe(0);
     expect([editFolders(), (await m.run(['status'])).json.leftovers]).toEqual([[], []]);
   }, 60_000);
