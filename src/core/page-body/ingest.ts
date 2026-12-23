@@ -160,7 +160,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 
 /** An occurrence is its bytes, entry state and the trust its stored regions were computed under: a trust flip rechunks the region. */
-export const occurrenceKey = (sha256: Uint8Array, entryState: unknown, trust: 'trusted' | 'void') => `${hex(sha256)}|${stableJson(entryState)}|${trust}`;
+export const occurrenceKey = (sha256: Uint8Array, entryState: unknown, trust: 'trusted' | 'void') => `${hex(sha256)}|${stableJson(readEntryState(entryState) ?? entryState)}|${trust}`;
 
 /** Every coordinate of a live row equals the row the new segment would get, so the row stays. */
 export function rowUnchanged(live: ManifestRow, next: ManifestRowInput): boolean {
@@ -336,7 +336,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   const chunkable = await occurrencesWithoutChunks(engine, input.live.id, expectedGeneration, rows);
   const chunks = await stageOccurrenceChunks(engine, { pageId: input.live.id, sourceId: input.sourceId, slug: input.slug, generation: newGeneration,
     occurrences: chunkable, title: input.title, frontmatter: input.frontmatter, flags: body.body_flags, chunking: input.chunking,
-    retiredOccurrences: retireChunkOccurrences, truthLead: body.truth_lead });
+    retiredOccurrences: retireChunkOccurrences, promotion: !live, truthLead: body.truth_lead });
   await faultPoint('segmented:chunks_staged', { sourceId: input.sourceId });
   const kept = new Set(rows.filter((_, i) => matched[i]).map(row => row.occurrenceId));
   retireChunkOccurrences.push(...chunkable.filter(row => kept.has(row.occurrenceId)).map(row => row.occurrenceId));
@@ -381,6 +381,8 @@ export const segmentChunkWork = { batches: 0, chunks: 0, heldBytes: 0 };
 export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId: number; sourceId: string; slug: string; generation: number;
   occurrences: readonly ManifestRowInput[]; title: string; frontmatter: JsonObject; flags: JsonObject; chunking: SegmentChunkingContext;
   retiredOccurrences: readonly number[];
+  /** The page is stored inline until this write publishes: vectors are reused from its inline chunk rows. */
+  promotion?: boolean;
   /** The truth_lead the write stores, for the vector reuse onto a page stored under per-chunk synopsis; omitted, the stored one. */
   truthLead?: string;
   /** Projection: each batch inserts under the page guard, at most PROJECTION_LOCK_HOLD_BYTES of occurrences per transaction, after re-reading which
@@ -425,8 +427,8 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
         chunks.push({ ...chunk, occurrence_id: row.occurrenceId });
       }
     }
-    if (chunks.length && input.retiredOccurrences.length) await reuseSegmentChunkVectors(engine, { pageId: input.pageId,
-      retiredOccurrences: input.retiredOccurrences, chunks, title: input.title, corpusGeneration: input.chunking.corpusGeneration, tier: input.chunking.tier,
+    if (chunks.length && (input.retiredOccurrences.length || input.promotion)) await reuseSegmentChunkVectors(engine, { pageId: input.pageId,
+      retiredOccurrences: input.retiredOccurrences, inline: input.promotion, chunks, title: input.title, corpusGeneration: input.chunking.corpusGeneration, tier: input.chunking.tier,
       truthLead: input.truthLead });
     segmentChunkWork.batches++;
     segmentChunkWork.chunks += chunks.length;

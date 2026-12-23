@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366184,
-    "stdoutSha256": "adb2eed144ca9744245291ab9ef23763bf89eee1d5be2b4220c5fd4e65ea6836",
+    "stdoutBytes": 366410,
+    "stdoutSha256": "ecabac7cf81b86783fe4b21515ae4150388a091b6ec6e7f2ff16c661708c6348",
     "toolNames": [
       "remember",
       "entity",
@@ -6749,7 +6749,8 @@
           "save": "boolean?",
           "since": "string?",
           "take": "boolean?",
-          "until": "string?"
+          "until": "string?",
+          "visibility": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -6788,6 +6789,13 @@
             },
             "until": {
               "description": "End of temporal window",
+              "type": "string"
+            },
+            "visibility": {
+              "description": "With a local save: only the owner reads the page.",
+              "enum": [
+                "private"
+              ],
               "type": "string"
             }
           },
