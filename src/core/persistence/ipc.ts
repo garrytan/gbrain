@@ -11,15 +11,23 @@ import type { ProjectionBacklog } from '../page-state/projections.ts';
 import { resolveSocketPathForConfig, socketHasLiveListener } from '../context/resolve-ipc.ts';
 import { ownerExceptionFailure, ownerExceptionLogText } from './publication-failure.ts';
 import { isWriteErrorCode, isWriteReceipt, isWriteRequestId, publicWriteReceipt, type WriteReceipt } from './types.ts';
+import { isWireWriteWaitMs, PAGE_BATCH_DEFAULT_WAIT_MS, PERSISTENCE_LISTENER_CAPACITY, refusedAttempt, WRITE_ADMISSION_HEADROOM_MS } from './write-wait.ts';
 import { isPersistenceAdminExtension, isPersistenceAdminOperation, PERSISTENCE_ADMIN_EXTENSIONS, PERSISTENCE_ADMIN_OPERATIONS, type PersistenceAdminExtension, type PersistenceAdminOperation } from './admin-contract.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe, prepareLocalIpcPath } from '../context/ipc-path.ts';
 import type { BehaviorEnv } from '../cli-socket/identity.ts';
 
+export { PERSISTENCE_LISTENER_CAPACITY };
 export const PERSISTENCE_IPC_VERSION = 1;
 // Five million content bytes can require six JSON bytes each (e.g. NUL).
 // Leave bounded room for frontmatter, credentials, routing, and the envelope.
 export const PERSISTENCE_IPC_MAX_BYTES = 32 * 1024 * 1024;
+/** Requests running at once, and separately connections still sending their frame. */
 export const PERSISTENCE_IPC_MAX_CONNECTIONS = 8;
+/** Refused callers the listener still owes its answer; one past this is closed without it. */
+const MAX_REFUSING = 64;
+/** How long an answered caller may take to read its reply and close before its connection, and the slot it holds, is dropped. */
+const REPLY_DRAIN_MS = 30_000;
+const REFUSAL_LINGER_MS = 2_000;
 export const PERSISTENCE_IPC_OPERATIONS = [
   'put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
   'remember', 'forget', 'extract_facts', 'get_write_request', 'list_write_requests', 'cancel_write_request',
@@ -41,6 +49,17 @@ export const PERSISTENCE_IPC_READ_EXTENSIONS: readonly PersistenceIpcOperation[]
   'find_pages', 'list_pages', 'search', 'query', 'search_exact', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline',
   'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline', 'episode_query',
 ];
+/**
+ * #12508: of those reads, the ones that call no model or embedding provider, so a provider key or endpoint set in only one
+ * of the two environments cannot change their answer. `search` joins them with `match: "keyword"` (readUsesProvider).
+ */
+const PROVIDER_FREE_READS: ReadonlySet<string> = new Set([
+  'find_pages', 'list_pages', 'search_exact', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline', 'get_versions', 'traverse_graph',
+  'whois', 'entity', 'open_loops',
+]);
+export function readUsesProvider(operation: string, params: Record<string, unknown>): boolean {
+  return !PROVIDER_FREE_READS.has(operation) && !(operation === 'search' && params.match === 'keyword');
+}
 /**
  * Owner-only operations the resident owner runs for its verified local CLI
  * registration alone (never for a stdio or HTTP MCP session it also hosts),
@@ -75,7 +94,7 @@ export interface PersistenceIpcRequest {
   write_wait_ms?: number;
   /** GBRA-498: the room the CLI's `--room` named; sent only to owners advertising `room`, which answer `{ [PERSISTENCE_ROOM_MARKED_KEY]: … }`. */
   room?: string;
-  /** G8: a read asks for its degraded stamp and notices; sent only to owners advertising `meta`, which answer `{ [PERSISTENCE_META_KEY]: … }`. */
+  /** G8, #12387: a read or write asks for its degraded stamp and notices; sent only to owners advertising `meta`, which answer `{ [PERSISTENCE_META_KEY]: … }`. */
   with_meta?: true;
   /** GST-4183: the calling CLI's agent marker (interaction.ts ownerWriteAgentMarker); sent only to owners advertising `agent_marker`. */
   agent_marker?: string;
@@ -98,6 +117,8 @@ export interface PersistenceIpcCapabilities {
   meta?: true;
   /** GST-4183: the owner runs its trusted local CLI's call under the `agent_marker` it names. */
   agent_marker?: true;
+  /** The owner asks for the brain owner's code before it withdraws or purges a saved rule while enforcement is on. */
+  saved_rules?: true;
   /** G8: the reads beyond `operations` this owner answers (PERSISTENCE_IPC_READ_EXTENSIONS); an entry this build does not know is ignored. */
   read_extensions?: readonly PersistenceIpcOperation[];
   /** G8: the owner's read-behavior environment (cli-socket behaviorEnv: value hashes and credential names, never a value). */
@@ -234,6 +255,23 @@ function responseFrame(value: unknown): string {
   return frame;
 }
 
+/**
+ * #12507: the listener is full, so this attempt ran nothing. A bare close would read as a lost acknowledgment. The listener
+ * never looks a write up, so it cannot say that nothing was saved under `requestId`: an attempt before this one may have been.
+ * Only `neverSent`, which the caller that made the ID knows, proves that (`not_admitted`).
+ */
+export function listenerCapacity(requestId?: string, neverSent = false): OperationError {
+  const busy = `The process that holds this brain is already running ${PERSISTENCE_IPC_MAX_CONNECTIONS} local requests.`;
+  const error = opError('queue_capacity', 'The persistence listener is at capacity, so this attempt was not taken.'
+    + (requestId && !neverSent ? ` Whether an earlier attempt with request_id ${requestId} was saved is unknown.` : ''),
+    !requestId ? `${busy} Run the same command again in a few seconds.`
+      : neverSent ? `${busy} Nothing was written: run it again in a few seconds with the same arguments and the same request_id (${requestId}); never allocate a replacement ID.`
+        : `${busy} Run it again in a few seconds with the same arguments and the same request_id (${requestId}): it returns the saved result, or saves the write once. Never allocate a replacement ID.`,
+    { detail: PERSISTENCE_LISTENER_CAPACITY, retryable: true });
+  if (requestId) error.requestId = requestId;
+  return neverSent ? markNotAdmitted(error) : error;
+}
+
 /** Bind only when no live listener owns the discovery path. Never displace on timeout. */
 export async function startPersistenceIpcServer(
   socketPath: string,
@@ -257,13 +295,32 @@ export async function startPersistenceIpcServer(
   }
 
   const sockets = new Set<Socket>();
+  // #12507: a slot is held by a connection still sending its frame (`reading`) or by a request the owner took (`active`),
+  // so a write waiting for its commit never uses up the slots a new caller needs to be read and answered. Either slot is
+  // held until the connection closes, so callers that stop reading their replies cannot pile up beyond the slots.
+  let reading = 0;
+  let refusing = 0;
   let active = 0;
   let closing = false;
   const server = net.createServer(socket => {
     socket.on('error', () => { /* transport loss never cancels durable work */ });
-    if (closing || sockets.size >= PERSISTENCE_IPC_MAX_CONNECTIONS) { socket.destroy(); return; }
+    const full = reading >= PERSISTENCE_IPC_MAX_CONNECTIONS;
+    if (closing || full && refusing >= MAX_REFUSING) { socket.destroy(); return; }
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
+    if (full) {
+      refusing++;
+      const linger = setTimeout(() => socket.destroy(), REFUSAL_LINGER_MS);
+      linger.unref();
+      socket.once('close', () => { refusing--; clearTimeout(linger); });
+      socket.resume(); // discard what it sends: closing with unread bytes can reset the connection before the caller reads the refusal
+      socket.end(responseFrame({ version: 1, ok: false, error: listenerCapacity().toJSON() }));
+      return;
+    }
+    reading++;
+    let slotHeld = true;
+    const releaseSlot = () => { if (slotHeld) { slotHeld = false; reading--; } };
+    socket.once('close', releaseSlot);
     let chunks: Buffer[] = [];
     let bytes = 0;
     let handled = false;
@@ -296,6 +353,7 @@ export async function startPersistenceIpcServer(
               room: true,
               meta: true,
               agent_marker: true,
+              saved_rules: true,
               read_extensions: PERSISTENCE_IPC_READ_EXTENSIONS,
               read_env: readEnv,
             } satisfies PersistenceIpcCapabilities }));
@@ -305,10 +363,10 @@ export async function startPersistenceIpcServer(
             if (!provider.projectionStatus) throw opError('unavailable', 'This owner does not report projection status.',
               'The running persistence owner predates projection status reporting, so the status could not be read; nothing changed. Restart the owner on this gbrain release, or read the owner state with the command in fix instead.',
               { fix: ownerVersionsFix() });
-            if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw opError('queue_capacity', 'The persistence listener is at capacity; retry shortly.',
-              `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connections are busy. This status read changed nothing, so read it again in a few seconds.`);
+            if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw listenerCapacity();
             active++;
             admitted = true;
+            releaseSlot();
             const status = await provider.projectionStatus();
             if (!socket.destroyed) socket.end(responseFrame({ version: 1, ok: true, result: status }));
             return;
@@ -319,16 +377,18 @@ export async function startPersistenceIpcServer(
           if (request.brain_id !== provider.brainId) throw opError('source_changed', 'The persistence listener now serves a different brain.',
             `This socket's owner serves brain ${provider.brainId}, not the brain ${request.brain_id} the request was built for, so nothing was admitted. Check which brain the command targets (its brain selection) against the owner in fix, then submit the request again.`,
             { fix: writerStatusFix('Shows the brain this host\'s owner serves and its sources, read-only.') });
-          if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw opError('queue_capacity', 'The persistence listener is at capacity; retry this request ID.',
-            `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connections are busy, so this request was not admitted. Submit it again in a few seconds with the same arguments and the same request_id${typeof request.params.request_id === 'string' ? ` (${request.params.request_id})` : ''}; never allocate a replacement ID.`);
+          if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw listenerCapacity();
           active++;
           admitted = true;
+          releaseSlot();
           if (request.kind === 'administration' && !provider.administer) throw opError('unavailable', 'This owner does not support local administration.',
             'The running persistence owner was started without local administration (an older release or a non-CLI owner), so nothing ran. Restart the owner on this gbrain release, or stop it and run the administration command from the gbrain CLI on this host.',
             { fix: ownerVersionsFix() });
           if (request.kind === 'operation' && isPersistenceIpcMutation(request.operation)) mutation = { requestId: request.params.request_id as string };
           const result = request.kind === 'administration' ? await provider.administer!(request) : await provider.dispatch(request);
-          if (mutation && record(result) && isWriteReceipt(result.write_request)) mutation.receipt = result.write_request;
+          const wrapped = record(result) ? result[PERSISTENCE_META_KEY] ?? result[PERSISTENCE_ROOM_MARKED_KEY] : undefined;
+          const body = record(wrapped) ? wrapped.result : result;
+          if (mutation && record(body) && isWriteReceipt(body.write_request)) mutation.receipt = body.write_request;
           if (!socket.destroyed) socket.end(responseFrame({ version: 1, ok: true, result }));
         } catch (error) {
           // #6989: a write whose reply is too large to frame may have committed; the error carries its request ID (and
@@ -339,7 +399,13 @@ export async function startPersistenceIpcServer(
           }
           if (!socket.destroyed) socket.end(responseFrame({ version: 1, ok: false, error: publicError(error, mutation?.requestId) }));
         } finally {
-          if (admitted) active--;
+          const closed = () => { if (admitted) active--; };
+          if (socket.destroyed) closed();
+          else {
+            const drain = setTimeout(() => socket.destroy(), REPLY_DRAIN_MS);
+            drain.unref();
+            socket.once('close', () => { clearTimeout(drain); closed(); });
+          }
         }
       })();
     });
@@ -459,7 +525,7 @@ function wireAction(value: unknown): Action | undefined {
   };
 }
 
-/** One bounded exchange. No automatic reconnect or replay after any request bytes are sent. */
+/** One bounded exchange. No automatic reconnect or replay here; only exchangeWhenAdmitted repeats one, and only when it was refused unadmitted. */
 async function exchange(socketPath: string, request: unknown, timeoutMs: number, requestId?: string): Promise<unknown> {
   const frame = responseFrame(request);
   try { socketPath = prepareLocalIpcPath(socketPath); }
@@ -508,8 +574,42 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
   });
 }
 
+/** A write asked again later than it was built: every reply deadline it carries (`write_wait_ms`, its own `wait_ms`, put_pages' default) is cut to `leftMs`. `wait_ms` is never part of a write's identity (#6007); an invalid one is sent as given, for the owner to refuse. */
+function waitingAtMost(request: object, waitMs: number, leftMs: number): object {
+  const { operation, params } = request as { operation?: string; params?: Record<string, unknown> };
+  const own = params?.wait_ms ?? (operation === 'put_pages' ? PAGE_BATCH_DEFAULT_WAIT_MS : undefined);
+  return { ...request, write_wait_ms: Math.min(waitMs, leftMs), ...(isWireWriteWaitMs(own) ? { params: { ...params, wait_ms: Math.min(own, leftMs) } } : {}) };
+}
+
+/**
+ * #12507: one exchange, sent again (same frame, same request_id) while the listener refuses it for its own capacity, which
+ * proves that attempt ran nothing. Every other outcome, a lost acknowledgment above all, is returned as it came. Retries stop
+ * while enough of the deadline is left for an admitted request to answer, so the caller ends with the typed refusal rather
+ * than an unknown submission; a write's commit wait shrinks with what is left (writeExchangeBudget's rule).
+ */
+async function exchangeWhenAdmitted(socketPath: string, request: object, timeoutMs: number, requestId?: string): Promise<unknown> {
+  const waitMs = (request as { write_wait_ms?: number }).write_wait_ms;
+  const deadline = performance.now() + timeoutMs;
+  const answerFloor = Math.min(5_000, timeoutMs / 3);
+  for (let attempt = 0, remaining = timeoutMs; ; attempt++) {
+    try {
+      return await exchange(socketPath, attempt === 0 || waitMs === undefined ? request
+        : waitingAtMost(request, waitMs, Math.floor(Math.max(0, remaining - WRITE_ADMISSION_HEADROOM_MS))), remaining, requestId);
+    } catch (error) {
+      if (!refusedAttempt(error)) throw error;
+      const pause = Math.min(500, 25 * 2 ** attempt) * (0.5 + Math.random() / 2);
+      remaining = deadline - performance.now() - pause;
+      if (remaining < answerFloor) {
+        if (requestId) error.requestId = requestId;
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, pause));
+    }
+  }
+}
+
 export async function requestPersistenceCapabilities(socketPath: string, timeoutMs = 2_000): Promise<PersistenceIpcCapabilities> {
-  const value = await exchange(socketPath, { version: 1, kind: 'capabilities' }, timeoutMs);
+  const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'capabilities' } as object, timeoutMs);
   if (!record(value) || value.version !== 1 || !isWriteRequestId(value.brain_id)
     || !Array.isArray(value.operations) || !value.operations.every(isPersistenceIpcOperation)
     || value.administration !== undefined && (!Array.isArray(value.administration) || !value.administration.every(isPersistenceAdminOperation))
@@ -536,7 +636,7 @@ function count(value: unknown): value is number {
 }
 
 export async function requestPersistenceProjectionStatus(socketPath: string, timeoutMs = 2_000): Promise<PersistenceProjectionStatus> {
-  const value = await exchange(socketPath, { version: 1, kind: 'projection_status' }, timeoutMs);
+  const value = await exchangeWhenAdmitted(socketPath, { version: 1, kind: 'projection_status' } as object, timeoutMs);
   if (!record(value) || !count(value.pending) || !count(value.failed)
     || !(value.oldest_age_seconds === null || count(value.oldest_age_seconds))) throw new PersistenceIpcTransportError(false);
   const classes = Object.fromEntries(PROJECTION_CLASS_KEYS.flatMap(key => count(value[key]) ? [[key, value[key]]] : []));
@@ -546,12 +646,12 @@ export async function requestPersistenceProjectionStatus(socketPath: string, tim
 
 export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = 30_000): Promise<unknown> {
   if (!operationRequest(request)) throw clientBug('Invalid persistence request envelope.');
-  return exchange(socketPath, request, timeoutMs,
+  return exchangeWhenAdmitted(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
 
 export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000): Promise<unknown> {
   if (!administrationRequest(request)) throw clientBug('Invalid local administration envelope.');
-  return exchange(socketPath, request, timeoutMs,
+  return exchangeWhenAdmitted(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }

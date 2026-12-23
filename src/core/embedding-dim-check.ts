@@ -159,9 +159,9 @@ export async function readContentChunksEmbeddingDim(engine: Pick<BrainEngine, 'r
  * - **PGLite** has no native pgvector extension (the WASM build can't
  *   `ALTER COLUMN TYPE vector(N)`). The recipe offers, in order: keeping the
  *   existing width when the model supports it (in-place `init --force` on
- *   the active database path), a previewed `gbrain migrate embeddings` that
- *   keeps pages and DB-only facts, and `gbrain reinit-pglite` as the labelled
- *   last resort. It never prints a hand-run wipe.
+ *   the active database path), then a previewed `gbrain migrate embeddings`
+ *   that keeps pages and DB-only facts. It never prints a wipe: `gbrain
+ *   reinit-pglite` refuses a brain that can be read (#13323).
  * - **Postgres** keeps the existing four-step SQL recipe.
  *
  * The old recipe pointed at `gbrain config set embedding_model X` which
@@ -218,10 +218,6 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
       `Change the width (re-embeds; pages and DB-only facts kept; preview first):`,
       ``,
       `  gbrain migrate embeddings --to ${requestedModel ?? '<provider:model>'} --dim ${requestedDims} --dry-run`,
-      ``,
-      `Last resort (moves the datastore aside; DB-only pages and facts are NOT carried over):`,
-      ``,
-      `  gbrain reinit-pglite${modelArg} --embedding-dimensions ${requestedDims}`,
       ``,
       `Full guide: docs/embedding-migrations.md`,
     ];

@@ -32,6 +32,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
+import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
 import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
 import { GIT_SSRF_SUBCOMMAND_FLAGS, ownRemoteTransportFlags as transportFlags } from '../git-transport.ts';
@@ -39,6 +40,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
+import { copiesOnRemote, filesBetween, uncertainFiles } from './remote-copies.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -66,8 +68,6 @@ export const SOURCE_ROOT_CONFIG = 'gbrain.sourceRoot';
 /** Set to the commit lock path on every commit gbrain makes under that lock; the opt-in commit guard admits only these. */
 export const COMMIT_VIA_ENV = 'GBRAIN_COMMIT_VIA';
 const MAX_PUSH_ATTEMPTS = 8;
-const sleeper = new Int32Array(new SharedArrayBuffer(4));
-const INDEX_LOCK_RETRIES = 5;
 
 export type CheckoutState = 'advanced' | 'unchanged' | 'lagging';
 
@@ -179,12 +179,6 @@ function remoteGit(root: string, sub: 'fetch' | 'push', args: string[], timeoutM
 export function gitVersion(root: string): [number, number] {
   const m = /git version (\d+)\.(\d+)/.exec(gitOk(root, ['version'], 'version'));
   return m ? [Number(m[1]), Number(m[2])] : [0, 0];
-}
-
-function absGitPath(root: string, rel: string): string {
-  const p = gitOk(root, ['rev-parse', '--git-path', rel], 'rev-parse --git-path');
-  if (!p) throw opError('git_unavailable', `git rev-parse --git-path ${rel} printed nothing in ${root}.`, 'Check that git works in this checkout (git status).');
-  return isAbsolute(p) ? p : resolve(root, p);
 }
 
 /** The operator step that commits and pushes only `paths` (relative to `root`) with one -m per message paragraph: the fix text doctor and repair print instead of a bare git add/commit. */
@@ -352,30 +346,6 @@ function outsideRootError(root: string, roots: string[], paths: string[], what: 
 
 // ── Commit ──────────────────────────────────────────────────────────────────
 
-function indexLocked(r: GitRun): boolean {
-  return /index\.lock': File exists|Unable to create '.*index\.lock'/.test(r.stderr);
-}
-
-/** Run an index-writing git command; a lockless git holding index.lock gets a bounded, jittered retry. */
-function withIndexRetry(root: string, args: string[], what: string, env?: NodeJS.ProcessEnv, input?: string): GitRun {
-  for (let attempt = 0; ; attempt++) {
-    const r = git(root, args, { env, timeoutMs: 120_000, input });
-    if (r.code === 0 || !indexLocked(r)) return r;
-    if (attempt >= INDEX_LOCK_RETRIES) {
-      const lock = absGitPath(root, 'index.lock');
-      let ageMs = 0;
-      try { ageMs = Date.now() - statSync(lock).mtimeMs; } catch { /* gone */ }
-      if (ageMs > 10 * 60_000) {
-        throw opError('git_index_stale', `A Git index lock older than 10 minutes blocks ${root}: ${lock}.`,
-          `If no git command is running in that checkout, remove ${lock}, then rerun. Nothing was committed.`, { detail: lock });
-      }
-      throw opError('git_index_locked', `Another git process kept ${root}'s index locked during ${what}.`,
-        'A git command that does not take the commit lock is running in this checkout. Retry shortly; nothing was committed.', { detail: lock, retryable: true });
-    }
-    Atomics.wait(sleeper, 0, 0, 100 * 2 ** attempt + Math.floor(Math.random() * 100));
-  }
-}
-
 /** A staged rename (`git mv`) commits both sides: committing only the new name would publish a duplicate and leave the deletion staged for another writer's commit. */
 function withRenamePartners(root: string, rel: string[], env?: NodeJS.ProcessEnv): string[] {
   const fields = git(root, ['diff', '--cached', '-M', '--name-status', '-z'], { env }).stdout.split('\0');
@@ -395,31 +365,6 @@ function withRenamePartners(root: string, rel: string[], env?: NodeJS.ProcessEnv
 /** Index entries under `rel` that differ from HEAD, whoever staged them, with rename detection off so both sides of a rename are listed. */
 function stagedPaths(root: string, rel: string[]): string[] {
   return git(root, ['diff', '--cached', '--no-renames', '--name-only', '-z', '--', ...literalPathspecs(rel)]).stdout.split('\0').filter(Boolean);
-}
-
-/** The index entries under `rel` as `ls-files -s` records, so a failed commit can put them back exactly. */
-function indexEntries(root: string, rel: string[]): string[] {
-  return git(root, ['ls-files', '-s', '-z', '--', ...literalPathspecs(rel)]).stdout.split('\0').filter(Boolean);
-}
-
-/**
- * Put the index under `rel` back to `before` after a commit that did not land:
- * `git add` already staged the paths, and an entry left staged in the shared
- * index is what the next writer's commit without paths sweeps up. `--index-info`
- * writes fresh entries, so the skip-worktree and assume-unchanged flags in
- * `flagged` (`ls-files -v` records) are set again: a dropped flag lets the
- * next commit publish the edit it hid.
- */
-function restoreIndex(root: string, rel: string[], before: string[], flagged: string[]): void {
-  const pathOf = (line: string) => line.slice(line.indexOf('\t') + 1);
-  const kept = new Set(before.map(pathOf));
-  const zero = '0'.repeat(git(root, ['rev-parse', 'HEAD']).stdout.trim().length || 40);
-  const records = [...indexEntries(root, rel).map(pathOf).filter(p => !kept.has(p)).map(p => `0 ${zero}\t${p}`), ...before];
-  if (records.length) withIndexRetry(root, ['update-index', '-z', '--index-info'], 'index restore', undefined, records.map(l => `${l}\0`).join(''));
-  for (const [option, pattern] of [['--skip-worktree', /^[sS] /], ['--assume-unchanged', /^[a-z] /]] as const) {
-    const paths = flagged.filter(entry => pattern.test(entry)).map(entry => `${entry.slice(2)}\0`);
-    if (paths.length) withIndexRetry(root, ['update-index', option, '-z', '--stdin'], 'index restore', undefined, paths.join(''));
-  }
 }
 
 /**
@@ -685,9 +630,10 @@ export function previewUntrack(root: string, rel: string[], opts: { allowOutside
 function untrackPaths(root: string, rel: string[], message: string, scope: CommitScope, before: string[], flagged: string[]): string {
   const removed = scope.untrack === 'any' || !scope.untrack ? untrackTargets(root, rel) : untrackAdmitted(root, rel, scope.untrack.dbOnly, scope.untrack.pages);
   const parent = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
+  const putBack = () => { try { restoreRemoved(root, rel, before, flagged); } catch { /* the index lock outlasted the retries; the error thrown still stands */ } };
   const rm = withIndexRetry(root, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...literalPathspecs(rel)], 'git rm --cached');
   if (rm.code !== 0) {
-    try { restoreIndex(root, rel, before, flagged); } catch { /* the refusal below still stands */ }
+    putBack();
     throw opError('commit_paths_invalid', 'git rm --cached refused the given paths.', rm.stderr.trim().slice(0, 300) || 'Check the paths exist or are tracked.');
   }
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-untrack-'));
@@ -715,7 +661,7 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
     throw opError('git_unavailable', `The untrack commit ${first !== parent ? 'was built on a HEAD that moved' : `changed ${[...extra, ...missing].slice(0, 10).join(', ')} beyond deleting the named paths`}, so ${undo.code === 0 ? 'it was taken back and nothing is committed' : `commit ${head.slice(0, 12)} is left unpublished`}.`,
       'A pre-commit hook or another process changed the commit. Rerun the same gbrain git commit-push --untrack command once it is done.');
   } catch (e) {
-    try { restoreIndex(root, rel, before, flagged); } catch { /* the index lock outlasted the retries; the error below still stands */ }
+    putBack();
     throw e;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -818,7 +764,7 @@ export function settlePending(root: string): void {
  * commit, or null when the paths had no change. A named path git left out fails
  * `commit_paths_skipped` after the rest is committed (GST-2116).
  */
-export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void }): string | null {
+export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; noQueue?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   assertNoOperationInProgress(root);
@@ -827,7 +773,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
   const roots = [relativeEscapesRoot(own) ? '' : own];
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) {
-    if (PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
   try { opts.beforeCommit?.();
@@ -850,8 +796,29 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     }
     return commit.sha;
   } catch (e) {
-    if (PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * #13265: commits the removal of `file` from Git, under the checkout's commit lock, and leaves it on disk. Only while the
+ * last commit and the index both hold exactly `bytes`; null, and nothing changes, when one of them doesn't.
+ */
+export function untrackFileLocked(repo: string, file: string, bytes: string, message: string, lockWaitMs: number): string | null {
+  const root = checkoutRoot(repo);
+  assertManagedFilesystemWrite(root);
+  assertNoOperationInProgress(root);
+  const [path] = scopePaths(root, [file], root) as [string];
+  const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
+  const lock = acquireCommitLock(root, lockWaitMs);
+  try {
+    const blob = (rev: string) => git(root, ['rev-parse', '--verify', '--quiet', `${rev}:${path}`]).stdout.trim();
+    const head = blob('HEAD');
+    if (!head || blob(':0') !== head || git(root, ['cat-file', 'blob', head]).stdout !== bytes) return null;
+    return commitPaths(root, [path], message, { roots: [relativeEscapesRoot(own) ? '' : own], lockPath: lock.lockPath, markHeld: false, untrack: 'any' }).sha;
   } finally {
     lock.release();
   }
@@ -939,8 +906,10 @@ function mergeTrees(root: string, ours: string, theirs: string, base?: string): 
 const treeOf = (root: string, commit: string) => gitOk(root, ['rev-parse', `${commit}^{tree}`], 'rev-parse tree');
 
 interface Integration extends MergeTree {
-  /** Local commits left out because an upstream commit already carries the same patch (`git patch-id`). */
+  /** Local commits left out because the remote holds a copy of them (`copiesOnRemote`). */
   skipped: string[];
+  /** Files changed by those commits or by one that may be a copy: an older version of them on the remote can be a revert. */
+  copied?: Set<string>;
 }
 
 const MAX_REPLAY = 500;
@@ -949,10 +918,11 @@ const MAX_REPLAY = 500;
  * The tree a publish of `local` over `remote` should carry. A 3-way merge of the two tips
  * counts a local commit whose patch already reached the remote (cherry-picked or rebased there) as a new
  * change again: a remote that edited those lines since conflicts forever, and a remote that reverted it gets
- * the change back silently. So when any local commit is patch-equivalent to an upstream one, the local
- * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the equivalent ones
+ * the change back silently. So when the remote holds a copy of any local commit (`copiesOnRemote`), the local
+ * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the copied ones
  * and the clean merges (their content is their parents'). A merge that carries its own resolution, a root
- * commit, or more than MAX_REPLAY commits fall back to the tip merge.
+ * commit, or more than MAX_REPLAY commits fall back to the tip merge. Where it isn't clear whether a commit is a
+ * copy, both ways are tried, and the files they disagree on are conflicts.
  */
 function integrate(root: string, local: string, remote: string): Integration {
   const commits = git(root, ['rev-list', '--reverse', '--topo-order', '--cherry-mark', '--right-only', '--parents', `${remote}...${local}`])
@@ -961,26 +931,38 @@ function integrate(root: string, local: string, remote: string): Integration {
       return { sha: head.slice(1), equivalent: head.startsWith('='), parents };
     });
   const tipMerge = (): Integration => ({ ...mergeTrees(root, local, remote), skipped: [] });
-  if (!commits.some(c => c.equivalent) || commits.length > MAX_REPLAY) return tipMerge();
-  let acc = remote;
-  const conflicts = new Set<string>();
-  const structural = new Set<string>();
-  const skipped: string[] = [];
-  for (const c of commits) {
-    if (c.equivalent) { skipped.push(c.sha); continue; }
-    if (c.parents.length !== 1) {
-      if (c.parents.length !== 2) return tipMerge();
-      const own = mergeTrees(root, c.parents[0], c.parents[1]);
-      if (own.conflicts.length || own.tree !== treeOf(root, c.sha)) return tipMerge();
-      continue;
+  if (commits.length > MAX_REPLAY) return tipMerge();
+  const found = copiesOnRemote(root, local, remote, commits.filter(c => c.equivalent && c.parents.length < 2).map(c => c.sha), (onto, commit, parent) => {
+    const made = mergeTrees(root, onto, commit, parent);
+    return made.conflicts.length ? null : made.tree;
+  });
+  const without = (copies: Set<string>): Integration => {
+    if (!copies.size) return tipMerge();
+    let acc = remote;
+    const conflicts = new Set<string>();
+    const structural = new Set<string>();
+    const skipped: string[] = [];
+    for (const c of commits) {
+      if (copies.has(c.sha)) { skipped.push(c.sha); continue; }
+      if (c.parents.length !== 1) {
+        if (c.parents.length !== 2) return tipMerge();
+        const own = mergeTrees(root, c.parents[0], c.parents[1]);
+        if (own.conflicts.length || own.tree !== treeOf(root, c.sha)) return tipMerge();
+        continue;
+      }
+      const step = mergeTrees(root, acc, c.sha, c.parents[0]);
+      for (const p of [...step.conflicts, ...uncertainFiles(root, c.sha, c.parents[0], acc, step.tree!)]) conflicts.add(p);
+      for (const p of step.structural) structural.add(p);
+      acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
+      recordCommit(root, { sha: acc, writer: 'replay', ref: null });
     }
-    const step = mergeTrees(root, acc, c.sha, c.parents[0]);
-    for (const p of step.conflicts) conflicts.add(p);
-    for (const p of step.structural) structural.add(p);
-    acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
-    recordCommit(root, { sha: acc, writer: 'replay', ref: null });
-  }
-  return { tree: treeOf(root, acc), conflicts: [...conflicts], structural: [...structural], skipped };
+    return { tree: treeOf(root, acc), conflicts: [...conflicts], structural: [...structural], skipped };
+  };
+  const merged = without(found.copies);
+  if (!found.unclear.size) return { ...merged, copied: found.paths };
+  const other = without(new Set([...found.copies, ...found.unclear]));
+  const conflicts = new Set([...merged.conflicts, ...other.conflicts, ...filesBetween(root, merged.tree!, other.tree!).map(file => file.path)]);
+  return { ...merged, conflicts: [...conflicts], structural: [...new Set([...merged.structural, ...other.structural])], copied: found.paths };
 }
 
 interface TreeEntry { mode: string; type: string; sha: string }
@@ -1013,15 +995,15 @@ const MAX_SUPERSEDED_HISTORY = 200;
  * Content conflicts where the remote's blob is one this checkout held at the same path and then replaced with
  * another blob (a stale clone or writer brought an old copy back): the remote's version is history this side
  * already moved past, so these resolve to ours. Reads the last MAX_SUPERSEDED_HISTORY commits of `ours` that touch
- * the path. A blob ours never held there, a remote deletion, a structural conflict and a path the caller resolves
- * explicitly stay conflicts.
+ * the path. A blob ours never held there, a remote deletion, a structural conflict, a file the remote reverted
+ * a commit in or that a copied commit changed, and a path the caller resolves explicitly stay conflicts.
  */
-function supersededPaths(root: string, ours: string, theirs: string, merged: MergeTree, explicit?: Map<string, Resolution>): string[] {
+function supersededPaths(root: string, ours: string, theirs: string, merged: Integration, explicit?: Map<string, Resolution>): string[] {
   const base = git(root, ['merge-base', ours, theirs]).stdout.trim();
   return merged.conflicts.filter(path => {
-    if (explicit?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
+    if (explicit?.has(path) || merged.copied?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
     const remote = treeEntry(root, theirs, path);
-    if (!remote) return false;
+    if (!remote || git(root, ['log', '-1', '--full-history', '--grep=^This reverts commit ', '--format=%H', `${ours}..${theirs}`, '--', ...literalPathspecs([path])]).stdout.trim()) return false;
     const commits = git(root, ['log', '--format=%H', '-n', String(MAX_SUPERSEDED_HISTORY), ours, '--', ...literalPathspecs([path])]).stdout.split('\n').filter(Boolean);
     const blobs = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: commits.map(c => `${c}:${path}\n`).join('') })
       .stdout.split('\n').slice(0, commits.length).map(line => (line.endsWith(' blob') ? line.split(' ')[0] : null));

@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+A sync or connector run inside a long-lived process (gbrain serve, including MCP sync_brain, and autopilot) on a brain in classic mode now queues a durable facts-absorb job for each page, as a one-shot gbrain sync already did, so closing the agent session no longer loses those facts or leaves the page held until gbrain jobs retry. On PGLite the resident serve extracts them about 5 seconds after the sync. On Postgres the job worker extracts them. With no worker registered on this host, or with GBRAIN_SWEEP=0 on PGLite, the process still extracts them itself; those facts now land even when the model answers after the sync ended, where they used to fail with LockStolenError. A model call that a normal shutdown interrupts is sent again once; a second interruption or a kill -9 during the call still holds the page.

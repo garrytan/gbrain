@@ -74,6 +74,36 @@ Approve once in the browser (`--paste` works on a headless machine), and
   refuses to read it instead of overwriting the per-account clients; upgrade
   every gbrain that shares this `GBRAIN_HOME`.
 
+### From a web page (admin API)
+
+A page that signs the owner in through `gbrain serve --http` can take the file
+too. It needs a client of type **Web application** that lists the page's
+return address under **Authorized redirect URIs**; the command line needs the
+Desktop type. Check for `features.oauth_client_file` in
+`GET /admin/api/v1/capabilities`, then:
+
+```text
+POST /admin/api/v1/connections/google:you@example.com/client
+{"client_json": { ...the downloaded file... },
+ "redirect_uri": "https://home.example/oauth/connected/google"}
+```
+
+The answer names the `client_id` and never the secret. Then call
+`oauth/start` with the same `redirect_uri` and that `client_id`.
+
+- The file stays in the server's memory for an hour and is saved together with
+  the finished sign-in. A sign-in that fails, or is approved by the wrong
+  account, leaves the account's earlier connection as it was. You can start
+  again without sending the file again.
+- After a server restart, send the file again.
+- The command line can't sign in with a Web application client. For such an
+  account, `gbrain google connect --reauth <email>` says so and shows how to
+  use a Desktop client instead; reconnecting on the page keeps working.
+- Without `redirect_uri`, both calls use the server's own
+  `/oauth/callback/google`.
+- `OAUTH_CLIENT_FILE_INVALID` means the file isn't a Web application client.
+  `OAUTH_REDIRECT_NOT_REGISTERED` means it doesn't list the return address.
+
 ### Move an already-consented grant (`--import`)
 
 To move a grant consented on another machine, pipe one JSON object on stdin:
@@ -486,6 +516,35 @@ deep backfill carries on. A thread that keeps failing is held (see
 [Held items](#held-items)) instead of wedging the sync. Autopilot keeps a
 source synced after its first sync; a source that has never synced stays idle
 until you run `gbrain sync --source <id>` once.
+
+### When an item is deleted in Google
+
+A deleted contact, a cancelled event and, with `--full`, a mail thread that is
+gone take their page out of the brain; facts saved about them stay. The page's
+file goes with the page, unless it holds text of your own. On a brain without
+managed writes, such a file stays on disk and the sync names it:
+
+`[google] the page of people/alice-example.md left the brain. Its file … stays: it holds text that did not come from the sync.`
+
+The same happens to the old file when a page moves to a new name, for example
+because an event got another date: the new page doesn't have your notes, the
+old file does. Delete the file yourself once you no longer need it. If the item
+comes back, the sync leaves the file alone and asks you to move or delete it
+first.
+
+An edit you made with `gbrain put` is in the brain only, not in this file, and
+leaves with the page.
+
+Two limits:
+
+- If the page's text was ever changed with gbrain, for example with `gbrain put`
+  or a timeline entry, the file stays unless it is still exactly what the sync
+  wrote before that. The reason is then `someone changed the text of the page
+  with gbrain, and the file may hold their words`.
+- Notes that a command read from the file into the brain look like the sync's
+  own text, so such a file is still deleted with its page. `gbrain import` does
+  that, and so does `gbrain reindex --markdown --repo`. Copy those notes to a
+  page of your own.
 
 ### What runs on synced mail and calendar pages
 
