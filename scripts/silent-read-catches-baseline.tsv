@@ -691,7 +691,7 @@ src/core/bootstrap/format.ts#readReceipt	catch_empty	1
 src/core/bootstrap/harness-cleanup.ts#lookupStates	promise_catch_empty	1
 src/core/bootstrap/harness-skills.ts#localEnrollment	catch_empty	1
 src/core/bootstrap/harness.ts#applyHarness	catch_empty	1
-src/core/bootstrap/harness.ts#applyHarness<anon@19>	catch_empty	1
+src/core/bootstrap/harness.ts#applyHarness<anon@18>	catch_empty	1
 src/core/bootstrap/harness.ts#codexBlockOwnsName	catch_empty	1
 src/core/bootstrap/harness.ts#statusHarness	catch_empty	1
 src/core/bootstrap/hooks.ts#committedHookEvents	catch_empty	1

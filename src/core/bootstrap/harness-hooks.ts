@@ -11,6 +11,7 @@
  */
 import { cliRenderContext, noticeBlock, renderNotice } from '../agent-output.ts';
 import type { HarnessReceipt, HarnessTarget } from './format.ts';
+import { recordFor } from './harness-apps.ts';
 import { GBRAIN_HARNESS_MARKER_VALUE } from './host-specs.ts';
 import { harnessHookIdentity, removeClaudeHooksAt, scanHarnessHookCarrier } from './hooks.ts';
 
@@ -60,7 +61,7 @@ export function harnessHookUnownedNotice(settingsPath: string, events: string[])
 export function removeHarnessHooksTarget(t: HarnessTarget, receipt: HarnessReceipt, d: HookDeps, dryRun = false): void {
   const settingsPath = carrierPath(t, d);
   const r = removeClaudeHooksAt(settingsPath, t.marker ?? GBRAIN_HARNESS_MARKER_VALUE, {
-    identity: harnessHookIdentity(receipt, t, { launcher: d.gbrainBin }),
+    identity: harnessHookIdentity(recordFor(receipt, t.host), t, { launcher: d.gbrainBin }),
     dryRun,
   });
   if (r.notes.some((n) => n.startsWith('WARNING'))) throw new Error(r.notes.join('; '));
@@ -117,7 +118,7 @@ export function harnessHookCarrierStatus(receipt: HarnessReceipt, d: Pick<HookDe
 }> {
   return receipt.targets.filter((t) => t.host === 'claude-code' && t.kind === 'hooks').map((t) => {
     const path = carrierPath(t, d);
-    const scan = scanHarnessHookCarrier(path, harnessHookIdentity(receipt, t, { launcher: d.gbrainBin }));
+    const scan = scanHarnessHookCarrier(path, harnessHookIdentity(recordFor(receipt, t.host), t, { launcher: d.gbrainBin }));
     const counts = Object.entries(scan.events);
     return {
       path,

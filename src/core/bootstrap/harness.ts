@@ -43,6 +43,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { askHarnessConsent } from './harness-consent.ts';
 import { CONFIRMATION_REQUIRED_EXIT_CODE, HARNESS_CLEANUP_PENDING_EXIT_CODE, HARNESS_PENDING_VERIFY_EXIT_CODE } from '../exit-codes.ts';
+import { joinRecord, recordFor, splitRecord } from './harness-apps.ts';
 import { cleanupLines, cleanupOutcomeFields, convergeHarnessCleanup, credentialRevoked, defaultTokenStates, harnessCleanupReport, leaveRevokedEnrollment, type TokenStateLookup } from './harness-cleanup.ts';
 import { finishPendingVerify, harnessOutcomeFields, harnessVerifyPending, pendingVerifyStatusLine } from './harness-pending-verify.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -737,7 +738,7 @@ async function cleanupStalePriorTargets(
         }
       } else if (pt.host === 'claude-code' && pt.kind === 'hooks') {
         const r = removeClaudeHooksAt(pt.path ?? d.userSettingsPath, pt.marker ?? GBRAIN_HARNESS_MARKER_VALUE, {
-          identity: harnessHookIdentity(prior, pt, { launcher: d.gbrainBin }),
+          identity: harnessHookIdentity(recordFor(prior, pt.host), pt, { launcher: d.gbrainBin }),
         });
         if (r.notes.some((n) => n.startsWith('WARNING'))) throw new Error(r.notes.join('; '));
         if (r.removed > 0) d.log(`stale harness hooks unwired from ${r.settingsPath} (no longer planned).`);
@@ -749,7 +750,7 @@ async function cleanupStalePriorTargets(
       } else if (pt.host === 'claude-code' && pt.kind === 'mcp') {
         const get = await d.runner(['claude', 'mcp', 'get', pt.name ?? 'gbrain']);
         const info = parseClaudeMcpGetUrl(`${get.stdout}\n${get.stderr}`);
-        if (get.code === 0 && info.found && info.url === prior.url) {
+        if (get.code === 0 && info.found && info.url === recordFor(prior, pt.host).url) {
           const rm = await d.runner(['claude', 'mcp', 'remove', pt.name ?? 'gbrain', '--scope', pt.scope]);
           if (rm.code !== 0 && !/not found|No MCP server/i.test(rm.stdout + rm.stderr)) {
             // A failed remove must NOT be forgotten as success — re-append so
@@ -797,7 +798,7 @@ async function cleanupStalePriorTargets(
         const lk = resolve(ocDir) === heldDir ? null : await acquireBootstrapLock(ocDir);
         let r: ReturnType<typeof removeOpencodeMcpEntry>;
         try {
-          r = removeOpencodeMcpEntry(ocPath, pt.name ?? 'gbrain', { url: prior.url });
+          r = removeOpencodeMcpEntry(ocPath, pt.name ?? 'gbrain', { url: recordFor(prior, pt.host).url });
         } finally {
           lk?.release();
         }
@@ -1009,7 +1010,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   const wireHooks = wireClaude && !flags.noHooks && !registrarMode; // Codex capture below: same consent, never registrar
   const wireCodexCapture = wireCodex && !flags.noHooks && !flags.noCapture && !registrarMode;
   const priorState = readHarnessReceiptState(d.gbrainHome);
-  const prior = priorState.state === 'ok' ? priorState.receipt : null;
+  const { prior, others, previousIds } = splitRecord(priorState.state === 'ok' ? priorState.receipt : null, flags.harness, wb.enabled);
   const skillsPolicy = flags.skills ?? prior?.skills_policy ?? (priorState.state === 'absent' ? 'follow' : 'memory-only');
   const hookScope = flags.projects.length > 0 ? `${flags.projects.length} project dir(s)` : 'user scope';
   const consent = buildConsentBlock({
@@ -1033,6 +1034,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     turnRuleHosts: harnessTurnRuleHosts({ off: flags.noHooks || registrarMode || flags.noInstructions, wireClaude, claudeHooksWired: wireHooks, wireCodex }),
   });
   d.log(consent);
+  if (others) d.log(others.note);
   const harnesses = [wireClaude ? 'Claude Code' : null, wireCodex ? 'Codex' : null, wireOpencode ? 'opencode' : null].filter(Boolean).join(', ');
   if (!(await askHarnessConsent({ flags, url, harnesses, skillsPolicy, wireHooks, hookScope }, d))) return CONFIRMATION_REQUIRED_EXIT_CODE;
 
@@ -1232,11 +1234,6 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   }
   // [X4] EVERY unrevoked prior minted id is carried — on the --token lane
   // too. A failed rotation must never forget the token before last.
-  const carriedPreviousIds = [...new Set([
-    ...(prior?.token.previous_ids ?? []),
-    ...(prior?.token.minted && prior.token.id ? [prior.token.id] : []),
-    ...Object.values(prior?.harness_tokens ?? {}).flatMap(t => t.minted && t.id ? [t.id] : []),
-  ])];
   const receipt: HarnessReceipt = {
     harness_receipt_version: 1,
     created_at: new Date().toISOString(),
@@ -1249,15 +1246,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     token: {
       name: flags.tokenName,
       minted: flags.token === undefined,
-      ...(carriedPreviousIds.length > 0 ? { previous_ids: carriedPreviousIds } : {}),
+      ...(previousIds.length > 0 ? { previous_ids: previousIds } : {}),
     },
     skills_policy: skillsPolicy,
     harness_tokens: {},
     shared_skills: [...(prior?.shared_skills ?? [])],
     targets,
   };
-  writeHarnessReceipt(d.gbrainHome, receipt);
-  const save = () => writeHarnessReceipt(d.gbrainHome, receipt);
+  const save = () => writeHarnessReceipt(d.gbrainHome, joinRecord(receipt, others));
+  save();
 
   // ([X3] convergence cleanup of dropped prior targets is DEFERRED to after
   // the smoke passes — see step 9. Unwiring the old working state before the
@@ -1477,7 +1474,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
           marker: GBRAIN_HARNESS_MARKER_VALUE,
           backupStrategy: 'timestamped',
           refuseOnForeignGbrainMarker: true,
-          identity: harnessHookIdentity(prior, prior?.targets.find((p) => p.kind === 'hooks' && p.path === t.path),
+          identity: harnessHookIdentity(prior && recordFor(prior, t.host), prior?.targets.find((p) => p.kind === 'hooks' && p.path === t.path),
             { launcher: bin, source: hookSource, seat: flags.seat }),
           ...(t.scope === 'user'
             ? { freshMode: 0o600 }
@@ -1625,14 +1622,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         // url is offered as the expectation only when the current one does
         // not classify the entry as ours.
         let expectUrl = url;
-        if (prior && prior.url !== url && existsSync(t.path!)) {
+        const priorUrl = prior ? recordFor(prior, t.host).url : url;
+        if (priorUrl !== url && existsSync(t.path!)) {
           try {
             const parsedExisting = parseOpencodeConfig(readFileSync(t.path!, 'utf8'), t.path!);
             if (
               opencodeEntryKind(parsedExisting, flags.name, { url }) === 'foreign' &&
-              opencodeEntryKind(parsedExisting, flags.name, { url: prior.url }) === 'ours-same-source'
+              opencodeEntryKind(parsedExisting, flags.name, { url: priorUrl }) === 'ours-same-source'
             ) {
-              expectUrl = prior.url;
+              expectUrl = priorUrl;
             }
           } catch {
             /* the writer's own read path raises the real error below */
@@ -2127,7 +2125,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
           continue;
         }
         const info = parseClaudeMcpGetUrl(`${get.stdout}\n${get.stderr}`);
-        if (info.url && info.url !== receipt.url) {
+        if (info.url && info.url !== recordFor(receipt, t.host).url) {
           d.log(
             `MCP '${t.name}' now points at ${info.url} (not ours) — owned by another install; skipping, ` +
               'cleared from the receipt.',
@@ -2198,7 +2196,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
             kind = opencodeEntryKind(
               parseOpencodeConfig(readFileSync(ocPath, 'utf8'), ocPath),
               t.name ?? 'gbrain',
-              { url: receipt.url },
+              { url: recordFor(receipt, t.host).url },
             );
           } catch (e) {
             throw new Error(`opencode config unreadable: ${e instanceof Error ? e.message : String(e)}`);
@@ -2208,7 +2206,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
           d.log(`opencode entry '${t.name}' already gone — counted as removed.`); // [F2]
         } else if (kind !== 'ours-same-source') {
           d.log(
-            `opencode entry '${t.name}' does not match this receipt's url (${receipt.url}) — owned by another ` +
+            `opencode entry '${t.name}' does not match this receipt's url (${recordFor(receipt, t.host).url}) — owned by another ` +
               'install; skipping, cleared from the receipt.',
           );
         } else {
@@ -2217,7 +2215,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
           const ocLock = resolve(ocDir) === resolve(rmCfgDir) ? null : await acquireBootstrapLock(ocDir);
           let r: ReturnType<typeof removeOpencodeMcpEntry>;
           try {
-            r = removeOpencodeMcpEntry(ocPath, t.name ?? 'gbrain', { url: receipt.url });
+            r = removeOpencodeMcpEntry(ocPath, t.name ?? 'gbrain', { url: recordFor(receipt, t.host).url });
           } finally {
             ocLock?.release();
           }
@@ -2391,11 +2389,11 @@ export async function statusHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
         if (info.found && info.url === receipt.url) {
           token = parseClaudeMcpGetBearer(out);
           if (token) tokenSource = 'claude registration';
-        } else if (info.found && info.url) {
+        } else if (info.found && info.url && info.url !== recordFor(receipt, 'claude-code').url) {
           claudeLiveError =
-            `registration now points at ${info.url}, not ${receipt.url} — owned by another install; ` +
+            `registration now points at ${info.url}, not ${recordFor(receipt, 'claude-code').url} — owned by another install; ` +
             're-run `gbrain bootstrap harness --force` to reclaim, or --remove';
-        } else if (info.found) {
+        } else if (info.found && !info.url) {
           // No URL line: a stdio (or other non-HTTP) launch. Only a same-scope
           // entry is a replacement; a project-scope one merely shadows ours
           // from that cwd, which re-running the harness cannot undo.
@@ -2458,17 +2456,18 @@ export async function statusHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
   if (health.ok && Object.keys(receipt.harness_tokens ?? {}).length > 1) {
     for (const target of receipt.targets.filter(t => t.kind === 'mcp')) {
       let bearer: string | null = null;
+      const { url } = recordFor(receipt, target.host);
       try {
         if (target.host === 'claude-code') {
           const result = await d.runner(['claude', 'mcp', 'get', target.name ?? 'gbrain']);
           const text = `${result.stdout}\n${result.stderr}`;
-          if (result.code === 0 && parseClaudeMcpGetUrl(text).url === receipt.url) bearer = parseClaudeMcpGetBearer(text);
+          if (result.code === 0 && parseClaudeMcpGetUrl(text).url === url) bearer = parseClaudeMcpGetBearer(text);
         } else if (target.host === 'codex' && target.path && codexBlockOwnsName(target.path, target.name ?? 'gbrain')) {
-          bearer = parseCodexBlockBearer(readFileSync(target.path, 'utf8'), receipt.url);
+          bearer = parseCodexBlockBearer(readFileSync(target.path, 'utf8'), url);
         } else if (target.host === 'opencode' && target.path) {
-          bearer = parseOpencodeEntryBearer(target.path, target.name ?? 'gbrain', receipt.url);
+          bearer = parseOpencodeEntryBearer(target.path, target.name ?? 'gbrain', url);
         }
-        const result = bearer ? await d.probeIdentity(receipt.url, bearer) : null;
+        const result = bearer ? await d.probeIdentity(url, bearer) : null;
         harnessTokenStatus.push({ host: target.host, verified: !!result && (result.ok || result.reason === 'tool_error') });
       } catch { harnessTokenStatus.push({ host: target.host, verified: false }); }
     }
