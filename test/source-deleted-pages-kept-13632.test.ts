@@ -485,7 +485,7 @@ describe('the owner\'s additions count however they were saved', () => {
     for (const engine of engines) for (const edited of [false, true]) {
       const f = await github(engine, true);
       if (edited) await edit(engine, f.id);
-      await op(engine, f.id, 'remember', { fact: 'A synthetic extracted claim', entity: slug, provenance: 'chat' });
+      await op(engine, f.id, 'remember', { fact: 'A synthetic extracted claim', entity: slug, provenance: 'sync:import' });
       await managed(engine, false);
       await engine.executeRaw(`UPDATE facts SET source='sync:import', context=$2, source_session=$3 WHERE source_id=$1`, [f.id, slug, connectorFactsSession(f.id, slug)]);
       await managed(engine, true);

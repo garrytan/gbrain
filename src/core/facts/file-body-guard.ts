@@ -17,6 +17,7 @@ import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { classifyItemFailure } from '../item-failure.ts';
+import { sourceDeletedSql } from '../persistence/source-delete-hold.ts';
 
 export interface StoredBody {
   compiled_truth: string | null;
@@ -157,16 +158,17 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
  * is no edit of the file.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null } } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { leaving?: { textWrite: string | null }; skipGoneAtSource?: boolean } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
+  const present = opts.skipGoneAtSource ? `NOT ${sourceDeletedSql('p')}` : 'TRUE';
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
+        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL AND ${present})
      UNION ALL
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
-       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
+       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL AND ${present}
          AND ($3::uuid IS NULL OR v.archived_write_request_id = $3::uuid OR v.snapshot_at < (SELECT r.created_at FROM persistence_requests r WHERE r.id = $3::uuid)) ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug, opts.leaving?.textWrite ?? null]);
   return states.some(state => {

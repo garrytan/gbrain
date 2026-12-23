@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
+import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -390,5 +392,28 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
     await b.item.sync();
     expect(await b.livePages()).toBe(1);
     expect(existsSync(b.file)).toBe(true);
+  });
+  on('an issue that comes back does not touch a kept file while a cleanup erases its hidden page', ISSUE, async b => {
+    for (const n of [1, 2]) await importFromContent(b.engine, `notes/filler-${n}`, `---\ntitle: Filler ${n}\n---\nfiller ${n}\n`, { sourceId: b.source, noEmbed: true });
+    writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\n# ask before Friday\n'));
+    const kept = bytes(b.file);
+    await removal(b);
+    const rows = async () => (await b.engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [b.source, b.slug])).length;
+    expect(await rows()).toBe(1);
+    const read = b.engine.executeRaw.bind(b.engine);
+    let purged = 0;
+    b.engine.executeRaw = (async (sql: string, ...rest: never[]) => {
+      const found = await (read as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
+      if (!sql.includes('FROM page_versions v JOIN pages p')) return found;
+      Reflect.deleteProperty(b.engine, 'executeRaw');
+      purged = (await purgeDeletedPagesForCycle(b.engine, 0)).count;
+      return found;
+    }) as typeof b.engine.executeRaw;
+    b.item.back!();
+    const { printed } = await printedBy(() => b.item.sync().catch((error: Error) => console.error(error.message)));
+    expect(purged).toBe(1);
+    expect(bytes(b.file)).toBe(kept);
+    expect(await rows()).toBe(0);
+    expect(printed.join('')).toContain('Move or delete the file');
   });
 });
