@@ -720,7 +720,7 @@ export async function handleToolCall(
   engine: BrainEngine,
   tool: string,
   params: Record<string, unknown>,
-  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number; localSourceImplicit?: boolean; localSourceFromCheckout?: boolean },
+  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number; localSourceImplicit?: boolean; localSourceFromCheckout?: boolean; emitNotice?: import('../core/ops/contract.ts').OperationContext['emitNotice'] },
 ): Promise<unknown> {
   const [{ operations }, { buildOperationContext }] = await Promise.all([import('../core/operations.ts'), loadDispatch()]);
   const op = operations.find(o => o.name === tool);
@@ -743,5 +743,6 @@ export async function handleToolCall(
     ...(opts?.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
   });
 
+  if (opts?.emitNotice) ctx.emitNotice = opts.emitNotice;
   return op.handler(ctx, safeParams);
 }
