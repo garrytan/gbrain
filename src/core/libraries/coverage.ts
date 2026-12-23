@@ -104,6 +104,14 @@ export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
   };
 }
 
+/** Why a search without a match says nothing about the archive. */
+export type InconclusiveSearch = 'left_out' | 'unsplit_script' | 'no_searchable_word';
+const INCONCLUSIVE_REASON: Record<InconclusiveSearch, string> = {
+  left_out: 'the index matched passages, and the relevance check left all of them out. Try the exact words of the text, accents included',
+  unsplit_script: "the question or the library has text the index can't split into words, such as Chinese, Japanese, Korean or Thai",
+  no_searchable_word: 'the question has no word the index can look up',
+};
+
 /** Index and query share these predicates, so the coverage checks stay on small partial indexes. */
 export const POOR_OCR_SQL = "ocr_status IN ('partial', 'missing_text_layer')";
 /**
@@ -190,7 +198,8 @@ function gapBounds(gap: LibraryCoverageIssueGap): { start: string | null; end: s
  * Pure 4-state data-coverage classifier (D2):
  * Emits ONLY relevant states for the queried date window / matched documents:
  * 1. missing_issue (complete inventory proves requested date range is absent -> do_not_infer_silence)
- * 2. unknown_inventory (ONLY when inventory_complete=false OR query date falls outside declared date_bounds)
+ * 2. unknown_inventory (ONLY when inventory_complete=false, a query date falls outside declared date_bounds, OR a search
+ *    without a match covered items it can't vouch for or can't tell whether the words are there)
  * 3. incomplete_ocr (matched or in-window docs have partial/missing_text_layer OCR)
  * 4. searched_no_match (verified coverage & OCR complete for queried scope, 0 matched passages)
  */
@@ -203,6 +212,7 @@ export function classifyLibraryCoverage(input: {
   inWindowIncompleteOcrDocs?: ReadonlyArray<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
   /** Items in scope the search could not vouch for; without a count, every declared uncertain item counts. */
   unverifiedInScope?: { uncertain_items?: number; undated_documents: number };
+  inconclusive?: InconclusiveSearch;
   explicitScope: boolean;
 }): LibraryCoverageNotice[] {
   const notices: LibraryCoverageNotice[] = [];
@@ -322,6 +332,17 @@ export function classifyLibraryCoverage(input: {
       library_slug: input.librarySlug,
       state: 'unknown_inventory',
       message: `This search cannot vouch for ${parts.join(' or ')} in "${input.librarySlug}". Do NOT infer silence.`,
+      do_not_infer_silence: true,
+      ...reqFields,
+    });
+  }
+
+  if (zeroMatch && input.inconclusive) {
+    hitUnknownInventory = true;
+    notices.push({
+      library_slug: input.librarySlug,
+      state: 'unknown_inventory',
+      message: `This search can't tell whether "${input.librarySlug}" has it: ${INCONCLUSIVE_REASON[input.inconclusive]}. Do NOT infer silence.`,
       do_not_infer_silence: true,
       ...reqFields,
     });
