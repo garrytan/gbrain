@@ -13,11 +13,15 @@ import { provisionHarnessGrant, type ProvisionGrantInput } from '../src/commands
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
-import { readClientGrant, rescopeClientGrant } from '../src/core/grants/service.ts';
+import { readClientGrant, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../src/core/grants/service.ts';
 import { deliveryPath } from '../src/core/harness/delivery.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
+import { isCallable } from '../src/core/ops/callable.ts';
+import { opAllowedForBoundClient } from '../src/core/ops/context.ts';
+import type { AuthInfo, Operation } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isWorkOperation } from '../src/core/scope.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { drainWakes } from '../src/core/wakeshift/drain.ts';
@@ -217,6 +221,93 @@ for (const kind of testBackends()) {
         expect(await reach(plain.token)).toEqual(NOTHING);
       }
       expect(await stored((await register('read write admin')).clientId)).toMatchObject({ scope: 'read write admin', source_id: 'default', federated_read: ['default'], source_grant: null });
+    });
+
+    describe('what limited a memory client does not follow it to work', () => {
+      const change = (id: string, patch: GrantPatch) => rescopeClientGrant(engine, id, patch, { actor: 'operator:cli' });
+      const WORK = { scopes: ['work_read', 'work_claim'] };
+      const limits = async (id: string) => { const { allowedOperations, profile, takesHolders } = await readClientGrant(engine, id); return { allowedOperations, profile, takesHolders }; };
+      const NONE = { allowedOperations: null, profile: null, takesHolders: null };
+      const PROFILE = resolveGrantProfile({ profile: 'memory-writer', sourceId: 'default' });
+      async function memoryClient(patch: GrantPatch = {}) {
+        const client = await register('read write');
+        await change(client.clientId, { ...PROFILE, takesHolders: ['alice-example'], ...patch });
+        return client;
+      }
+      async function expectNoMemoryTool(client: { clientId: string; clientSecret: string }) {
+        const token = await askToken(client, { grant_type: 'client_credentials' });
+        expect(token.status).toBe(200);
+        expect(await reach(token.access_token!)).toEqual(NOTHING);
+        const auth = await provider.verifyAccessToken(token.access_token!) as unknown as AuthInfo;
+        const callable = operations.filter((op) => isCallable(op, { transport: 'http', surface: 'full', scopes: auth.scopes, publishGates: {} }) && !isWorkOperation(op.name));
+        expect(callable.map((op) => op.name)).toEqual([]);
+        return auth;
+      }
+
+      test('its list, profile and holders are cleared, and it still reaches no memory tool', async () => {
+        const client = await memoryClient();
+        const preview = await rescopeClientGrant(engine, client.clientId, WORK, { actor: 'operator:cli', dryRun: true });
+        await change(client.clientId, WORK);
+        expect(await limits(client.clientId)).toEqual(NONE);
+        expect(preview.after).toEqual(await readClientGrant(engine, client.clientId));
+        const auth = await expectNoMemoryTool(client);
+        expect([auth.allowedOperations, opAllowedForBoundClient(auth, { name: 'work_claim' } as Operation)]).toEqual([null, true]);
+      });
+
+      test('a list set in the same change applies', async () => {
+        for (const list of [['search'], []]) {
+          const client = await memoryClient();
+          await change(client.clientId, { ...WORK, allowedOperations: list, takesHolders: [] });
+          expect(await limits(client.clientId)).toEqual({ allowedOperations: list, profile: null, takesHolders: [] });
+          expect(opAllowedForBoundClient(await expectNoMemoryTool(client), { name: 'work_claim' } as Operation)).toBe(false);
+        }
+      });
+
+      test('a list set later applies, also when the work scopes change after it', async () => {
+        for (const list of [['search'], []]) {
+          const client = await memoryClient();
+          await change(client.clientId, WORK);
+          await change(client.clientId, { allowedOperations: list });
+          await change(client.clientId, { scopes: ['work_read'] });
+          expect((await limits(client.clientId)).allowedOperations).toEqual(list);
+          expect(opAllowedForBoundClient(await expectNoMemoryTool(client), { name: 'work_get_status' } as Operation)).toBe(false);
+        }
+      });
+
+      test('an empty list set before the move still allows nothing', async () => {
+        const client = await memoryClient({ allowedOperations: [], takesHolders: [] });
+        await change(client.clientId, WORK);
+        expect(await limits(client.clientId)).toEqual({ allowedOperations: [], profile: null, takesHolders: [] });
+        expect(opAllowedForBoundClient(await expectNoMemoryTool(client), { name: 'work_claim' } as Operation)).toBe(false);
+      });
+
+      test('a client moved back to memory is held to its old list and holders again, not to none', async () => {
+        const client = await memoryClient({ allowedOperations: ['search', 'get_page'] });
+        const before = await limits(client.clientId);
+        await change(client.clientId, WORK);
+        await change(client.clientId, { scopes: ['work_read'] });
+        const preview = await rescopeClientGrant(engine, client.clientId, { scopes: ['read', 'write'] }, { actor: 'operator:cli', dryRun: true });
+        await change(client.clientId, { scopes: ['read', 'write'] });
+        expect([await limits(client.clientId), preview.after.allowedOperations]).toEqual([before, ['search', 'get_page']]);
+
+        await change(client.clientId, WORK);
+        await change(client.clientId, { scopes: ['read', 'write'], allowedOperations: ['get_page'] });
+        expect(await limits(client.clientId)).toEqual({ ...before, allowedOperations: ['get_page'] });
+      });
+
+      test('a client that had no limits gets none on the way back', async () => {
+        const client = await register('read write');
+        await change(client.clientId, WORK);
+        await change(client.clientId, { scopes: ['read', 'write'] });
+        expect(await limits(client.clientId)).toEqual(NONE);
+      });
+
+      test('a change that leaves a client in memory keeps its limits', async () => {
+        const client = await memoryClient();
+        const before = await limits(client.clientId);
+        await change(client.clientId, { scopes: ['read'] });
+        expect(await limits(client.clientId)).toEqual(before);
+      });
     });
 
     describe('mcp grant shows what is stored', () => {

@@ -171,16 +171,18 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (opts.repair && patch.scopes?.includes('agent') && before.repairReasons.length > 0) {
     changes.scopes = [...new Set([...before.scopes, 'agent'])];
   }
-  let after: ClientGrant = { ...before, ...changes, revision: before.revision + 1, repairReasons: [] };
+  const moved = await memoryLimitsAfterMove(sql, before, changes.scopes ?? before.scopes);
+  let after: ClientGrant = { ...before, ...moved, ...changes, revision: before.revision + 1, repairReasons: [] };
   if (changes.sourceId != null && changes.sourcesNone === undefined) after.sourcesNone = false;
   after.boundBrainId = normalizeGrantBrain(after.boundBrainId);
   after = storedClientGrant(after);
+  const retained = moved.allowedOperations ?? before.allowedOperations;
   if (after.sourcesNone === true && after.readShared === true && patch.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('client', before.clientId);
   const { activeSourceIds, inactiveSources } = await readGrantSourceState(db, after, opts.includeInactiveSourceDiagnostics);
   try {
     validateClientGrant(after, {
       ...grantCatalog(), activeSourceIds, servingBrainId: opts.servingBrainId,
-      ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
+      ...(retained ? { retainedOperationNames: new Set(retained) } : {}),
     });
   } catch (error) {
     if (error instanceof GrantError && inactiveSources && (error.reasons.includes('source_inactive') || error.reasons.includes('read_source_inactive'))) {
@@ -195,6 +197,35 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   await persistGrant(sql, before, after, opts.actor, opts.repair ? 'repair' : 'rescope');
   if (hasAnyWorkScope(before.scopes) !== hasAnyWorkScope(after.scopes)) await dropClientAuthorizations(sql, clientId);
   return { before, after, revision: after.revision, dryRun: false };
+}
+
+/**
+ * A memory client's operation list names no work tool, so it would block all of them. It is cleared on the way to work,
+ * with the profile that needs it and the takes holders. On the way back to memory they return from the audit record of
+ * that move: a client the operator had limited must not come back unlimited. An empty list forbids everything and stays.
+ */
+async function memoryLimitsAfterMove(sql: SqlQuery, before: ClientGrant, scopes: readonly string[]): Promise<Pick<GrantPatch, 'allowedOperations' | 'profile' | 'takesHolders'>> {
+  const toWork = hasAnyWorkScope(scopes);
+  if (hasAnyWorkScope(before.scopes) === toWork) return {};
+  if (toWork) {
+    return {
+      profile: null,
+      ...(before.allowedOperations?.length === 0 ? {} : { allowedOperations: null }),
+      ...(before.takesHolders?.length === 0 ? {} : { takesHolders: null }),
+    };
+  }
+  const [row] = await sql`SELECT before_grant FROM oauth_grant_audit
+    WHERE client_id = ${before.clientId}
+      AND position('"work_' in before_grant->>'scopes') = 0 AND position('"work_' in after_grant->>'scopes') > 0
+    ORDER BY id DESC LIMIT 1`;
+  if (!row) return {};
+  const raw = row.before_grant;
+  const held = (typeof raw === 'string' ? JSON.parse(raw) : raw) as ClientGrant;
+  return {
+    profile: before.profile ?? held.profile,
+    allowedOperations: before.allowedOperations ?? held.allowedOperations,
+    takesHolders: before.takesHolders ?? held.takesHolders,
+  };
 }
 
 /** A client moving between memory and work starts over: nothing issued under the other kind of grant survives. */
