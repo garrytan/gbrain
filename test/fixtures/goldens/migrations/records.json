@@ -5975,18 +5975,12 @@
       {
         "handler": "absent",
         "idempotent": true,
-        "name": "retired_owner_fence",
+        "name": "libraries",
         "sql": {
-          "length": 2323,
-          "sha256": "1a9c4ee60ec3e03d60460dbcfe6c600f0b6181320ea124f696a8fd528340cfd7"
+          "length": 2259,
+          "sha256": "8f62f6f463ea43c421d680e80a74c4a0a961f2cde346cbe0a32005f56741df1b"
         },
-        "sqlFor": {
-          "pglite": {
-            "length": 3806,
-            "sha256": "64f980204106cf106882bd43aefafa9e77c0bb307ca76497211556d43f98e3fa"
-          },
-          "postgres": "absent"
-        },
+        "sqlFor": "absent",
         "transaction": "absent",
         "verify": "absent",
         "version": 360
