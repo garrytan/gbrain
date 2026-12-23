@@ -438,13 +438,13 @@ each('a deleted item takes its fact from a page whose file is not UTF-8, and an 
 });
 
 each('two items that are deleted or turn private do not keep their shared claim active, a statement saved meanwhile stays', async engine => {
-  const run = async (managed: boolean, ends: 'deleted' | 'purged' | 'private', visibility: 'world' | 'private', claims = ['The terrace opens in May', 'the terrace opens in May!'], origin: 'session' | 'context' = 'session') => {
+  const run = async (managed: boolean, ends: 'deleted' | 'purged' | 'private', visibility: 'world' | 'private', claims = ['The terrace opens in May', 'the terrace opens in May!'], origin: 'session' | 'context' = 'session', source = ends === 'purged' ? 'sync:import' : 'fence:reconcile') => {
     const f = await fixture(engine, false, { menu: note('Menu'), 'items/one': note('One'), 'items/two': note('Two') });
-    const { ids } = await writeFactsToFence(engine, target(f, 'menu'), claims.map(claim => ({ ...FACT(claim), visibility })));
+    const { ids } = await writeFactsToFence(engine, target(f, 'menu'), claims.map(claim => ({ ...FACT(claim), visibility, source })));
     expect(ids).toHaveLength(claims.length);
     const original = cp1252(f.bytes('menu').toString('utf8')); writeFileSync(f.path('menu'), original); commit(f.root); await f.sync();
     const items = ids.map((id, at) => ({ slug: ['items/one', 'items/two'][at]!, id }));
-    for (const { slug, id } of items) await engine.executeRaw(`UPDATE facts SET ${origin === 'session' ? 'source_session' : 'context'}=$2, source=$3 WHERE id=$1`, [id, origin === 'session' ? connectorFactsSession(f.id, slug) : slug, ends === 'purged' ? 'sync:import' : 'fence:reconcile']);
+    for (const { slug, id } of items) await engine.executeRaw(`UPDATE facts SET ${origin === 'session' ? 'source_session' : 'context'}=$2 WHERE id=$1`, [id, origin === 'session' ? connectorFactsSession(f.id, slug) : slug]);
     if (managed) await enableManaged(f);
     const active = async () => (await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [f.id])).map(row => Number(row.id));
     // Prepares a state the brain is in, past the coordinator of a managed one.
@@ -485,8 +485,7 @@ each('two items that are deleted or turn private do not keep their shared claim 
       expect({ managed, from, two: (await hand.active()).includes(hand.items[1]!.id) }).toEqual({ managed, from, two: true });
     }
     // A page that was purged is known by its record when the row names no source.
-    const purged = await run(managed, 'purged', 'world', undefined, 'context');
-    await purged.seed("UPDATE facts SET source='fence:reconcile' WHERE source_id=$1 RETURNING id", [purged.f.id]);
+    const purged = await run(managed, 'purged', 'world', undefined, 'context', 'fence:reconcile');
     await purged.seed("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ($1,'made-up','items/one') RETURNING slug", [purged.f.id]);
     await purged.page('items/one'); await purged.end('items/two');
     expect({ managed, active: await purged.active() }).toEqual({ managed, active: [] });
