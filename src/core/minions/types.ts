@@ -302,6 +302,8 @@ export interface MinionJobContext {
    *  sequence on its child) listen to this in addition to `signal`. Most handlers can
    *  ignore it — workers give them the full 30s cleanup race to finish naturally. */
   shutdownSignal: AbortSignal;
+  /** Set in an isolated job child, where every stop arrives as the same SIGTERM: whether the worker itself is stopping. */
+  workerStopping?: () => boolean;
   /** Update structured progress (not just 0-100). */
   updateProgress(progress: unknown): Promise<void>;
   /** Accumulate token usage for this job. */

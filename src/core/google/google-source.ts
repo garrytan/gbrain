@@ -1,5 +1,6 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { resolveGoogleAccount } from '../persistence/connector-account.ts';
+import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
 import { googleApiProblem, googleUserinfo } from './api-access.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { carryLegacyFailCounts } from '../connectors/item-holds.ts';
@@ -1033,7 +1034,8 @@ async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: strin
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
     return deleted;
   }
-  await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
+  const slugs = pages.map((p) => p.slug);
+  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
   for (const p of pages) {
     if (!p.source_path) continue;
     // Containment guard mirrors the write path (defense-in-depth on DB rows).
