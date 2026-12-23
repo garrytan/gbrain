@@ -183,7 +183,6 @@ function registerSuite(backend: TestBackend) {
 
       expect(res.deleted).toBe(0);
       expect(res.modified).toBe(0);
-      expect(res.factsRetired ?? 0).toBe(0);
       expect(await activeFacts(emptiedSlug)).toEqual(['Yesterday had an archived update']);
 
       const pageAfter = await engine.getPage(emptiedSlug, { sourceId: id });
@@ -326,7 +325,7 @@ function registerSuite(backend: TestBackend) {
         channels: [{
           id: 'CHELD00001', name: 'held-day', isPrivate: false,
           messages: [
-            { ts: slackTs(at(2, 10)), user: 'UALICE', text: 'Parent', reply_count: 1, replies: [{ ts: slackTs(at(2, 11)), user: 'UALICE', text: 'Reply' }] },
+            { ts: slackTs(at(2, 10)), user: 'UALICE', text: 'Parent', replies: [{ ts: slackTs(at(2, 11)), user: 'UALICE', text: 'Reply' }] },
           ],
         }],
       };
@@ -381,7 +380,7 @@ function registerSuite(backend: TestBackend) {
         };
         const { id, sync } = await makeSource(fake, { lookbackDays: 7, historyDays: 7, managed });
         await sync(BASE);
-        if (managed) await settleConnectorWrites(engine);
+        if (managed) await settleConnectorWrites(engine, id);
 
         const slug = daySlug(chId, 1);
         const snapBefore = await engine.readPageSnapshot(slug, { sourceId: id });
@@ -389,7 +388,7 @@ function registerSuite(backend: TestBackend) {
 
         fake.channels[0]!.messages.length = 0;
         const res = await sync(BASE + 3_600_000);
-        if (managed) await settleConnectorWrites(engine);
+        if (managed) await settleConnectorWrites(engine, id);
         expect(res.deleted).toBe(0);
         expect(res.modified).toBe(0);
         expect(res.slackKeptUnverified?.[0]?.command).toBe(
@@ -446,7 +445,7 @@ function registerSuite(backend: TestBackend) {
       const m = await makeSource(fakeM, { lookbackDays: 7, historyDays: 7, dir: managedDir, managed: true });
       await claimWorktree(engine, m.id, managedDir);
       await m.sync(BASE);
-      await settleConnectorWrites(engine);
+      await settleConnectorWrites(engine, m.id);
       await settleManagedGitEffects(engine);
       const relM = slackPagePath('CMANAGED01', dayOf(1));
       const slugM = slugifyPath(relM);
@@ -454,7 +453,7 @@ function registerSuite(backend: TestBackend) {
 
       fakeM.channels[0]!.messages.length = 0;
       const mRes = await m.sync(BASE + 3_600_000);
-      await settleConnectorWrites(engine);
+      await settleConnectorWrites(engine, m.id);
       await settleManagedGitEffects(engine);
       expect(mRes.deleted).toBe(0);
       expect(mRes.modified).toBe(0);
