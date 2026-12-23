@@ -74,8 +74,8 @@ yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of
 gbrain also refuses a path below a folder that belongs to another user or that others can write to, and names that folder.
 It looks at every link on the way too. A new file directly in `/tmp` works. For a new folder there, make it yourself first:
 `mkdir -m 700 /tmp/mine`.
-A volume that a whole group may change, as with `fsGroup` in Kubernetes, is refused until its owner has run `chmod go-w` on
-it, because gbrain can't see who else is in that group.
+A volume that a whole group may change, as with `fsGroup` in Kubernetes, is refused, because gbrain can't see who else
+is in that group. Its owner can run `chmod +t` on it. Then make your own folder there with `mkdir -m 700` and use that.
 
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 
