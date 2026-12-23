@@ -617,12 +617,10 @@ export interface EnrichCandidatesOpts {
   ownerSourceId?: string;
   /** Max rows to return. */
   limit: number;
-  /**
-   * Skip pages whose frontmatter `enriched_at` is newer than
-   * `now - reenrichAfterMs`. Omitted/0 → no recency guard (every thin page
-   * is eligible). Pages never enriched (no `enriched_at`) are always eligible.
-   */
+  /** Skip pages enriched within this interval. Omitted or zero disables the recency guard. */
   reenrichAfterMs?: number;
+  /** The source's contact ownership key. Pages with a string ID in that field are ineligible. */
+  excludeContactIdKey?: string;
   /** Single-source scope (canonical scalar form). */
   sourceId?: string;
   /** Federated read scope (array form, wins over scalar). */

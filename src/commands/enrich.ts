@@ -53,6 +53,8 @@ import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 import { factReadsToReadersOfSql } from '../core/access/member-facts.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
 import { listSources } from '../core/sources-ops.ts';
+import { APPLE_CONTACTS_KIND, APPLE_CONTACT_ID_KEY } from '../core/apple-contacts/types.ts';
+import { STORAGE_ROLE } from '../core/storage-manifest/door.ts';
 import { resolveOwnerContactAnchor, type OwnerContactAnchor } from '../core/enrich/owner-contact.ts';
 import {
   loadOpCheckpoint,
@@ -430,6 +432,7 @@ async function retrieveEvidence(
 interface EnrichOneCtx {
   engine: BrainEngine;
   sourceId: string;
+  contactIdKey?: string;
   model: string;
   minContextChars: number;
   dryRun: boolean;
@@ -477,6 +480,12 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     return;
   }
   const page = snapshot.page;
+  // The contact sweep replaces the body only on pages carrying its ownership key.
+  if (ctx.contactIdKey && typeof page.frontmatter[ctx.contactIdKey] === 'string') {
+    process.stderr.write(`[enrich:${sourceId}] Skipping ${slug} (connector_owned_contact): contact sync regenerates its body.\n`);
+    if (!ctx.dryRun) ctx.done.add(completedKey(sourceId, slug));
+    return;
+  }
   const requestId = randomUUID();
 
   const kind = inferEnrichKind(page.type, slug);
@@ -616,8 +625,11 @@ export async function runEnrichCore(
     pages_failed: 0,
   };
 
-  if (await (await import('../core/storage-manifest/door.ts')).isStorageManifestSource(engine, opts.sourceId)) return result;
   const sourceId = opts.sourceId;
+  const source = await engine.readSourceWriteRow(sourceId);
+  if (source?.role === STORAGE_ROLE) return result;
+  const contactIdKey = source?.kind === 'google' ? 'google_contact_id'
+    : source?.kind === APPLE_CONTACTS_KIND ? APPLE_CONTACT_ID_KEY : undefined;
   const types = opts.types && opts.types.length > 0 ? opts.types : DEFAULT_TYPES;
   const order: EnrichOrder = ENRICH_ORDERS.includes(opts.order as EnrichOrder)
     ? (opts.order as EnrichOrder)
@@ -653,9 +665,13 @@ export async function runEnrichCore(
   const owner = order !== 'owner-contact' ? null
     : opts.owner !== undefined ? opts.owner
       : (await resolveOwnerContactAnchor(engine)).owner;
+  if (contactIdKey) {
+    process.stderr.write(`[enrich:${sourceId}] Excluding sync-owned contacts (connector_owned_contact): contact sync regenerates their bodies.\n`);
+  }
   const candidates = await engine.listEnrichCandidates({
     types,
     sourceId,
+    excludeContactIdKey: contactIdKey,
     thinThreshold,
     order,
     limit: limit + done.size,
@@ -685,6 +701,7 @@ export async function runEnrichCore(
     const oneCtx: EnrichOneCtx = {
       engine,
       sourceId,
+      contactIdKey,
       model,
       minContextChars,
       dryRun,

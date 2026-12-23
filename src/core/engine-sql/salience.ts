@@ -217,6 +217,9 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
     // stubs; running it on a generated essay/log creates circular self-citation
     // and drops the H1. IS DISTINCT FROM 'true' keeps NULL/'false' rows.
     const dreamCondition = sqlFragment`AND (p.frontmatter ->> 'dream_generated') IS DISTINCT FROM 'true'`;
+    const pageCondition = opts.excludeContactIdKey
+      ? sqlFragment`${dreamCondition} AND jsonb_typeof(p.frontmatter -> ${opts.excludeContactIdKey}::text) IS DISTINCT FROM 'string'`
+      : dreamCondition;
 
     // Whitelisted ORDER BY (no injection — enum maps to a literal fragment).
     const orderKey = ENRICH_ORDER_SQL[opts.order] ? opts.order : 'inbound-links';
@@ -224,7 +227,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
     // #9895: a stub is thin by its developed body; a growing attribution timeline must not make it ineligible.
     const bodyLen = trustedSql('char_length(p.compiled_truth)');
     if (orderKey === 'owner-contact') {
-      return listOwnerContactCandidates(exec, { limit, threshold, bodyLen, sourceCondition, recencyCondition, dreamCondition, orderBy, types: opts.types, ownerSlug: opts.ownerSlug, ownerSourceId: opts.ownerSourceId });
+      return listOwnerContactCandidates(exec, { limit, threshold, bodyLen, sourceCondition, recencyCondition, pageCondition, orderBy, types: opts.types, ownerSlug: opts.ownerSlug, ownerSourceId: opts.ownerSourceId });
     }
 
     const rows = (await exec.run(sqlFragment`
@@ -247,7 +250,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
         AND ${bodyLen} < ${threshold}
         ${sourceCondition}
         ${recencyCondition}
-        ${dreamCondition}
+        ${pageCondition}
       ORDER BY ${orderBy}
       LIMIT ${limit}
     `)).rows;
@@ -278,7 +281,7 @@ export const OWNER_CONTACT_WINDOW_DAYS = 90;
  */
 async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
   limit: number; threshold: number; bodyLen: ReturnType<typeof trustedSql>; types: string[]; ownerSlug?: string; ownerSourceId?: string;
-  sourceCondition: SqlFragment; recencyCondition: SqlFragment; dreamCondition: SqlFragment; orderBy: ReturnType<typeof trustedSql>;
+  sourceCondition: SqlFragment; recencyCondition: SqlFragment; pageCondition: SqlFragment; orderBy: ReturnType<typeof trustedSql>;
 }): Promise<EnrichCandidate[]> {
     const now = Date.now();
     const windowSeconds = OWNER_CONTACT_WINDOW_DAYS * 86_400;
@@ -298,7 +301,7 @@ async function listOwnerContactCandidates(exec: LegacyUnscopedRead, o: {
            AND ${o.bodyLen} < ${o.threshold}
            ${o.sourceCondition}
            ${o.recencyCondition}
-           ${o.dreamCondition}
+           ${o.pageCondition}
       ),
       inbound AS (
         SELECT l.to_page_id AS page_id, COUNT(*) AS n
