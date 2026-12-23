@@ -78,12 +78,12 @@ for (const kind of testBackends()) {
         takesHoldersAllowList: ['world'], metaHook: getBrainHotMemoryMeta, sessionId: 'hp-' + who + '-' + randomUUID() } as never);
       const text = out.content.map(c => c.text).join('\n');
       const hot = (out._meta as Record<string, unknown> | undefined)?.brain_hot_memory;
-      return { isError: out.isError === true, text: text + (hot ? '\n_META_HOT: ' + JSON.stringify(hot) : ''), json: json(text) };
+      return { isError: out.isError === true, text: text + (hot ? '\n_META_HOT: ' + JSON.stringify(hot) : ''), json: json(out.content[0]?.text ?? '') };
     }
     async function local(op: string, params: Record<string, unknown>): Promise<Call> {
       const out = await dispatchToolCall(engine, op, { ...params }, { remote: false, sourceId: SRC });
       const text = out.content.map(c => c.text).join('\n');
-      return { isError: out.isError === true, text, json: json(text) };
+      return { isError: out.isError === true, text, json: json(out.content[0]?.text ?? '') };
     }
     async function state(slug: string) {
       const [row] = await engine.executeRaw<{ raw: unknown; out_links: number; in_links: number; facts: number; timeline: number }>(
@@ -246,7 +246,7 @@ for (const kind of testBackends()) {
       const auth = await provider().verifyAccessToken(tokens[who]) as unknown as AuthInfo;
       const out = await withEnv(env, () => dispatchToolCall(engine, op, { ...params }, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'] }));
       const text = out.content.map(c => c.text).join('\n');
-      return { isError: out.isError === true, text, json: json(text) };
+      return { isError: out.isError === true, text, json: json(out.content[0]?.text ?? '') };
     }
     async function state(slug: string) {
       const [row] = await engine.executeRaw<{ raw: unknown; out_links: number; in_links: number }>(
