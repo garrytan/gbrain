@@ -263,9 +263,6 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       await page('board-call', {});
       expect(await f.engine.executeRaw(`SELECT source_path FROM pages WHERE source_id=$1 AND slug='meetings/board-call'`, [f.sourceId])).toEqual([{ source_path: 'meetings/board-call.md' }]);
       minutes('Board Call', 'zebraotherfile', { access: 'private' });
-      await page('closed-folder/call', {});
-      minutes('closed-folder/call', 'zebraownersource', {});
-      await f.engine.executeRaw(`INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{"owner_only":true}'::jsonb)`, [`${f.sourceId}-own`, join(f.root, 'meetings', 'closed-folder')]);
       await putPage(f, 'notes/standup', `${header({ title: 'Standup', type: 'note', transcript_import: { harness: 'claude-code', session_id: 'standup', version: 1, part: 1, of: 1 } })}Another subject.`);
       writeFileSync(join(f.corpus, 'standup.txt'), `${header({ access: 'private' })}${talk('zebrastandup')}`);
       freezeCorpusSessions(f.corpus, f.sourceId);
@@ -274,9 +271,7 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       stubSynthesis();
       expect((await synthesize(f)).status).toBe('ok');
       for (const word of ['zebraalias', 'zebravisible', 'zebrasupport']) await expectMark(f, word, false);
-      for (const word of ['zebralater', 'zebraboth', 'zebratwo', 'zebranopage', 'zebraulid', 'zebradaylast', 'zebralongid', 'zebranamed', 'zebraotherfile', 'zebrastandup', 'zebrasession', 'zebraownersource']) await expectMark(f, word, true);
-      await f.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      await f.engine.executeRaw('DELETE FROM sources WHERE id=$1', [`${f.sourceId}-own`]);
+      for (const word of ['zebralater', 'zebraboth', 'zebratwo', 'zebranopage', 'zebraulid', 'zebradaylast', 'zebralongid', 'zebranamed', 'zebraotherfile', 'zebrastandup', 'zebrasession']) await expectMark(f, word, true);
     }, { 'dream.synthesize.conversation_pages': 'false', 'dream.synthesize.meeting_transcripts_dir': '' });
   }, 240_000);
 
@@ -551,3 +546,14 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     });
   }, 240_000);
 });
+
+// Last in this file: a brain that once held an owner-only source keeps its reads guarded from then on.
+test('a file in an owner-only source is private, with or without a page, also inside the folder of an open source', async () => {
+  await fixture(false, async f => {
+    await putPage(f, 'closed-folder/call', `${header({ title: 'Call', type: 'meeting' })}The minutes.`);
+    await f.engine.executeRaw(`INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{"owner_only":true}'::jsonb)`, [`${f.sourceId}-own`, join(f.root, 'closed-folder')]);
+  }, async f => {
+    const files = ['closed-folder/call.md', 'closed-folder/unsynced.md', 'open-folder/call.md'].map(path => ({ filePath: join(f.root, path), content: talk('zebraownersource') }));
+    expect([...await privateTranscripts(f.engine, files, { missing: 'private' })].sort()).toEqual(files.slice(0, 2).map(file => file.filePath).sort());
+  });
+}, 60_000);
