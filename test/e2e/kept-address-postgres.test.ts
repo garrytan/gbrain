@@ -445,6 +445,15 @@ describeDb('the first connection to an address decides where it leads', () => {
     await main.disconnect();
   }, 60_000);
 
+  test('a worker without connections of its own is refused', async () => {
+    const main = new PostgresEngine();
+    await main.connect({ database_url: named(a), poolSize: 1 });
+    const worker = new PostgresEngine();
+    await expect(inDatabase(b, () => worker.connect({ database_url: address(), workerOf: main }))).rejects.toMatchObject(refused);
+    await expect(worker.executeRaw('SELECT 1')).rejects.toThrow('No database connection');
+    await main.disconnect();
+  }, 60_000);
+
   for (const again of [false, true]) test(`a worker does nothing before it has proved that it reached the database of its brain: ${again ? 'used again for another brain' : 'new'}`, async () => {
     const [main, other] = [new PostgresEngine(), new PostgresEngine()];
     await main.connect({ database_url: named(a), poolSize: 1 });
