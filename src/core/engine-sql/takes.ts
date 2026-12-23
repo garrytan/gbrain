@@ -585,16 +585,20 @@ export async function supersedeTake(
     }) as { oldRow: number; newRow: number };
   }
 
+const alreadyResolved = (pageId: number, rowNum: number) =>
+  new GBrainError('TAKE_ALREADY_RESOLVED', `take ${pageId}#${rowNum} already resolved`, 'resolution is immutable; add a new take to record a new outcome');
+
 export async function resolveTake(exec: SqlExecutor, pageId: number, rowNum: number, resolution: TakeResolution): Promise<void> {
     const [existing] = (await exec.run(sqlFragment`SELECT resolved_at FROM takes WHERE page_id = ${pageId} AND row_num = ${rowNum}`)).rows;
     if (!existing) throw new GBrainError('TAKE_ROW_NOT_FOUND', `take not found at page_id=${pageId} row=${rowNum}`, 'list takes for this page with `gbrain takes <slug>` to see valid row numbers');
     if ((existing as { resolved_at?: unknown }).resolved_at) {
-      throw new GBrainError('TAKE_ALREADY_RESOLVED', `take ${pageId}#${rowNum} already resolved`, 'resolution is immutable; add a new take to record a new outcome');
+      throw alreadyResolved(pageId, rowNum);
     }
     // v0.30.0: derive (quality, outcome) tuple. quality wins when both set.
     // Schema CHECK enforces consistency as a defense-in-depth backstop.
     const { quality, outcome } = deriveResolutionTuple(resolution);
-    (await exec.run(sqlFragment`
+    // A grade another connection saved since the read above is kept: the UPDATE waits for it and then matches no row.
+    const saved = (await exec.run(sqlFragment`
       UPDATE takes SET
         resolved_at      = now(),
         resolved_quality = ${quality}::text,
@@ -604,8 +608,10 @@ export async function resolveTake(exec: SqlExecutor, pageId: number, rowNum: num
         resolved_source  = ${resolution.source ?? null}::text,
         resolved_by      = ${resolution.resolvedBy},
         updated_at       = now()
-      WHERE page_id = ${pageId} AND row_num = ${rowNum}
+      WHERE page_id = ${pageId} AND row_num = ${rowNum} AND resolved_at IS NULL AND resolved_quality IS NULL
+      RETURNING id
     `)).rows;
+    if (!saved.length) throw alreadyResolved(pageId, rowNum);
   }
 
 function scoringCohort(opts: TakesScorecardOpts | CalibrationCurveOpts, allowList: string[] | undefined) {
