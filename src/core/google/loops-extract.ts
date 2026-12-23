@@ -475,7 +475,7 @@ async function unsavedFact(engine: BrainEngine, sourceId: string, ref: string | 
   if (message === FACT_WITHDRAWN_MESSAGE) return [];
   const [{ resolveEntitySlugWithSource }, { factsRefusalAttribution }] = await Promise.all([import('../entities/resolve.ts'), import('../persistence/facts-maintenance.ts')]);
   const target = factsRefusalAttribution(err)?.target_slug;
-  const resolved = ref && !target ? await resolveEntitySlugWithSource(engine, sourceId, ref).catch(() => null) : null;
+  const resolved = ref && !target ? await resolveEntitySlugWithSource(engine, sourceId, ref).catch(() => null) : null; // silent-read-ok: the fact is reported as not saved either way; only the page name is missing
   const page = target ?? (resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null);
   const errorCode = canonicalCode ?? (typeof code === 'string' ? code : undefined);
   if (errorCode === 'write_pending' && writeRequest) return [{ page, why: errorCode, request_id: writeRequest.request_id }];
