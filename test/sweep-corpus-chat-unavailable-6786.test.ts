@@ -331,7 +331,6 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
       gcCorpusTurnFiles(dir, RETENTION);
       expect(existsSync(file)).toBe(progress);
     }
-    gcCorpusTurnFiles(dir, RETENTION, Date.now(), true);
     expect(existsSync(corpusSpoolDir(dir))).toBe(false);
   });
 });
