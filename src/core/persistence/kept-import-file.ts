@@ -1,4 +1,5 @@
 import { sanitizeText } from '../batch-rows.ts';
+import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable } from '../facts-fence.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
@@ -10,7 +11,8 @@ import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END }
 import { alignWithStored } from './align-stored.ts';
 import { digest, sha256 } from './digest.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
-import { readCanonicalAsImported } from './page-prepare.ts';
+import { fileMatchesSnapshot, readCanonicalAsImported } from './page-prepare.ts';
+import { isImportedFile } from './plain-directory-drift.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 
 type ImportedPage = NonNullable<PreparedContentImport['parsedPage']>;
@@ -119,17 +121,23 @@ function withFrontmatter(text: string, { sourcePath, infers }: KeptImport): stri
   return bom + (infers && inferred ? content : `---\n---\n${text.slice(bom.length)}`);
 }
 
+/** Whether the import left the file without a tag of its page, because it could not add it in place. */
+export const lacksTag = (kept: Buffer | string | null, tags: string[]): boolean => {
+  if (kept === null || typeof kept === 'string') return false;
+  const held = parseMarkdown(kept.toString('utf8'), 'note.md').tags;
+  return tags.some(tag => !held.includes(tag));
+};
+
 /**
- * The tags of a page its file does not hold because an import could not add them: `text`, the file or its start, has a `tags:`
- * entry that cannot be extended in place. A tag missing from an entry that can be extended is the owner's own edit.
+ * Whether `text` is exactly the file an import left without a tag of its page (`lacksTag`), and still differs from the page in
+ * nothing else. Such a file is no local edit, so a page write may replace it. The recorded hash is the proof: a file somebody
+ * touched since that import has another one.
  */
-export function tagsFileCannotTake(text: string, tags: string[]): string[] {
-  const head = FRONTMATTER.exec(text);
-  if (head?.index !== 0) return [];
-  const read = (content: string) => { const page = parseMarkdown(content.replace(/^\uFEFF/, ''), 'note.md'); return { ...page, timeline: page.timeline ?? '' }; };
-  const file = read(head[0]), missing = tags.filter(tag => !file.tags.includes(tag));
-  const edited = missing.length ? addTags(head[0], missing) : head[0];
-  return edited !== null && digest(fields(read(edited))) === digest(fields({ ...file, tags: [...file.tags, ...missing] })) ? [] : missing;
+export async function keptWithoutTag(engine: BrainEngine, row: { source_id: string; source_incarnation?: string; slug: string }, text: string, hash: string | null, snapshot: PageSnapshot,
+  importPath: () => Promise<string>, activePack: ParseOpts['activePack'], stripped: Parameters<typeof fileMatchesSnapshot>[6]): Promise<boolean> {
+  if (!hash || !row.source_incarnation || !await isImportedFile(engine, row.source_id, row.source_incarnation, snapshot.page.id, hash)) return false;
+  const held = parseMarkdown(text, row.slug, { activePack }).tags;
+  return fileMatchesSnapshot(engine, row.slug, text, { ...snapshot, tags: snapshot.tags.filter(tag => held.includes(tag)) }, importPath, activePack, stripped);
 }
 
 const FRONTMATTER = /^(\uFEFF?---[ \t]*(\r?\n))([\s\S]*?)(^---[ \t]*(?:\r?\n|$))/m;

@@ -249,17 +249,29 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     }, git);
   }, 300_000);
 
-  test('a page write still refuses over an edit of the owner that was not imported yet', () => vault(url, { 'p/list.md': header('tags: [team, advisor]\n'), 'p/odd.md': header('tags: &t [team]\n') }, async v => {
+  for (const git of [false, true]) test(`a page write or delete still refuses over an edit of the owner that was not imported yet (${git ? 'Git checkout' : 'plain folder'})`, () => vault(url, { 'p/list.md': header('tags: [team, advisor]\n'), 'p/odd.md': header('tags: "team, advisor"\n') }, async v => {
+    if (git) await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
     await v.sync();
     await databaseTag(v.engine, 'p/odd', 'database-only');
+    const kept = header('tags: "team, advisor"\n').replace('Works', 'Worked');
+    v.write('p/odd.md', kept);
+    if (git) inGit(v.dir, 'commit', '-qam', 'edit');
+    await v.sync();
+    expect([v.read('p/odd.md'), await v.engine.getTags('p/odd', { sourceId: S })]).toEqual([kept, ['advisor', 'database-only', 'team']]);
     const edits: Array<[string, string, string]> = [['a tag removed from a list', 'p/list', header('tags: [team]\n')], ['a tag added to a list', 'p/list', header('tags: [team, advisor, new]\n')],
-      ['a tag added to an entry that cannot be extended', 'p/odd', header('tags: &t [team, new]\n')], ['text beside such an entry', 'p/odd', header('tags: &t [team]\n').replace('Works', 'Worked')], ['a title beside such an entry', 'p/odd', header('tags: &t [team]\n').replace('of Acme', 'of Example')]];
-    for (const [name, slug, text] of edits) {
+      ['a list replaced by a map with a remark', 'p/list', header('tags: {team: "check with the owner on Friday"}\n')],
+      ['a tag removed and a comment added in an entry that cannot be extended', 'p/odd', kept.replace('"team, advisor"', '"team" # advisor left in May')],
+      ['a remark in such an entry', 'p/odd', kept.replace('"team, advisor"', '{team: "check with the owner on Friday"}')],
+      ['a tag added to such an entry', 'p/odd', kept.replace('advisor', 'advisor, new')], ['text beside such an entry', 'p/odd', kept.replace('Worked', 'Left')], ['a title beside such an entry', 'p/odd', kept.replace('of Acme', 'of Example')]];
+    for (const [name, slug, text] of edits) for (const [op, params] of [['add_timeline_entry', { date: '2026-05-04', summary: 'Checked' }], ['delete_page', {}]] as const) {
       v.write(`${slug}.md`, text);
-      const refused = await operations.find(op => op.name === 'add_timeline_entry')!.handler({ ...v.ctx, sourceId: S }, { slug, date: '2026-05-04', summary: 'Checked' }).then(() => 'written', (error: { code?: string }) => error.code);
-      expect([name, refused, v.read(`${slug}.md`)]).toEqual([name, 'source_changed', text]);
+      const refused = await operations.find(item => item.name === op)!.handler({ ...v.ctx, sourceId: S }, { slug, ...params, ...(op === 'delete_page' ? { expected_revision: (await v.engine.readPageSnapshot(slug, { sourceId: S }))!.revision } : {}) }).then(() => 'written', (error: { code?: string }) => error.code);
+      expect([name, op, refused, v.read(`${slug}.md`)]).toEqual([name, op, 'source_changed', text]);
     }
-  }), 180_000);
+    v.write('p/odd.md', kept);
+    await operations.find(item => item.name === 'add_timeline_entry')!.handler({ ...v.ctx, sourceId: S }, { slug: 'p/odd', date: '2026-05-04', summary: 'Checked with the owner' });
+    expect(v.read('p/odd.md')).toContain('Checked with the owner');
+  }, git), 180_000);
 
   test('in a Git checkout the file is committed as written, unless only its raw text holds a secret', () => vault(url, { 'seed.md': 'Seed.\n' }, async v => {
     const note = (comment: string) => `---\n# ${comment}\nzip: 02134\n---\n\nText.\n`;

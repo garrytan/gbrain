@@ -41,10 +41,10 @@ import type { Action } from '../agent-output.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
-import { assertPlainDirectoryFileInStep, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
+import { assertPlainDirectoryFileInStep, recordImportedFile, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
-import { keptImportFile, missesOverlay, secretOnlyInRawText } from './kept-import-file.ts';
+import { keptImportFile, lacksTag, missesOverlay, secretOnlyInRawText } from './kept-import-file.ts';
 import { committedBlob } from './pending-import.ts';
 import { belongsToGitCheckout } from './root-registry.ts';
 
@@ -341,6 +341,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
           else if (applied?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, applied.chunkerSeal, applied.pageId);
           else if (live && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);
         }
+        if (final && !dbOnly && lacksTag(kept, tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, p.targetHash!);
         mutation.postimage = final;
       } else if (!ready.noop && !image && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id);
       // #6188: the page is normalized; the outcome reports what Tier 1 rewrote.
