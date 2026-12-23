@@ -4,7 +4,7 @@
  * made-up OAuth sign-in server on loopback.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -13,6 +13,7 @@ import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { __setDnsLookupForTests } from '../src/core/ssrf-validate.ts';
 import { browserCommand } from '../src/core/creds/redirect.ts';
 import { login as loginNow, logout } from '../src/service-connect/login.ts';
+import { editRules } from '../src/service-connect/grants.ts';
 import { assertServiceAddress, MAX_ANSWER_BYTES, resolveServiceAddress, serviceFetch } from '../src/service-connect/address.ts';
 import { startOAuthTracker, type OAuthTracker } from './fixtures/service-connect/oauth-tracker.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -500,6 +501,24 @@ describe('service connect logins', () => {
     expect(code).not.toBe(0);
     expect(err).toContain('service_grants_invalid');
     expect(readFileSync(path, 'utf8')).toBe('{"version":1,');
+  });
+
+  test('a rule that was removed stays removed when a paused change goes on', async () => {
+    const path = join(home, '.gbrain', 'services.json');
+    await must('add', 'tracker', '--url', service.url, '--yes');
+    await must('allow', 'tracker', '--account', 'work', '--client', 'codex', '--tools', 'list_issues', '--yes');
+    let removed = '';
+    const paused = editRules(rules => {
+      rules.grants.push({ user: 'owner', brain: 'host', client: 'claude-code', service: 'tracker', account: 'work', tools: ['list_issues'] });
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(`${path}.lock`, old, old);
+      expect(Bun.spawnSync([process.execPath, CLI, 'services', 'deny', 'tracker', '--client', 'codex'], { env: env() }).exitCode).toBe(0);
+      removed = readFileSync(path, 'utf8');
+    }, path).then(() => 'saved', e => e.code);
+    const outcome = await paused;
+    expect(JSON.parse(readFileSync(path, 'utf8')).grants).toEqual([]);
+    expect(readFileSync(path, 'utf8')).toBe(removed);
+    expect(outcome).toBe('vault_lock_busy');
   });
 });
 

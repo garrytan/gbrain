@@ -88,13 +88,13 @@ export function checkChange(change: (rules: ServiceRules) => void): void {
 
 /** Change the rules under a lock. The result is checked before it replaces the file, and a broken file is never overwritten. */
 export function editRules(change: (rules: ServiceRules) => void, path = servicesPath()): Promise<ServiceRules> {
-  return withVaultLockAsync(path, () => {
+  return withVaultLockAsync(path, assertHeld => {
     const rules = readRules(path);
     change(rules);
     checked(rules);
     const text = `${JSON.stringify(rules, null, 2)}\n`;
     if (Buffer.byteLength(text) > MAX_BYTES) throw new InputError('the rules file would become too large');
-    atomicWriteFileSync(path, text, { mode: 0o600 });
+    atomicWriteFileSync(path, text, { mode: 0o600, afterStagingFlush: assertHeld });
     return rules;
   });
 }
