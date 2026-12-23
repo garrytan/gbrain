@@ -70,6 +70,7 @@ const load_takes = () => import('./ops/takes.ts') as Promise<Record<string, unkn
 const load_timeline = () => import('./ops/timeline.ts') as Promise<Record<string, unknown>>;
 const load_transcripts = () => import('./ops/transcripts.ts') as Promise<Record<string, unknown>>;
 const load_trust = () => import('./ops/trust.ts') as Promise<Record<string, unknown>>;
+const load_unread_conversations = () => import('./ops/unread-conversations.ts') as Promise<Record<string, unknown>>;
 const load_usage = () => import('./ops/usage.ts') as Promise<Record<string, unknown>>;
 const load_views = () => import('./ops/views.ts') as Promise<Record<string, unknown>>;
 const load_wakeshift = () => import('./ops/wakeshift.ts') as Promise<Record<string, unknown>>;
@@ -161,6 +162,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "get_chunks": [load_chunks, "chunksOperations"],
   "whois": [load_whois, "whoisOperations"],
   "known_names": [load_known_names, "knownNamesOperations"],
+  "unread_conversations": [load_unread_conversations, "unreadConversationsOperations"],
   "log_ingest": [load_ingest_log, "ingestLogOperations"],
   "get_ingest_log": [load_ingest_log, "ingestLogOperations"],
   "get_usage": [load_usage, "usageOperations"],

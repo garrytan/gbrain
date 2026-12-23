@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:tool-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:tool-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Complete reference for all **37 starter-surface MCP tools**, generated from the live MCP registry and validated curated guidance. Served wire descriptions stay compact so connected agents pay a bounded token budget on every turn (`test/mcp-schema-budget.test.ts` pins the starter list at 25,000 characters); this page lists every starter tool, its surface membership, annotations, complete parameter availability, and full usage guidance.
+Complete reference for all **38 starter-surface MCP tools**, generated from the live MCP registry and validated curated guidance. Served wire descriptions stay compact so connected agents pay a bounded token budget on every turn (`test/mcp-schema-budget.test.ts` pins the starter list at 25,000 characters); this page lists every starter tool, its surface membership, annotations, complete parameter availability, and full usage guidance.
 
 Parameters marked **starter** are advertised directly on the starter wire schema. Parameters marked **starter (callable)** are omitted from the compact starter schema to save tokens but remain accepted when called on `starter` (any value restriction or ceiling is shown inline). Parameters marked **full only** require widening to the `full` surface via `request_tools`.
 
@@ -16,9 +16,9 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | Surface | Tools | Purpose |
 | --- | ---: | --- |
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
-| `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
-| `starter` | 37 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 204 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `core` | 26 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
+| `starter` | 38 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
+| `full` | 205 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
@@ -663,6 +663,20 @@ Traverse link graph from a page. Remote callers default to bidirectional edges (
 | `hops` | `Array<object { link_type, toward }>` | full only | Typed chain of 1-3 hops from the start page, e.g. `[{"link_type":"invested_in","toward":"object"},{"link_type":"founded","toward":"subject"}]` (companies the person invested in, then their founders). `toward` follows the relationship's meaning (`object`: subject → object; `subject`: object → subject), not stored link direction. Returns `{anchor, answers, paths, diagnostics}` with each answer's evidence edges; a chain that finds nothing carries a `relational_chain` notice with the next call. Not combinable with `depth`, `link_type` or `direction`; each hop walks live relationships. Advertised on the full surface only. Chain link types: founded, invested_in, led_round, advises, works_at, attended, yc_partner. See docs/guides/multi-hop.md. |
 | `source_id` | string | starter | Scope the read to one source (a multi-source brain can hold the same slug in several sources). Omitted: your granted sources remotely (a connection with no grant reads every federated source); locally, the resolved source, or every federated source when no --source / GBRAIN_SOURCE / .gbrain-source pinned it. '__all__' spans every source for trusted local callers and only your readable sources for remote callers. |
 | `all_sources` | boolean | full only | Span sources (equivalent to source_id=__all__): every source locally, only your readable sources remotely. |
+
+## `unread_conversations`
+
+**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `memory` · **Hints:** mutating, idempotent
+
+Saved conversations and meetings whose facts nobody has picked out yet, newest first, with how many are left. GBrain keeps the list and never reads the text for facts itself: read each page with `get_page`, save its facts with `remember`, then pass its `id` in `read`. An id also names the text it was listed with, so a conversation that grew since is not marked, and one that grows later comes back. Pages touched in the last 3 hours wait (`still_active`). Marks live in the database, so a rebuild from files forgets them. See [saving facts](../guides/ambient-writeback.md#conversations-nobody-went-through).
+
+| Parameter | Type | Availability | Guidance |
+| --- | --- | --- | --- |
+| `read` | string[] | starter | Ids from this list whose facts are saved (at most 50). |
+| `reopen` | string[] | starter | Slugs of conversations to put back on the list (at most 50). |
+| `limit` | number | starter | How many to list. Default 5, at most 20. |
+| `mail` | boolean | starter | `true` also lists email. Unread mail is always counted in `unread_mail`. |
+| `source_id` | string | starter | Only this source. Default: every source a search reads. |
 
 ## `whoami`
 
