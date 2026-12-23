@@ -65,4 +65,14 @@ describe('checkAbandonedThreads month-precision since_date (#4041)', () => {
     expect(check.message).toContain('2 high-conviction take(s)');
     expect(check.message).toContain('gbrain calibration');
   });
+
+  // Known bug garrytan/gbrain#13491: one take dated with a year alone stops the whole count. The fix turns this into a plain test.
+  test.failing('a year-only since_date counts too, and does not stop the others', async () => {
+    await engine.addTakesBatch([{
+      page_id: (await engine.getPage('people/alice-example'))!.id, row_num: 3, claim: 'Will open a second office', kind: 'take', holder: 'holder-a', weight: 0.8,
+      since_date: monthPrecisionSince.slice(0, 4),
+    }]);
+    const check = await checkAbandonedThreads(engine);
+    expect(check.message).toContain('3 high-conviction take(s)');
+  });
 });
