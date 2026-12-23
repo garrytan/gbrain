@@ -205,6 +205,7 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
   else if (kind === 'state') { const s = JSON.parse(readFileSync(statePath, 'utf8')); Object.assign(s.agents.main, a); writeFileSync(statePath, JSON.stringify(s)); await sleep(20); out.push('state'); }
   else if (kind === 'sleep') { await sleep(a.ms); out.push('slept'); }
   else if (kind === 'rm') { const { rmSync } = await import('node:fs'); for (const f of a.files) rmSync(f, { force: true }); out.push('rm'); }
+  else if (kind === 'exists') { const { existsSync } = await import('node:fs'); const end = Date.now() + 30_000; while (!existsSync(a.file) && Date.now() < end) await sleep(20); await sleep(100); out.push('exists'); }
   else if (kind === 'logs') { await waitForLogLines(a.lines); out.push('logs'); }
 }
 await waitForLogLines(Number(process.env.DRIVE_LOG_LINES || 0));
@@ -1929,14 +1930,15 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
   test('a stuck worker: every turn returns within the deadline, misses are logged, the worker is restarted', async () => {
     const b = box();
     await setup(b, ['--skill-loading', 'resolve']);
-    const slow = 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
+    const loaded = join(b.root, 'slow-library-loaded');
+    const slow = "import { writeFileSync } from 'node:fs'; writeFileSync(" + JSON.stringify(loaded) + ", '');" + 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
     const sha = createHash('sha256').update(slow).digest('hex');
     writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), slow, { mode: 0o644 });
     const st = readState(b);
     st.library_sha256 = sha;
     writeFileSync(statePath(b), JSON.stringify(st));
     const t0 = Date.now();
-    drive(b, [1, 2, 3].map((i) => ['turn', { text: 'triage the email inbox ' + i }]), undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '' });
+    drive(b, [['exists', { file: loaded }], ...[1, 2, 3].map((i) => ['turn', { text: 'triage the email inbox ' + i }])], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '' });
     const outcomes = logLines(b).map((l) => l.code ?? l.outcome);
     expect(outcomes.filter((c) => c === 'skill_resolve_timeout').length).toBe(3);
     expect(outcomes).toContain('skill_resolver_worker_stuck');
