@@ -139,7 +139,8 @@ interface RepairSidecar {
  * `PGLiteEngine.connect()` refuses before the lock or PGLite touch the data
  * dir, so no command keeps writing pg_wal/pg_subtrans into a damaged brain.
  * Cleared only by a completed `gbrain pglite-repair` (consented) or
- * `gbrain reinit-pglite`.
+ * `gbrain reinit-pglite`. It names the folder the repair failed on, so a
+ * backup put in its place or a new brain created there opens (#13387).
  */
 const REPAIR_FAILED_SUFFIX = '.repair-failed.json';
 
@@ -182,27 +183,63 @@ function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
   return null;
 }
 
-/** The marker, or null when absent. An unreadable marker still counts (fail closed). */
+interface FolderIdentity { ino: string; birth: string }
+
+/** Which folder is at `dataDir`: a rename, a reboot and a remount keep both numbers (a device number they can change, so it isn't used). */
+function folderIdentity(dataDir: string): FolderIdentity | null {
+  try {
+    const { ino, birthtimeNs } = statSync(dataDir, { bigint: true });
+    return { ino: String(ino), birth: String(birthtimeNs) };
+  } catch { return null; } // silent-read-ok: no folder there, or one that cannot be read, has no identity to compare
+}
+
+const isFolderIdentity = (value: unknown): value is FolderIdentity =>
+  ['ino', 'birth'].every(key => /^\d{1,30}$/.test(String((value as Record<string, unknown> | null | undefined)?.[key])));
+
+/**
+ * The creation time decides, because a new folder often gets the deleted one's inode number. A filesystem that records
+ * no creation time reports 0, and then the inode decides. Runtimes round the time differently, by less than 1 µs.
+ */
+function sameFolder(a: FolderIdentity, b: FolderIdentity): boolean {
+  const [x, y] = [BigInt(a.birth), BigInt(b.birth)];
+  if (x === 0n || y === 0n) return a.ino === b.ino;
+  return (x > y ? x - y : y - x) <= 1_000n;
+}
+
+/**
+ * The marker an open of `dataDir` refuses on. With no folder there nothing is damaged. A marker from an older version names
+ * no folder and would then refuse the brain created next, so it is removed; one that names its folder stays for that folder.
+ */
+export function repairFailedMarkerForOpen(dataDir: string): RepairFailedMarker | null {
+  if (existsSync(dataDir)) return readRepairFailedMarker(dataDir);
+  const path = resolveExistingRepairFailedMarkerPath(dataDir);
+  if (path && !isFolderIdentity(readMarkerFile(path)?.folder)) clearRepairFailedMarker(dataDir);
+  return null;
+}
+
+function readMarkerFile(path: string): Partial<RepairFailedMarker> & { folder?: unknown } | null {
+  try { return JSON.parse(readFileSync(path, 'utf-8')); } catch { return null; } // silent-read-ok: callers treat an unreadable marker as one that names no folder
+}
+
+/** The marker, or null when absent or about another folder. One that is unreadable or names no folder still counts (fail closed). */
 export function readRepairFailedMarker(dataDir: string): RepairFailedMarker | null {
   const path = resolveExistingRepairFailedMarkerPath(dataDir);
   if (!path) return null;
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<RepairFailedMarker>;
-    return {
-      ts: typeof raw.ts === 'number' ? raw.ts : 0,
-      repair: typeof raw.repair === 'string' ? raw.repair : 'unknown',
-      ...(typeof raw.backup_path === 'string' ? { backup_path: raw.backup_path } : {}),
-      ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
-    };
-  } catch {
-    return { ts: 0, repair: 'unknown' };
-  }
+  const raw = readMarkerFile(path);
+  const current = folderIdentity(dataDir);
+  if (current && isFolderIdentity(raw?.folder) && !sameFolder(raw.folder, current)) return null;
+  return {
+    ts: typeof raw?.ts === 'number' ? raw.ts : 0,
+    repair: typeof raw?.repair === 'string' ? raw.repair : 'unknown',
+    ...(typeof raw?.backup_path === 'string' ? { backup_path: raw.backup_path } : {}),
+    ...(typeof raw?.detail === 'string' ? { detail: raw.detail } : {}),
+  };
 }
 
 export function writeRepairFailedMarker(dataDir: string, marker: RepairFailedMarker): void {
   try {
     const tmp = `${repairFailedMarkerPath(dataDir)}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(marker), { mode: 0o644 });
+    writeFileSync(tmp, JSON.stringify({ ...marker, folder: folderIdentity(dataDir) }), { mode: 0o644 });
     renameSync(tmp, repairFailedMarkerPath(dataDir));
   } catch { /* best-effort: the open still fails with the repair error */ }
 }
