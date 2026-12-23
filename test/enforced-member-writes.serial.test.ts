@@ -79,6 +79,15 @@ for (const kind of testBackends()) {
         }
       }
       const rows = () => withBrain(engine => engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'owner-notes'"));
+      const file = join(tmpdir(), `gb-enforced-long-${process.pid}.md`);
+      writeFileSync(file, page + 'Harbor ledger line.\n'.repeat(1_300_000));
+      try {
+        for (const args of [['put', 'notes/long-example', '--source', 'owner-notes', '--file', file], ['put', 'notes/long-example', '--file', file]]) {
+          const r = await cli(args);
+          expect({ args: args.slice(0, 4).join(' '), exit: r.exitCode, first: r.stderr.split('\n')[0], out: r.stdout }).toEqual({ args: args.slice(0, 4).join(' '), exit: 3, first: FIRST(MEMBER, 'put'), out: '' });
+        }
+      } finally { rmSync(file); }
+      expect(await withBrain(engine => engine.executeRaw("SELECT slug FROM pages WHERE slug = 'notes/long-example'"))).toEqual([]);
       expect(await rows()).toEqual([]);
       const control = await cli(['put', 'notes/new-example', '--source', 'owner-notes'], { member: null, stdin: page });
       expect({ exit: control.exitCode, rows: (await rows()).map(r => r.slug) }).toEqual({ exit: 0, rows: ['notes/new-example'] });

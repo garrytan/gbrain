@@ -1224,8 +1224,7 @@ async function runPipelineBodyInner(
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
-  const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
-  const reader = await dedupReader(ctx.engine, originalDedup.remote);
+  const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode), reader = await dedupReader(ctx.engine, originalDedup.remote, ctx.source);
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.

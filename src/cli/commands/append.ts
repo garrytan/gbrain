@@ -411,6 +411,8 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
         return false;
       }
     }
+    const { enforcedModeOn, refuseEnforced } = await import('../enforced-member.ts');
+    if (enforcedModeOn()) return await refuseEnforced('put', 'arguments_not_allowed', { why: `Under this mode a page must fit one put_page request (${PAGE_MAX_BYTES} bytes).` });
     const flags = ONE_REQUEST_ONLY.filter(key => params[key] !== undefined && params[key] !== false);
     if (flags.length) {
       const suggestion = flags.includes('refuse_lowering')

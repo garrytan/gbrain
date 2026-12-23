@@ -22,7 +22,7 @@ import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-f
 import { authorizeWrite } from './authority.ts';
 import { authorizePageVisibility, storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
 import { dedupReader, type DedupReader } from '../facts/dedup-reader.ts';
-import { withCallerAccess } from '../search/private-visibility.ts';
+import { resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { findUnrestrictedOriginalDuplicate, originAccessRestricted } from '../facts/visibility.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { getWriteRequestById } from './journal.ts';
@@ -77,12 +77,11 @@ async function canReadManagedOriginalPrivate(tx: BrainEngine, authority: WriteRe
 }
 
 /** dedupReader for a stored write: its writer's access as it stands now, wherever this runs. */
-async function storedDedupReader(engine: BrainEngine, authority: WriteRequest['authority']): Promise<DedupReader> {
-  if (authority.remote !== true) return dedupReader(engine, false);
-  const access = await storedMemberCallerAccess(engine, authority, authority.excludePrivate !== false);
-  const reader = await withCallerAccess(access, () => dedupReader(engine, true));
-  const text = reader.sql ? withCallerAccess(access, () => reader.sql!('facts')) : null;
-  return { ...reader, sql: text === null ? null : () => text, readable: (db, sourceId, candidates) => withCallerAccess(access, () => reader.readable(db, sourceId, candidates)) };
+async function storedDedupReader(engine: BrainEngine, authority: WriteRequest['authority'], source: string | null | undefined): Promise<DedupReader> {
+  if (authority.remote !== true) return dedupReader(engine, false, source);
+  const access = await storedMemberCallerAccess(engine, authority, await resolveExcludePrivatePages(engine, true));
+  const reader = await withCallerAccess(access, () => dedupReader(engine, true, source, !!authority.actingFor));
+  return { ...reader, sql: reader.sql && (alias => withCallerAccess(access, () => reader.sql!(alias))), readable: (db, sourceId, candidates) => withCallerAccess(access, () => reader.readable(db, sourceId, candidates)) };
 }
 
 async function checkManagedOriginalDuplicate(
@@ -296,7 +295,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   let dedupVetoed = 0;
   const dedupVetoMode = await readDedupVetoMode(engine);
   const dropOnly = p.supersede !== true;
-  const reader = await storedDedupReader(engine, row.authority);
+  const reader = await storedDedupReader(engine, row.authority, facts[0]?.fact.source);
   const hasOriginalSubjects = facts.some(item => item.originalSubject && item.originalSubject !== item.fact.entity_slug);
   const canReadPrivatePrepare = hasOriginalSubjects ? await canReadManagedOriginalPrivate(engine, row.authority) : false;
   const lockKeys = { keys: additionalPageKeys, seen: new Set(additionalPageKeys.map(key => `${key.sourceId}\0${key.slug}`)) };
@@ -374,7 +373,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     additionalPageKeys, validate: async tx => {
       await validate(tx, true);
       const validateVetoMode = await readDedupVetoMode(tx);
-      const validateReader = await storedDedupReader(tx, row.authority);
+      const validateReader = await storedDedupReader(tx, row.authority, facts[0]?.fact.source);
       const canReadPrivateValidate = hasOriginalSubjects ? await canReadManagedOriginalPrivate(tx, row.authority) : false;
       for (const entry of entries) {
         // #6506 (R15): under `withdrawn: 'skip'` a claim forgotten between preparation and this locked validation is a
