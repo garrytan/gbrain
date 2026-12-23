@@ -10,12 +10,12 @@ important: data-loss
 - A connected agent can no longer read, list, restore or overwrite a page whose item was deleted at its source, even with `include_deleted`. When it asks to read one, it gets the same answer as for a page that doesn't exist. Your own commands and your own connection still can. Before, such a page was readable that way until it was erased. (#13632)
 - On an older brain, `gbrain restore` now works for these pages. Before, there was nothing left to restore. (#13632)
 - If more than one machine uses the same database, upgrade all of them. An older version still erases these pages after 72 hours, because it doesn't know they're kept. (#13632)
-- `gbrain migrate` doesn't copy hidden pages to the new database. It now says how many kept pages stay behind, so you can restore them first. (#13632)
+- When `gbrain migrate` copies your brain page by page, hidden pages stay in the old database. It now says how many of them are kept pages, so you can restore those first. (#13632)
 - When a page's file is gone, `gbrain restore` names a `--detach` command. That command now works as printed. Before, it failed because the page's revision was missing. (#13632)
 
 Your own text counts when you or your agent saved the page at any time, even if the source changed it later. On pages from before GBrain recorded who wrote what, and on some pages over 1 MiB, it can't always tell your edits from the source's. It then keeps the page, so pages you never changed may show up in the list.
 
-One exception: `gbrain migrate --to` before 0.60.273.0 copied pages without their history or who wrote them. If you had edited such a page before the move and it has saved a version since, GBrain can't see your edit. When the item is deleted at its source, that page is still erased after 72 hours, as it is today.
+One exception: before 0.60.273.0, `gbrain migrate --to` could copy pages without their history or who wrote them. If you edited such a page before the move, GBrain may not recognize your edit. When the item is deleted at its source, the page can then still be erased after 72 hours, unless you also added something else to it, such as a take.
 
 Google mail, calendar and contacts and Apple Contacts work as before. A page you delete yourself is still erased after 72 hours.
 
