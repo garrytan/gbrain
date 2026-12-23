@@ -2,21 +2,22 @@
  * Kill switches for write-path behaviors, read from one per-process snapshot.
  *
  * Every switch is on by default unless its entry says `defaultOn: false`. An
- * environment variable overrides the brain config key; `0` or `false` (either
- * source) turns a switch off, `1` or `true` turns it on. The snapshot
+ * environment variable overrides the brain config key; an off word (either
+ * source) turns a switch off, an on word turns it on. The snapshot
  * reads every switch key in one statement and is reused for SWITCH_TTL_MS, so
  * `gbrain config set <key> false` reaches a running `serve` within that time
  * without a round trip per write. Config writes are trusted-local only (no
  * remote operation writes config), so a remote caller cannot flip a switch.
  */
+import { onOffWord } from '../config-switches.ts';
 import type { SqlEngine } from './model.ts';
 import { DEFAULT_PREPARATION_POLICY, PREPARATION_BUDGET_CONFIG_KEYS, resolvePreparationPolicy, type PreparationPolicy } from './preparation-budget.ts';
 /**
  * Kill switches for write-path behaviors, read from one per-process snapshot.
  *
  * Every switch is on by default unless its entry says `defaultOn: false`. An
- * environment variable overrides the brain config key; `0` or `false` (either
- * source) turns a switch off, `1` or `true` turns it on. The snapshot
+ * environment variable overrides the brain config key; an off word (either
+ * source) turns a switch off, an on word turns it on. The snapshot
  * reads every switch key in one statement and is reused for SWITCH_TTL_MS, so
  * `gbrain config set <key> false` reaches a running `serve` within that time
  * without a round trip per write. Config writes are trusted-local only (no
@@ -77,8 +78,6 @@ export const SWITCH_TTL_MS = 5000;
 export function writeThroughConfigured(value: string | null | undefined): boolean {
   return !/^(false|0|off|no)$/i.test(value ?? 'true');
 }
-const off = (value: string | null | undefined) => typeof value === 'string' && /^(0|false)$/i.test(value.trim());
-const on = (value: string | null | undefined) => typeof value === 'string' && /^(1|true)$/i.test(value.trim());
 /** One snapshot read: the switches plus the #6278 preparation budgets (preparation-budget.ts), so a claim never reads config on its own. */
 export interface WriteSwitchSnapshot { switches: WriteSwitches; preparation: PreparationPolicy }
 const snapshots = new WeakMap<object, { at: number; generation: number; read: Promise<WriteSwitchSnapshot> }>();
@@ -90,7 +89,7 @@ function resolve(configured: Map<string, string>): WriteSwitchSnapshot {
   for (const [name, { key, env, defaultOn }] of Object.entries(WRITE_SWITCHES) as Array<[WriteSwitch, { key: string; env: string; defaultOn?: boolean }]>) {
     const fromEnv = process.env[env];
     const fromConfig = configured.get(key);
-    out[name] = off(fromEnv) ? false : on(fromEnv) ? true : fromConfig === undefined ? defaultOn ?? true : !off(fromConfig);
+    out[name] = onOffWord(fromEnv) ?? onOffWord(fromConfig) ?? defaultOn ?? true;
   }
   return { switches: out, preparation: resolvePreparationPolicy(configured) };
 }
@@ -99,8 +98,8 @@ function resolve(configured: Map<string, string>): WriteSwitchSnapshot {
 export function unsetWriteSwitch(key: string, env: Record<string, string | undefined>): { value: boolean; env: string; fromEnv: boolean } | null {
   const entry = (Object.values(WRITE_SWITCHES) as Array<{ key: string; env: string; defaultOn?: boolean }>).find(s => s.key === key);
   if (!entry) return null;
-  const fromEnv = env[entry.env];
-  if (off(fromEnv) || on(fromEnv)) return { value: on(fromEnv), env: entry.env, fromEnv: true };
+  const fromEnv = onOffWord(env[entry.env]);
+  if (fromEnv !== undefined) return { value: fromEnv, env: entry.env, fromEnv: true };
   return { value: entry.defaultOn ?? true, env: entry.env, fromEnv: false };
 }
 
@@ -152,8 +151,8 @@ export async function writeSwitchOn(engine: SqlEngine, name: WriteSwitch): Promi
 export function writeSwitchEnvOverrides(env: Record<string, string | undefined>): Array<{ name: WriteSwitch; key: string; env: string; value: boolean }> {
   const out: Array<{ name: WriteSwitch; key: string; env: string; value: boolean }> = [];
   for (const [name, entry] of Object.entries(WRITE_SWITCHES) as Array<[WriteSwitch, { key: string; env: string; defaultOn?: boolean }]>) {
-    const raw = env[entry.env];
-    if (off(raw) || on(raw)) out.push({ name, key: entry.key, env: entry.env, value: on(raw) });
+    const value = onOffWord(env[entry.env]);
+    if (value !== undefined) out.push({ name, key: entry.key, env: entry.env, value });
   }
   return out;
 }

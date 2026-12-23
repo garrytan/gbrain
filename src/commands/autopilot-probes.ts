@@ -3,6 +3,7 @@
  * (4.5 quality probe, 4.6 conversation-parser probe). Both own their gates and
  * never throw into the loop. Called by runAutopilotDaemon.
  */
+import { switchWord } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { NightlyProbeModelRoutes } from '../core/cycle/nightly-probe-routes.ts';
@@ -94,7 +95,7 @@ export async function runParserProbeStep(engine: BrainEngine, cfg: GBrainConfig 
       dbSearchMode = await engine.getConfig('search.mode');
     } catch { /* DB unavailable → file plane only */ }
     const parserEnabled = parserDbEnabled != null
-      ? parserDbEnabled === 'true'
+      ? switchWord('autopilot.conversation_parser_probe.enabled', parserDbEnabled) === true
       : cfg?.autopilot?.conversation_parser_probe?.enabled === true;
     const searchMode = dbSearchMode ?? '';
     // Fixtures are embedded with the package (C-N6), so a compiled binary

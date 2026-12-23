@@ -7,6 +7,7 @@
  * included) keeps the trail without a migration. A heal that writes state
  * passes its own transaction so the state change and its row commit together.
  */
+import { readSwitch } from './config-switches.ts';
 import type { BrainEngine } from './engine.ts';
 
 export const HEAL_AUDIT_KEY = 'heal.audit';
@@ -29,10 +30,9 @@ export interface HealAuditRow {
 
 export type HealAuditInput = Omit<HealAuditRow, 'at'>;
 
-/** Whether a heal is on: its config key is unset or anything but `false`/`0`/`off`. */
+/** Whether a heal is on: its config key is unset or anything but an off word. */
 export async function healEnabled(engine: Pick<BrainEngine, 'getConfig'>, key: string): Promise<boolean> {
-  const raw = (await engine.getConfig(key))?.trim().toLowerCase();
-  return raw !== 'false' && raw !== '0' && raw !== 'off';
+  return readSwitch(engine, key, true);
 }
 
 function parseRows(raw: string | null | undefined): HealAuditRow[] {

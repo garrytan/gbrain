@@ -6,6 +6,7 @@
  * (commands/init-embedding-plane.ts). Read-only; the fix is the
  * init --force enable for the database's own model and width.
  */
+import { readSwitch } from '../../../core/config-switches.ts';
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../../../core/config.ts';
@@ -19,7 +20,7 @@ const DOCS = 'docs/guides/troubleshooting.md#embedding-plane-disagreement';
 export async function embeddingPlaneDisagreementCheck(engine: BrainEngine, file: GBrainConfig | null = loadConfigFileOnly()): Promise<Check> {
   try {
     if (file?.embedding_disabled !== true) return { name: 'embedding_plane_disagreement', status: 'ok', message: 'The config file does not disable embeddings.', details: { file_disabled: false, docs: DOCS } };
-    if (await engine.getConfig('embedding_disabled') === 'true') return { name: 'embedding_plane_disagreement', status: 'ok', message: 'The config file and the database both disable embeddings (keyless by choice).', details: { file_disabled: true, database_disabled: true, docs: DOCS } };
+    if (await readSwitch(engine, 'embedding_disabled', false)) return { name: 'embedding_plane_disagreement', status: 'ok', message: 'The config file and the database both disable embeddings (keyless by choice).', details: { file_disabled: true, database_disabled: true, docs: DOCS } };
     const stores: string[] = [];
     for (const table of await readPrimaryEmbeddingStores(engine)) {
       if (await engine.hasStoredVectors(table)) stores.push(table);

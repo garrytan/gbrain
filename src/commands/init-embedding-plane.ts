@@ -8,6 +8,7 @@
  * brain whose config row holds only the new-install default) still gets
  * embedding_disabled, as does an explicit --no-embedding.
  */
+import { readSwitch } from '../core/config-switches.ts';
 import { splitProviderModelId } from '../core/model-id.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
@@ -19,7 +20,7 @@ export interface KeptEmbedding { model: string; dimensions: number }
 
 export async function keptEmbeddingIdentity(engine: BrainEngine, aiOpts: ResolvedAIOptions | undefined, fresh: boolean): Promise<KeptEmbedding | null> {
   if (!aiOpts?.noEmbedding || !aiOpts.implicitKeyless || fresh) return null;
-  if (await engine.getConfig('embedding_disabled').catch(() => null) === 'true') return null;
+  if (await readSwitch(engine, 'embedding_disabled', false).catch(() => false)) return null;
   let embedded = false;
   for (const table of await readPrimaryEmbeddingStores(engine)) {
     if (await engine.hasStoredVectors(table)) { embedded = true; break; }

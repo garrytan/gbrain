@@ -37,6 +37,7 @@
  * phase can run hermetically in unit tests without touching the gateway.
  */
 
+import { switchWord } from '../config-switches.ts';
 import { observationDateLine, observationDateRule, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
@@ -518,7 +519,7 @@ export const EXTRACTOR_FAILURE_HALT_STREAK = 5;
  */
 /** Prompt flags read once per phase run: #5425 attribution rules and extraction.date_grounding. */
 async function takesPromptFlags(engine: BrainEngine): Promise<{ attributionRules: boolean; dateGrounding: boolean }> {
-  const attributionRules = String(await Promise.resolve(engine.getConfig?.('dream.propose_takes.attribution_rules')).catch(() => null) ?? '').trim() === 'true';
+  const attributionRules = switchWord('dream.propose_takes.attribution_rules', await Promise.resolve(engine.getConfig?.('dream.propose_takes.attribution_rules')).catch(() => null)) === true;
   return { attributionRules, dateGrounding: await isConsumerDateGroundingOn(engine, 'takes') };
 }
 

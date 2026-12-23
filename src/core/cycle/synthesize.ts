@@ -1,3 +1,4 @@
+import { readSwitch, switchWord } from '../config-switches.ts';
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
@@ -1626,11 +1627,11 @@ export async function loadDreamNamespaces(
 }
 
 export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig> {
-  const enabledRaw = await engine.getConfig('dream.synthesize.enabled');
+  const enabledSetting = switchWord('dream.synthesize.enabled', await engine.getConfig('dream.synthesize.enabled'));
   const corpusDir = await engine.getConfig('dream.synthesize.session_corpus_dir');
   // v2: enabled defaults to true when corpus dir is configured, false otherwise.
   // Explicit enabled=false still wins for pausing synthesis without removing corpus config.
-  const enabled = enabledRaw === 'false' ? false : (enabledRaw === 'true' || !!corpusDir || await conversationPagesOptedIn(engine));
+  const enabled = enabledSetting ?? (!!corpusDir || await conversationPagesOptedIn(engine));
   const meetingTranscriptsDir = await engine.getConfig('dream.synthesize.meeting_transcripts_dir');
   const excludeStr = await engine.getConfig('dream.synthesize.exclude_patterns');
   // v0.28: resolveModel() unifies CLI flag > new key > deprecated key > models.default > env > fallback
@@ -1702,12 +1703,10 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   // misconfigured pool can never self-starve the provider bucket.
   const inlineConcurrency = Math.max(1, Math.min(8,
     Math.floor(await getNumberConfig(engine, 'dream.synthesize.inline_concurrency', 1)) || 1));
-  // #4216: manifest default ON; only an explicit 'false'/'0'/'off' disables.
-  const linkManifestRaw = (await engine.getConfig('dream.synthesize.link_manifest'))?.trim().toLowerCase();
-  const linkManifest = !(linkManifestRaw === 'false' || linkManifestRaw === '0' || linkManifestRaw === 'off');
+  // #4216: manifest default ON; only an explicit off word disables.
+  const linkManifest = await readSwitch(engine, 'dream.synthesize.link_manifest', true);
   // F1b kill switch (same off-spelling contract as link_manifest).
-  const quoteVerifyRaw = (await engine.getConfig('dream.synthesize.quote_verify'))?.trim().toLowerCase();
-  const quoteVerify = !(quoteVerifyRaw === 'false' || quoteVerifyRaw === '0' || quoteVerifyRaw === 'off');
+  const quoteVerify = await readSwitch(engine, 'dream.synthesize.quote_verify', true);
   // #4216: mode default 'oneshot' (D1=A). loadOutputRoot pattern: unknown
   // values warn to stderr and fall back to the default rather than failing.
   const modeRaw = (await engine.getConfig('dream.synthesize.mode'))?.trim().toLowerCase();
@@ -1768,7 +1767,7 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     maxSubmissionsPerSourcePerDay,
     budgetUsd: parseBudgetUsd(await engine.getConfig('dream.synthesize.budget_usd'), DEFAULT_SYNTH_BUDGET_USD),
     allowUnpriced: await loadAllowUnpriced(engine),
-    attributionRules: (await engine.getConfig('dream.synthesize.attribution_rules'))?.trim() === 'true',
+    attributionRules: await readSwitch(engine, 'dream.synthesize.attribution_rules', false),
     dateGrounding: await isConsumerDateGroundingOn(engine, 'synthesis'),
     cooldownHours,
     maxPromptTokens,
@@ -3165,9 +3164,9 @@ async function writeSummaryPage(
     }
   }
 
-  const fileWriteRaw = (await engine.getConfig('dream.synthesize.summary_file_write'))?.trim().toLowerCase();
+  const fileWrite = await readSwitch(engine, 'dream.synthesize.summary_file_write', true);
   const noCheckout = brainDir === null && !maintenance?.binding;
-  const fileWriteEnabled = !(noCheckout || fileWriteRaw === 'false' || fileWriteRaw === '0' || fileWriteRaw === 'off');
+  const fileWriteEnabled = !noCheckout && fileWrite;
   let dbOnlyTier = false;
   if (fileWriteEnabled && brainDir !== null) {
     try {

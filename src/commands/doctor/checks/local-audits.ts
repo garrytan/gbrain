@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { switchWord } from '../../../core/config-switches.ts';
 import { applyExtractAtomsNoPricing, readExtractAtomsNoPricing } from '../../../core/cycle/extract-atoms-cost-gate.ts';
 import { applyFactsReconcileBacklog, readFactsReconcileBacklog } from '../../../core/facts/reconcile-watermark.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
@@ -370,7 +371,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
       } catch { /* DB unavailable → file plane only */ }
       const { loadConfig } = await import('../../../core/config.ts');
       const fileVal = (loadConfig() as any)?.autopilot?.conversation_parser_probe?.enabled;
-      const flagOn = dbVal != null ? dbVal === 'true' : fileVal === true;
+      const flagOn = dbVal != null ? switchWord('autopilot.conversation_parser_probe.enabled', dbVal) === true : fileVal === true;
       parserProbeEnabled = flagOn || dbMode === 'tokenmax';
     } catch { /* config unavailable → treat as disabled */ }
     const parserEvents = readRecentParserProbeEvents(7);

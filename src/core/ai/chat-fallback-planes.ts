@@ -17,6 +17,7 @@
  * Consumers: the `chat_fallback_chain` doctor check and the one-time
  * `behavior_changes` safety notice.
  */
+import { switchWord } from '../config-switches.ts';
 import { existsSync } from 'node:fs';
 import { configPath, isEnvDisabled, loadConfigFileOnly } from '../config.ts';
 import { parseDbChatFallbackChain } from '../config-db-merge.ts';
@@ -105,7 +106,10 @@ export async function readChatFallbackPlanes(db: ConfigReader | null): Promise<C
   const fileRefusal = file?.chat_fallback_on_refusal;
   if (envRefusal) out.onRefusal = { value: !isEnvDisabled(envRefusal), plane: 'env' };
   else if (typeof fileRefusal === 'boolean') out.onRefusal = { value: fileRefusal, plane: 'file' };
-  else if (dbOnRefusal === 'true' || dbOnRefusal === 'false') out.onRefusal = { value: dbOnRefusal === 'true', plane: 'db' };
+  else {
+    const value = switchWord('chat_fallback_on_refusal', dbOnRefusal);
+    if (value !== undefined) out.onRefusal = { value, plane: 'db' };
+  }
   return out;
 }
 

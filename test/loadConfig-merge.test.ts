@@ -372,12 +372,9 @@ describe('loadConfigWithEngine (Phase 4 / F3)', () => {
     });
 
     test('an unrecognised boolean is treated as unset, not as false', async () => {
-      // The privacy-relevant case. `config set` stores whatever it is handed,
-      // and the shared dbBool helper maps every non-empty non-'true' value to
-      // FALSE — so `gbrain config set eval.scrub_pii TRUE` would arrive here
-      // as "scrubbing off". Before this merge branch existed those values were
-      // inert; adopting the loose helper would newly activate that footgun.
-      for (const bad of ['TRUE', 'True', '1', 'yes', 'tru', 'off', ' true']) {
+      // The privacy-relevant case: a typo stored by an older release must not
+      // arrive here as "scrubbing off".
+      for (const bad of ['tru', 'ture', 'enabled', 'disabled', '2', ' ']) {
         const merged = await loadConfigWithEngine(
           makeEngine({ 'eval.scrub_pii': bad, 'eval.capture': bad }),
           { engine: 'pglite' },
@@ -390,6 +387,15 @@ describe('loadConfigWithEngine (Phase 4 / F3)', () => {
       expect(on?.eval?.scrub_pii).toBe(true);
       const off = await loadConfigWithEngine(makeEngine({ 'eval.scrub_pii': 'false' }), { engine: 'pglite' });
       expect(off?.eval?.scrub_pii).toBe(false);
+    });
+
+    test('#13349: every on/off word means what it says, in any case', async () => {
+      for (const [words, value] of [[['TRUE', 'True', '1', 'yes', 'on', ' true'], true], [['FALSE', '0', 'no', 'off'], false]] as const) {
+        for (const word of words) {
+          const merged = await loadConfigWithEngine(makeEngine({ 'eval.scrub_pii': word, 'eval.capture': word }), { engine: 'pglite' });
+          expect(merged?.eval, word).toEqual({ scrub_pii: value, capture: value });
+        }
+      }
     });
 
     test('no eval.* keys leaves cfg.eval undefined (no spurious container)', async () => {
@@ -705,7 +711,7 @@ describe('search.adaptive_return* DB-plane merge (#4605)', () => {
 
   test('unrecognised bool / non-numeric cap are treated as unset; no keys → no container', async () => {
     const junk = await loadConfigWithEngine(
-      makeEngine({ 'search.adaptive_return': 'TRUE', 'search.adaptive_return_other_max': 'lots' }),
+      makeEngine({ 'search.adaptive_return': 'maybe', 'search.adaptive_return_other_max': 'lots' }),
       { engine: 'pglite' },
     );
     expect(junk?.search).toBeUndefined();

@@ -384,12 +384,25 @@ for (const kind of testBackends()) {
 
     check('malformed selected DB policy parks the effect without a provider call', async () => {
       const f = await fixture();
-      await engine.setConfig('embedding_disabled', 'TRUE');
+      await engine.setConfig('embedding_disabled', 'maybe');
       let calls = 0;
       try {
         await run(async () => { calls++; return vectors(); });
         expect(calls).toBe(0);
         expect(await state(f.effectId)).toMatchObject({ state: 'failed', error_code: 'embedding_configuration', attempts: 1 });
+      } finally { await engine.executeRaw("DELETE FROM config WHERE key='embedding_disabled'"); }
+    });
+
+    check('#13349: embedding_disabled stored as TRUE or on turns embedding off', async () => {
+      try {
+        for (const word of ['TRUE', 'on']) {
+          const f = await fixture();
+          await engine.setConfig('embedding_disabled', word);
+          let calls = 0;
+          await run(async () => { calls++; return vectors(); });
+          expect(calls).toBe(0);
+          expect(await publicEffectsForRequest(engine, f.row.id)).toEqual([{ kind: 'embedding', state: 'skipped', reason: 'embedding_disabled' }]);
+        }
       } finally { await engine.executeRaw("DELETE FROM config WHERE key='embedding_disabled'"); }
     });
 

@@ -4,6 +4,7 @@
  * (doctor, onboard, features, jobs): the file-plane `embedding_disabled`
  * sentinel, or the DB-plane row init also writes. Never throws.
  */
+import { readSwitch } from './config-switches.ts';
 import { loadConfig, type GBrainConfig } from './config.ts';
 import type { BrainEngine } from './engine.ts';
 
@@ -24,7 +25,7 @@ export async function embeddingsDisabled(engine?: { getConfig(key: string): Prom
   } catch { /* unreadable config: fall through to the DB plane */ }
   if (!engine) return false;
   try {
-    return (await engine.getConfig('embedding_disabled')) === 'true';
+    return await readSwitch(engine, 'embedding_disabled', false);
   } catch {
     return onReadFailure;
   }

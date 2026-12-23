@@ -25,6 +25,7 @@
  * balloon the diff. D10 is filed as a follow-up TODO.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { tryAcquireDbLock } from '../core/db-lock.ts';
 import type { DbLockHandle } from '../core/db-lock.ts';
@@ -319,8 +320,7 @@ export async function runReindexMultimodal(
   let unifiedFlagPrompted = false;
 
   if (pendingAfter === 0 && reembedded > 0) {
-    const currentFlag = await engine.getConfig('search.unified_multimodal').catch(() => null);
-    if (currentFlag !== 'true' && currentFlag !== '1') {
+    if (!await readSwitch(engine, 'search.unified_multimodal', false).catch(() => false)) {
       if (process.stdout.isTTY) {
         process.stderr.write(
           `\n[reindex-multimodal] Coverage now 100%. ` +

@@ -10,6 +10,7 @@
  * over the committed prefix, so a failed or still-pending member is handled
  * exactly like a single pending entry.
  */
+import { onOffWord, readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -42,13 +43,13 @@ export async function resolveBulkSettings(engine: BrainEngine, noBulk: boolean |
 }
 async function resolveGrouping(engine: BrainEngine, noBulk: boolean | undefined): Promise<BulkSettings> {
   const env = process.env.GBRAIN_SYNC_BULK;
-  const configured = await engine.getConfig('sync.bulk').catch(() => null);
+  const configured = await readSwitch(engine, 'sync.bulk', true).catch(() => true);
   const size = await whole(engine, 'GBRAIN_SYNC_BULK_SIZE', 'sync.bulk_size', 16, 1, 64);
   // #6712 PR 2: `sync.bulk_max_txn_ms` retired; only its environment variable tunes the budget (RETIRED_SYNC_KEYS).
   const maxTxnMs = envWhole('GBRAIN_SYNC_BULK_MAX_TXN_MS', 15_000, 100, 300_000);
   const maxTxnExplicit = !!process.env.GBRAIN_SYNC_BULK_MAX_TXN_MS?.trim();
-  const reason = noBulk ? 'disabled by --no-bulk' : env === '0' || env === 'false' ? 'disabled by GBRAIN_SYNC_BULK=0'
-    : env === undefined || env === '' ? (configured === 'false' || configured === '0' ? 'disabled by config sync.bulk=false' : null) : null;
+  const reason = noBulk ? 'disabled by --no-bulk' : onOffWord(env) === false ? 'disabled by GBRAIN_SYNC_BULK=0'
+    : env === undefined || env === '' ? (!configured ? 'disabled by config sync.bulk=false' : null) : null;
   if (reason) return { enabled: false, reason, size, maxTxnMs, maxTxnExplicit };
   if (engine.kind !== 'postgres') return { enabled: false, reason: 'PGLite publishes without network round trips; bulk applies to Postgres', size, maxTxnMs, maxTxnExplicit };
   return { enabled: true, reason: null, size, maxTxnMs, maxTxnExplicit };

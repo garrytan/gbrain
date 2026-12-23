@@ -31,6 +31,7 @@
  * run invoke `gbrain skillopt <name> --epochs N` directly.
  */
 
+import { readSwitch } from '../config-switches.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -99,8 +100,7 @@ export async function runPhaseSkillopt(opts: SkilloptPhaseOpts): Promise<Skillop
   // Read the feature flag. Default OFF.
   let enabled = false;
   try {
-    const v = await engine.getConfig('cycle.skillopt.enabled');
-    enabled = v === 'true';
+    enabled = await readSwitch(engine, 'cycle.skillopt.enabled', false);
   } catch { /* default OFF */ }
   if (!enabled) {
     if (!opts.once) {

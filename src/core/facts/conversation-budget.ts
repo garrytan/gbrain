@@ -1,3 +1,4 @@
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { buildExtractorSystem, getExtractorVariant, getFactsExtractionModel } from './extract.ts';
 import { SEGMENT_TEXT_CHAR_LIMIT } from './conversation-windows.ts';
@@ -24,7 +25,7 @@ export async function conversationFactsCostCap(
 ): Promise<number | undefined> {
   if (explicit) return cap;
   const models = [await getFactsExtractionModel(engine)];
-  if (await engine.getConfig('conversation_parser.llm_fallback_enabled') === 'true') {
+  if (await readSwitch(engine, 'conversation_parser.llm_fallback_enabled', false)) {
     models.push(normalizeModelId(await resolveModel(engine, { tier: 'utility', fallback: resolveTierDefault('utility') })));
   }
   const unpriced = models.find(model => !isModelPriceable(model, 'chat', overrides));

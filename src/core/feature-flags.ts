@@ -27,6 +27,7 @@
  * through `isFederatedV2Enabled(engine)` so future changes to the flag key,
  * default, or backing store happen in one place.
  */
+import { readSwitch } from './config-switches.ts';
 import type { BrainEngine } from './engine.ts';
 
 export const FEDERATED_V2_CONFIG_KEY = 'sync.federated_v2';
@@ -35,7 +36,7 @@ export const FEDERATED_V2_CONFIG_KEY = 'sync.federated_v2';
  * True iff Federated Sync v2 behaviors are enabled (default true).
  *
  * Reads `sync.federated_v2` from the DB config plane via `engine.getConfig`.
- * Values: `'false'` → disabled; anything else (including missing/null) →
+ * An off word disables it; anything else (including missing/null) →
  * enabled. The default-on posture is deliberate — v0.40 ships expecting the
  * new behavior, and ops opt out by setting the key explicitly.
  *
@@ -44,6 +45,5 @@ export const FEDERATED_V2_CONFIG_KEY = 'sync.federated_v2';
  * would surface anyway. Callers don't need a try/catch wrapper.
  */
 export async function isFederatedV2Enabled(engine: BrainEngine): Promise<boolean> {
-  const value = await engine.getConfig(FEDERATED_V2_CONFIG_KEY);
-  return value !== 'false';
+  return readSwitch(engine, FEDERATED_V2_CONFIG_KEY, true);
 }

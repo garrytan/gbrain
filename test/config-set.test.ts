@@ -555,7 +555,7 @@ describe('GST-4915 default-on config validation, unset warnings, and legacy brai
   }
 
   test('google_contacts.identity_links refuses typos and accepts on/off/true/false/1/0', async () => {
-    for (const bad of ['disabled', 'no', 'none', 'of']) {
+    for (const bad of ['disabled', 'none', 'of']) {
       const r = await runCapture(['set', 'google_contacts.identity_links', bad]);
       expect(r.exit).toBe(1);
       expect(r.errs).toContain('google_contacts.identity_links must be on or off');
@@ -564,6 +564,9 @@ describe('GST-4915 default-on config validation, unset warnings, and legacy brai
     const ok = await runCapture(['set', 'google_contacts.identity_links', 'off']);
     expect(ok.exit).toBeNull();
     expect(ok.setCalls).toEqual([['google_contacts.identity_links', 'off']]);
+    const no = await runCapture(['set', 'google_contacts.identity_links', 'no']); // #13349: `no` means off everywhere
+    expect(no.exit).toBeNull();
+    expect(no.setCalls).toEqual([['google_contacts.identity_links', 'off']]);
   });
 
   test('config unset warns that cycle.purge.mcp_request_log_retention_days and google_contacts.identity_links default to on', async () => {

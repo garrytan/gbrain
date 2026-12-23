@@ -1,3 +1,4 @@
+import { readSwitch } from '../config-switches.ts';
 import { randomUUID } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -287,7 +288,7 @@ async function embeddingDisabled(tx: BrainEngine): Promise<boolean> {
   let fileDisabled = false;
   try { fileDisabled = loadConfig()?.embedding_disabled === true; } catch { /* silent-read-ok: mounted brain checks DB embedding_disabled when host config.json is unreadable */ }
   if (fileDisabled) return true;
-  return (await tx.getConfig('embedding_disabled')) === 'true';
+  return await readSwitch(tx, 'embedding_disabled', false);
 }
 
 /** GBRA-133: the `pid:nonce:start` key of the owner an effect's `claim_owner` stamp names (the request side's key, consumer.ts). */

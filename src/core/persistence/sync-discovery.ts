@@ -1,3 +1,4 @@
+import { readSwitch } from '../config-switches.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -526,7 +527,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const slicing = stage?.slice ?? null;
   const detached = !company && syncGit(gitRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).trim() === 'HEAD';
   // #6349: a staged run stops at a commit, so uncommitted working-tree changes wait for the stage that reaches HEAD.
-  const working = !company && !stage && (detached || (opts.workingTree ?? (await engine.getConfig('sync.include_working_tree') === 'true')));
+  const working = !company && !stage && (detached || (opts.workingTree ?? await readSwitch(engine, 'sync.include_working_tree', false)));
   // GBRA-150: a metafile is judged by the bytes this run imports (the target's blob, the checkout in working mode) or,
   // deleted, by the blob it was last synced from.
   const { scope, slugMode, nativeRoot, nativeGitRoot, eligible, excluded, includeHidden, sourcePath, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source }, opts, !!company,

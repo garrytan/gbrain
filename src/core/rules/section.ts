@@ -5,6 +5,7 @@
  * Budget: RULES_SECTION_MAX_CHARS and RULES_SECTION_MAX_RULES, the owner's own rules first, then team rules.
  * Renders nothing when no confirmed active rule is readable. Engine reads only; no model calls.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { callerMember } from '../access/member-facts.ts';
@@ -104,5 +105,5 @@ export async function rulesForPack(ctx: { engine: BrainEngine; remote?: boolean;
 }
 
 export async function rulesSessionStartEnabled(engine: BrainEngine): Promise<boolean> {
-  return (await engine.getConfig(RULES_SESSION_START_KEY)) === 'on';
+  return readSwitch(engine, RULES_SESSION_START_KEY, false);
 }

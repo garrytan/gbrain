@@ -1,3 +1,4 @@
+import { switchWord } from './config-switches.ts';
 import type { BrainEngine } from './engine.ts';
 import { embed, getEmbeddingDimensions, getEmbeddingModel } from './ai/gateway.ts';
 import { withAIInvocationGuard } from './ai/invocation-guard.ts';
@@ -120,10 +121,11 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   const assertEnabled = async (target: BrainEngine) => {
     assertEmbeddingEnabled(selectedConfig);
     const disabled = await target.getConfig('embedding_disabled');
-    if (disabled !== null && disabled !== 'true' && disabled !== 'false') {
+    const off = switchWord('embedding_disabled', disabled);
+    if (disabled !== null && off === undefined) {
       throw new Error('Selected brain embedding_disabled must be true or false');
     }
-    assertEmbeddingEnabled({ engine: target.kind, ...selectedConfig, embedding_disabled: disabled === 'true' });
+    assertEmbeddingEnabled({ engine: target.kind, ...selectedConfig, embedding_disabled: off === true });
   };
   await assertEnabled(engine);
   const shape = await readFactsEmbeddingDim(engine);

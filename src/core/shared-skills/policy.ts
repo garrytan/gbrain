@@ -1,3 +1,4 @@
+import { switchWord } from '../config-switches.ts';
 import { randomUUID } from 'node:crypto';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix, scopeDeniedError } from '../ops/op-fix.ts';
@@ -216,7 +217,7 @@ export async function assertStoredSkillCapability(engine: SqlEngine, authority: 
 }
 export async function publicationEnabled(ctx: OperationContext): Promise<boolean> {
   const value = await ctx.engine.getConfig('mcp.publish_skills');
-  return value == null ? ctx.config?.mcp?.publish_skills === true : value === 'true';
+  return value == null ? ctx.config?.mcp?.publish_skills === true : switchWord('mcp.publish_skills', value) === true;
 }
 export function normalizePolicy(value: unknown): SharedSkillPolicy {
   const p = value as SharedSkillPolicy;

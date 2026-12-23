@@ -16,6 +16,7 @@
  * Only a brain-wide local CLI run (no --only, no --source, not remote) reads or
  * writes these rows; writing is best-effort and never fails the run.
  */
+import { switchWord } from '../../core/config-switches.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
@@ -154,7 +155,7 @@ export function unmeasuredCheck(stale: readonly EntryOutcome[], cache: ReadonlyM
 /** Queue one background refresh (deduplicated per hour); null when it cannot be queued or `doctor.background_refresh` is false. */
 export async function queueRefresh(engine: BrainEngine, now = Date.now()): Promise<{ id: number } | null> {
   try {
-    if ((await bounded(engine.getConfig(BACKGROUND_REFRESH_KEY)))?.trim().toLowerCase() === 'false') return null;
+    if (switchWord(BACKGROUND_REFRESH_KEY, await bounded(engine.getConfig(BACKGROUND_REFRESH_KEY))) === false) return null;
     const { MinionQueue } = await import('../../core/minions/queue.ts');
     const slot = new Date(now).toISOString().slice(0, 13);
     const job = await bounded(new MinionQueue(engine).add(REFRESH_JOB, {}, { queue: 'default', idempotency_key: `${REFRESH_JOB}:${slot}`, max_attempts: 1, timeout_ms: REFRESH_TIMEOUT_MS, priority: REFRESH_PRIORITY, maxWaiting: 1 }));

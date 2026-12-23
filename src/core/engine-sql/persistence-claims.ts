@@ -15,10 +15,10 @@ import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fra
 export const PROTOCOL_PREDICATE_SQL = "set_config('gbrain.persistence_protocol','2',true)='2'";
 
 /**
- * `foregroundPrioritySql()` (journal.ts) with no environment override: the brain config row, on unless `0`/`false`.
+ * `foregroundPrioritySql()` (journal.ts) with no environment override: the brain config row, on unless it holds an off word.
  * `foregroundPriorityText` adds the override the caller read from the environment.
  */
-export const FOREGROUND_PRIORITY_CONFIG_SQL = "NOT EXISTS (SELECT 1 FROM config WHERE key='sync.foreground_priority' AND lower(trim(value)) IN ('0','false'))";
+export const FOREGROUND_PRIORITY_CONFIG_SQL = "NOT EXISTS (SELECT 1 FROM config WHERE key='sync.foreground_priority' AND lower(trim(value)) IN ('0','false','no','off'))";
 
 /** The three texts the `foreground_priority` switch can take. */
 const PRIORITY_SQL = { on: 'true', off: 'false', config: FOREGROUND_PRIORITY_CONFIG_SQL } as const;

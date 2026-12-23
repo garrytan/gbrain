@@ -1,3 +1,4 @@
+import { switchWord } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AuthInfo } from '../core/ops/contract.ts';
@@ -42,7 +43,7 @@ export async function readPublishGate(
     readFailed = true;
   }
   if (readFailed && key === EPISODES_PUBLISH_GATE_KEY) return false;
-  if (dbVal != null) return dbVal === 'true';
+  if (dbVal != null) return switchWord(key, dbVal) === true;
   const mcp = config?.mcp as Record<string, unknown> | undefined;
   const fileVal = mcp?.[key.slice('mcp.'.length)];
   if (typeof fileVal === 'boolean') return fileVal;

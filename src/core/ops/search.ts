@@ -1,3 +1,4 @@
+import { readSwitch, switchWord } from '../config-switches.ts';
 import { searchAnswerFeedback } from '../feedback/record.ts';
 import { readSourceFreshness } from '../notifier/status.ts';
 import { recordRecallOutcome } from '../funnel.ts';
@@ -790,7 +791,7 @@ const search: Operation = {
     // T4/D17 — escape hatch: keyword-only when the operator opts out of the
     // hybrid `search` contract (privacy/cost: no query text to an embedding
     // provider). Defaults to cheap-hybrid (D4/D15).
-    const keywordOnly = (await setup(() => ctx.engine.getConfig('search.mcp_keyword_only'))) === 'true';
+    const keywordOnly = await setup(() => readSwitch(ctx.engine, 'search.mcp_keyword_only', false));
     const readOpts = { excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote), ...scope, ...(where ? { where } : {}), ...dateBounds };
 
     if (keywordOnly || paging.match === 'keyword') {
@@ -1176,7 +1177,7 @@ const query: Operation = {
       // opt-out, or an expander that produced nothing)
       // can still escalate.
       if (shouldEscalateRetrieval(grade, {
-        enabled: escalationCfg === 'true',
+        enabled: switchWord('search.crag_escalation', escalationCfg) === true,
         alreadyEscalated: false,
         callerExpanded: (capturedMeta as HybridSearchMeta | null)?.expansion_applied === true,
       })) {
@@ -1233,7 +1234,7 @@ const query: Operation = {
         // only when the operator opted in AND the caller is trusted-local
         // (spend + privacy: think synthesizes with the configured LLM).
         if (!dateBounds.beforeDate) crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && !appliesRemoteReadPolicy(ctx.remote) && !ops.hasOperators && !dateBounds.beforeDate) {
+        if (switchWord('search.crag_think', thinkCfg) === true && !appliesRemoteReadPolicy(ctx.remote) && !ops.hasOperators && !dateBounds.beforeDate) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');

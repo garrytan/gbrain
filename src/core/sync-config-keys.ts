@@ -10,6 +10,7 @@
  *   `config get` prints the value in effect and where it comes from, and doctor (`sync_config_keys`) reports a value
  *   stored before the upgrade as unapplied.
  */
+import { onOffWord } from './config-switches.ts';
 import { isHostAbsolutePath } from './path-confine.ts';
 import { CONFIG_ROLLBACK_WINDOWS, type ConfigRollbackWindow } from './wire-skew.ts';
 import type { BrainEngine } from './engine.ts';
@@ -67,22 +68,20 @@ export function retiredSyncSetting(key: RetiredSyncKeyName, env: NodeJS.ProcessE
   return value ? value : replacement.default;
 }
 
-const isOff = (value: string | null | undefined) => typeof value === 'string' && /^(0|false)$/i.test(value.trim());
-const isOn = (value: string | null | undefined) => typeof value === 'string' && /^(1|true)$/i.test(value.trim());
-const exactOff = (value: string) => value === '0' || value === 'false';
+const isOff = (value: string | undefined) => onOffWord(value) === false;
 
 /** How each rollback key resolves at runtime (the readers' own rules), so `config get` reports what a sync does. */
 const ROLLBACK_RESOLVERS: Record<keyof typeof CONFIG_ROLLBACK_WINDOWS, { env?: string; resolve: (stored: string | null, envValue: string | undefined) => { on: boolean; from: 'env' | 'config' | 'default' } }> = {
-  // sync-group.ts resolveGrouping: a non-empty env wins; `0`/`false` exactly turn it off.
-  'sync.bulk': { env: 'GBRAIN_SYNC_BULK', resolve: (stored, envValue) => envValue ? { on: !exactOff(envValue), from: 'env' } : stored !== null ? { on: !exactOff(stored), from: 'config' } : { on: true, from: 'default' } },
-  // sync-waivers.ts waiverBatchEnabled: env ?? config; `0`/`false` exactly turn it off.
-  'sync.waive_batch': { env: 'GBRAIN_SYNC_WAIVE_BATCH', resolve: (stored, envValue) => envValue !== undefined ? { on: !exactOff(envValue), from: 'env' } : stored !== null ? { on: !exactOff(stored), from: 'config' } : { on: true, from: 'default' } },
-  // persistence/switches.ts: env `0|false|1|true` (any case) wins, else config, else on.
-  'sync.foreground_priority': { env: 'GBRAIN_SYNC_FOREGROUND_PRIORITY', resolve: (stored, envValue) => isOff(envValue) || isOn(envValue) ? { on: isOn(envValue), from: 'env' }
+  // sync-group.ts resolveGrouping: a non-empty env wins; an off word turns it off.
+  'sync.bulk': { env: 'GBRAIN_SYNC_BULK', resolve: (stored, envValue) => envValue ? { on: !isOff(envValue), from: 'env' } : stored !== null ? { on: !isOff(stored), from: 'config' } : { on: true, from: 'default' } },
+  // sync-waivers.ts waiverBatchEnabled: env ?? config; an off word turns it off.
+  'sync.waive_batch': { env: 'GBRAIN_SYNC_WAIVE_BATCH', resolve: (stored, envValue) => envValue !== undefined ? { on: !isOff(envValue), from: 'env' } : stored !== null ? { on: !isOff(stored), from: 'config' } : { on: true, from: 'default' } },
+  // persistence/switches.ts: an on/off word in the env wins, else config, else on.
+  'sync.foreground_priority': { env: 'GBRAIN_SYNC_FOREGROUND_PRIORITY', resolve: (stored, envValue) => onOffWord(envValue) !== undefined ? { on: !isOff(envValue), from: 'env' }
     : stored !== null ? { on: !isOff(stored), from: 'config' } : { on: true, from: 'default' } },
-  // feature-flags.ts and handlers/sync-job-drain.ts: exactly `false` turns it off.
-  'sync.federated_v2': { resolve: stored => stored !== null ? { on: stored !== 'false', from: 'config' } : { on: true, from: 'default' } },
-  'sync.job_drain': { resolve: stored => stored !== null ? { on: stored !== 'false', from: 'config' } : { on: true, from: 'default' } },
+  // feature-flags.ts and handlers/sync-job-drain.ts: an off word turns it off.
+  'sync.federated_v2': { resolve: stored => stored !== null ? { on: !isOff(stored), from: 'config' } : { on: true, from: 'default' } },
+  'sync.job_drain': { resolve: stored => stored !== null ? { on: !isOff(stored), from: 'config' } : { on: true, from: 'default' } },
 };
 
 export interface EffectiveSyncKey {

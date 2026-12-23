@@ -36,6 +36,7 @@
  * apply. One server host = one skills dir = one catalog for all callers.
  */
 
+import { switchWord } from './config-switches.ts';
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, join, relative, resolve } from 'path';
 import { FAILSAFE_SCHEMA } from 'js-yaml';
@@ -166,7 +167,7 @@ export async function readMcpPublishSkills(ctx: OperationContext): Promise<boole
   } catch {
     // Engine without a config table / transient error → fall back to file plane.
   }
-  if (dbVal != null) return dbVal === 'true';
+  if (dbVal != null) return switchWord('mcp.publish_skills', dbVal) === true;
   return ctx.config?.mcp?.publish_skills === true;
 }
 

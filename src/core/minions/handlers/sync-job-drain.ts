@@ -7,6 +7,7 @@
  * finish first. When the drain stops with work left and the stop is safe to repeat, one follow-up job continues it
  * behind whatever is already waiting. The job result carries the CLI's `outcome` / `drain` / `next` fields.
  */
+import { readSwitch } from '../../config-switches.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext } from '../types.ts';
 import type { SyncOpts, SyncResult } from '../../../commands/sync.ts';
@@ -37,8 +38,8 @@ export interface JobDrainPlan {
 export async function planJobDrain(engine: BrainEngine, job: MinionJobContext, now = Date.now()): Promise<JobDrainPlan> {
   const trusted = !job.submission_authority || job.submission_authority.kind === 'application';
   const params = trusted ? job.data : {};
-  const configured = await engine.getConfig('sync.job_drain').catch(() => null);
-  if (params.drain === false || configured === 'false') return { opts: {}, row: null, trusted };
+  const enabled = await readSwitch(engine, 'sync.job_drain', true).catch(() => true);
+  if (params.drain === false || !enabled) return { opts: {}, row: null, trusted };
   const { WALL_CLOCK_THRESHOLD_MS_SQL } = await import('../handler-timeouts.ts');
   const [row] = await engine.executeRaw<JobRow>(
     `SELECT (EXTRACT(EPOCH FROM started_at) * 1000)::float8 AS started_ms, (${WALL_CLOCK_THRESHOLD_MS_SQL})::float8 AS wall_ms,

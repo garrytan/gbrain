@@ -18,6 +18,7 @@
  * footgun the #4287 fixes closed. Do not add them to any list here.
  */
 
+import { switchWord } from './config-switches.ts';
 import type { GBrainConfig } from './config.ts';
 
 /**
@@ -272,10 +273,10 @@ export async function applyDbPlaneReadSideMerge(
       if (parsed.chain) merged.chat_fallback_chain = parsed.chain;
     }
   }
-  // chat_fallback_on_refusal — 'true' / 'false' (strict); any other DB value is ignored.
+  // chat_fallback_on_refusal: an on/off word; any other DB value is ignored.
   if (merged.chat_fallback_on_refusal === undefined) {
-    const rawOnRefusal = values.get('chat_fallback_on_refusal');
-    if (rawOnRefusal === 'true' || rawOnRefusal === 'false') merged.chat_fallback_on_refusal = rawOnRefusal === 'true';
+    const onRefusal = switchWord('chat_fallback_on_refusal', values.get('chat_fallback_on_refusal'));
+    if (onRefusal !== undefined) merged.chat_fallback_on_refusal = onRefusal;
   }
 
   // Flat cycle.* merge (#2137/#4297 read-side), fed by the same batched read

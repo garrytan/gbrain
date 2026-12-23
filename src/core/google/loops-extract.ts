@@ -24,6 +24,7 @@
  *     historical backfill is never extracted unless opted in
  */
 
+import { readSwitch } from '../config-switches.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
@@ -173,8 +174,7 @@ export function loopExtractionEligibility(
 
 export async function isLoopsExtractionEnabled(engine: BrainEngine): Promise<boolean> {
   try {
-    const v = await engine.getConfig('loops.extraction_enabled');
-    return v !== 'false' && v !== '0' && v !== 'off';
+    return await readSwitch(engine, 'loops.extraction_enabled', true);
   } catch {
     return true;
   }

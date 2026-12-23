@@ -1,3 +1,4 @@
+import { readSwitch } from '../config-switches.ts';
 import { maintenancePreflight, maintenanceStampFrontmatter, publishMaintenancePages, stampTarget, verifyMaintenanceOutputs, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { digest } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -582,8 +583,7 @@ export async function loadPatternsOutputSlugPrefix(engine: BrainEngine, outputRo
 }
 
 async function loadPatternsConfig(engine: BrainEngine): Promise<PatternsConfig> {
-  const enabledStr = await engine.getConfig('dream.patterns.enabled');
-  const enabled = enabledStr === null ? true : enabledStr === 'true';
+  const enabled = await readSwitch(engine, 'dream.patterns.enabled', true);
   const lookbackStr = await engine.getConfig('dream.patterns.lookback_days');
   const minEvidenceStr = await engine.getConfig('dream.patterns.min_evidence');
   // v0.28: unified model resolution

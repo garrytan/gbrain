@@ -1,3 +1,4 @@
+import { switchWord } from '../config-switches.ts';
 import { withAIAttribution } from '../ai/invocation-guard.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
@@ -843,12 +844,13 @@ const perPageBudget = (effect: PersistenceEffect) => scanningEffect(effect) && e
 export async function assertEmbeddingEffectEnabled(engine: BrainEngine, config: GBrainConfig | null): Promise<void> {
   assertEmbeddingEnabled(config);
   const disabled = await engine.getConfig('embedding_disabled').catch(error => { throw embeddingStorageFailure(error); });
-  if (disabled !== null && disabled !== 'true' && disabled !== 'false') {
+  const off = switchWord('embedding_disabled', disabled);
+  if (disabled !== null && off === undefined) {
     throw opError('embedding_configuration', 'Selected brain embedding_disabled must be true or false.',
       `The brain's embedding_disabled setting is neither true nor false, so embedding is paused. Read it, then have the user set it to true or false with gbrain config set embedding_disabled.`,
       { fix: readFix('Shows the stored embedding_disabled value and the plane it comes from, read-only.', { argv: ['gbrain', 'config', 'get', 'embedding_disabled'] }) });
   }
-  assertEmbeddingEnabled({ engine: engine.kind, ...config, embedding_disabled: disabled === 'true' });
+  assertEmbeddingEnabled({ engine: engine.kind, ...config, embedding_disabled: off === true });
 }
 
 function embeddingStorageFailure(error: unknown): unknown {

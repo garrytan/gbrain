@@ -6,6 +6,7 @@
  * fallbacks, up_to_date, dry run); otherwise the immutable `SyncPlan` the
  * phases drain.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { existsSync, realpathSync } from 'fs';
 import { dirname, resolve as pathResolve, join, posix } from 'path';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
@@ -1004,7 +1005,7 @@ async function resolveWorkingTreeScope(
   let workingTreeResolved = opts.workingTree;
   if (workingTreeResolved === undefined) {
     try {
-      workingTreeResolved = (await engine.getConfig('sync.include_working_tree')) === 'true';
+      workingTreeResolved = await readSwitch(engine, 'sync.include_working_tree', false);
     } catch { workingTreeResolved = false; }
   }
   const importWorkingTree = !company && (detachedHead || workingTreeResolved === true);

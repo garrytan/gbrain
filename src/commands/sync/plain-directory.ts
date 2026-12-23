@@ -4,6 +4,7 @@
  * brain, where the database is the record. There are no commits to diff, so a file removed from the directory keeps
  * its page (`gbrain delete` removes one), and no commit bookmark is written.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -84,7 +85,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     return { ...empty, status: 'dry_run', added: files.length };
   }
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
-  const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const keyless = tryLoadConfig()?.embedding_disabled === true || await readSwitch(engine, 'embedding_disabled', false);
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],

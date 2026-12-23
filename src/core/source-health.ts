@@ -28,6 +28,7 @@
  *      first_due_at, not from the last no-op heartbeat of last_sync_at. Both
  *      paths raise the lag to first_due_at's age (src/core/sync-pending.ts).
  */
+import { readSwitch } from './config-switches.ts';
 import { execFileSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import type { BrainEngine } from './engine.ts';
@@ -495,7 +496,7 @@ export async function loadSyncFreshnessSources(engine: BrainEngine, sourceIds?: 
 export async function syncIncludesWorkingTree(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean | 'unknown'> {
   if (typeof engine.getConfig !== 'function') return false;
   try {
-    return (await engine.getConfig('sync.include_working_tree')) === 'true';
+    return await readSwitch(engine, 'sync.include_working_tree', false);
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return 'unknown';

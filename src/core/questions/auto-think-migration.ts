@@ -23,6 +23,7 @@
  * question pages). Re-running inserts nothing new (ON CONFLICT DO NOTHING on
  * the deterministic slug) and never overwrites a key the owner already set.
  */
+import { switchWord } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { MAX_QUESTION_CHARS, normalizeQuestion, questionSlug } from './identity.ts';
 
@@ -94,9 +95,9 @@ export async function migrateAutoThinkToPins(engine: BrainEngine): Promise<AutoT
   report.questions = questions.length;
   if (questions.length === 0) return report;
 
-  const enabled = (await read('dream.auto_think.enabled')) === 'true';
+  const enabled = switchWord('dream.auto_think.enabled', await read('dream.auto_think.enabled')) === true;
   const budget = finiteNumber(await read('dream.auto_think.budget')) ?? 2.0;
-  const autoCommit = (await read('dream.auto_think.auto_commit')) === 'true';
+  const autoCommit = switchWord('dream.auto_think.auto_commit', await read('dream.auto_think.auto_commit')) === true;
   const cooldown = Math.max(0, finiteNumber(await read('dream.auto_think.cooldown_days')) ?? 30);
   const model = (await read('models.auto_think')) || (await read('dream.auto_think.model')) || null;
   const lastCompletion = await read('dream.auto_think.last_completion_ts');
@@ -119,7 +120,7 @@ export async function migrateAutoThinkToPins(engine: BrainEngine): Promise<AutoT
   const maxPerCycle = finiteNumber(await read('dream.auto_think.max_per_cycle'));
   if (maxPerCycle !== null && maxPerCycle >= 1) await setIfUnset(engine, 'cycle.standing_questions.max_per_cycle', String(Math.floor(maxPerCycle)), report.config_set);
   if (budget > 0) await setIfUnset(engine, 'cycle.standing_questions.budget_usd', String(budget), report.config_set);
-  if ((await read('dream.auto_think.allow_unpriced')) === 'true') {
+  if (switchWord('dream.auto_think.allow_unpriced', await read('dream.auto_think.allow_unpriced')) === true) {
     await setIfUnset(engine, 'cycle.standing_questions.allow_unpriced', 'true', report.config_set);
   }
   return report;

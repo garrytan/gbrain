@@ -41,6 +41,7 @@
  * extractor has not stamped, are counted
  * (`segmented_pages`, `segmented_facts`) and the pages named in a warning.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine, NewFact } from '../engine.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import type { Page } from '../types.ts';
@@ -164,7 +165,7 @@ async function currentOutcome(db: BrainEngine, page: Page): Promise<{ reason: st
   const { currentConversationVersionToken, splitIntoSegments } = await import('../../commands/extract-conversation-facts.ts');
   const body = await readConversationBodyForParsing(db, page);
   const parse = parseConversation(body, { page });
-  const llmFallback = (await db.getConfig('conversation_parser.llm_fallback_enabled')) === 'true';
+  const llmFallback = await readSwitch(db, 'conversation_parser.llm_fallback_enabled', false);
   const skip = conversationSkip(page, body, parse, parse.messages, { llmFallback });
   return { reason: skip?.reason ?? null, versionToken: await currentConversationVersionToken(db, page),
     segments: skip ? 0 : splitIntoSegments(parse.messages, {}).length };

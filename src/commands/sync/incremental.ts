@@ -4,6 +4,7 @@
  * renames, imports, finalize — sharing one `SyncRun`; each drain returns a
  * partial result when the run aborts, which ends the sync.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
 import { slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -92,8 +93,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
 async function readTypeWarningsEnabled(engine: BrainEngine): Promise<boolean> {
   let typeWarningsEnabled = true;
   try {
-    const v = await engine.getConfig('schema.type_warnings');
-    typeWarningsEnabled = !(v === 'false' || v === '0' || v === 'off');
+    typeWarningsEnabled = await readSwitch(engine, 'schema.type_warnings', true);
   } catch { /* config unavailable → default on */ }
   return typeWarningsEnabled;
 }

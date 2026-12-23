@@ -64,6 +64,7 @@
  *   `--override-disabled` to force-run.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import { extractExitCode, extractRunStatus, listRunPage, recordFailedPage, unparsedCause, type UnparsedReason } from '../core/facts/conversation-run-status.ts';
 import type { BrainEngine, NewFact } from '../core/engine.ts';
 import type { Page } from '../core/types.ts';
@@ -1191,7 +1192,7 @@ export async function runExtractConversationFactsCore(
   // this exact DB-plane key is explicitly true. Resolve the model once rather
   // than probing configuration for every page.
   const llmFallbackEnabled =
-    (await engine.getConfig('conversation_parser.llm_fallback_enabled')) === 'true';
+    await readSwitch(engine, 'conversation_parser.llm_fallback_enabled', false);
   const llmFallbackModel = llmFallbackEnabled
     ? await resolveModel(engine, {
         tier: 'utility',

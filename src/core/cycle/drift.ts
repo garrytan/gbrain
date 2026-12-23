@@ -22,6 +22,7 @@
  *   gbrain config set dream.drift.budget 1.0
  */
 
+import { switchWord } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { resolveSynthMaxOutputTokens } from './synthesize-concepts.ts';
@@ -64,11 +65,11 @@ async function loadDriftConfig(engine: BrainEngine): Promise<DriftConfig> {
   const autoStr = await engine.getConfig('dream.drift.auto_update');
   const maxPerStr = await engine.getConfig('dream.drift.max_per_cycle');
   return {
-    enabled: enabledStr === 'true',
+    enabled: switchWord('dream.drift.enabled', enabledStr) === true,
     lookbackDays: lookbackStr ? Math.max(1, parseInt(lookbackStr, 10) || 30) : 30,
     budgetUsd: parseBudgetUsd(budgetStr, 1.0),
     allowUnpriced: await loadAllowUnpriced(engine),
-    autoUpdate: autoStr === 'true',
+    autoUpdate: switchWord('dream.drift.auto_update', autoStr) === true,
     maxPerCycle: maxPerStr ? Math.max(1, parseInt(maxPerStr, 10) || 20) : 20,
   };
 }

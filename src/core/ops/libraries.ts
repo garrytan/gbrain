@@ -7,6 +7,7 @@
  * - Admin lifecycle (inspect, attach, index, grant, revoke, disconnect, cache) stays
  *   strictly Brain-Host CLI (`gbrain library ...`).
  */
+import { onOffWord } from '../config-switches.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -302,7 +303,7 @@ export async function maybeSearchAttachedLibraries(
     if (defaultSearchRaw === undefined && typeof ctx.engine.getConfig === 'function') {
       defaultSearchRaw = await ctx.engine.getConfig('libraries.default_search').catch((e) => { rethrowCapabilityRefusal(e); return null; }); // silent-read-ok: optional config knob falls back to default true
     }
-    if (defaultSearchRaw === false || defaultSearchRaw === 'false' || defaultSearchRaw === '0') {
+    if (onOffWord(defaultSearchRaw) === false) {
       return null;
     }
   }

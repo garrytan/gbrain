@@ -29,13 +29,7 @@ export const ORIGIN_HEAL_MAX_FILES = 200;
 /** Twin pages the heal soft-deletes per source in any 24 h (merges by the repair count too); past it the repair preview is named. */
 export const ORIGIN_HEAL_DAILY_MAX = 1000;
 const FALSE = /^(false|0|off|no)$/i;
-const TRUE = /^(true|1|on|yes)$/i;
 const OK_STATUSES: ReadonlyArray<SyncResult['status']> = ['synced', 'first_sync', 'up_to_date'];
-
-/** `gbrain config set` refusal text for a value that is not a boolean; null when it is one. */
-export function originAutoResolveValueRefusal(value: string): string | null {
-  return TRUE.test(value.trim()) || FALSE.test(value.trim()) ? null : `${ORIGIN_TWINS_AUTO_RESOLVE_KEY} must be true or false (got "${value}"). Nothing was written.`;
-}
 
 export interface OriginHealReport {
   /** Held files whose twins were merged into the canonical page; each imports on the next sync. */

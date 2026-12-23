@@ -1,3 +1,4 @@
+import { switchWord } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { currentExitCode } from '../core/cli-force-exit.ts';
 import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
@@ -688,7 +689,7 @@ export async function executeMigrationFlow(
       return { status: 'apply_failed', reason: 'No ~/.gbrain/config.json found — refusing to migrate before invalidation. Initialize the selected brain or persist target model and dimensions in its environment.' };
     }
     const disabled = await engine.getConfig('embedding_disabled');
-    if (runtimeConfig?.embedding_disabled || disabled !== null && disabled !== 'false') {
+    if (runtimeConfig?.embedding_disabled || disabled !== null && switchWord('embedding_disabled', disabled) !== false) {
       return { status: 'apply_failed', reason: 'Embedding is disabled or its policy is invalid; no provider requests or migration invalidation performed. Review the selected brain embedding configuration before retrying.' };
     }
     await withMigrationLeaseTransaction(engine, assertOwned,

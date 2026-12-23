@@ -133,6 +133,7 @@ import { retrievalFeedbackEntry } from './checks/retrieval-feedback.ts';
 import { transcriptSecretExposureEntry } from './checks/transcript-secrets.ts';
 import { secretStoreEntry } from './checks/secret-store.ts';
 import { autoChronicleEntry } from './checks/auto-chronicle.ts';
+import { configSwitchWordsEntry } from './checks/config-switch-words.ts';
 import { factsDrainEntry } from './checks/facts-drain.ts';
 import { wakeshiftEntry } from './checks/wakeshift.ts';
 import { wakeshiftOpenclawEntry } from './checks/wakeshift-openclaw.ts';
@@ -378,6 +379,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   unlinkedFactsEntry,
   edgeValidityEntry,
   autoChronicleEntry,
+  configSwitchWordsEntry,
   factsDrainEntry,
   wakeshiftEntry,
   wakeshiftOpenclawEntry,

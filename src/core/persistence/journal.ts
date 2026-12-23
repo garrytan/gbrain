@@ -1,3 +1,4 @@
+import { onOffWord } from '../config-switches.ts';
 import { randomUUID } from 'node:crypto';
 import { WRITE_SWITCHES, writeSwitchOn } from './switches.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -790,20 +791,16 @@ export const claimableWriteSql = (priority: string, laneRoots = "'{}'::text[]") 
 export const CLAIM_ORDER = (priority: string) => `(${priority} AND NOT ${SYNC_KIND('r')}) DESC, r.sequence`;
 /**
  * The `foreground_priority` switch as SQL, so a claim reads it in its own statement: the environment
- * override (a process constant) or, without one, the brain config row (on unless `0`/`false`).
+ * override (a process constant) or, without one, the brain config row (on unless it holds an off word).
  */
 export function foregroundPrioritySql(): string {
-  const env = process.env[WRITE_SWITCHES.foreground_priority.env]?.trim().toLowerCase();
-  if (env === '0' || env === 'false') return 'false';
-  if (env === '1' || env === 'true') return 'true';
-  return `NOT EXISTS (SELECT 1 FROM config WHERE key='${WRITE_SWITCHES.foreground_priority.key}' AND lower(trim(value)) IN ('0','false'))`;
+  const env = foregroundPriorityOverride();
+  if (env !== null) return String(env);
+  return `NOT EXISTS (SELECT 1 FROM config WHERE key='${WRITE_SWITCHES.foreground_priority.key}' AND lower(trim(value)) IN ('0','false','no','off'))`;
 }
 /** The `foreground_priority` environment override (a process constant), or null when the brain config row decides. */
 export function foregroundPriorityOverride(): boolean | null {
-  const env = process.env[WRITE_SWITCHES.foreground_priority.env]?.trim().toLowerCase();
-  if (env === '0' || env === 'false') return false;
-  if (env === '1' || env === 'true') return true;
-  return null;
+  return onOffWord(process.env[WRITE_SWITCHES.foreground_priority.env]) ?? null;
 }
 /** Whether `foreground_priority` is on for this brain; on when the switch cannot be read. */
 export function foregroundPriority(engine: SqlEngine): Promise<boolean> {

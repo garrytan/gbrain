@@ -5,6 +5,7 @@
  * cursor row (the fixed order), re-reads the page and refuses while any
  * unfinished request names the page, so a waiver never overtakes queued work.
  */
+import { onOffWord } from '../config-switches.ts';
 import { join } from 'node:path';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -181,7 +182,7 @@ async function screenWaiverEntry(engine: BrainEngine, cursor: WaiverCursor, pend
 /** #5984: `GBRAIN_SYNC_WAIVE_BATCH=0` (or `sync.waive_batch=false`) waives one entry per transaction, as before. */
 export async function waiverBatchEnabled(engine: BrainEngine, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const value = env.GBRAIN_SYNC_WAIVE_BATCH ?? await engine.getConfig('sync.waive_batch').catch(() => null);
-  return !(value === '0' || value === 'false');
+  return onOffWord(value) !== false;
 }
 export interface WaiverRunEntry { pending: WaiverEntry; waived: NoopWaiver }
 /** #6423: the most calls `waiveNoopRun` pipelines in one round trip (two per entry: the unfinished-request read and the delete origin check). */

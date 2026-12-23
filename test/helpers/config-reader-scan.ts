@@ -1,7 +1,7 @@
 /**
  * Source scan behind test/config-reader-keys-registered.test.ts (#6780).
  *
- * Finds every `getConfig(<arg>)` call under a root and resolves its argument
+ * Finds every `getConfig(<arg>)` and `readSwitch(engine, <arg>)` call under a root and resolves its argument
  * syntactically: a string literal, a template literal (to its static prefix),
  * a const in scope (same file, named import, or a destructured dynamic
  * import), a const object's property, both arms of `?:`/`??`/`||`, or a
@@ -17,7 +17,18 @@ export type ConfigReadTarget =
   | { kind: 'template'; prefix: string }
   | { kind: 'unresolved'; via: 'parameter' | 'other' };
 
-export interface ConfigRead { file: string; line: number; expr: string; target: ConfigReadTarget }
+export interface ConfigRead {
+  file: string;
+  line: number;
+  expr: string;
+  target: ConfigReadTarget;
+  /** The on/off words this reader compares the value with itself, instead of asking core/config-switches.ts. */
+  words: string[];
+  /** Read through readSwitch (core/config-switches.ts), which knows every on/off word. */
+  shared: boolean;
+}
+
+export const ON_OFF_WORDS = ['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'] as const;
 
 const MAX_DEPTH = 8;
 
@@ -267,6 +278,119 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
     return OTHER;
   };
 
+  const isWord = (w: string) => (ON_OFF_WORDS as readonly string[]).includes(w);
+
+  /** The on/off words in a `['true', 'on']`, `new Set([...])` or a const holding one. */
+  const wordList = (raw: ts.Expression, depth: number): string[] => {
+    if (depth > MAX_DEPTH) return [];
+    const e = strip(raw);
+    if (ts.isArrayLiteralExpression(e)) return e.elements.filter(ts.isStringLiteralLike).map((x) => x.text).filter(isWord);
+    if (ts.isNewExpression(e) && e.arguments?.[0]) return wordList(e.arguments[0], depth + 1);
+    if (ts.isIdentifier(e)) {
+      const decl = lookup(e, fileOf(e), depth);
+      return decl && !ts.isParameter(decl as ts.Node) && !ts.isFunctionLike(decl as ts.Node) && !ts.isForOfStatement(decl as ts.Node) ? wordList(decl as ts.Expression, depth + 1) : [];
+    }
+    return [];
+  };
+
+  const functionOf = (e: ts.Expression, depth: number): ts.FunctionLikeDeclaration | null => {
+    const s = strip(e);
+    if (ts.isArrowFunction(s) || ts.isFunctionExpression(s)) return s;
+    if (!ts.isIdentifier(s)) return null;
+    const decl = lookup(s, fileOf(s), depth);
+    if (!decl || ts.isParameter(decl as ts.Node) || ts.isForOfStatement(decl as ts.Node)) return null;
+    if (ts.isFunctionLike(decl as ts.Node)) return decl as ts.FunctionLikeDeclaration;
+    const v = strip(decl as ts.Expression);
+    return ts.isArrowFunction(v) || ts.isFunctionExpression(v) ? v : null;
+  };
+
+  /** Every use of a name inside the function (or file) that declares it. */
+  const usesOf = (name: string, from: ts.Node): ts.Identifier[] => {
+    let scope: ts.Node = from;
+    while (!ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+    const out: ts.Identifier[] = [];
+    const visit = (n: ts.Node) => {
+      if (ts.isIdentifier(n) && n.text === name
+        && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)
+        && !(ts.isVariableDeclaration(n.parent) && n.parent.name === n) && !ts.isParameter(n.parent) && !ts.isBindingElement(n.parent)
+        && !(ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)) out.push(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(scope);
+    return out;
+  };
+
+  /** Follows a value outward and through the names it is given; collects the on/off words it is compared with. */
+  const comparedWith = (start: ts.Node, depth: number, out: Set<string>, seen: Set<ts.Node>): void => {
+    if (depth > MAX_DEPTH || seen.has(start)) return;
+    seen.add(start);
+    const named = (name: ts.BindingName, at: ts.Node) => {
+      if (ts.isIdentifier(name)) for (const use of usesOf(name.text, at)) comparedWith(use, depth + 1, out, seen);
+    };
+    for (let n = start, p = start.parent; p; n = p, p = p.parent) {
+      if (ts.isBinaryExpression(p)) {
+        const op = p.operatorToken.kind;
+        const other = strip(p.left === n ? p.right : p.left);
+        if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) {
+          if (ts.isStringLiteralLike(other) && isWord(other.text)) out.add(other.text);
+          return;
+        }
+        if (op === ts.SyntaxKind.EqualsToken) { if (ts.isIdentifier(p.left)) named(p.left, p); return; }
+        if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) continue;
+        return;
+      }
+      if (ts.isVariableDeclaration(p)) { named(p.name, p); return; }
+      if (ts.isArrayLiteralExpression(p)) {
+        const index = p.elements.indexOf(n as ts.Expression);
+        let up: ts.Node = p.parent;
+        while (ts.isCallExpression(up) || ts.isAwaitExpression(up) || ts.isPropertyAccessExpression(up)) up = up.parent;
+        if (ts.isVariableDeclaration(up) && ts.isArrayBindingPattern(up.name)) {
+          const el = up.name.elements[index];
+          if (el && !ts.isOmittedExpression(el)) named(el.name, up);
+        }
+        return;
+      }
+      if (ts.isPropertyAccessExpression(p)) {
+        const method = p.name.text;
+        if (method === 'then' && ts.isCallExpression(p.parent) && p.parent.arguments[0]) {
+          const fn = functionOf(p.parent.arguments[0], depth);
+          if (fn?.parameters[0]) named(fn.parameters[0].name, fn.body ?? fn);
+          p = p.parent;
+          continue;
+        }
+        if (!['trim', 'toLowerCase', 'toString', 'catch', 'finally'].includes(method)) return;
+        continue;
+      }
+      if (ts.isCallExpression(p)) {
+        const callee = p.expression;
+        if (callee === n) continue;
+        const at = p.arguments.indexOf(n as ts.Expression);
+        if (ts.isPropertyAccessExpression(callee)) {
+          const receiver = strip(callee.expression);
+          if (callee.name.text === 'includes' || callee.name.text === 'has') { for (const w of wordList(receiver, 0)) out.add(w); return; }
+          if (callee.name.text === 'test' && receiver.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+            const [, body, flags] = /^\/(.*)\/(\w*)$/s.exec(receiver.getText())!;
+            for (const w of ON_OFF_WORDS) if (new RegExp(body, flags).test(w)) out.add(w);
+            return;
+          }
+          if (callee.name.text === 'resolve') continue;
+          return;
+        }
+        if (ts.isIdentifier(callee) && callee.text === 'String') continue;
+        const fn = functionOf(callee, depth);
+        if (fn && !fileOf(fn).endsWith('src/core/config-switches.ts')) {
+          const param = fn.parameters[at];
+          if (param) named(param.name, fn.body ?? fn);
+        }
+        if (ts.isArrowFunction(n) || ts.isIdentifier(callee)) continue;
+        return;
+      }
+      if (ts.isArrowFunction(p) && p.body === n) continue;
+      if (ts.isAwaitExpression(p) || ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isConditionalExpression(p) && p.condition !== n) continue;
+      return;
+    }
+  };
+
   const reads: ConfigRead[] = [];
   for (const path of walk(join(root, subdir), [])) {
     const sf = source(path);
@@ -274,13 +398,18 @@ export function scanConfigReads(root: string, subdir = 'src'): ConfigRead[] {
       if (ts.isCallExpression(n) && n.arguments.length > 0) {
         const callee = n.expression;
         const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : '';
-        if (name === 'getConfig') {
-          const arg = n.arguments[0];
+        const shared = name === 'readSwitch';
+        const arg = n.arguments[shared ? 1 : 0];
+        if ((name === 'getConfig' || shared) && arg) {
+          const words = new Set<string>();
+          if (!shared) comparedWith(n, 0, words, new Set());
           reads.push({
             file: relative(root, path),
             line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1,
             expr: arg.getText().replace(/\s+/g, ' '),
             target: resolveExpr(arg, 0),
+            words: ON_OFF_WORDS.filter((w) => words.has(w)),
+            shared,
           });
         }
       }

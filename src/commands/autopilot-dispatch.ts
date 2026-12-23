@@ -4,6 +4,7 @@
  * routed to a sleep, a full per-source cycle fan-out or targeted handler
  * submits. Called by runAutopilotDaemon (src/commands/autopilot-daemon.ts).
  */
+import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNever, type BrainHealth } from '../core/types.ts';
 import { syncIntervalMinutes } from '../core/meetings/source-config.ts';
@@ -696,7 +697,7 @@ async function dispatchAutoDrain(
   // Postgres-only — PGLite has no multi-process worker to run the job.
   if (engine.kind === 'postgres') {
     try {
-      if ((await engine.getConfig('autopilot.auto_drain.enabled')) !== 'false') await submitAutoDrains(engine, queue, opts);
+      if (await readSwitch(engine, 'autopilot.auto_drain.enabled', true)) await submitAutoDrains(engine, queue, opts);
     } catch (e) {
       logError('dispatch.auto-drain-gate', e);
     }
