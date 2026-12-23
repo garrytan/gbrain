@@ -13,7 +13,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { readIntegrateConflict, type IntegrateConflictState } from '../git/commit-push.ts';
 
 /** The error codes of a Git effect whose commit is local but whose push did not land. */
-export const GIT_PUSH_CODES = ['git_push_unavailable', 'push_unconfirmed', 'integrate_conflict', 'publish_secret_found', 'publish_scan_unreadable', 'push_credential_refused'] as const;
+export const GIT_PUSH_CODES = ['git_push_unavailable', 'push_unconfirmed', 'integrate_conflict', 'publish_secret_found', 'publish_scan_unreadable', 'push_credential_refused', 'git_hook_refused'] as const;
 
 export interface GitPushHold {
   source_id: string;
@@ -74,6 +74,13 @@ function gitPushFix(hold: Omit<GitPushHold, 'fix'>): Action {
     why: 'Lists the unpublished commits the secret scan refused; read-only. A secret pushed to the remote stays in its history.',
     user_message: `Unpublished commits in ${hold.root} hold values that look like secrets (or text too large to scan), so ${held} Git backup(s) of page writes in source ${hold.source_id} are held and nothing was pushed (nothing is lost; the database has every write). Remove the values from those commits, or confirm a false positive so its fingerprint can go in .gbrain-scan-allow? Afterwards run gbrain sources writer retry-effects ${hold.source_id} --parked-pushes.`,
     verify: statusVerify(hold.source_id), docs: 'docs/guides/shared-checkout-git.md#publish_secret_found',
+  };
+  if (hold.codes.includes('git_hook_refused') && hold.root) return {
+    ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
+    argv: statusVerify(hold.source_id).argv,
+    why: 'Read-only: shows what the user\'s own Git hook said for each held effect. gbrain obeys that hook and does not try again by itself.',
+    user_message: `Your own Git hook in ${hold.root} refused ${held} Git backup(s) of page writes in source ${hold.source_id} (nothing is lost; the database has every write). Should what it names change, or the hook? Afterwards run gbrain sources writer retry-effects ${hold.source_id} --parked-pushes.`,
+    verify: statusVerify(hold.source_id), docs: 'docs/guides/shared-checkout-git.md#git_hook_refused',
   };
   if (hold.codes.includes('publish_scan_unreadable') && hold.root) return {
     ask_user: true, consent: [], actor: 'user', requires_exclusive: false,

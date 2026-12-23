@@ -20,8 +20,7 @@
  * Managed canonical worktrees are refused: the persistence owner is their
  * only writer. The one exception is a keep-checkout publish (`keepCheckout`,
  * `--push-only --keep-checkout`): it pushes HEAD, merging a moved remote in
- * memory, but never moves the checkout and skips its pre-push hook, so `gbrain sources
- * refresh` stays the only importer of remote files into a managed worktree
+ * memory, but never moves the checkout, so `gbrain sources refresh` stays the only importer of remote files into a managed worktree
  * (#7010; the owner's Git effects publish this way). CLI-only; never exposed
  * over MCP (it pushes with host credentials).
  */
@@ -40,6 +39,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
+import { obeyUserHookSync, pushInput } from './user-hooks.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -136,7 +136,7 @@ export interface CommitPushOptions {
   advanceOnlyWhenClean?: boolean;
   /** Push-only: publish HEAD to this remote branch instead of the checked-out branch's upstream (the helper's `--push-only <branch>`). */
   branch?: string;
-  /** Push-only: never advance the checkout and skip its pre-push hook (a managed canonical worktree; see the header). */
+  /** Push-only: never advance the checkout (a managed canonical worktree; see the header). */
   keepCheckout?: boolean;
   /** The secret scan's time budget (`--scan-timeout`; default 300 s) and where its progress lines go. */
   scanTimeoutMs?: number;
@@ -1160,6 +1160,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
   let integrated = 0;
   let lastError = '';
   let stalled = 0;
+  let asked = '';
   let quarantined: QuarantineEntry | undefined;
   const superseded = new Set<string>();
   let clean = new Set<string>(), allow = '';
@@ -1176,8 +1177,13 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       const lease = bound ?? scannedBase;
       ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
-      const push = lease && !isAncestor(ctx.root, lease, candidate) ? null
-        : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', ...(ctx.keepCheckout ? ['--no-verify'] : []), `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
+      const pushes = !lease || isAncestor(ctx.root, lease, candidate);
+      if (pushes && lease !== candidate && asked !== `${lease}..${candidate}`) {
+        obeyUserHookSync(ctx.root, 'pre-push', pushInput(ctx.remote, git(ctx.root, ['remote', 'get-url', '--push', ctx.remote]).stdout.trim(), ctx.branch, candidate, ctx.mergeRef, lease));
+        asked = `${lease}..${candidate}`;
+      }
+      const push = !pushes ? null
+        : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', '--no-verify', `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
       if (push?.code === 0) return { sha: candidate, integrated, confirmed: 'push', ...notes() };
       if (push) lastError = push.stderr.trim();
       if (remoteContains(ctx, candidate)) return onRemote();

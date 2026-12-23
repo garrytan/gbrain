@@ -80,6 +80,7 @@ import { withoutRuleAllowed, type AllowlistProblem } from './secret-scan-allowli
 import { shellQuote } from './mcp-registration.ts';
 import { gitChildEnv } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
+import { obeyUserHookSync, pushInput } from './git/user-hooks.ts';
 import { scanAllowProblems, stagedScanPublishRefusal } from './git/range-secret-scan.ts';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -934,7 +935,12 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
       ...(refusal.detail !== undefined ? { detail: String(refusal.detail) } : {}) };
   }
   try {
-    git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
+    obeyUserHookSync(root, 'pre-push', pushInput('origin', tryGit(root, ['remote', 'get-url', '--push', 'origin']) ?? '', branch, target, `refs/heads/${branch}`, base));
+  } catch (e) {
+    return { status: 'push_failed', reason: (e as Error).message };
+  }
+  try {
+    git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-verify', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
       timeoutMs: 120_000, auth: true,
     });
     return null;

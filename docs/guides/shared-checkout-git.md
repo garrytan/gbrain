@@ -161,10 +161,35 @@ local commits. A branch that names a remote which does not exist still refuses
 
 The one form a managed worktree accepts is `--push-only --keep-checkout`. It
 publishes the commits already on the branch, merging a moved remote in memory,
-but never moves the checkout and skips its pre-push hook, so
-`gbrain sources refresh` stays the only way remote files enter the checkout.
+but never moves the checkout, so `gbrain sources refresh` stays the only way
+remote files enter it.
 The owner's Git effects use it on their own when another machine pushed first;
 you run it only to settle a [conflict](#conflicts) the owner reports.
+
+### Your own hooks
+
+A `pre-commit` or `pre-push` hook you put into a brain repository is obeyed wherever
+gbrain commits or pushes there: page writes, `gbrain git commit-push`,
+`gbrain sources refresh` and `gbrain sources push`. gbrain looks where git looks
+(`.git/hooks`, or the folder `core.hooksPath` names) and gives the hook the same
+arguments, input and index git would. `gbrain git commit-push` makes its commits
+with `git commit`, so every commit hook runs there.
+
+- **A refused push** sends nothing. The commits stay in the checkout, the pages
+  stay as saved, and gbrain shows what your hook said. It does not try again by
+  itself; the next page write asks the hook again. When the hook lets the push
+  through, run `gbrain sources writer retry-effects <source> --parked-pushes`.
+- **A refused commit** on a source where Git is canonical refuses the save, so
+  nothing changes and the answer carries your hook's words. On other sources the
+  page and its file are saved, and only the commit waits for the same command.
+- **Time:** a `pre-commit` hook gets 60 seconds and a `pre-push` hook 5 minutes.
+  One that takes longer counts as a refusal.
+- gbrain reads only the hook's verdict on a page write: files the hook changes in
+  the index are not committed.
+
+Only gbrain's own hooks are left out there (its post-commit push, commit guard and
+frontmatter check). A checkout gbrain cloned from a URL has hooks turned off
+(`core.hooksPath=/dev/null`); set `core.hooksPath` in it to use yours.
 
 **Say to your agent:** *"My brain's Git backups stopped pushing. Find out why and get them moving again."*
 The agent reads `gbrain sync status --source <id> --json` (`git_push_holds`) or
@@ -238,6 +263,7 @@ Follow the error's `fix.next` as the
 | <a id="publish_secret_rebuild_unbounded"></a>`publish_secret_rebuild_unbounded` | 1 | The publish ran past its 300 s budget while redacting, usually in a checkout with no remote-tracking ref, so its whole history counts as unpushed. The budget (`--scan-timeout`) bounds the whole publish: the scan, the redaction, the scan of the rebuilt commits and the lock waits share it, so a publish holds the push lock for at most that long plus one fetch or push already under way. Nothing was rewritten or pushed. A managed worktree's page-write backup then runs the same publish once in the background with 2 times the budget (`--scan-timeout 600`), which holds the push lock for at most 10 minutes; that checkout's Git effects wait for it with this code, and other checkouts are not held. If that run also ends past its budget, or keeps racing new commits (`publish_secret_rebuild_race`), the effects are held with `publish_scan_unreadable` until the remote branch moves, new local commits or not; a publish by hand with a longer `--scan-timeout` moves it and the backups go on. `gbrain git redact-unpushed` shows how much it covers; fetching the remote bounds the range. |
 | <a id="publish_secret_found"></a>`publish_secret_found` | 1 | With `secrets.on_push refuse`, or for a value in a commit a remote-tracking ref already has (never rewritten): on every push `gbrain git commit-push` makes (commit mode, `--pending` and `--push-only`; `--scan-secrets` is accepted for older scripts), so also the post-commit hook `gbrain sources harden` installs and `scripts/brain-commit-push.sh`, and on every automatic publish: the one `gbrain sources refresh` runs on its own, the push of a managed worktree's Git effects, doctor `git_convergence`'s push fixes, the access-policy and durability-scaffolding commits, `gbrain sources push` and the first push of `gbrain bootstrap repo` (#8902; there the remote has no branch yet, so the whole history is scanned). A commit about to be pushed that gbrain did not make for a page write (its commit ledger records its own page-write commits, whose bodies are stored raw by design and are not scanned; a Git effect's commit counts only by the sha gbrain created for it, when its files held the bytes the effect wrote, so an amended or reworded copy is scanned; one that adopted a file edited outside gbrain, or one older than the retained ledger, is scanned) adds a value that looks like a secret, in its message, an added line (even one a later commit removed) or a merge resolution, adds text too large to scan, or changes `.gbrain-scan-allow` or a `.gitattributes` (files that decide what the scan sees); nothing was pushed. The message names each file, line, rule and commit, never the value. Ask the user: remove the value from those unpushed commits, or add a false positive's fingerprint to `.gbrain-scan-allow`, then retry. A commit that changes `.gbrain-scan-allow` or a `.gitattributes` is never published automatically: the user reviews it and pushes it. The exception is the commit `gbrain sources push` or `gbrain bootstrap repo` makes itself from files it has just scanned with that allowlist. Never publish them with a command that skips the scan. On a managed worktree its Git effects hold meanwhile (`gbrain sync status` and doctor list them; the page writes are safe in the database and in local commits); after the fix, `gbrain sources writer retry-effects <source> --parked-pushes` runs the ones that parked. |
 | <a id="publish_scan_unreadable"></a>`publish_scan_unreadable` | 1 | Wherever `publish_secret_found` can refuse: the scan could not read the commits about to be pushed in full (a missing or corrupt object, git output it does not recognise, or its time budget), so it reported no secret and nothing was pushed. When it ran out of time (a first push of a long history can need more than the 300 s default), the fix is the same command with `--scan-timeout <seconds>`, four times the budget and at least 1200: run it; the scan still reads every commit, and prints its progress on stderr. `gbrain git commit-push`, `gbrain sources push` and `gbrain bootstrap repo` take `--scan-timeout`. Otherwise run `git fsck` in the checkout, fix what it names, then retry. When the remote has no such branch, a managed worktree's Git effect scans the branch's whole history and creates it only when that scan passes; a history too large to scan in the owner process holds the effects with this code and names `git ls-remote --heads <remote>`: check the upstream, then point it at the right branch or review the history and push the branch yourself. Never publish with a command that skips the scan. On a managed worktree its Git effects hold meanwhile, as for `publish_secret_found`; with `secrets.on_push` at `redact`, a scan that ran out of time there is first retried once in the background with 2 times the budget (`--scan-timeout 600`), as for `publish_secret_rebuild_unbounded`. |
+| <a id="git_hook_refused"></a>`git_hook_refused` | 1 | Your own `pre-push` or `pre-commit` hook refused; the message carries what it said. See [your own hooks](#your-own-hooks). After a refused push the commits stay in the checkout, and gbrain does not ask the hook again by itself. |
 | `integrate_conflict` | 1 | Local and remote commits changed the same file; nothing was merged and the checkout is unchanged. Stop, relay the question to the user, then [resolve](#conflicts). |
 | <a id="push_credential_refused"></a>`push_credential_refused` | 1 | The Git host refused the push for the credential git used: "Repository not found" (HTTP 404, what a host tells an account that cannot see a private repository) or HTTP 403 (permission denied). The commit is durable locally; nothing was pushed and gbrain did not retry, because the host refuses the same credential every time (before this code, the refusal was `push_unconfirmed`, exit 4, and read as transient). The message names the credential helpers git asked, in the order it asked them, with the scope (system, global, local) and file that configure each, which one answered and the account login it gave; never the secret. gbrain asks git once more to learn this (`git credential fill`), only after a refusal. Tell the user: they make git use a credential for an account that can push to this repository (often a machine-wide helper answering before the checkout's own); then run `gbrain git commit-push --push-only`. gbrain never changes which credential git uses. Until a push lands, doctor's `git_convergence` warns about the checkout at once (`credential_refused` in its root details) and put_page's `lastPushStatus` reads `needs_attention`. The same refusal over SSH is classified too; there git asks no credential helper, so the message says the key ssh offers decides the account. A managed worktree's own Git-effect pushes keep their current retry. |
 | `push_unconfirmed` | 4 | The commit is durable locally but no push destination confirmed it (network, credentials, branch protection, a remote that kept moving, or another push that held the push lock for the whole wait). A busy push lock carries `reason: publish_lock_busy` and names the publish holding it (pid, command, since when), or says the holder did not record itself (an older gbrain, or `scripts/brain-commit-push.sh`). Fix what the message names, then run `gbrain git commit-push --push-only`. Never force-push. |
@@ -765,9 +791,8 @@ hooks path.
 
 `--mode enforce` also refuses cherry-pick, revert, rebase and sequencer
 commits: in a managed worktree only the owner commits. The owner's writers
-pass unchanged: the effect worker commits with an empty hooks directory, page
-writes through the door and the in-memory merges are plumbing that runs no
-commit hook, sync's auto-init turns hooks off, `commit-push` names the commit
+pass unchanged: page writes and in-memory merges are plumbing that asks only
+[your own hooks](#your-own-hooks), never the guard, sync's auto-init turns hooks off, `commit-push` names the commit
 lock it holds, and a refresh fast-forward runs no commit hook.
 `gbrain sources guard <source> --status` prints whether it is installed, its
 mode and the effective hooks path; `--uninstall` removes it. A worktree added
