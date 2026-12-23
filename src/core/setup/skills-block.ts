@@ -28,7 +28,7 @@ import { claudeUserSettingsPath } from '../bootstrap/host-specs.ts';
 import { spawnSync } from '../spawn.ts';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { configDir } from '../config.ts';
-import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
+import { probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type BlockMarkers } from '../managed-block.ts';
 import { ensureGitExcluded } from '../context/compiled-core.ts';
 import { bundledCatalogId, bundledSkills, type SkillAudience } from '../skills/bundled.ts';
 import { shellQuote } from '../shell-quote.ts';
@@ -475,6 +475,8 @@ function syncSkillsBlockLocked(opts: { target: BrainFirstTarget; launcher: strin
   if (before.state === 'damaged') {
     return out('preserve', `the skills markers in ${target.path} were hand-edited (duplicate, orphan or out of order); fix or delete them, then re-run`, { reason: 'damaged_markers' });
   }
+  const unreadable = decision.value === 'off' ? unreadableFileRefusal(target.path, SKILLS_BLOCK_BEGIN) : before.state === 'current' ? null : unreadableFileRefusal(target.path);
+  if (unreadable) return out('preserve', unreadable.message, { reason: 'write_failed' });
   if (decision.value === 'off') {
     if (decision.source === 'default' && !prior && (before.state === 'current' || before.state === 'stale')) {
       return out('skip', `the skills index in ${target.path} is not in this gbrain's record (${skillLoadingLedgerPath()}); another gbrain home or install probably wrote it, so it is left as it is. Pass --skill-loading off to remove it from here`);
@@ -632,6 +634,8 @@ function removeSkillsBlockLocked(opts: { harness: string; path: string; dryRun: 
     return out('preserve', `${message(e)}; ${opts.path} was left as it was`, { reason: 'ledger_unreadable' });
   }
   if (before.state === 'damaged') return out('preserve', `the skills markers in ${opts.path} were hand-edited; remove the block by hand`, { reason: 'damaged_markers' });
+  const unreadable = unreadableFileRefusal(opts.path, SKILLS_BLOCK_BEGIN);
+  if (unreadable) return out('preserve', unreadable.message, { reason: 'write_failed' });
   if (opts.dryRun) {
     const planned = plannedPermission('would_remove', revocableRule(prior));
     return before.state === 'no_file' || before.state === 'absent' ? out('skip', `no skills index in ${opts.path}`, planned) : out('remove', `skills index from ${opts.path}`, planned);
