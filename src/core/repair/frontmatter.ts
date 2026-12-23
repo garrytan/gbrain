@@ -8,8 +8,8 @@
  * names one. Per file it proposes one minimal line-level change, in two
  * classes:
  *
- *   - safe: changes no line of the file. It stamps a missing `slug:`, or
- *     imports a held file as it is.
+ *   - safe: changes no line of the file and no header value of its page. It
+ *     stamps a missing `slug:`, or imports a held file as it is.
  *   - interpretive: changes a line a person wrote, so it needs their
  *     agreement: quoting a value, stripping NUL bytes, folding unquoted continuation lines into a value,
  *     resolving a duplicated key to the later line, quoting an unclosed
@@ -48,7 +48,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import { autoFixFrontmatter, createFrontmatterBackup, lineDiff, makeFrontmatterBackupRunId, repairRecoverableFrontmatter } from '../brain-writer.ts';
-import { classifyImportHold, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
+import { classifyImportHold, comparableFrontmatter, HOLD_CODES, parseMarkdown, type ContentHold, type ParsedMarkdown } from '../markdown.ts';
 import { dataFrontmatter as matter } from '../data-frontmatter.ts';
 import { MAX_FILE_SIZE, type ContentRefusal } from '../import-screen.ts';
 import { importFromFile } from '../import-file.ts';
@@ -61,6 +61,7 @@ import { readOriginDeletedMarker } from '../persistence/sync-markers.ts';
 import { loadRepairBusySet, repairBusy, repairBusyMessage, type RepairBusySet } from '../persistence/repair-busy.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import type { SyncRename } from '../persistence/sync-discovery.ts';
+import { withoutSafetyAssessments } from '../persistence/reconcile-safety.ts';
 import { canonicalRepairFields, confinedRepairTarget, managedRepairRoot, prepareRepairPublication, repairScreenConfig, submitManagedFileRepair } from '../persistence/file-repair.ts';
 import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -333,8 +334,28 @@ function spellingTwins(files: string[], pages: FileContext['pages']): Map<string
   return twins;
 }
 
-/** One file's proposal, pending interpretation, or manual fix; null when it needs nothing. */
+/**
+ * One file's proposal, pending interpretation, or manual fix; null when it needs nothing. A header value of the page that
+ * the import would change is named, since the file's own diff can't show it, and such a change is never safe.
+ */
 async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
+  const found = await proposeChange(ctx, path, hold);
+  const change = found?.proposal ?? found?.pending;
+  const page = ctx.pages.get(hold?.source_path ?? path);
+  const slug = hold?.meta.rename_from?.slug ?? (page && !('ambiguous' in page) ? page.slug : undefined);
+  if (!found || !change || !slug) return found;
+  const stored = (await ctx.engine.readPageSnapshot(slug, { sourceId: ctx.src.sourceId }))?.page.frontmatter ?? {};
+  const now = parseMarkdown(change.content, path).frontmatter;
+  const show = (value: unknown) => value === undefined ? 'nothing' : JSON.stringify(value);
+  const lost = Object.entries(comparableFrontmatter(withoutSafetyAssessments(stored)))
+    .filter(([key, value]) => digest(value ?? null) !== digest(JSON.parse(JSON.stringify(now[key] ?? null))));
+  if (!lost.length) return found;
+  const fixes = [...change.fixes, ...lost.map(([key, value]) => `This changes the page's ${JSON.stringify(key)} from ${show(value)} to ${show(now[key])}, as the file says`)];
+  if (!found.proposal || !ctx.includeAmbiguous) return { ...found, proposal: undefined, pending: { ...change, fixes } };
+  return { ...found, proposal: { ...found.proposal, fixes, class: 'interpretive' } };
+}
+
+async function proposeChange(ctx: FileContext, path: string, hold: GitHoldRecord | undefined): Promise<Analysis | null> {
   const { src, includeAmbiguous } = ctx;
   const abs = join(src.root, path);
   const review = (code: string, text: string, extra: Partial<NeedsReview> = {}): Analysis => ({ review: { source_id: src.sourceId, path, code, resolution: text, ...extra } });

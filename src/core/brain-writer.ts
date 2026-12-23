@@ -257,7 +257,7 @@ export function autoFixFrontmatter(
           working = fixed.join('\n');
           fixes.push({
             code: 'MISSING_CLOSE',
-            description: `Inserted closing --- before heading at line ${headingIdx + 1}`,
+            description: `Inserted closing --- before heading at line ${headingIdx + 1}; the lines below it become page text`,
           });
         }
       }
@@ -514,14 +514,30 @@ export function repairRecoverableFrontmatter(
   return { content: working, fixes };
 }
 
-/** Single-hunk unified diff of the changed line range. */
+/** A `key:` line at the start of a row, quoted or not. */
+const KEY_LINE = /^\s*["']?[A-Za-z_][\w-]*["']?\s*:/;
+
+/** How many of the lines under a new closing fence a person may have written as header: through the last key line, and at least the first text. */
+function leavesHeader(below: string[]): number {
+  const text = below.findIndex(line => line.trim() !== '' && !line.trim().startsWith('#'));
+  const blank = text < 0 ? -1 : below.findIndex((line, i) => i > text && line.trim() === '');
+  return Math.max(blank < 0 ? below.length : blank, below.findLastIndex(line => KEY_LINE.test(line)) + 1);
+}
+
+/**
+ * Single-hunk unified diff of the changed line range. A new closing `---` moves the lines under it out of the header, which
+ * changes what they mean, so they are shown as changed too. Control characters are escaped so a terminal prints every line.
+ */
 export function lineDiff(path: string, before: string, after: string): string {
   const a = before.split('\n'), b = after.split('\n');
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  const removed = a.slice(head, a.length - tail), added = b.slice(head, b.length - tail);
+  const fences = (lines: string[]) => lines.filter(line => line.trim() === '---').length;
+  if (fences(b) > fences(a)) tail -= leavesHeader(a.slice(a.length - tail));
+  const row = (line: string) => line.replace(/(?!\r$)[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  const removed = a.slice(head, a.length - tail).map(row), added = b.slice(head, b.length - tail).map(row);
   return [`--- a/${path}`, `+++ b/${path}`, `@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@`,
     ...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
 }

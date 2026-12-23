@@ -213,6 +213,33 @@ test('whatever its shape, a repair that would change a written line is shown, ne
   }
 }), 180_000);
 
+test('a header value of the page an import would change is named and waits for agreement, also when no line of the file changes', () => each(async engine => {
+  const s = await managed(engine, { 'notes/plan.md': '---\ntitle: Plan\nstatus: draft\n---\nFirst text.\n', 'notes/open.md': '---\ntitle: Open\nstatus: draft\n---\nFirst text.\n',
+    'notes/same.md': '---\ntitle: Same\nstatus: draft\n---\nFirst text.\n' });
+  await s.sync();
+  for (const name of ['plan', 'same']) s.write(`notes/${name}.md`, '---\ntitle: Plan\nstatus: draft\nowner: a\nowner: b\n---\nSecond text.\n');
+  s.write('notes/open.md', '---\ntitle: Open\n# a note to myself\nstatus: draft\n\nSecond text.\n');
+  commit(s.root, 'edit');
+  expect((await s.sync()).held_count).toBe(2);
+  s.write('notes/plan.md', '---\ntitle: Plan\nstatus: final\n---\nSecond text.\n');
+  s.write('notes/same.md', '---\ntitle: Same\nstatus: draft\n---\nSecond text.\n');
+  commit(s.root, 'edit again');
+  const preview = await s.run();
+  expect(details(preview).counts).toMatchObject({ safe: 1, interpretive: 0, interpretive_pending: 2 });
+  const shown = new Map(details(preview).diffs.map(diff => [diff.path, diff]));
+  expect(shown.get('notes/same.md')).toMatchObject({ class: 'safe', selected: true });
+  expect(shown.get('notes/plan.md')).toMatchObject({ selected: false, fixes: ['Import notes/plan.md as it is now', 'This changes the page\'s "status" from "draft" to "final", as the file says'] });
+  expect(shown.get('notes/open.md')!.diff.split('\n')).toContain('-status: draft');
+  const hash = preview.apply_command.split('--expect ')[1]!.split(' ')[0]!;
+  expect(await s.run({ apply: true, expect: hash })).toMatchObject({ applied: 1 });
+  expect(await engine.getPage('notes/plan', { sourceId: s.id })).toMatchObject({ compiled_truth: 'First text.', frontmatter: { status: 'draft' } });
+  const wide = await s.run({ includeAmbiguous: true });
+  expect(details(wide).counts).toMatchObject({ safe: 0, interpretive: 2 });
+  const wideHash = wide.apply_command.split('--expect ')[1]!.split(' ')[0]!;
+  expect(await s.run({ apply: true, expect: wideHash, includeAmbiguous: true })).toMatchObject({ applied: 2 });
+  expect((await engine.getPage('notes/plan', { sourceId: s.id }))?.frontmatter.status).toBe('final');
+}), 180_000);
+
 test('a file edited after the preview is changed_since_preview and keeps its new bytes; needs_review files are listed with the manual fix and never written', () => each(async engine => {
   const s = await managed(engine, { 'notes/roundup.md': QUOTABLE, 'notes/broken.md': UNFIXABLE });
   await s.sync();

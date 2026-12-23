@@ -4532,8 +4532,8 @@ Each file gets one minimal line change in one class:
 
 | Class | Changes | Default |
 | --- | --- | --- |
-| `safe` | Changes no line of the file: add a missing `slug:` line, or import a held file as it is now. | Included. |
-| `interpretive` | Changes a line somebody wrote, or what a page holds: quote a value, strip NUL bytes, swap the outer quotes of a nested quoted value, fold unquoted continuation lines into the value above, keep the later of a duplicated key, quote an unclosed `[`/`{` or a `#`-leading title, insert a missing closing `---`, remove a `slug:` line that names another page, re-import a page from its file, re-bind a held rename to the old page's current revision. | Shown and left alone. Selected only with `--include-ambiguous`, once you agree. |
+| `safe` | Changes no line of the file and no header value of its saved page: add a missing `slug:` line, or import a held file as it is now. | Included. |
+| `interpretive` | Changes a line somebody wrote, or a header value of the saved page (named in the preview): quote a value, strip NUL bytes, swap the outer quotes of a nested quoted value, fold unquoted continuation lines into the value above, keep the later of a duplicated key, quote an unclosed `[`/`{` or a `#`-leading title, insert a missing closing `---`, remove a `slug:` line that names another page, re-import a page from its file, re-bind a held rename to the old page's current revision. | Shown and left alone. Selected only with `--include-ambiguous`, once you agree. |
 | `needs_review` | No rule fixes it (mis-indented YAML, a protected key such as `visibility`, an import that would keep page data the file does not carry, a file over the [page size limit](../guides/memory-boundaries.md#large-page-limits)). | Never written. The preview names the exact manual fix. |
 
 A file held for something other than its frontmatter (a `file_drift` hold of a

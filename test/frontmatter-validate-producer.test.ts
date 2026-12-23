@@ -238,6 +238,51 @@ describe('validate --fix', () => {
     expect(existsSync(join(home(), '.gbrain', 'backups'))).toBe(false);
   });
 
+  test('a header line a new closing --- would move into the page text is shown', async () => {
+    const f = join(tmp, 'note.md');
+    for (const block of ['# a note to myself\nstatus: draft', '# a note to myself\n\nstill open\n\nstatus: draft']) {
+      const page = `---\ntitle: Plan\n${block}\n\nbody\n\nmore body\n`;
+      writeFileSync(f, page);
+      const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+      expect(r.verdict).toBe(1);
+      expect(r.out).toContain('the lines below it become page text');
+      expect(r.out).toContain('    -status: draft\n');
+      expect(r.out).not.toContain('more body');
+      expect(readFileSync(f, 'utf8')).toBe(page);
+    }
+  });
+
+  test('control characters in a shown line are escaped, and the written file keeps them', async () => {
+    const f = join(tmp, 'note.md');
+    const page = '---\nstatus: draft: one\ntitle: a: b\x1b[1A\x1b[2K\r x\r\n---\r\n\r\nbody\r\n';
+    writeFileSync(f, page);
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    expect(r.out).toContain('-title: a: b\\x1b[1A\\x1b[2K\\x0d x');
+    expect(r.out.split('\n').filter(line => line.startsWith('    -')).join('')).not.toContain('\x1b');
+    expect(readFileSync(f, 'utf8')).toBe(page);
+  });
+
+  test('a file that is not valid UTF-8 keeps its bytes', async () => {
+    const f = join(tmp, 'note.md');
+    const page = Buffer.concat([Buffer.from('---\ntitle: a: b\n---\ncaf'), Buffer.from([0xe9]), Buffer.from(' body\n')]);
+    writeFileSync(f, page);
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
+    expect(r.verdict).toBe(1);
+    expect(r.out).toContain('not valid UTF-8');
+    expect(readFileSync(f).equals(page)).toBe(true);
+  });
+
+  test('without --yes a change that waits for agreement exits 1, also with --importable, and names no other fix', async () => {
+    const f = join(tmp, 'note.md');
+    writeFileSync(f, '---\ntitle: a: b\n---\n\nbody\n');
+    const importable = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--importable', '--fix', '--json']));
+    expect(importable.verdict).toBe(1);
+    expect(JSON.parse(importable.out)).toMatchObject({ ok: false, files_fixed: 0, files_needing_agreement: 1 });
+    const strict = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    expect(strict.verdict).toBe(1);
+    expect(strict.out).not.toContain('still failing');
+  });
+
   test('an empty slug: line does not take the line after it', async () => {
     const f = join(tmp, 'note.md');
     writeFileSync(f, '---\ntitle: a: b\nslug:\nstatus: draft\n---\n\nbody\n');

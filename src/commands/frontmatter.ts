@@ -465,7 +465,8 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
       const brainRoot = findBrainRoot(resolved);
       const inGit = existsSync(join(brainRoot, '.git'));
       for (const file of files) {
-        const content = readFileSync(file, 'utf8');
+        const bytes = readFileSync(file);
+        const content = bytes.toString('utf8');
         const rel = relative(brainRoot, file);
         // Files above/outside the brain root fall back to basename rather than
         // emitting a "../"-prefixed slug for non-brain files.
@@ -474,7 +475,9 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
         const result = toResult(file, check);
         const rescuable = flags.includeAmbiguous && check.warnings.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE');
 
-        if (flags.fix && (check.errors.length > 0 || rescuable)) {
+        if (flags.fix && (check.errors.length > 0 || rescuable) && !Buffer.from(content, 'utf8').equals(bytes)) {
+          result.note = 'not valid UTF-8, so a rewrite would change bytes this report cannot show; left as it is. Re-save it as UTF-8, then run --fix again.';
+        } else if (flags.fix && (check.errors.length > 0 || rescuable)) {
           // #5053: the fixer derives the slug from the same path validate used;
           // the absolute path re-keyed every declared slug as a mismatch.
           const auto = autoFixFrontmatter(content, { filePath: slugPath });
@@ -487,7 +490,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
             writeFileSync(file, repaired.content, 'utf8');
             if (inGit) fixedInGit.push(relative(brainRoot, file));
           }
-          const after = result.fixesApplied.length > 0 && (flags.dryRun || flags.yes) ? checkContent(repaired.content, slugPath, flags.importable) : check;
+          const after = result.fixesApplied.length > 0 ? checkContent(repaired.content, slugPath, flags.importable) : check;
           result.remaining_errors = after.errors;
           if (flags.importable) result.remaining_hold = after.hold;
           result.failed = after.failed;
@@ -500,8 +503,8 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
   const totalErrors = results.reduce((n, r) => n + r.errors.length, 0);
   const filesWithErrors = results.filter(r => r.errors.length > 0).length;
   const filesFixed = results.filter(r => (r.fixesApplied?.length ?? 0) > 0).length;
-  const failed = results.filter(r => r.failed);
   const needsAgreement = flags.fix && !flags.dryRun && !flags.yes && filesFixed > 0;
+  const failed = results.filter(r => r.failed || (needsAgreement && (r.fixesApplied?.length ?? 0) > 0));
 
   if (flags.json) {
     console.log(JSON.stringify({
