@@ -366,7 +366,7 @@ async function assertCanonicalFileRead(ctx: OperationContext, binding: WorktreeB
 }
 
 /** What publishing the unadmitted import `intent` over `snapshot`'s page would do. */
-async function screenImport(ctx: OperationContext, binding: WorktreeBinding, intent: ManagedImportIntent, snapshot: PageSnapshot): Promise<PreparedMutation> {
+async function screenImport(ctx: OperationContext, binding: WorktreeBinding, intent: ManagedImportIntent, snapshot: PageSnapshot): ReturnType<typeof prepareManagedImportMutation> {
   const authority = await submissionAuthority(ctx, 'put_page', binding.source_id, binding.source_incarnation, intent.slug);
   const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
     page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
