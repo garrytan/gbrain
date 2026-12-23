@@ -8,7 +8,6 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { persistenceSocketPathForConfig, requestPersistenceAdministration, requestPersistenceCapabilities } from '../src/core/persistence/ipc.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { slackTestToken, slackTs } from './helpers/slack-fixture.ts';
@@ -108,11 +107,9 @@ const runSync = (sync: typeof SYNCS[number], twin: 'a' | 'b') => finish(start(sy
 const comparable = (ran: Ran, twin: 'a' | 'b') => ({ code: ran.code, out: ran.out.replaceAll(`plain-${twin}`, 'plain-X').replaceAll(`chat-${twin}`, 'chat-X')
   .replace(/\(\d+\.\d+s\)/g, '(TIME)').replace(/"\d{4}-\d\d-\d\dT[^"]+"/g, '"TIME"').replace(/"committed_through_request":\d+/g, '"committed_through_request":"N"') });
 const direct = new Map<string, Ran>();
-const lastSync = async (source: string) => {
-  const engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite', database_path: databasePath });
-  try { return (await engine.executeRaw<{ at: string | null }>('SELECT last_sync_at::text AS at FROM sources WHERE id=$1', [source]))[0]!.at; } finally { await engine.disconnect(); }
-};
+/** With no server running: when the source last finished a sync. */
+const lastSync = async (source: string) =>
+  (JSON.parse((await ok(['sources', 'list', '--json'])).out).sources as Array<{ id: string; last_sync_at: string | null }>).find(row => row.id === source)!.last_sync_at;
 
 beforeAll(async () => {
   const day = 86_400_000, now = Date.now();

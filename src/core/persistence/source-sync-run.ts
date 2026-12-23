@@ -21,6 +21,7 @@ import { installOutputCapture, OutputCapture, withOutputCapture } from '../cli-s
 import { serializeOperationError } from '../cli-socket/protocol.ts';
 import { withHumanLineSink } from '../console-prefix.ts';
 import { LockUnavailableError } from '../db-lock.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { lastCommittedProgressAt, lastForwardProgressAt } from '../forward-progress.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
@@ -96,7 +97,7 @@ class HostedRun extends OutputCapture {
 
 const runs = new Map<string, HostedRun>();
 const invalid = () => opError('invalid_params', 'Invalid source sync request.',
-  'Run gbrain sync --source <id> from the CLI; it builds the request this owner accepts. A CLI on another gbrain release sends the request of its own release: run one release on both sides.');
+  'Run gbrain sync with --source from the CLI; it builds the request this owner accepts. A CLI on another gbrain release sends the request of its own release: run one release on both sides.');
 
 export async function runSourceSyncAdministration(engine: BrainEngine, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const writer = currentVerifiedLocalWriter();
@@ -153,7 +154,7 @@ async function startRun(engine: BrainEngine, id: string, owner: string, params: 
 
 /** Whether this command syncs one managed plain-folder or connector source; a Git source, an unmanaged brain or another mode keeps the CLI's own path. */
 async function hostsSync(engine: BrainEngine, args: string[]): Promise<boolean> {
-  if (engine.kind !== 'pglite' || args[0] !== undefined && !args[0].startsWith('-') || NOT_HOSTED.some(flag => args.includes(flag))) return false;
+  if (lacksRawSql(engine) || args[0] !== undefined && !args[0].startsWith('-') || NOT_HOSTED.some(flag => args.includes(flag))) return false;
   // A value flag without its value keeps the CLI's own refusal: dropped, it would sync another source or a whole folder.
   if (args.some((arg, i) => (SYNC_FLAGS as Record<string, SyncFlagSpec>)[arg]?.arity.match(/value|repeat/) && (!args[i + 1] || args[i + 1]!.startsWith('--')))) return false;
   if (!await readManagedMode(engine)) return false;
@@ -171,7 +172,7 @@ async function hostsSync(engine: BrainEngine, args: string[]): Promise<boolean> 
     const srcSubpath = args.find((_, i) => args[i - 1] === '--src-subpath');
     if (!await plainDirectorySyncRoot(engine, { sourceId, repoPath, srcSubpath }, true)) return false;
   }
-  const [row] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [sourceId]);
+  const row = await engine.readSourceIncarnation(sourceId);
   await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, row!.incarnation, '__managed_sync_checkpoint__');
   return true;
 }
