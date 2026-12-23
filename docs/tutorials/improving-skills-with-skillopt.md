@@ -1,5 +1,9 @@
 # Auto-improve a skill with `gbrain skillopt`
 
+> **SkillOpt goes away on or after 2027-01-12.** This tutorial works until then.
+> For a skill you want to improve now, use
+> [Improve a skill with your agent](../guides/skill-development.md#improve-a-skill-with-your-agent).
+
 You have a `SKILL.md`. Sometimes the agent following it does a great job, sometimes
 it forgets a step or pads the output. This tutorial takes you from that skill to a
 measurably better version of it, in one session, without you hand-editing the

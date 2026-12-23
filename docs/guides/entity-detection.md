@@ -111,6 +111,21 @@ is_notable(entity):
   // If not notable: skip silently
 ```
 
+### Deciding who gets a page
+
+Your agent decides this while it reads the text. For each person or company:
+
+1. Look the name up first: `find_pages`, or `gbrain find "<name>"`. If the page
+   exists, add to it.
+2. Write a new page with `put_page` only if you have at least one real sentence
+   about them, and name the source. A name alone gets no page.
+3. If the text says who works where, link the two pages with `add_link`.
+
+This replaces `extract_entities` (`gbrain extract-entities`), which guesses names
+from how they are spelled and goes away on or after 2027-01-12. Pages it made
+stay, and `extraction_pending` and `extraction_review` still list and settle the
+ones you haven't reviewed.
+
 ### What Counts as Original Thinking
 
 | Capture | Don't Capture |
