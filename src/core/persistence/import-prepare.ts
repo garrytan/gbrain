@@ -1,4 +1,4 @@
-import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, constants, createReadStream, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -84,6 +84,31 @@ const receiptFix = (row: WriteRequest): Action => readFix('Reads the import requ
   { argv: ['gbrain', 'write-request', '--', row.request_id] });
 const ownerStatusFix = (sourceId: string): Action => readFix(`Shows source ${sourceId}'s canonical owner and its state, read-only.`,
   { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
+
+/** Optional date evidence for a new page. Read the bytes and times from one regular file. */
+export function matchingFileTimes(locate: () => string | null, matches: (bytes: Buffer) => boolean) {
+  try {
+    const path = locate();
+    if (!path || realpathSync(path) !== resolve(path)) return;
+    const source = lstatSync(path, { bigint: true });
+    if (!source.isFile()) return;
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      if (opened.dev !== source.dev || opened.ino !== source.ino || opened.size > PAGE_MAX_BYTES) return;
+      const bytes = Buffer.allocUnsafe(Number(opened.size));
+      for (let offset = 0; offset < bytes.length;) {
+        const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+        if (!n) return;
+        offset += n;
+      }
+      const current = lstatSync(path, { bigint: true });
+      if (current.dev !== opened.dev || current.ino !== opened.ino || current.size !== opened.size
+        || current.ctimeNs !== opened.ctimeNs || current.mtimeNs !== opened.mtimeNs || !matches(bytes)) return;
+      return { birthtime: opened.birthtime, mtime: opened.mtime };
+    } finally { closeSync(fd); }
+  } catch { return undefined; } // silent-read-ok: file dates are optional and publication validates the required bytes separately.
+}
 
 export function readImportBytes(path: string): Buffer {
   if (realpathSync(path) !== resolve(path) || !lstatSync(path).isFile()) {
@@ -294,6 +319,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
       prepareFrontmatter: page => { merge = mergeFolderImport(page, snapshot, p.inputHash, p.folder, parseMarkdown(content, row.slug), dbOnly, part => folderImportRefusal(row.slug, row.source_id, p.inputPath, { part })); },
       writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+      fileTimes: snapshot ? undefined : matchingFileTimes(() => p.inputPath, bytes => sha256(bytes) === p.inputHash),
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);

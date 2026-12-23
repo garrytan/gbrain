@@ -14,6 +14,7 @@ import type { RegistryCode } from '../error-registry.ts';
 import { ownerGateInput, ownerImportTrust, ownerPageTrust } from '../trust/channel.ts';
 import { matchTrustAllowRule, type TrustAllowRule } from '../trust/allow-rules.ts';
 import { importFromContent, importCodeFile, verifyPageReadable } from '../import-file.ts';
+import { matchingFileTimes } from './import-prepare.ts';
 import { managedFileHistory } from './sync-reasons.ts';
 import type { VersionHistory } from '../page-state/versions.ts';
 import { screenImportContent, screenNormalized, type ContentRefusal, type ImportScreenResult, type ImportSanityConfig } from '../import-screen.ts';
@@ -46,7 +47,7 @@ import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { withStoredLabels } from './label-edit.ts';
-import { assertConfiguredSyncRoot, assertSyncEntryOrigin, readSyncFile, syncGit, syncRawHash, type SyncRename } from './sync-discovery.ts';
+import { assertConfiguredSyncRoot, assertSyncEntryOrigin, readSyncFile, syncFilePath, syncGit, syncRawHash, type SyncRename } from './sync-discovery.ts';
 import { directoryAt } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin, sameSyncOrigin, syncOriginPath, syncOriginScope, type SyncOriginScope } from './sync-origin.ts';
 import { assertManagedSyncActive, validateSyncAuthority, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
@@ -541,6 +542,17 @@ export function syncDiskBytes(root: string, path: string, imported: Buffer, rawH
   return heldDiskBytes(readSyncFile(root, path), imported);
 }
 
+/** Only a new page backed by matching checkout bytes can take its date from that file. */
+function syncMarkdownFileOptions(root: string, intent: SyncIntent, base: Snapshot) {
+  const sourcePath = intent.sourcePath!;
+  return {
+    sourcePath,
+    filename: basename(sourcePath).replace(/\.mdx?$/i, ''),
+    fileTimes: base || intent.committedOnly || intent.companyApproval ? undefined : matchingFileTimes(
+      () => syncFilePath(root, intent.path!), disk => heldDiskBytes(disk, Buffer.from(intent.content!)) === disk),
+  };
+}
+
 /** #8071 and #8089: `disk` (null: absent) when it holds the imported bytes up to line endings, else the imported bytes. */
 export function heldDiskBytes(disk: Buffer | null, imported: Buffer): Uint8Array | null {
   if (!disk || disk.equals(imported)) return disk;
@@ -994,7 +1006,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #6188: the import reuses this screen's fence verdict for the same bytes (one fence scan per file at prepare).
   const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
+    ...syncMarkdownFileOptions(root, p, base), allowEmptyOverwrite: true, history,
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
   const result = await importFromContent(engine, renamed?.slug ?? row.slug, importContent, { ...importOptions, screening: !!screening,
     prepare: async value => { prepared = value; return value.result; } }).catch(error => {
