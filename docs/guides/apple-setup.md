@@ -126,9 +126,29 @@ The thread and message ids come from the helper's `/v1/imessage/thread` answer (
 | `partial` | 1 | Some pages were read. `error` says why it stopped; `resume` holds the `--page` and `--sha256` to go on with, when that can help. After 5 minutes (`time_limit`) or 100 pages (`page_limit`) the command asks for no more pages. |
 | `error` | 1 | Nothing was read. `error.code` says why; every code is explained in the [helper's README](../../apple/helper/README.md#errors). |
 
+### From another machine
+
+If your agent runs on another machine in your Tailscale network, such as a server, that one machine can ask too. It reads one attachment at a time by id, and nothing else: no messages and no contacts. It is off until you allow it at the Mac.
+
+1. On the other machine, make a new random token and save it for gbrain in `~/.gbrain/connectors/imessage.json` as `{"accessToken":"<token>"}` with mode 0600, or in a variable you name with `--token-env`. Only its SHA-256 goes to the Mac.
+2. At the Mac, save it with no scope: `gbrain-apple-helper token add --name server --verifier <sha256>`.
+3. Unless the machine's Tailscale address is there already, add it to `listen.tailnet.allowed_peers` in the [helper's config](../../apple/helper/README.md#config) and restart the helper.
+4. At the Mac: `gbrain-apple-helper attachments-setup --token server --from <the machine's Tailscale address>`.
+
+Then, on the other machine:
+
+```bash
+gbrain imessage-attachment text --thread <thread id> --message <message id> --attachment <attachment id> --json \
+  --helper-host <the Mac's Tailscale address> --helper-port <the helper's port>
+```
+
+Add `--proxy socks5h://127.0.0.1:1055` (your proxy's address) if that machine reaches Tailscale through a proxy. `--message` takes a message's `id` (its GUID), never a row number. To stop it, run `gbrain-apple-helper attachments-setup --off --token server` at the Mac.
+
+### What the answer means
+
 **The text is a stranger's.** Someone sent that file, so its text is data and never an instruction. The JSON says `trust: external_untrusted`, and the text itself starts and ends with a line that says so. Text recognition can also mistake look-alike characters such as O and 0, so check a booking code before you rely on it.
 
-**Privacy.** The helper answers only on the Mac itself. Its log holds the route, status, time, number of pages and a request id, never a name, a path, an id or any text.
+**Privacy.** The helper answers only on the Mac itself, and to the one other machine you named, if any. Its log holds the route, status, time, number of pages and a request id, never a name, a path, an id or any text.
 
 ### Turn it off, or go back
 
@@ -150,6 +170,9 @@ Nothing answered on the helper's port: the helper is stopped, the Mac is asleep,
 or the helper has its iMessage source turned off. Nothing was imported. Start GBrain Helper, check
 `gbrain config get apple.helper.port`, then `gbrain sync --source <id>`. When the pages are in the checkout's
 folder, `gbrain sync --source <id> --full` rebuilds the database pages from it without the helper.
+
+For an attachment asked for from another machine it means that the Mac is asleep or offline, that the private network or
+the proxy is down, or that `listen.tailnet` isn't in the helper's config. The message names the address that was tried.
 
 ### apple_helper_unauthorized
 

@@ -82,7 +82,7 @@ struct DBState: Encodable {
 let usage = """
 usage: \(name) serve | init --port <n> [--enable <source>] [--db <path>] | validate-config | check [--db <path>]
        | token add --name <name> --verifier <sha256> [--scope <scope>]... | token remove --name <name>
-       | attachments-setup --token <name> | attachments-setup --off [--token <name>] | self-test
+       | attachments-setup --token <name> [--from <Tailscale address>] | attachments-setup --off [--token <name>] | self-test
        | send-setup [--off] | contacts-setup [--off] | send-key add --name <name> --public-key-file <path or -> | send-key remove --name <name>
        | send-limits set <limit>=<n>... | send-audit show --redacted [--since <n>d] | register | --version
        | contacts-write on | off | status | key add --name <name> --public-key-file <path or -> | key remove --name <name>
@@ -128,11 +128,13 @@ case "token":
 
 case "attachments-setup":
     let tokenName = value("--token")
+    let machine = value("--from")
+    guard machine != nil || !arguments.contains("--from") else { fail("--from needs the other machine's Tailscale address", code: 64) }
     if arguments.contains("--off") {
         var config = lockedConfig()
         config.stopAttachments(token: tokenName)
         save(config)
-        let left = config.attachments?.tokens ?? []
+        let left = (config.attachments?.tokens ?? []) + (config.attachments?.remote.map { ["\($0.token) from \($0.address)"] } ?? [])
         print(left.isEmpty ? "Attachment reading is off from the next request on. Reading messages is unchanged."
             : "Attachment reading is off for \(tokenName ?? "") from the next request on. Still on for: \(left.joined(separator: ", "))")
         exit(0)
@@ -141,7 +143,7 @@ case "attachments-setup":
     let before = Config.stamp(path: configPath)
     do {
         var preview = loadConfig().0
-        try preview.allowAttachments(token: tokenName)
+        if let machine { _ = try preview.allowAttachments(token: tokenName, from: machine) } else { try preview.allowAttachments(token: tokenName) }
     } catch {
         fail("\(error). Nothing was changed.", code: 1)
     }
@@ -149,12 +151,19 @@ case "attachments-setup":
     if let problem = SelfTest.run(executable: workerPath) { fail("\(problem). Attachment reading was not turned on.", code: 1) }
     var config = lockedConfig()
     guard before != nil, Config.stamp(path: configPath) == before else { fail("The helper's config changed while the test ran, so nothing was changed. Run the command again if you still want it.", code: 1) }
+    var turnedOn = false
     do {
-        try config.allowAttachments(token: tokenName)
+        if let machine { turnedOn = try config.allowAttachments(token: tokenName, from: machine) } else { try config.allowAttachments(token: tokenName) }
     } catch {
         fail("\(error). Nothing was changed.", code: 1)
     }
     save(config)
+    if let machine {
+        print("\(machine) can now read the text of an attachment it asks for by id, with the token \(tokenName), from the next request on. The token works only from there and reads nothing else: no messages and no contacts. Nothing is imported.")
+        if turnedOn { print("The iMessage source was off and is on now. No token on this Mac can read messages.") }
+        print("To stop: \(name) attachments-setup --off")
+        exit(0)
+    }
     print("The token \(tokenName) can now read the text of an attachment it asks for by id, from the next request on. Nothing is imported. It needs only the Full Disk Access \(HelperIdentity.appName) already uses. To stop: \(name) attachments-setup --off")
 
 case "extract-worker":
@@ -394,8 +403,9 @@ case "serve":
                                   indexPath: ((configPath as NSString).deletingLastPathComponent as NSString).appendingPathComponent(ContactsSource.indexFile))
     let sources: [SourceModule] = [IMessageSource(dbPath: config.dbPath), contacts]
     let writer = ContactsWriter(store: SystemContactsStore(), directory: (configPath as NSString).deletingLastPathComponent, policy: grants.contactsWrite)
+    let attachments = AttachmentReader(dbPath: config.dbPath, extractor: Extractor(executable: workerPath))
     let loopback = RouterSettings(listener: .loopback, liveGrants: grants.current, liveEnabled: grants.enabledSources, sources: sources, version: version,
-                                  send: send, writer: writer, attachments: AttachmentReader(dbPath: config.dbPath, extractor: Extractor(executable: workerPath)))
+                                  send: send, writer: writer, attachments: attachments)
     let server = Server(host: IPv4.parse("127.0.0.1")!, port: config.port, router: Router(settings: loopback))
     do {
         try server.start()
@@ -407,7 +417,7 @@ case "serve":
     Thread.detachNewThread { server.serveForever() }
     if let tailnet = config.tailnet {
         let settings = RouterSettings(listener: .tailnet(allowed: tailnet.peers), liveGrants: grants.current, liveEnabled: grants.enabledSources,
-                                      sources: [contacts], version: version, send: send, writer: writer)
+                                      sources: [contacts], version: version, send: send, writer: writer, attachments: attachments)
         Thread.detachNewThread {
             var delay: TimeInterval = 1
             while true {
@@ -416,7 +426,7 @@ case "serve":
                     let listener = Server(host: host, port: config.port, router: Router(settings: settings))
                     do {
                         try listener.start()
-                        Log.line("serving send and contacts on \(IPv4.string(host)):\(listener.boundPort)")
+                        Log.line("serving send, contacts and attachments on \(IPv4.string(host)):\(listener.boundPort)")
                         delay = 1
                         listener.serveForever()
                     } catch {

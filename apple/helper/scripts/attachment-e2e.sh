@@ -7,6 +7,8 @@
 #   - reading messages answers the same before, after and back
 #   - attachments are refused until a token is named, and a second token stays refused
 #   - one conversation, message or attachment can't be read through another
+#   - one other machine, on a made-up private network, reads an attachment with a token of its own; from there it gets
+#     nothing else, another machine gets nothing, and the token is no use on the Mac
 #   - the brain is unchanged, and no text, name or path of an attachment is in a log
 # GitHub's runners have System Integrity Protection off and let any program read the Messages folder, so this can't show
 # macOS keeping the permission itself; that takes a real Mac.
@@ -173,11 +175,65 @@ refused "a file that never arrived" attachment_not_downloaded "$(attachment +155
 refused "the token nobody named" apple_attachments_off "$(GBRAIN_CONNECTOR_IMESSAGE_TOKEN="$other" attachment +15550100 GUID-1 ATT-1)"
 same "with attachments on"
 
+step "from another machine"
+# Three made-up machines, each behind its own proxy: the one the owner names, one that may only send, and a stranger.
+named=18055; listed=18056; stranger=18057
+server="$(openssl rand -hex 24)"
+sudo python3 "$repo/apple/helper/scripts/private-network-stub.py" >"$work/network.log" 2>&1 &
+trap 'sudo pkill -f private-network-stub.py || true' EXIT
+for _ in $(seq 1 20); do ! grep -q ready "$work/network.log" || break; sleep 1; done
+grep -q ready "$work/network.log" || { cat "$work/network.log"; die "the made-up network"; }
+"$helper" token add --name server --verifier "$(printf %s "$server" | shasum -a 256 | cut -d' ' -f1)"
+! "$helper" attachments-setup --token server --from 100.64.0.10 2>"$work/stderr" || die "a machine that isn't in allowed_peers was accepted"
+grep -q allowed_peers "$work/stderr" || { cat "$work/stderr"; die "the refusal doesn't say what to do"; }
+python3 - "$config" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+config['listen'] = {'tailnet': {'host': '100.100.0.1', 'allowed_peers': ['100.64.0.10', '100.64.0.11']}}
+json.dump(config, open(sys.argv[1], 'w'))
+PY
+door() { curl -sS -m 20 -x "socks5h://127.0.0.1:$1" -H "Authorization: Bearer $2" "http://100.100.0.1:$port$3" 2>/dev/null || true; } # door <proxy> <token> <path>
+restart_door() {
+  restart
+  for _ in $(seq 1 40); do [ -z "$(door "$named" "$server" /)" ] || return 0; sleep 1; done
+  tail -n 5 "$log"; die "the private-network door isn't answering"
+}
+far() { # far <proxy> <token> <thread> <message> <attachment>
+  GBRAIN_CONNECTOR_IMESSAGE_TOKEN="$2" gbrain imessage-attachment text --thread "$3" --message "$4" --attachment "$5" --json \
+    --helper-host 100.100.0.1 --helper-port "$port" --proxy "socks5h://127.0.0.1:$1" 2>"$work/stderr" || true
+}
+far_text() {
+  answer="$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
+  printf %s "$answer" | field text | grep -qF 'Zebra Harbor 4471' || { printf '%s\n' "$answer"; cat "$work/stderr" "$work/network.log"; tail -n 5 "$log"; die "another machine can't read: $1"; }
+  echo "read from another machine: $1"
+}
+restart_door
+refused "another machine before it is named" apple_attachments_off "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
+"$helper" attachments-setup --token server --from 100.64.0.10
+far_text "one page"
+answer="$(far "$named" "$server" +15550100 GUID-2 ATT-4)"
+printf %s "$answer" | field text | grep -qF 'Heron itinerary page 7 line 12' || { printf '%s\n' "$answer"; die "seven pages from another machine"; }
+refused "another machine, through the wrong message" attachment_not_found "$(far "$named" "$server" +15550100 GUID-2 ATT-1)"
+refused "a machine that may only send" apple_attachments_off "$(far "$listed" "$server" +15550100 GUID-1 ATT-1)"
+answer="$(far "$stranger" "$server" +15550100 GUID-1 ATT-1)"
+! printf %s "$answer" | grep -q Zebra && [ "$(printf %s "$answer" | field status)" != ok ] || die "a stranger got in"
+refused "another machine with the Mac's own token" apple_attachments_off "$(far "$named" "$reader" +15550100 GUID-1 ATT-1)"
+refused "the other machine's token on the Mac" apple_helper_unauthorized "$(GBRAIN_CONNECTOR_IMESSAGE_TOKEN="$server" attachment +15550100 GUID-1 ATT-1)"
+[ "$(curl -sS -m 20 -H "Authorization: Bearer $server" "http://127.0.0.1:$port/v1/imessage/threads" | field code)" = unauthorized ] || die "the other machine's token reads messages on the Mac"
+for path in /health /v1/sources /v1/imessage/threads '/v1/imessage/thread?thread_id=%2B15550100' /v1/admin/send; do
+  for key in "$server" "$reader"; do
+    [ "$(door "$named" "$key" "$path" | field code)" = not_found ] || die "the private-network door answers $path"
+  done
+done
+[ "$(door "$named" "$server" /v1/contacts/changes | field code)" = source_disabled ] || die "the private-network door answers contacts"
+echo "nothing else is served to another machine"
+same "with another machine named"
+
 step "nothing was imported and nothing was logged"
 gbrain stats --json 2>/dev/null | cmp - "$work/stats.before" || die "the brain changed"
 grep -q 'route=/v1/imessage/attachment-text status=200' "$log" || die "the log has no attachment request to check"
 sudo log show --start "$started" --style compact --predicate 'process == "gbrain-apple-helper" OR process == "gbrain-attachment-reader"' >"$work/system.log" 2>/dev/null
-for secret in Zebra Walrus Otter Heron ticket.png plan.pdf Attachments/a 15550100 GUID- ATT- "$reader"; do
+for secret in Zebra Walrus Otter Heron ticket.png plan.pdf Attachments/a 15550100 GUID- ATT- "$reader" "$server"; do
   ! grep -qF -- "$secret" "$log" || die "the helper's log names '$secret'"
   ! grep -F -- "$secret" "$work/system.log" | head -n 3 | grep . || die "the system log names '$secret'"
 done
@@ -190,10 +246,17 @@ grep -q '"attachments"' "$config" || die "the config lost its attachments block 
 restart
 same "after going back"
 refused "the earlier helper" apple_helper_outdated "$(attachment +15550100 GUID-1 ATT-1)"
+restart_door
+refused "another machine, with the earlier helper" apple_helper_outdated "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
 
 step "forward again, then off"
 bash "$repo/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat "$work/install.log"; die "updating again"; }
-restart
+restart_door
+expect_text GUID-1 ATT-1 'Zebra Harbor 4471'
+far_text "after going back and forward"
+"$helper" attachments-setup --off --token server
+refused "another machine, after it was turned off" apple_attachments_off "$(far "$named" "$server" +15550100 GUID-1 ATT-1)"
+[ "$(curl -sS -m 20 -H "Authorization: Bearer $server" "http://127.0.0.1:$port/v1/imessage/threads" | field code)" = insufficient_scope ] || die "turning it off let the token read messages"
 expect_text GUID-1 ATT-1 'Zebra Harbor 4471'
 "$helper" attachments-setup --off
 refused "after it was turned off" apple_attachments_off "$(attachment +15550100 GUID-1 ATT-1)"
