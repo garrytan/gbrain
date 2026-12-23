@@ -154,6 +154,10 @@ let oneShotCommand = false;
  */
 export function markOneShotCommand(on = true): void { oneShotCommand = on; }
 export function isOneShotCommand(): boolean { return oneShotCommand; }
+let commitsAtExit = false;
+/** #13794: set by the CLI for every command but the ones that keep running (serve, jobs, autopilot, mcp) and an agent's hooks, which must be quick: before it exits, its consumer commits the page files still waiting for Git (service.ts). */
+export function markCommitsAtExit(on = true): void { commitsAtExit = on; }
+export function doesCommitAtExit(): boolean { return commitsAtExit; }
 /** The owning process for the stamp: the gbrain command this process runs (`cli` when none is recognisable), its pid, nonce, pid namespace and build. */
 export function claimOwner(): ClaimOwner {
   if (ownerOverride) return ownerOverride;

@@ -179,8 +179,8 @@ export async function urlClonePullBlock(engine: SqlEngine, sourceId: string): Pr
     source_id: sourceId,
     paths,
     message: `Source "${sourceId}" is a gbrain-owned clone (sources add --url) and its checkout has local changes in ${paths.length} file(s) (${shown}), `
-      + 'so git pull --ff-only cannot fast-forward it and every sync stops at the pull. Older gbrain releases appended ## Facts fence rows to clone files; '
-      + 'current releases keep facts about a clone database-only.',
+      + 'so git pull --ff-only cannot fast-forward it and every sync stops at the pull. Older gbrain releases wrote into clone files: ## Facts fence rows, '
+      + 'and page repairs by gbrain lint --fix or the dream cycle. Current releases write neither there. A change that is not gbrain\'s may be the user\'s own.',
     fix: {
       ask_user: true,
       argv: preview,
@@ -190,8 +190,8 @@ export async function urlClonePullBlock(engine: SqlEngine, sourceId: string): Pr
       requires_exclusive: false,
       why: 'The preview lists each changed file and proves whether its difference from HEAD is only fence rows gbrain appended; '
         + 'the apply (with the preview hash and the user\'s consent) backs each proven file up, keeps its fact rows database-only and restores it from HEAD.',
-      user_message: `gbrain left local changes in ${paths.length} file(s) of the "${sourceId}" clone, so it stopped pulling upstream. `
-        + 'Preview a repair that keeps those facts in the database and restores the files from the last pulled commit?',
+      user_message: `${paths.length} file(s) of the "${sourceId}" clone have local changes, some or all of them left by an older gbrain, so it stopped pulling upstream. `
+        + 'Preview a repair that keeps facts gbrain added there in the database and restores those files from the last pulled commit? A file with any other change stays as it is.',
       verify: { argv: [...preview, '--json'] },
       docs: 'docs/guides/repair.md#url-clone-fences',
     },
@@ -209,7 +209,7 @@ export function formatUrlClonePullBlock(block: UrlClonePullBlock, opts: { human?
   return `[gbrain] ${block.code}: ${block.message}\n` + directiveBlock({
     ask: block.fix.user_message,
     why: block.fix.why,
-    risk: 'Each restored file is backed up under ~/.gbrain/backups/url-clone-fences/ first; a file with any other local edit is listed and left untouched.',
+    risk: 'Each restored file is backed up under ~/.gbrain/backups/url-clone-fences/ first; a file with any other local edit is listed and left untouched (compare it with git diff).',
     consent: 'destructive',
     actor: 'user',
     next: 'ask_user',

@@ -44,6 +44,8 @@ import { readWriteSwitchSnapshot, writeSwitchOn } from './switches.ts';
 import { consumerConnectionRoute, consumerStatementEngine, poolerExposureLine } from './consumer-lane.ts';
 import { isConnectionLoss } from '../retry-matcher.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
+import { probeLiveFullConsumer } from './consumer-heartbeat.ts';
+import { readOpenCheckoutEffects } from '../engine-sql/persistence-effect-scans.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
 
@@ -58,6 +60,8 @@ export interface AbandonedPreparation { request_id: string; operation: string; s
 export const ABANDONED_STOP_GRACE_MS = 5_000;
 /** GBRA-156: how long a one-shot command's shutdown waits for its housekeeping tick (`runOneShotHousekeeping`). */
 export const ONE_SHOT_HOUSEKEEPING_BOUND_MS = 5_000;
+/** #13794: how long a command that is about to exit commits page files still waiting for Git (`commitBeforeExit`). */
+export const COMMIT_BEFORE_EXIT_BOUND_MS = 10_000;
 /** #6278: abandoned preparations past the ceiling this process tolerates before it stops claiming and reports `restart_required`. */
 export const DEFAULT_ZOMBIE_CAP = 1;
 /** An effects drain running this long names itself on stderr (serve), then again at this cadence. */
@@ -421,6 +425,40 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       })(), bound]);
     } finally {
       clearTimeout(timer);
+    }
+  }
+  /**
+   * #13794: before a command exits, the Git commits (and withdrawal mirrors) still queued for this host's checkouts, its
+   * own and those of earlier commands, unless a process that keeps running does them. Never an effect that calls a
+   * provider. An effect that meets another writer goes back to the queue for a moment, so passes repeat until nothing is
+   * due, for at most `boundMs`; what is left is named on stderr.
+   */
+  async commitBeforeExit(boundMs = COMMIT_BEFORE_EXIT_BOUND_MS): Promise<void> {
+    if (this.stopping || this.opts.requestsOnly || this.effectsPaused) return;
+    const read = () => readOpenCheckoutEffects(this.statements, this.hostId);
+    const bound = new AbortController();
+    const timer = setTimeout(() => bound.abort(), boundMs);
+    this.effectsPaused++;
+    try {
+      let owed = await read();
+      if (!owed.waiting && !owed.running || await probeLiveFullConsumer(this.engine, this.hostId)) return;
+      this.effectsStop.abort();
+      await this.effectsWorker;
+      owed = await read();
+      const signal = AbortSignal.any([this.abort.signal, bound.signal]);
+      while (owed.due && !signal.aborted) {
+        const ran = await runPersistenceEffects(this.engine, this.config, { hostId: this.hostId, limit: 20, signal, deadOwners: this.deadOwnerKeys, checkoutOnly: true });
+        if (!ran) await new Promise(resolve => setTimeout(resolve, this.pollMs));
+        owed = await read();
+      }
+      if (owed.waiting) {
+        process.stderr.write(`[gbrain] ${owed.waiting === 1 ? '1 saved page change has' : `${owed.waiting} saved page changes have`} not reached Git yet (commit and push); the next gbrain command or a running \`gbrain serve\` tries again. Status: gbrain sources writer status --json\n`);
+      }
+    } catch (error) {
+      this.report(error);
+    } finally {
+      clearTimeout(timer);
+      this.effectsPaused--;
     }
   }
   private backoff(): number {

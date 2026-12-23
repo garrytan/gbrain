@@ -3567,7 +3567,10 @@ working fence reproduces the file byte for byte. Any other difference is
 named with its class (`non_fence_edit`, `unparsed_fence`, `staged_change`,
 `deleted`, `not_in_head`, `unreadable_checkout`) and the file is left alone; resolve it in the clone (keep
 the edit upstream, or discard it with `git checkout -- <path>`), then preview
-again. A file whose HEAD bytes would not import as its page is listed under the
+again. `gbrain lint --fix` and the dream cycle of older releases also repaired
+pages in such a clone (#13794): look at `git diff -- <path>` there first,
+because the file can hold an edit of yours as well. Current releases only
+report lint findings in a clone gbrain owns or a read-only mirror. A file whose HEAD bytes would not import as its page is listed under the
 hold's code (`visibility_noncanonical` for a `Visibility: private` that page privacy
 does not read): apply keeps its rows database-only and restores the file from
 HEAD so the clone can pull the upstream fix, but does not import HEAD, reports

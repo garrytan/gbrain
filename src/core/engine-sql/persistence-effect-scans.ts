@@ -116,3 +116,20 @@ export async function selectClaimableEffect<R = Record<string, unknown>>(exec: L
   const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
   return row ?? null;
 }
+
+/** #13794: `selectClaimableEffect`, only for the effects that bring a checkout up to date (Git and withdrawal mirrors), never one that calls a provider. */
+export async function selectClaimableCheckoutEffect<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
+  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL.replace('ORDER BY e.next_attempt_at', `AND e.kind IN ('git','withdrawal-mirror') ORDER BY e.next_attempt_at`), [hostId, [...deadOwners]]);
+  return row ?? null;
+}
+
+export interface CheckoutEffects { due: number; waiting: number; running: number }
+/** #13794: the checkout effects this host still owes. `due`: claimable within a second; `waiting`: queued, `due` or held back for a retry; `running`: claimed by a consumer. */
+export async function readOpenCheckoutEffects(exec: LegacyUnscopedRead, hostId: string): Promise<CheckoutEffects> {
+  const [row] = await exec.executeRaw<CheckoutEffects>(`SELECT
+      count(*) FILTER (WHERE e.state='queued' AND e.next_attempt_at<=now()+interval '1 second')::int AS due,
+      count(*) FILTER (WHERE e.state='queued')::int AS waiting, count(*) FILTER (WHERE e.state='running')::int AS running
+    FROM persistence_effects e JOIN persistence_worktrees w ON w.id=e.worktree_id AND w.owner_host_id=$1::uuid
+    WHERE e.kind IN ('git','withdrawal-mirror') AND e.state IN ('queued','running')`, [hostId]);
+  return row!;
+}

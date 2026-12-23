@@ -93,6 +93,8 @@ export interface EffectWorkerOptions {
   embedding?: { signature: string; model: string; embed: typeof embedBatch };
   /** GBRA-133: owner keys the consumer proved dead (`deadOwnerClaims`); their running effects are claimed before the lease lapses. */
   deadOwners?: readonly string[];
+  /** #13794: only Git and withdrawal-mirror effects; an effect that calls a provider stays queued. */
+  checkoutOnly?: boolean;
   /** How long a pass waits for a contended worktree (default EFFECT_LOCK_WAIT_MS); production never supplies this. */
   lockWaitMs?: number;
 }
@@ -902,6 +904,8 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   // A lost connection, a failed transaction or an abort is never the effect's own failure (GBRA-130); for links and
   // facts-backstop effects neither is a run-scoped refusal.
   const derivedKind = DERIVED_KINDS.includes(effect.kind);
+  // #13794: a stopping process interrupted it, so whoever runs next (this command's own last pass included) need not wait.
+  if (signal?.aborted && (effect.kind === 'git' || effect.kind === 'withdrawal-mirror')) { await retryEffect(engine, effect, code, 0); return; }
   const classified = classifyItemFailure(error);
   const runScoped = classified.scope !== 'item' && (derivedKind || !(error instanceof OperationError));
   if (DEPENDENCY_CODES.includes(code) || signal?.aborted || runScoped || (!derivedKind && transientDatabaseFailure(error))) {
@@ -1295,7 +1299,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     try {
       while (attempted < limit && !opts.signal?.aborted) {
         setAside = null;
-        const effect = await claimPersistenceEffect(engine, opts.hostId, opts.deadOwners);
+        const effect = await claimPersistenceEffect(engine, opts.hostId, opts.deadOwners, opts.checkoutOnly);
         if (!effect) break;
         setAside = effect;
         attempted++;

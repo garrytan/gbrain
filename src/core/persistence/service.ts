@@ -11,7 +11,7 @@ import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type Prep
 import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
 import { enginePoolStats } from '../postgres-engine/pool-stats.ts';
-import { claimOwnerKind, isOneShotCommand } from './claim-phase.ts';
+import { claimOwnerKind, doesCommitAtExit, isOneShotCommand } from './claim-phase.ts';
 import { noteDirectPoolLease } from '../direct-pool-profile.ts';
 import { autopilotPauseReason } from '../autopilot-paths.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -184,6 +184,8 @@ export async function stopPersistenceConsumer(engine: BrainEngine): Promise<void
   service.stopping = true;
   const pending = [...(receiptReads.get(engine)?.values() ?? [])];
   for (const entry of pending) entry.abort.abort();
+  // #13794: on a brain with no process that keeps running, nobody else would commit what this command wrote.
+  if (service.consumer instanceof PersistenceConsumer && doesCommitAtExit()) await service.consumer.commitBeforeExit();
   // GBRA-156: a one-shot command's housekeeping runs here, after its reply and before its consumer stops.
   if (service.consumer instanceof PersistenceConsumer) await service.consumer.runOneShotHousekeeping();
   await service.consumer.stop();
