@@ -955,7 +955,7 @@ const query: Operation = {
     return_unit: RETURN_UNIT_PARAM,
     return_window: RETURN_WINDOW_PARAM,
     token_budget: { type: 'number', description: 'Evidence token cap.', fullSurfaceOnly: true },
-    expand: { type: 'boolean', description: 'Default off.' },
+    expand: { type: 'boolean', description: 'Default off; one LLM call, rarely helps.' },
     detail: { type: 'string', description: 'low (compiled truth), medium (default) or high (all chunks).', fullSurfaceOnly: true },
     fields: FIELDS_PARAM,
     mode: { type: 'string', description: 'Local callers only.', fullSurfaceOnly: true },

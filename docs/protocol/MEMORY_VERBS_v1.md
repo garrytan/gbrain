@@ -340,8 +340,8 @@ protocol_version }` (+ `degraded_dedup: true` when no embedding provider: the
   the caller could recall, each text cut at 300 characters. All of them stay.
   When the new fact makes one untrue ("X at acme-example" → "X left
   acme-example"), send the same fact again with `replaces` set to its
-  `fact_id`. Absent when there is none, on a replay, and when the call already
-  passed `replaces`.
+  `fact_id`. A repeated request names the same ones. Absent when there is none,
+  and when the call already passed `replaces`.
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message

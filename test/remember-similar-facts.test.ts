@@ -7,6 +7,7 @@
  * (another kind); the list on a brain with and without an embedding model; that it names only what the caller can
  * recall; the batch form. PGLite always, Postgres when DATABASE_URL is set.
  */
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -159,6 +160,15 @@ for (const backend of testBackends()) {
       const kept = await remember('Similar Example rents 35 parking spaces.', { claim_metric: 'parking', claim_value: 35, claim_unit: 'spaces' });
       expect(await remember('Similar Example rents 35 parking spaces.', { replaces: older.id, claim_metric: 'parking', claim_value: 36, claim_unit: 'spaces' }))
         .toMatchObject({ status: 'superseded', id: kept.id, superseded_fact_id: older.id, claim_ignored: 'existing_claim' });
+    });
+
+    test('the same request sent again names the same facts', async () => {
+      await remember('The office has 40 desks.');
+      const request = { request_id: randomUUID() };
+      const first = await remember('The office has 45 desks.', request);
+      await remember('The office has 50 desks.');
+      expect(first.similar_facts).toHaveLength(1);
+      expect((await remember('The office has 45 desks.', request)).similar_facts).toEqual(first.similar_facts);
     });
 
     test('a remote caller gets the text of a third party quoted, as recall gives it', async () => {

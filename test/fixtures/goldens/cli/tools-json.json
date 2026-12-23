@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 367498,
-    "stdoutSha256": "71504612f6ecfce9eded9e9d1ba16e92ed8220b09b83ba789395790cbea8320f",
+    "stdoutBytes": 367502,
+    "stdoutSha256": "04de403826598634c6667c6d128b13f26e3954eca331dbe36173c1fac7f5d437",
     "toolNames": [
       "remember",
       "entity",
@@ -2111,7 +2111,7 @@
               "type": "string"
             },
             "expand": {
-              "description": "Default off.",
+              "description": "Default off; one LLM call, rarely helps.",
               "type": "boolean"
             },
             "explain": {
@@ -3241,7 +3241,7 @@
               "type": "number"
             },
             "slug": {
-              "description": "Entity page slug, e.g. companies/acme-example.",
+              "description": "Slug, e.g. companies/acme-example.",
               "type": "string"
             },
             "source_id": {
@@ -3285,7 +3285,7 @@
               "type": "number"
             },
             "slug": {
-              "description": "Entity page slug, e.g. people/alice-example.",
+              "description": "Slug, e.g. people/alice-example.",
               "type": "string"
             },
             "source_id": {
