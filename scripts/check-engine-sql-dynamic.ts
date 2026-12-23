@@ -105,6 +105,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   pageHasMarkedTakeSql: 'src/core/eligibility/sql.ts: constant takes/needs_rederive EXISTS predicate over a caller page alias; no values',
   deletedPageProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant soft-deleted-page NOT EXISTS predicate over a literal table name and caller alias; no values',
   quarantinedProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant quarantined-page NOT EXISTS predicate over a literal table name and caller alias; no values',
+  deletedEventHiddenSql: 'src/core/eligibility/sql.ts: constant read of the event page (timeline_entries.event_page_id) deleted_at over a caller timeline alias; no values',
   withdrawnFactHiddenSql: 'src/core/eligibility/sql.ts: constant fact_withdrawals NOT EXISTS predicate over a caller facts alias using canonical withdrawalCoversRowSplitSql; no values',
   privateFactFilterForCaller: 'src/core/search/private-visibility.ts: privateProvenanceFilterFragment ANDed with privateEntityFilterForCaller (the caller page policy over a constant entity-page alias); no values',
   privateProvenanceFilterFragment: 'src/core/search/private-visibility.ts: constant fact-provenance visibility predicate over a caller alias',
