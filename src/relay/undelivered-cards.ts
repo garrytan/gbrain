@@ -4,7 +4,7 @@
  * `awaiting_parent`; one the parent simply did not answer is not counted.
  */
 import { Database } from 'bun:sqlite';
-import { PARENT_CARD_INTENTS } from './listener.ts';
+import { CRISIS_ALERT_INTENT, PARENT_CARD_INTENTS } from './parent-card-intents.ts';
 import { assertPrivateFile } from './store-sqlite-open.ts';
 
 export const UNDELIVERED_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,7 +32,7 @@ export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date
          COUNT(*) FILTER (WHERE alert AND NOT ended AND created_at <= ?) AS alerts_waiting,
          COUNT(*) FILTER (WHERE NOT alert AND ended) AS cards_lost
        FROM (
-         SELECT m.created_at, m.intent = 'bobochang.crisis.alert.v1' AS alert,
+         SELECT m.created_at, m.intent = '${CRISIS_ALERT_INTENT}' AS alert,
            (m.status IN ('expired', 'failed') OR m.expires_at <= ?) AS ended
          FROM relay_messages m
          WHERE m.intent IN (${intents.map(() => '?').join(', ')})

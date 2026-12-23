@@ -13,13 +13,15 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "553138211f5aa6bb1098c55a6851c0c7c6732bd47d8d3c78e16ff9f6bc18f103"],
+  ["listener.ts", "d1e28ddf18f588f2c2e5f9486363750caa95d27f936f397cec34c97cbc92817a"],
 
   ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
   ["net-guard.ts", "4bf543dc9f4f1e28c948c2d73b6111ddcba220875d07da55fb3eb13b0068a98e"],
 
   ["operations.ts", "8c9315bf6abcad5a57513c9d0bd6dff2205ca1463aa1c0aa5ccacf78c3b3536b"],
+
+  ["parent-card-intents.ts", "65c5444f11f9f5ce92287b704b6a4bcb30b2c7423d82ff92da9e1c933ce9ca87"],
 
   ["relay-files.ts", "c8826a42b6e59595ee12fab93ca477f6095020d06d3605abf5d4c46f6f5e701a"],
 
@@ -41,7 +43,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["types.ts", "bd9bd687c2eea0613338b95c296c7a72a8cc22324a32232c84a224938196f312"],
 
-  ["undelivered-cards.ts", "8c2e97c353c9357930220d465949a71876620bfd90c99ec52b3d54776bbb4eaa"],
+  ["undelivered-cards.ts", "ff7a6bbfd7323433f921590775635a63e395756da548a9d3ead2d28b06711784"],
 
   ["upstream-ipc.ts", "953af500d7b6af468a5c8360636423fc96b3c9c992d1817f58a75d02ece1bdf6"],
 

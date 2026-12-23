@@ -30,7 +30,7 @@ export async function buildRelayParentCardsCheck(dbPath?: string, nowMs?: number
     return {
       name: NAME,
       status: counts.alerts_lost || counts.alerts_waiting ? 'fail' : 'warn',
-      message: `${message} Check on the child, then check that \`gbrain relay listen\` is running and that its --openclaw-bin program works.`,
+      message: `${message} Check on the child, then check that \`gbrain relay listen\` is running and that the parent program it calls works.`,
       details,
       fix: {
         argv: ['gbrain', 'relay', 'status', '--json'],

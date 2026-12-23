@@ -10,6 +10,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { CRISIS_ALERT_INTENT, PARENT_CARD_INTENTS, PARENT_TRIAGED_INTENTS } from './parent-card-intents.ts';
 import { relaySanitize } from './sanitize.ts';
 import { validateIntentPayload } from './schema.ts';
 import { assertPrivateFile } from './store-sqlite-open.ts';
@@ -52,26 +53,6 @@ import type { UpstreamHarnessAdapter } from './harness/types.ts';
 
 export const SUPPORTED_RELAY_HARNESSES = ['openclaw'] as const;
 export type SupportedRelayHarness = (typeof SUPPORTED_RELAY_HARNESSES)[number];
-
-/** Intents routed deterministically into parent triage cards (`awaiting_parent`). */
-export const PARENT_TRIAGED_INTENTS: ReadonlySet<RelayIntentName> = new Set<RelayIntentName>([
-  'bobochang.youtube.channel_request.v1',
-  'bobochang.chore.checkin.v1',
-  'bobochang.reward.redeem.v1',
-  'bobochang.watch_digest.submit.v1',
-  'bobochang.crisis.alert.v1',
-  'bobochang.ask_dad.note.v1',
-  'bobochang.youtube.steering_action.v1',
-]);
-
-const CRISIS_ALERT_INTENT = 'bobochang.crisis.alert.v1';
-
-/** Intents whose handling hands a card to the parent's program. */
-export const PARENT_CARD_INTENTS: ReadonlySet<RelayAnyIntentName> = new Set<RelayAnyIntentName>([
-  ...PARENT_TRIAGED_INTENTS,
-  'bobochang.youtube.video_permission.v1',
-  'bobochang.activity.detailed_digest.v1',
-]);
 
 /** Ordinary hand-offs that may be running at once; safety alerts are never held back by this. */
 const MAX_RUNNING_HANDOFFS = 4;
