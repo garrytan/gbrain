@@ -538,7 +538,7 @@ for (const kind of testBackends()) {
     /** The replies without `similar_facts`, after checking that every fact named there is the member's own. */
     const withoutOwnSimilar = async <T extends { text: string }>(replies: T[]): Promise<T[]> => {
       const own = new Set((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_markdown_slug=$1', ['memory/members/alice-example'])).map(r => String(r.id)));
-      return replies.map(reply => ({ ...reply, text: reply.text.replace(/"similar_facts":(\[[^\]]*\]),?/g, (_all, list: string) => {
+      return replies.map(reply => ({ ...reply, text: reply.text.replace(/"similar_facts":(\[(?:"(?:\\.|[^"\\])*"|[^\]"])*\]),?/g, (_all, list: string) => {
         expect((JSON.parse(list) as Array<{ fact_id: string }>).filter(f => !own.has(f.fact_id))).toEqual([]);
         return '';
       }) }));
