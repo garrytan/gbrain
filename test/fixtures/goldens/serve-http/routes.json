@@ -860,6 +860,17 @@
         "answer(<inline>, false)"
       ],
       "method": "post",
+      "path": "/admin/api/v1/service-writes/:id/clear",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "answer(<inline>, false)"
+      ],
+      "method": "post",
       "path": "/admin/api/v1/services/:name/accounts/:account/logout",
       "when": []
     },

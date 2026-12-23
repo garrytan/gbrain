@@ -155,7 +155,7 @@ describe('/admin/api/v1/services', () => {
   test('the owner names what an agent may change, sees a change nobody has an answer for, and allows the tool again', async () => {
     await ready();
     const { agent } = await must('PUT', `${ACCOUNT}/agents/codex`, { access: 'read', writes: ['create_issue'] });
-    expect(agent).toMatchObject({ tools: ['list_issues', 'get_issue'], writes: ['create_issue'] });
+    expect(agent).toMatchObject({ tools: ['list_issues', 'get_issue', 'close_issue'], writes: ['create_issue'] });
     await asAgent('codex', async c => {
       const create = async () => JSON.stringify(await c.callTool({ name: 'tracker__create_issue', arguments: { title: 'made up' } }));
       expect(await create()).not.toContain('isError\":true');

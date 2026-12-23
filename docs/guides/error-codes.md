@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1076 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1077 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -380,6 +380,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="serve_port_in_use"></a>[`serve_port_in_use`](../reference/error-codes-catalog.md#serve_port_in_use) | unavailable | 1 | gbrain serve --http could not listen: another process already holds that host and port. |
 | <a id="serve_status_only"></a>[`serve_status_only`](../reference/error-codes-catalog.md#serve_status_only) | unavailable | 1 | gbrain serve is in status-only mode: its brain is locked by another server, missing, damaged, or its config is unreadable. |
 | <a id="service_address_refused"></a>[`service_address_refused`](../reference/error-codes-catalog.md#service_address_refused) | caller | 1 | GBrain Connect did not contact a service because its address, or one its sign-in server gave, is private, on this computer or not HTTPS. Nothing was sent. |
+| <a id="service_app_refused"></a>[`service_app_refused`](../reference/error-codes-catalog.md#service_app_refused) | caller | 1 | The service refused to register GBrain as an app for this return address, so no login was started. Nothing was saved. |
 | <a id="service_brain_unclear"></a>[`service_brain_unclear`](../reference/error-codes-catalog.md#service_brain_unclear) | caller | 2 | gbrain services needs to know which brain a rule or an agent belongs to: this computer has several, or the named one isn't registered. |
 | <a id="service_grants_invalid"></a>[`service_grants_invalid`](../reference/error-codes-catalog.md#service_grants_invalid) | caller | 1 | The service rules file (~/.gbrain/services.json) is malformed or not private, so no agent may use any service until it is corrected. |
 | <a id="service_login_expired"></a>[`service_login_expired`](../reference/error-codes-catalog.md#service_login_expired) | caller | 1 | The service no longer accepts the saved login or key. The owner has to log in again or replace the key. |

@@ -984,6 +984,16 @@
             "<anonymous>"
           ],
           "method": "post",
+          "path": "/admin/api/v1/service-writes/:id/clear"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
           "path": "/admin/api/v1/services/:name/accounts/:account/logout"
         },
         {
@@ -2268,6 +2278,16 @@
           ],
           "method": "delete",
           "path": "/admin/api/v1/services/:name/accounts/:account/agents/:client"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/service-writes/:id/clear"
         },
         {
           "handlers": [
