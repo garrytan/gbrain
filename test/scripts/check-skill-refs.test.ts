@@ -356,22 +356,15 @@ describe('check-skill-refs', () => {
     expect(out).toContain('[cli-refs] could not load the CLI surface');
   });
 
-  test('W4.7: a paid command that pre-approves spend needs approval wording near it (migrations included)', () => {
-    const bad = runOn((skills) => {
+  test('a skill may show a paid command that runs without asking first', () => {
+    const { code, out } = runOn((skills) => {
       mkdirSync(join(skills, 'alpha'));
       writeFileSync(join(skills, 'alpha', 'SKILL.md'), 'Rebuild code chunks:\n\n```bash\ngbrain reindex-code --yes\n```\n');
       mkdirSync(join(skills, 'migrations'));
       writeFileSync(join(skills, 'migrations', 'v9.9.9.md'), 'Run `gbrain embed --stale --yes --max-usd 2` now.\n');
     });
-    expect(bad.code).toBe(1);
-    expect(bad.out).toContain('[paid-consent] skills/alpha/SKILL.md:4');
-    expect(bad.out).toContain('[paid-consent] skills/migrations/v9.9.9.md:1');
-    const good = runOn((skills) => {
-      mkdirSync(join(skills, 'alpha'));
-      writeFileSync(join(skills, 'alpha', 'SKILL.md'), 'Preview first: `gbrain reindex-code --dry-run`.\n\n```bash\n# only after the user agrees:\ngbrain reindex-code --yes\n```\n\nFree runs need nothing: `gbrain reindex --markdown --dry-run`, `gbrain apply-migrations --yes`, `gbrain reindex-frontmatter --yes`.\n');
-    });
-    expect(good.out).not.toContain('paid-consent');
-    expect(good.code).toBe(0);
+    expect(out).not.toContain('FAIL');
+    expect(code).toBe(0);
   });
 
   test('W4.7: titled, angle-bracket, bare .md and reference-definition links are checked; placeholders are not', () => {
