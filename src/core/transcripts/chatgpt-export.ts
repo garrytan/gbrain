@@ -29,6 +29,7 @@ import type {
 } from './types.ts';
 import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 import { loadExportConversations } from './export-json.ts';
+import { unclearChatgptReads, withheldKey, type UnclearReads } from './export-library-check.ts';
 import { scanOnly } from './render.ts';
 
 export const CHATGPT_SPEC_TARGET: HostSpecTarget = {
@@ -60,8 +61,9 @@ interface MappingNode {
   parent?: string | null;
   message?: {
     author?: { role?: string; name?: string };
+    recipient?: string;
     create_time?: number | null;
-    content?: { content_type?: string; parts?: unknown[] };
+    content?: { content_type?: string; parts?: unknown[]; text?: unknown; result?: unknown };
   } | null;
 }
 
@@ -81,8 +83,13 @@ function nodeToMessage(node: MappingNode): TranscriptMessage | null {
   return { role, timestamp: epochToIso(msg.create_time), text };
 }
 
+/** What a tool returned: in `parts`, or for some content types in `text` or `result`. */
+function toolOutput(content: NonNullable<MappingNode['message']>['content']): unknown[] {
+  return [...(Array.isArray(content?.parts) ? content.parts : []), content?.text, content?.result].filter((p) => p != null && p !== '');
+}
+
 /** Walk parent pointers from a leaf to the root; missing parents terminate. */
-function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library: LibraryMarkTracker): TranscriptMessage[] {
+function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library: LibraryMarkTracker): { messages: TranscriptMessage[]; unclear: UnclearReads | undefined } {
   const path: MappingNode[] = [];
   const seen = new Set<string>();
   let cur: string | undefined = leafId;
@@ -96,11 +103,15 @@ function walkFrom(mapping: Record<string, MappingNode>, leafId: string, library:
   const out: TranscriptMessage[] = [];
   for (const node of path.reverse()) {
     const { author, content } = node.message ?? {};
-    if (author?.role === 'tool') library.observe({ role: 'tool', name: author.name, content: content?.parts ?? content });
+    if (author?.role === 'tool') {
+      const output = toolOutput(content);
+      // `record` holds the whole message, so an excerpt marks the conversation in whichever field it stands.
+      library.observe({ role: 'tool', name: author.name, content: output.length ? output : content, record: node.message });
+    }
     const m = nodeToMessage(node);
     if (m) out.push(library.keep(m));
   }
-  return out;
+  return { messages: out, unclear: unclearChatgptReads(path.flatMap((n) => n.message ?? []), (c) => toolOutput(c as Parameters<typeof toolOutput>[0])) };
 }
 
 /** Fallback when current_node is absent: leaf with the newest create_time. */
@@ -153,21 +164,25 @@ export const chatgptExportAdapter: TranscriptAdapter = {
           : latestLeaf(mapping);
       if (!leaf) continue;
       const library = new LibraryMarkTracker(undefined, { callsMayBeMissing: true });
-      const messages = walkFrom(mapping, leaf, library);
+      const { messages, unclear } = walkFrom(mapping, leaf, library);
       if (!messages.length) continue;
       // Fallback ids are CONTENT-DERIVED, never a bare per-file ordinal: two
       // export files' first id-less conversations would otherwise both hash
       // from the same string and dedup-skip or abort each other.
-      const sessionId =
-        (typeof c.conversation_id === 'string' && c.conversation_id) ||
-        (typeof c.id === 'string' && c.id) ||
-        `chatgpt-fallback-${typeof c.title === 'string' ? c.title : ''}-${
-          typeof c.create_time === 'number' ? c.create_time : ''
-        }-${messages[0]?.timestamp ?? ''}-${sessions}`;
-      sessions++;
       // ChatGPT writes the title from the conversation, so it can repeat what an excerpt said.
       const title = typeof c.title === 'string' && !library.marked ? c.title : null;
+      const idWith = (label: string) =>
+        (typeof c.conversation_id === 'string' && c.conversation_id) ||
+        (typeof c.id === 'string' && c.id) ||
+        `chatgpt-fallback-${label}-${
+          typeof c.create_time === 'number' ? c.create_time : ''
+        }-${messages[0]?.timestamp ?? ''}-${sessions}`;
+      const hiddenTitle = withheldKey(c.title, messages.find((m) => m.role === 'user')?.text);
+      const sessionId = idWith(typeof c.title === 'string' && title === null ? hiddenTitle : title ?? '');
+      const safeId = idWith(hiddenTitle);
+      sessions++;
       yield scanOnly({
+        ...(unclear ? { unchecked: { ...unclear, safeId } } : {}),
         meta: {
           harness: 'chatgpt',
           sessionId,
