@@ -17,8 +17,8 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
-import { isLostConnection, settledTransaction, throughConnectionLoss } from './settled-transaction.ts';
-import { opError } from './ops/contract.ts';
+import { throughConnectionLoss } from './settled-transaction.ts';
+import { paidSaveLost, settledPaidSave } from './import-paid-save.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
@@ -1538,22 +1538,6 @@ export interface ImportTransactionSpec {
   allowEmptyOverwrite?: boolean;
   /** Inside-transaction hook for type-specific work (tags, links). */
   after?: (tx: BrainEngine) => Promise<void>;
-}
-
-/**
- * How a page save runs once its embeddings or image text were paid for: they exist only in memory, so a lost connection
- * repeats the save and never the provider call. When the database stays away, the error says so, and nothing pays again by itself.
- */
-function settledPaidSave(engine: BrainEngine, slug: string) {
-  return <T>(write: (tx: BrainEngine) => Promise<T>): Promise<T> =>
-    settledTransaction(engine, write, { unknown: (_, error) => error as Error }).catch(error => { throw paidSaveLost(slug, error); });
-}
-
-function paidSaveLost(slug: string, error: unknown): unknown {
-  if (!isLostConnection(error)) return error;
-  return opError('write_outcome_unknown', `The database stayed unreachable after the provider was paid for ${slug}'s embeddings or image text, so whether the page was saved is unknown.`,
-    'Importing the file again reads the saved page first and pays the provider again only if that page is missing. If the user agrees to that small cost, run the same import again.',
-    { reason: 'paid_call_unanswered', retryable: false });
 }
 
 export async function withImportTransaction(

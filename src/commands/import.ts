@@ -54,7 +54,8 @@ import { getEmbeddingModel } from '../core/ai/gateway.ts';
 import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { requestSignal } from '../core/request-signal.ts';
-import { isLostAnswer, isLostConnection, settledTransaction, throughConnectionLoss } from '../core/settled-transaction.ts';
+import { settledWrite } from '../core/settled-transaction.ts';
+import { lostConnectionImport } from './import-lost-connection.ts';
 import { getCode } from '../core/retry-matcher.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
@@ -277,9 +278,6 @@ async function reportFileResult(onFileResult: ImportFileResultCallback | undefin
     return undefined;
   }
 }
-
-/** How long one file waits for a dropped connection to come back. */
-const IMPORT_SETTLE_PAUSES_MS: readonly number[] = [100, 300, 900, 2000];
 
 export async function runImport(
   engine: BrainEngine,
@@ -706,8 +704,7 @@ export async function runImport(
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
   let unchangedPages = 0;
-  /** A database that stays away costs one file its pauses, not every file. */
-  let databaseAway = false;
+  const throughLostConnection = lostConnectionImport();
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
@@ -767,17 +764,7 @@ export async function runImport(
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) }));
-      // A connection lost around the save says nothing about it: importing the file again reads the stored page first, so
-      // `unchanged` on that second look means the save landed. Only for Markdown without embeddings: any other
-      // file could pay a provider again. importFromContent repeats the save itself once it has paid for embeddings.
-      const result = settled?.status === 'fulfilled' ? settled.value
-        : await throughConnectionLoss<ImportResult>(eng, async maybeSaved => {
-          if (!maybeSaved && settled) throw settled.reason;
-          const found = await importOnce();
-          return maybeSaved && found.status === 'skipped' && !found.skip_reason && (!found.error || found.error === 'unchanged') ? { ...found, status: 'imported' } : found;
-        }, databaseAway || !noEmbed || !isMarkdownFilePath(filePath) ? [] : IMPORT_SETTLE_PAUSES_MS, isLostConnection)
-          .catch((error: unknown) => { databaseAway = isLostAnswer(error); throw error; });
-      databaseAway = false;
+      const result = await throughLostConnection(eng, settled, importOnce, noEmbed && isMarkdownFilePath(filePath));
       // An import that landed while cancellation arrived is still complete.
       // Account for it before stopping, so resume never loses a successful path.
       noteTypeWarning((result as { type_warning?: Parameters<typeof noteTypeWarning>[0] }).type_warning); fenceTally.note(importRelPath, result);
@@ -1054,15 +1041,13 @@ export async function runImport(
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
   if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
-    const log = (eng: BrainEngine) => eng.logIngest({
+    await settledWrite(engine, eng => eng.logIngest({
       source_type: 'directory',
       source_ref: dir,
       source_id: sourceId ?? 'default',
       pages_updated: importedSlugs,
       summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
-    });
-    if (engine.kind === 'postgres') await settledTransaction(engine, log, { unknown: (_value, error) => error as Error });
-    else await log(engine);
+    }));
   }
 
   throwIfInterrupted();

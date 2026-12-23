@@ -10,7 +10,7 @@ import { digest, jsonBytes, requireUuid } from './digest.ts';
 import { authorizeWrite } from './authority.ts';
 import { journalLimitKey, oneYearCapacity, readJournalLimits, readReceiptRetentionDays } from './limits.ts';
 import { UNRESOLVED_CALLER_REFUSAL_SQL } from './terminal-classify.ts';
-import { outstandingCapacityDetail, retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
+import { outstandingCapacityDetail, retryWriteAdmission, waitOutRefreshFence, type AdmissionHooks } from './admission-retry.ts';
 import { PreadmitBrainChanged } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { backgroundPaused, backgroundWorktreeInactive, declaredBackground, readBackgroundPauseShare, resolveAdmissionOrigin, type AdmissionOrigin } from './admission-origin.ts';
@@ -282,8 +282,6 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
       : { mcp: { tool: 'get_write_request', arguments: { request_id: row.client_request_id ?? row.request_id } } }) });
   return row;
 }
-/** `beforeAdmit` runs in every admission attempt's own transaction, once no earlier attempt turned out to be admitted; its error refuses the write. */
-export interface AdmissionHooks { onReplay?: () => void; beforeAdmit?: (tx: BrainEngine) => Promise<void> }
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
   transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }),
   hooks?: AdmissionHooks): Promise<WriteRequest> {

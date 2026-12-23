@@ -293,7 +293,7 @@ type MaintenancePageOptions = { requestId?: string; expectedRevision: string | n
   openFacts?: Array<{ id: number; row_num: number | null; fact_md5: string }>;
   /** GST-3179: a concept rebuild's members at the revisions its narrative read, re-checked under the publication lock. */
   rebuildMembers?: ReadonlyArray<{ slug: string; revision: string }>;
-  /** Checked in every admission attempt's own transaction (journal.ts AdmissionHooks); a single page's publication only. */
+  /** Checked in every admission attempt's own transaction (admission-retry.ts AdmissionHooks); a single page's publication only. */
   beforeAdmit?: (tx: BrainEngine) => Promise<void> };
 
 /** A maintenance page publication's intent and request id; `batch` (G6) is the run's batch id, part of both. */

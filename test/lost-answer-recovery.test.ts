@@ -16,7 +16,7 @@
  * Seams: injected judge and synthesis; a wrapper that commits and then throws the driver's CONNECTION_CLOSED. PGLite in
  * the unit lane; the e2e wrapper reruns every case on Postgres, where the connection-loss cases run too.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,6 +44,7 @@ import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { jobSpendAuthorization, runWithJobSpend } from '../src/core/minions/spend-authorization.ts';
 import type { MinionJob, MinionJobContext } from '../src/core/minions/types.ts';
 import { stuckBatches } from '../src/core/ai/batch/ledger.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 
@@ -733,13 +734,21 @@ describe('import', () => {
     expect(second.imported).toBe(0);
     expect((await links()).length).toBe(1);
   }), 120_000);
+});
+
+describe('import of a file with paid output', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 120_000);
+  afterAll(() => engine.disconnect());
+  beforeEach(() => resetPgliteState(engine));
 
   test('a lost save is repeated with the embeddings already paid for, before the commit and around it, also inside an import job', async () => {
-    const engine = new PGLiteEngine();
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-lost-import-'));
     try {
-      await engine.connect({});
-      await engine.initSchema();
       configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
       const lost = lossy(engine);
       let embeds = 0;
@@ -791,18 +800,14 @@ describe('import', () => {
     } finally {
       __setEmbedTransportForTests(null);
       resetGateway();
-      await engine.disconnect();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
 
   test('an image or a code file whose save lost its connection is saved with the output already paid for', async () => {
-    const engine = new PGLiteEngine();
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-lost-image-'));
     const realFetch = globalThis.fetch;
     try {
-      await engine.connect({});
-      await engine.initSchema();
       const lost = lossy(engine);
       let calls = 0;
       globalThis.fetch = (async () => {
@@ -828,7 +833,6 @@ describe('import', () => {
       globalThis.fetch = realFetch;
       __setEmbedTransportForTests(null);
       resetGateway();
-      await engine.disconnect();
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);

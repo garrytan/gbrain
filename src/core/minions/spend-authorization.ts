@@ -341,6 +341,7 @@ export async function runWithJobSpend<T>(
           `UPDATE mcp_spend_reservations SET usage_unknown_reason = $2 WHERE reservation_id = $1 AND status IN ('pending','expired')`,
           [hold.reservationId, usage === null ? 'provider_usage_unknown' : 'pricing_unknown'],
         );
+      // capability-refusal-ok: the failure is printed, and the hold stays open at its maximum
       }).catch(error => { process.stderr.write(`[budget] the cost of a ${call.model} call could not be recorded, so its maximum stays reserved: ${error instanceof Error ? error.message : String(error)}\n`); });
     }, reservationIds: [hold.reservationId], async defer() { /* the hold stays open at its maximum until settled by id */ } };
   };

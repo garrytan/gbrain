@@ -26,7 +26,11 @@ export function isLostAnswer(error: unknown): boolean {
 
 /** Only a top-level Postgres transaction can lose its commit's answer; inside another transaction the outer one settles it. */
 function settles(engine: BrainEngine): boolean {
-  return engine.kind === 'postgres' && (engine as { _pageTransaction?: boolean })._pageTransaction !== true;
+  switch (engine.kind) {
+    case 'postgres': return (engine as { _pageTransaction?: boolean })._pageTransaction !== true;
+    case 'pglite': case 'rust': return false;
+    default: { const unreachable: never = engine.kind; return unreachable; }
+  }
 }
 
 interface Sent<T> { xid: string | null; server: string; value: T }
@@ -49,7 +53,7 @@ export async function settledTransaction<T>(engine: BrainEngine, write: (tx: Bra
         sent = { xid: row?.xid ?? null, server: row?.server ?? '', value };
         return value;
       });
-    } catch (error) {
+    } catch (error) { // capability-refusal-ok: any error but a lost connection is thrown on the first line
       if (!isLostConnection(error)) throw error;
       const original = sent as Sent<T> | null;
       if (!original) {
@@ -69,6 +73,11 @@ export async function settledTransaction<T>(engine: BrainEngine, write: (tx: Bra
   }
 }
 
+/** One statement that only needs its own transaction where the commit's answer can get lost. */
+export async function settledWrite<T>(engine: BrainEngine, write: (tx: BrainEngine) => Promise<T>): Promise<T> {
+  return settles(engine) ? settledTransaction(engine, write, { unknown: (_value, error) => error as Error }) : write(engine);
+}
+
 async function transactionStatus(engine: BrainEngine, xid: string, server: string, pauses: number[], error: unknown): Promise<'committed' | 'aborted' | 'unknown'> {
   for (let pause = pauses.shift(); pause !== undefined; pause = pauses.shift()) {
     await delay(pause);
@@ -79,7 +88,7 @@ async function transactionStatus(engine: BrainEngine, xid: string, server: strin
         'SELECT CASE WHEN pg_postmaster_start_time()::text = $2::text THEN txid_status($1::text::bigint) END AS status', [xid, server]);
       if (row?.status === 'committed' || row?.status === 'aborted') return row.status;
       if (row?.status !== 'in progress') return 'unknown';
-    } catch (readError) {
+    } catch (readError) { // capability-refusal-ok: 'unknown' is the typed answer, and the caller throws its unknown-outcome error
       if (!isLostAnswer(readError)) return 'unknown';
     }
   }

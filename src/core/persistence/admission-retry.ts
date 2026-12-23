@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { BrainEngine } from '../engine.ts';
 import { markNotAdmitted, OperationError, opError } from '../ops/contract.ts';
 import { getCode, isConnectionLoss, isStalePlanError } from '../retry-matcher.ts';
 
@@ -24,6 +25,9 @@ export function writeOutcomeUnknown(requestId: string, error: unknown): Operatio
   unknown.writeError = 'write_outcome_unknown';
   return unknown;
 }
+
+/** `beforeAdmit` runs in every admission attempt's own transaction, once no earlier attempt turned out to be admitted; its error refuses the write. */
+export interface AdmissionHooks { onReplay?: () => void; beforeAdmit?: (tx: BrainEngine) => Promise<void> }
 
 /**
  * Retry only database-confirmed transaction aborts, retaining the accepted intent and UUID. #6355: a session that drops

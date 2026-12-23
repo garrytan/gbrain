@@ -122,6 +122,7 @@ export async function savePaidAnswer(engine: BrainEngine, key: PaidCallKey, slug
  */
 export async function endPaidCall(engine: BrainEngine, key: PaidCallKey, id: string): Promise<void> {
   await throughConnectionLoss(engine, () => engine.executeRaw(`DELETE FROM model_batch_items WHERE ${ITEM} AND publication_ref=$5`, [...params(key), id]))
+    // capability-refusal-ok: only a lost connection is passed over; any other error still throws
     .catch(error => { if (!isLostAnswer(error)) throw error; });
 }
 

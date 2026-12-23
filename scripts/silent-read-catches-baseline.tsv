@@ -1130,8 +1130,8 @@ src/core/imessage/imessage-source.ts#runIMessageSyncInner	capability_refusal_swa
 src/core/imessage/imessage-source.ts#runIMessageSyncInner	promise_catch_empty	1
 src/core/import-checkpoint.ts#clearCheckpoint	catch_empty	1
 src/core/import-checkpoint.ts#loadCheckpoint	catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened	promise_catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened<anon@4><anon@2>	catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened>readSettings	promise_catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened<anon@5><anon@2>	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened>applyPrepared	promise_catch_empty	1
 src/core/import-file.ts#importImageFile>spec.after	catch_empty	1
 src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
