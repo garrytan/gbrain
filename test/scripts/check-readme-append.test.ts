@@ -365,6 +365,25 @@ describe('check:readme-append', () => {
     expect(fail.out).toContain('FAIL: README.md grew by +1 line(s)');
   });
 
+  test('shallow clone: a merge commit that master already contains is its own merge base', () => {
+    const origin = initRepo();
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'on the branch');
+    git(origin, 'checkout', '-q', 'master');
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'on master');
+    git(origin, 'merge', '-q', '--no-ff', '-m', 'merge kept on master', 'feature-branch');
+    const merge = git(origin, 'rev-parse', 'HEAD').trim();
+    git(origin, 'branch', 'tested', merge);
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'later 1');
+    git(origin, 'commit', '-q', '--allow-empty', '-m', 'later 2');
+
+    const shallow = mkdtempSync(join(tmpdir(), 'gbrain-readme-shallow-contained-'));
+    dirs.push(shallow);
+    git(shallow, 'clone', '-q', '--depth=1', '--branch', 'tested', `file://${origin}`, '.');
+    git(shallow, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', '+refs/heads/master:refs/remotes/origin/master');
+
+    expect(resolveMergeBase({ root: shallow, ref: 'origin/master', timeoutSeconds: 10 })).toEqual({ ok: true, base: merge });
+  });
+
   test('withShallowFetchLock protects a live owner regardless of mtime and reclaims a dead owner safely', () => {
     const dir = initRepo();
     const lockDir = join(dir, '.git', 'gbrain-deepen.lock');

@@ -245,7 +245,10 @@ export function resolveMergeBase(opts: {
   // Its parents stay fetchable, and their merge base with `ref` is the merge commit's own.
   const isMerge = parents.length > 1;
   const heads = isMerge ? parents : [gitSync(root, ['rev-parse', 'HEAD']).out.trim()];
-  const mergeBase = () => gitSync(root, ['merge-base', ref, ...heads]);
+  const mergeBase = () => {
+    const own = gitSync(root, ['merge-base', ref, 'HEAD']);
+    return own.ok || !isMerge ? own : gitSync(root, ['merge-base', ref, ...parents]);
+  };
   // Budget waiter timeout for both sequential fetches (200 and 2000 commits) plus margin.
   const lockWaitSeconds = timeoutSeconds * 2 + 10;
   const locked = withShallowFetchLock(root, lockWaitSeconds, (): MergeBaseResult => {
