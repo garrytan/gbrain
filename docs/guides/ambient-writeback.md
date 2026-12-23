@@ -241,7 +241,8 @@ the file's claim and before any provider call:
    were already marked. gbrain keeps those files, whatever their age and also
    with fact extraction off, until the text is read or you let it go, and `gbrain doctor` (`memory_writeback`)
    counts them. A file that can't be checked is kept too; files without such
-   text are deleted as usual. Nothing is read, and nothing paid, until you ask:
+   text are deleted as usual. In a folder of your own gbrain deletes nothing
+   by age, and doctor counts such files there too. Nothing is read, and nothing paid, until you ask:
 
    ```bash
    gbrain sweep --read-dropped-commands            # files, model calls and an estimate; no model call

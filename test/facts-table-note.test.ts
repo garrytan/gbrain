@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { configDir, configPath } from '../src/core/config.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -159,9 +159,9 @@ async function sweep({ engine, root }: Brain, log: (line: string) => void = () =
 const STORED_REFUSALS = ['revision_conflict', 'invalid_fence', 'target_fence_malformed', 'page_body_segmented', 'invalid_params', 'page_identity_changed', 'page_not_found',
   'request_too_large', 'payload_too_large', 'source_changed', 'embedding_configuration', 'example_unknown'];
 
-/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. */
+/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. It lies in gbrain's own folder: only there is anything ever deleted by age (#13401). */
 function oldSession(brain: Brain, name = 'session-example.txt') {
-  const full = join(brain.root, '..', 'transcripts', name);
+  const full = join(configDir(), 'transcripts', 'corpus', name);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, toCorpusText(['first', 'second', 'third'].flatMap(part => [{ role: 'user' as const, text: `The ${part} part. ${'Alice and Bob moved to Paris. '.repeat(240)}` }, { role: 'assistant' as const, text: 'Noted.' }])));
   const written = Date.now() / 1000 - 100 * 86_400;
@@ -392,10 +392,18 @@ for (const backend of testBackends()) {
         session.cleanup();
         expect((await buildMemoryWritebackCheck(brain.engine)).details!.transcripts_kept).toBeUndefined();
         const kept = async (why: string) => { await pass(KEYED.extraction); expect({ why, kept: existsSync(session.file) }).toEqual({ why, kept: true }); };
-        await kept('the directory is named in the database alone, so it can be the folder of a person');
-        mkdirSync(configDir(), { recursive: true });
         const config = existsSync(configPath()) ? JSON.parse(readFileSync(configPath(), 'utf8')) : {};
-        writeFileSync(configPath(), JSON.stringify({ ...config, engine: brain.engine.kind, dream: { synthesize: { session_corpus_dir: dirname(session.file) } } }));
+        const names = (dir: string) => writeFileSync(configPath(), JSON.stringify({ ...config, engine: brain.engine.kind, dream: { synthesize: { session_corpus_dir: dir } } }));
+        const own = dirname(session.file), person = join(brain.root, '..', 'transcripts');
+        renameSync(own, person);
+        await brain.engine.setConfig('dream.synthesize.session_corpus_dir', person);
+        const keptFor = async (why: string) => { await pass(KEYED.extraction); expect({ why, kept: existsSync(join(person, basename(session.file))) }).toEqual({ why, kept: true }); };
+        await keptFor('the directory is named in the database alone, so it can be the folder of a person');
+        names(person);
+        await keptFor('the person chose the directory in config.json, so it holds their own files');
+        renameSync(person, own);
+        await brain.engine.setConfig('dream.synthesize.session_corpus_dir', own);
+        names(own);
         const records = [CORPUS_FAILURE_SUFFIX, '.progress'].map(suffix => session.file + suffix).filter(path => existsSync(path)).map(path => [path, readFileSync(path, 'utf8')] as const);
         const [{ incarnation }] = await brain.engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'") as [{ incarnation: string }];
         for (const [path, text] of records) writeFileSync(path, text.replaceAll(incarnation, randomUUID()));

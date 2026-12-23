@@ -89,8 +89,8 @@ for (const kind of testBackends()) {
     beforeEach(async () => {
       await engine.executeRaw('DELETE FROM facts');
       home = mkdtempSync(join(tmpdir(), 'gbrain-dropped-cmd-'));
-      dir = join(home, 'corpus');
-      mkdirSync(dir);
+      dir = join(home, '.gbrain', 'transcripts', 'corpus'); // gbrain's own folder, the only one it deletes from (#13401)
+      mkdirSync(dir, { recursive: true });
       await engine.setConfig('dream.synthesize.session_corpus_dir', dir);
       configureGateway({ env: { ANTHROPIC_API_KEY: 'test-key' } });
       sent = [];
@@ -415,11 +415,25 @@ for (const kind of testBackends()) {
       expect(check.details?.corpus_dropped_commands).toEqual({ files: 1, messages: 2, unchecked: 0 });
       expect(check.message).toContain('1 session file(s) hold 2 message(s) typed after a slash command');
       expect(check.message).toContain('gbrain sweep --read-dropped-commands');
+      expect(check.message).toContain('kept past the corpus retention');
       expect((check as { fix?: unknown }).fix).toMatchObject({ argv: ['gbrain', 'sweep', '--read-dropped-commands', '--apply'], consent: ['paid'] });
       expect(sent).toEqual([]);
       await cli('--discard-dropped-commands', '--apply');
       const after = await doctor();
       expect([after.status, after.details?.corpus_dropped_commands]).toEqual(['ok', undefined]);
+    });
+
+    test('in a folder the user chose, doctor counts such files without calling them kept, and the command reads them', async () => {
+      dir = join(home, 'my-notes');
+      mkdirSync(dir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', dir);
+      const file = oldBuild('a.txt', session(slash('note', SAID)));
+      const check = await doctor();
+      expect(check.details?.corpus_dropped_commands).toEqual({ files: 1, messages: 1, unchecked: 0 });
+      expect(check.message).toContain('gbrain sweep --read-dropped-commands');
+      expect(check.message).not.toContain('kept past the corpus retention');
+      expect((await cli('--read-dropped-commands', '--apply')).json.outcome).toMatchObject({ turns: 1, facts_inserted: 1, left: [] });
+      expect(existsSync(file)).toBe(true);
     });
 
     test('the conversation archive page of the same session holds the dropped text, but saves no fact from it', async () => {

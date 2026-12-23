@@ -73,8 +73,8 @@ file as extracted. Such files are kept past the corpus retention until that
 text has been read or released. --read-dropped-commands lists the files,
 the model calls and an estimate of the cost, and calls no model; --apply
 reads only those messages (paid). --discard-dropped-commands --apply says
-the text can go: nothing is read, and the files are deleted at the normal
-retention again.
+the text can go: nothing is read, and the normal retention applies to the
+files again.
 
 Exit codes: 0 = success or partial (see "skipped" in the report);
 1 = total failure (every pass errored). Local-only; never runs over MCP.
@@ -262,7 +262,7 @@ async function runDroppedCommands(engine: BrainEngine, args: string[]): Promise<
   } else if (outcome) {
     console.log(read
       ? `Read ${outcome.turns} message(s) with ${outcome.model_calls} model call(s): ${outcome.facts_inserted} new fact(s), ${outcome.facts_duplicate} already known.`
-      : `Released ${outcome.turns} message(s); their files are deleted at the normal retention.`);
+      : `Released ${outcome.turns} message(s); the normal retention applies to their files again.`);
     for (const l of outcome.left) console.log(`  still kept: ${l.file} (${l.reason})`);
   }
   if (refused || (outcome && outcome.turns === 0 && outcome.left.length)) setCliExitVerdict(1);

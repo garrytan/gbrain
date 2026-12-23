@@ -3,8 +3,8 @@
  * untried one goes at. SessionEnd's cleanup cannot do that: the setting is in the database, which the hook never opens.
  *
  * Deleting is final, so only a file that is certainly this brain's own capture goes. A corpus directory may be shared with
- * a brain that still reads, and the database may name a person's own folder. One with slash-command text an earlier gbrain
- * left out stays until the owner lets it go (#13131).
+ * a brain that still reads, and a folder the user chose holds their own files, so nothing goes there (#13401). One with
+ * slash-command text an earlier gbrain left out stays until the owner lets it go (#13131).
  */
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -13,7 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 import { CORPUS_UNINGESTED_RETENTION_FACTOR, corpusFileStarted, corpusRetentionDays, corpusSpoolDir, holdsDroppedCommandText, readCorpusFailure, readCorpusProgressFile } from './corpus-segments.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { acquireCorpusClaim, CORPUS_CLAIM_SUFFIX } from '../sweep.ts';
-import { resolveCorpusFileSource } from './corpus-source.ts';
+import { isOwnCorpusFolder, resolveCorpusFileSource } from './corpus-source.ts';
 
 /** The brain that read a part of `full`, or tried to; null when nothing says so, or while a run may still be reading it. */
 function reader(full: string): string | null {
@@ -26,7 +26,7 @@ export async function releaseStartedTranscripts(engine: BrainEngine, dir: string
   const cfg = loadConfig();
   const configured = cfg?.dream?.synthesize?.session_corpus_dir;
   const captured = configured && isAbsolute(configured) ? configured : join(configDir(), 'transcripts', 'corpus');
-  if (resolve(captured) !== resolve(dir)) return;
+  if (resolve(captured) !== resolve(dir) || !isOwnCorpusFolder(dir, configDir())) return;
   const ceiling = corpusRetentionDays(cfg) * CORPUS_UNINGESTED_RETENTION_FACTOR * 24 * 60 * 60 * 1000;
   for (const [location, base] of [['spool', corpusSpoolDir(dir)], ['legacy', dir]] as const) {
     if (!existsSync(base)) continue;
