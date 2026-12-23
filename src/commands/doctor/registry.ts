@@ -38,6 +38,7 @@ import {
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
+import { relayParentCardsEntry } from './checks/relay-parent-cards.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -171,6 +172,7 @@ import { behaviorChangesEntry } from './checks/behavior-changes.ts';
 import { fenceIntegrityEntry } from './checks/fence-integrity.ts';
 import { mcpRequestLogRetentionEntry } from './checks/mcp-request-log.ts';
 import { storageManifestEntry } from './checks/storage-manifest.ts';
+import { librariesDoctorEntry } from './checks/libraries.ts';
 import { outsideContentFencesEntry } from './checks/outside-content-fences.ts';
 import { dbAheadOfGitEntry } from './checks/db-ahead-of-git.ts';
 import { gitIndexLagEntry } from './checks/git-index-lag.ts';
@@ -199,6 +201,7 @@ import { renameIdentityDowngradesEntry } from './checks/rename-identity-downgrad
 import { legacySlugSpellingsEntry } from './checks/legacy-slug-spellings.ts';
 import { unindexedFilesEntry } from './checks/unindexed-files.ts';
 import { syncLandingGapsEntry } from './checks/landing-gaps.ts';
+import { claimedFolderSyncEntry } from './checks/claimed-folder-sync.ts';
 import { derivedOriginParkedEntry, purgeParkedPagesEntry } from './checks/purge-parks.ts';
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
@@ -253,6 +256,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
   mountPathBoundaryEntry,
+  relayParentCardsEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
   providerConsentEntry,
@@ -414,6 +418,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   legacySlugSpellingsEntry,
   purgeParkedPagesEntry,
   derivedOriginParkedEntry,
+  claimedFolderSyncEntry,
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,
@@ -439,6 +444,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   mcpRequestLogRetentionEntry,
   // GST-1943: the storage shelf: cards failing the card schema, interim records not adopted, a hosted shelf directory gone.
   storageManifestEntry,
+  librariesDoctorEntry,
   // GST-2731: facts pages (type: facts) with fact lines that carry no date (read-only; the fix asks the user for the dates).
   factsPagesEntry,
   // GST-2988 PR 3: secret store entries, backups, keys and escrow, spool, held-back commits and side refs (read-only).

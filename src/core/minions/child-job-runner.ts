@@ -66,6 +66,7 @@ import {
   type ChildCleanupSnapshot,
   reconstructHandlerError,
   type ChildCliInvocation,
+  markWorkerShutdown,
 } from './job-isolation.ts';
 
 /** Pre-exec spawn failure — infrastructure, not a job defect. executeJob
@@ -124,6 +125,12 @@ const PER_JOB_ABORT_REASONS = new Set<string>([
   ABORT_REASON_LOCK_LOST,
   ABORT_REASON_LOCK_RENEWAL_FAILED,
 ]);
+
+/** #13122: a cancel, a lost lock and a worker shutdown all reach the child as SIGTERM; only a shutdown with no per-job abort counts. */
+function stopIsWorkerShutdown(opts: Pick<RunJobInChildOpts, 'abortSignal' | 'shutdownSignal'>): boolean {
+  const reason = opts.abortSignal.reason instanceof Error ? opts.abortSignal.reason.message : String(opts.abortSignal.reason);
+  return opts.shutdownSignal.aborted && !(opts.abortSignal.aborted && PER_JOB_ABORT_REASONS.has(reason));
+}
 
 export interface RunJobInChildOpts {
   jobId: number;
@@ -380,14 +387,14 @@ async function runJobChildProcess(opts: RunJobInChildOpts): Promise<unknown> {
       finishTermination();
     }
   };
-  const onAbort = (): void => terminate();
-  const onShutdown = (): void => terminate();
+  let rssStop: ChildRssLimitError | null = null;
+  const onAbort = (): void => { markWorkerShutdown(resultPath, rssStop === null && stopIsWorkerShutdown(opts)); terminate(); };
+  const onShutdown = onAbort;
   if (opts.abortSignal.aborted) onAbort();
   else opts.abortSignal.addEventListener('abort', onAbort, { once: true });
   if (opts.shutdownSignal.aborted) onShutdown();
   else opts.shutdownSignal.addEventListener('abort', onShutdown, { once: true });
-  let rssStop: ChildRssLimitError | null = null;
-  const rssTimer = watchChildRss(opts, child.pid, processGroups, () => termed, error => { rssStop = error; terminate(); });
+  const rssTimer = watchChildRss(opts, child.pid, processGroups, () => termed, error => { rssStop = error; onAbort(); });
 
   console.log(
     `[isolation] job ${opts.jobId} (${opts.jobName}) child pid ${child.pid ?? '?'} spawned`,

@@ -890,6 +890,7 @@ export async function submitAutoDrains(
 /** The remediation plan autopilot routes on (brain score + doctor/onboard recommendations); score null when health is degraded. */
 async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonMode: boolean) {
   const { computeRecommendations, embeddingProviderConfigured, HOSTED_EMBED_KEY_CONFIG, chatApiKeyConfigured } = await import('../core/brain-score-recommendations.ts');
+  const { savedProviderKeys } = await import('../core/ai/saved-provider-keys.ts');
   const health = await readTickHealth(engine, jsonMode);
   if (!health) return { health, score: null, plan: [], estTotal: 0 };
   const score = health.brain_score;
@@ -923,7 +924,7 @@ async function computeAutopilotPlan(engine: BrainEngine, repoPath: string, jsonM
     embeddingModel,
     embeddingProviderConfigured: embeddingProviderConfigured(embeddingModel, (envVar) => {
       const cfgField = HOSTED_EMBED_KEY_CONFIG[envVar];
-      return !!(process.env[envVar] || (cfgField ? embedKeyCfg[cfgField] : undefined));
+      return !!(process.env[envVar] || (cfgField ? embedKeyCfg[cfgField] : undefined) || savedProviderKeys()[envVar]);
     }),
     // #3944: env + FILE plane via the shared helper — the same probe
     // doctor's loadRecommendationContext uses. Reading the DB plane

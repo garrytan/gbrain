@@ -80,6 +80,13 @@ function classifySymlink(linkPath: string, relPath: string, gitRoot: string): Cl
   return hold('file_unreadable', isWithinRoot(target, rootReal) ? 'symlink_in_repo' : 'symlink_outside_root', relPath);
 }
 
+/** True when `relPath` is a regular file on disk with the bytes HEAD has at exactly that path. */
+export function isUnchangedSinceHead(root: string, relPath: string): boolean {
+  if (classifyClassicFile(root, relPath) !== null) return false;
+  const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(gitRead(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([relPath])]) ?? '')?.[1];
+  return blob !== undefined && gitRead(root, ['hash-object', '--', relPath])?.trim() === blob;
+}
+
 /** A committed file missing on disk: skip_worktree when the index marks it so (or cannot be read, fail-closed), deleted_locally otherwise; null when HEAD has no blob there. */
 function absentFromWorktree(root: string, relPath: string): ClassicFileHold | null {
   const tree = gitRead(root, ['ls-tree', '-z', 'HEAD', '--', ...literalPathspecs([relPath])]);
