@@ -1,7 +1,7 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { factsFenceView, FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult, type ParsedFact } from './facts-fence.ts';
-import { fenceRewriteWarnings } from './fence-shared.ts';
+import { FenceRewriteRefusal, fenceRewriteWarnings } from './fence-shared.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { bodyUnread, fenceBody, pageBodyOverCeilingError } from './page-body/page-shape.ts';
 import { segmentedFactsFenceView } from './page-body/segment-facts.ts';
@@ -14,7 +14,7 @@ import { locateOutsideCode, protectedRegions } from './fence-scan.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { PROTECTED_PAIRS, renderFactsRegion } from './remote-body.ts';
 import { isInt4RowRef } from './facts/supersede-resolve.ts';
-import { addFactRow, factsTableHoldsText } from './facts/fence-in-place.ts';
+import { addFactRow } from './facts/fence-in-place.ts';
 
 const factsDefect = (body: string, section: FenceSection, slug: string) =>
   scanCanonicalFences(section === 'body' ? { slug, compiled_truth: body } : { slug, compiled_truth: '', timeline: body }).defects.find(defect => defect.fence === 'facts');
@@ -271,37 +271,39 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
 }
 
 /**
- * Puts back the facts a restore withheld that a file leaves out or rewords: they stay on their page until the owner decides.
- * A row with the same words from another source is another row. A table that no row can go into refuses the file.
+ * Puts back the facts a restore withheld that a file leaves out or changes: they stay on their page until the owner decides.
+ * Every row of the file stays as it is. A withheld row whose number the file gives to another row, in either section, gets
+ * the next free one. A table that cannot take a row refuses the file.
  */
 export async function keepWithheldRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page | null): Promise<void> {
   if (!existing) return;
   const { readWithheldStatements } = await import('./belief/closed-sources.ts'), stored = fenceBody(existing), columns = ['compiled_truth', 'timeline'] as const;
   const withheld = new Set((await readWithheldStatements(engine, existing.source_id, Object.values(stored))).map(claim => claim.trim()));
-  if (withheld.size) for (const column of columns) {
-    const read = (text: string) => parseAllFactsFencesFor(text, { slug }).facts, here = read(parsed[column]);
-    const missing = read(stored[column]).filter(f => !f.active && withheld.has(f.claim.trim())
-      && !here.some(i => i.claim.trim() === f.claim.trim() && (i.rowNum === f.rowNum || i.source === f.source && i.context === f.context)));
-    if (!missing.length) continue;
-    // A row number is the page's, not the table's: one another row has now is not used twice.
-    const incoming = parseFactsFenceFor(parsed[column], { slug }), beside = factsTableHoldsText(parsed[column], { slug });
-    const taken = new Set([...columns.flatMap(c => read(parsed[c])), ...missing].map(f => f.rowNum)), used = new Set(columns.flatMap(c => read(parsed[c])).map(f => f.rowNum));
-    if (!beside) for (const f of incoming.facts) used.delete(f.rowNum); // the merge below moves that row, and the withheld one keeps its number
-    const facts = missing.map(fact => {
-      const rowNum = used.has(fact.rowNum) ? Math.max(...taken) + 1 : fact.rowNum;
-      taken.add(rowNum);
-      used.add(rowNum);
-      return { ...fact, rowNum };
+  if (!withheld.size) return;
+  const rows = (text: string) => parseAllFactsFencesFor(text, { slug }).facts;
+  const { preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
+  /** Everything a row says but its number. A table that is written again keeps two digits of a confidence. */
+  const says = (row: ParsedFact) => JSON.stringify(Object.entries({ ...row, rowNum: 0, confidence: row.confidence.toFixed(2) }).filter(([, value]) => value !== undefined).sort());
+  const missing: Record<typeof columns[number], ParsedFact[]> = { compiled_truth: [], timeline: [] };
+  for (const column of columns) {
+    // What the file's rows say once this import has crossed out the withdrawn ones, as the stored rows are.
+    const here = rows(await preserveWithdrawnFenceRows(engine, existing.source_id, parsed[column], slug)).map(says);
+    missing[column] = rows(stored[column]).filter(f => {
+      if (f.active || !withheld.has(f.claim.trim())) return false;
+      const at = here.indexOf(says(f));
+      if (at !== -1) here.splice(at, 1);
+      return at === -1;
     });
-    if (beside) {
-      for (const fact of facts) parsed[column] = addFactRow(parsed[column], fact, { slug });
-      continue;
-    }
-    const merge = restoreHiddenFactRows(incoming, { facts, warnings: [] }, new Set(facts.map(f => f.rowNum)), Math.max(...taken));
-    if (!merge) {
+  }
+  const used = new Set(columns.flatMap(column => rows(parsed[column])).map(f => f.rowNum));
+  let last = Math.max(0, ...used, ...columns.flatMap(column => missing[column]).map(f => f.rowNum));
+  for (const column of columns) for (const fact of missing[column]) {
+    const rowNum = used.has(fact.rowNum) ? ++last : fact.rowNum;
+    used.add(rowNum);
+    try { parsed[column] = addFactRow(parsed[column], { ...fact, rowNum }, { slug }); } catch (error) {
+      if (!(error instanceof FenceRewriteRefusal)) throw error;
       const section = column === 'timeline' ? 'timeline' as const : 'body' as const;
-      throw fenceOperationError(factsDefect(parsed[column], section, slug) ?? { fence: 'facts', section, reason: hasRepeatedFactsFenceMarker(parsed[column]) ? 'repeated_marker' : 'unparseable', rows: [], columns: [], line: null }, slug, existing.source_id);
+      throw fenceOperationError(factsDefect(parsed[column], section, slug) ?? { fence: 'facts', section, reason: 'unparseable', rows: [], columns: [], line: null }, slug, existing.source_id);
     }
-    parsed[column] = replaceOrInsertFactsFence(parsed[column], renderFactsTable(merge.merged));
   }
 }
