@@ -639,7 +639,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   }
   // GST-2766: an owner purge a park held is recorded apart from the park, so the carry clearing the park never drops it.
   await releaseStaleHolds(engine);
-  for (const park of await readDerivedOriginParks(engine)) if (park.held_request_id) await recordOwedPurge(engine, park.page_id, park.held_request_id);
+  for (const park of await readDerivedOriginParks(engine)) if (park.held_request_id && park.held_deleted_us) await recordOwedPurge(engine, park.page_id, park.held_request_id);
   await pruneOwedPurges(engine);
   const owed = new Set((await readOwedPurges(engine)).map(record => record.page_id));
   const carried = await (await import('../repair/origin-carry.ts')).carryPrivateBeforePurge(engine, olderThanHours, carryOnly);
@@ -665,7 +665,7 @@ export async function finishOrderedPurges(engine: BrainEngine, olderThanHours: n
   assertPurgeAge(olderThanHours);
   await releaseStaleHolds(engine);
   const ids = new Set([...(await readOwedPurges(engine)).map(record => record.page_id),
-    ...(await readDerivedOriginParks(engine)).filter(park => park.held_request_id).map(park => Number(park.page_id))]);
+    ...(await readDerivedOriginParks(engine)).filter(park => park.held_request_id && park.held_deleted_us).map(park => Number(park.page_id))]);
   if (!ids.size) {
     // A purge an earlier version left pending still gets its receipt read.
     const deferral = await managedPersistenceEnabled(engine) ? await DreamWriteDeferralPass.start(engine, 'purge', true) : null;

@@ -109,12 +109,32 @@ for (const backend of testBackends()) {
       }, options);
     }, 300_000);
 
+    test('keeps a page deleted later when the ordered purge that was held never deleted it', async () => {
+      await managedBrain(async brain => {
+        const { engine, root } = brain;
+        await call(brain, 'put_page', { slug: 'notes/origin', content: '---\ntitle: Origin\ntype: note\nvisibility: private\n---\nPrivate origin.' });
+        const stale = (await engine.readPageSnapshot('notes/origin', { sourceId: 'default' }))!.revision;
+        await call(brain, 'put_page', { slug: 'notes/origin', content: '---\ntitle: Origin\ntype: note\nvisibility: private\n---\nNewer text.' });
+        await call(brain, 'put_page', { slug: 'notes/derived', content: '---\ntitle: Derived\ntype: note\nvisibility: world\nderived_from: [notes/origin.md]\n---\nFrom the origin.' });
+        const failing = spyOn(preparedMaintenance, 'publishMaintenancePages').mockImplementation(async () => { throw new Error('forced label failure'); });
+        try { await expect(call(brain, 'delete_page', { slug: 'notes/origin', purge: true, expected_revision: stale })).rejects.toThrow(); } finally { failing.mockRestore(); }
+        expect((await stored(engine, 'notes/origin')).live).toBe(1);
+        await call(brain, 'put_page', { slug: 'notes/origin', content: `---\ntitle: Origin\ntype: note\nvisibility: private\n---\n${MINE}` });
+        await call(brain, 'delete_page', { slug: 'notes/origin' });
+        await age(engine, 'notes/origin', 5000);
+        await call(brain, 'put_page', { slug: 'notes/derived', content: '---\ntitle: Derived\ntype: note\nvisibility: private\nderived_from: [notes/origin.md]\n---\nFrom the origin.' });
+        for (let night = 0; night < 3; night++) expect((await nightly(engine, root, managed)).details).toMatchObject({ purged_pages_count: 0 });
+        expect(await stored(engine, 'notes/origin')).toMatchObject({ rows: 1, live: 0, body: expect.stringContaining(MINE) });
+      }, options);
+    }, 300_000);
+
     test('concept synthesis replaces a hidden concept only when its record of writers names jobs alone', async () => {
       const records: Array<[string, string | null]> = [
         ['a job', null],
         ['no record', `UPDATE pages SET write_origin = NULL WHERE slug = $1`],
         ['another writer', `UPDATE pages SET write_origin = '{"channel":"cli:put_page"}'::jsonb WHERE slug = $1`],
         ['another writer in a version', `UPDATE page_versions SET write_origin = '{"channel":"cli:put_page"}'::jsonb WHERE page_id = (SELECT id FROM pages WHERE slug = $1)`],
+        ['no record in a version', `UPDATE page_versions SET write_origin = NULL WHERE page_id = (SELECT id FROM pages WHERE slug = $1)`],
       ];
       for (const [writer, sql] of records) await managedBrain(async brain => {
         const { engine, ctx, root } = brain;

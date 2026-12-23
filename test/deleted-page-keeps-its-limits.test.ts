@@ -222,4 +222,63 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect((await at.labels(REPORT)).visibility).toBeUndefined();
     expect(await at.reads(REPORT)).toBe(false);
   }), 240_000);
+
+  for (const next of ['open', 'private'] as const) test(`${on}: a new page (${next}) under the deleted name, deleted and restored, opens nothing that was closed`, () => brainWith(async at => {
+    const { engine } = at;
+    await call(at, 'put_page', { slug: REPORT, content: note('One', 'open', 'canaryreport') });
+    await put(at.ctx, PERSON, 'Alice.', 'person');
+    await madeFrom(engine, REPORT, BOARD);
+    await unmanagedWhile(engine, true, async () => {
+      const id = async (slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+      await engine.addTimelineEntry(PERSON, { date: '2026-04-20', summary: 'canarytimeline entry', source: 'test' }, { sourceId: 'default' });
+      const [entry] = await engine.executeRaw<{ id: number }>("SELECT id FROM timeline_entries WHERE summary LIKE 'canary%'");
+      await recordDerivationInputs(engine, { table: 'timeline_entries', id: Number(entry!.id), sourceId: 'default' }, [{ table: 'pages', id: await id(BOARD) }]);
+    });
+    const hidden = async () => (await engine.executeRaw("SELECT 1 FROM needs_rederive WHERE derived_table = 'timeline_entries'")).length;
+    await gone(at, 'private');
+    await at.age();
+    await night(at, managed);
+    expect({ page: await at.reads(REPORT), hidden: await hidden() }).toEqual({ page: false, hidden: 1 });
+    await call(at, 'put_page', { slug: BOARD, content: note('New board', next, 'Another board.') });
+    await unmanagedWhile(engine, !managed, () => call(at, 'delete_page', { slug: BOARD }));
+    if (next === 'private') { await at.age(); await night(at, managed); }
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
+    await night(at, managed);
+    expect({ page: await at.reads(REPORT), hidden: await hidden() }).toEqual({ page: false, hidden: 1 });
+  }), 240_000);
+
+  for (const nights of [1, 2]) test(`${on}: a run that stopped right after it wrote a label loses nothing: a restore ${nights === 1 ? 'before' : 'after'} the next night opens the page again`, () => brainWith(async at => {
+    const { engine } = at;
+    await call(at, 'put_page', { slug: REPORT, content: '---\ntitle: One\ntype: note\nreadable_by: [bob-example, owner-example]\n---\ncanaryreport' });
+    await madeFrom(engine, REPORT, BOARD);
+    await gone(at, 'readers');
+    await at.age();
+    const set = engine.setConfig;
+    let saves = 0;
+    engine.setConfig = async function (this: BrainEngine, key: string, value: string) {
+      if (key.startsWith('purge.closed_deletions.page.') && ++saves === 2) throw new Error('connection lost');
+      return set.call(this, key, value);
+    } as typeof engine.setConfig;
+    try { await night(at, managed); } finally { engine.setConfig = set; }
+    expect(saves).toBe(2);
+    expect(await at.labels(REPORT)).toEqual({ visibility: 'private', readable_by: [] });
+    if (nights === 2) await night(at, managed);
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
+    expect(await at.labels(REPORT)).toEqual({ visibility: undefined, readable_by: ['bob-example', 'owner-example'] });
+    expect(await at.reads(REPORT)).toBe(true);
+  }), 240_000);
+
+  test(`${on}: a page that names a deleted page and a private one is closed once only the deleted one hides it`, () => brainWith(async at => {
+    const { engine } = at, OTHER = 'meetings/other';
+    await call(at, 'put_page', { slug: OTHER, content: note('Other', 'private', 'The other board.') });
+    await call(at, 'put_page', { slug: REPORT, content: `---\ntitle: One\ntype: note\nderived_from: [${BOARD}, ${OTHER}]\n---\ncanaryreport` });
+    await gone(at, 'private');
+    await at.age();
+    await night(at, managed);
+    await call(at, 'put_page', { slug: OTHER, content: note('Other', 'open', 'The other board.') });
+    await night(at, managed);
+    await call(at, 'put_page', { slug: BOARD, content: note('New board', 'open', 'canarynew page') });
+    expect(await at.reads(BOARD)).toBe(true);
+    expect(await at.reads(REPORT)).toBe(false);
+  }), 240_000);
 }

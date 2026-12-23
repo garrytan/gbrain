@@ -98,7 +98,7 @@ const DELETED_US = `floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::tex
  * timeline, a file other than `<slug>.md`, dated link transitions, an attached raw_data payload, a person's decision on an
  * edge proposal (rejected, undone or reverted), an entity identity, a guest mark or promotion, and a sealed secret original the purge would delete with the page
  * (one also recorded on another page or a commit survives it and holds nothing). `text`: the page's last text does not name
- * a job as its writer, or a version names someone else; an unknown writer counts as the owner.
+ * a job as its writer, or a version does not; an unknown writer counts as the owner.
  */
 const STATED_SQL = `SELECT array_remove(ARRAY[
   CASE WHEN EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $2 AND (f.entity_slug = $3 OR f.source_markdown_slug = $3) AND NOT ${extractedFromPageSql('f', '$3')}) THEN 'facts' END,
@@ -133,7 +133,7 @@ const STATED_SQL = `SELECT array_remove(ARRAY[
   CASE WHEN EXISTS (SELECT 1 FROM page_label_guards g WHERE g.page_id = $1) OR EXISTS (SELECT 1 FROM pages p WHERE p.id = $1
     AND p.frontmatter ?| $5::text[]) THEN 'labels' END,
   CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.id = $1 AND coalesce(p.write_origin->>'channel', '') NOT LIKE 'derive:%')
-    OR EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = $1 AND v.write_origin->>'channel' NOT LIKE 'derive:%') THEN 'text' END
+    OR EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = $1 AND coalesce(v.write_origin->>'channel', '') NOT LIKE 'derive:%') THEN 'text' END
 ], NULL) AS kinds,
   (SELECT ${boundedBodyPrefixSql('p')} FROM pages p WHERE p.id = $1) AS lead, (SELECT p.body_storage = 'segmented' FROM pages p WHERE p.id = $1) AS segmented`;
 
