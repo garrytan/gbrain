@@ -33,6 +33,7 @@ import { describeMode, parseEnforcementMode, readEnforcement, setEnforcement, un
 import { approveAction, describeEffect } from '../core/policy/approvals.ts';
 import { checkPolicy, describePolicy, stateFix } from '../core/policy/check.ts';
 import { confirmRequiredError, terminalAuthorityProblem } from '../core/policy/authority.ts';
+import { visibleJson, visibleText } from '../core/policy/visible-text.ts';
 
 export function usage(): string {
   return [
@@ -165,7 +166,8 @@ async function republish(engine: BrainEngine): Promise<void> {
 export async function runPolicy(engine: BrainEngine, args: string[]): Promise<void> {
   const [sub, ...rest] = args;
   const json = rest.includes('--json');
-  const out = (value: unknown, text: string) => console.log(json ? JSON.stringify(value, null, 2) : text);
+  /** Each entry of a list prints on one line; a string is split into its lines. */
+  const out = (value: unknown, text: string | string[]) => console.log(json ? visibleJson(value) : (typeof text === 'string' ? text.split('\n') : text).map(visibleText).join('\n'));
   if (!sub || sub === '--help' || sub === '-h' || sub === 'help') { console.log(usage()); return; }
   try {
     switch (sub) {
@@ -191,7 +193,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const rules = [...(await startingRules(engine, scope)).filter(x => x.id !== r.id), r];
         const result = await applyPolicyChange(engine, { scope, rules, change: describeRule(r), preset: keptPreset((await resolvePolicy(engine, scope)).approval, r.id) });
         await republish(engine);
-        out(result, result.status === 'unchanged' ? 'No change: that rule is already in force.' : `Rule in force: ${describeRule(r)} (revision ${result.revision}).`);
+        out(result, [result.status === 'unchanged' ? 'No change: that rule is already in force.' : `Rule in force: ${describeRule(r)} (revision ${result.revision}).`]);
         return;
       }
       case 'edit': {
@@ -215,7 +217,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const to = flag(rest, '--to');
         if (to !== undefined && !isRecipientClass(to)) throw opError('invalid_params', `--to must be self, household, known or new, not ${to}.`, 'Pass --to self|household|known|new.');
         const answer = await checkPolicy(engine, { verb, amount: amountOf(rest), merchant: flag(rest, '--merchant'), to }, ['owner', 'company'], { usage: usageLookup(engine, ledgerReader(false), new Date()) });
-        out(answer, `${answer.decision}${answer.rule_id ? ` (rule ${answer.rule_id}, ${answer.scope})` : ''}: ${answer.reason}${(answer.budgets ?? []).map(b => `\n${b.rule_id}: ${b.advice}`).join('')}${answer.fix ? `\nNote: ${answer.fix.why}` : ''}`);
+        out(answer, [`${answer.decision}${answer.rule_id ? ` (rule ${answer.rule_id}, ${answer.scope})` : ''}: ${answer.reason}`, ...(answer.budgets ?? []).map(b => `${b.rule_id}: ${b.advice}`), ...(answer.fix ? [`Note: ${answer.fix.why}`] : [])]);
         return;
       }
       case 'show': {
@@ -230,14 +232,14 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         }
         await republish(engine);
         const view = await describePolicy(engine, scopes);
-        out(view, served.map(p => {
+        out(view, served.flatMap((p, i) => {
           const fix = stateFix(p);
-          return [`${p.scope} policy (${POLICY_SLUGS[p.scope]}): ${p.state}${p.served_revision ? `, serving revision ${p.served_revision}` : ''}`,
+          return [...(i ? [''] : []), `${p.scope} policy (${POLICY_SLUGS[p.scope]}): ${p.state}${p.served_revision ? `, serving revision ${p.served_revision}` : ''}`,
             ...(p.authoritative ? renderPolicyFence(p.rules).split('\n').slice(1, -1) : []),
             ...(p.approval ? [`Approved by ${p.approval.proof.by} (${p.approval.proof.method}) at ${p.approval.proof.at}: ${p.approval.change}`,
-              `Preset: ${p.approval.preset ? `${p.approval.preset.name} (version ${p.approval.preset.version}), with ${p.rules.length - p.approval.preset.rule_ids.length} user rule(s)` : 'none (user rules only)'}`] : []),
-            ...(fix ? [`Next: ${fix.argv?.join(' ') ?? ''} (${fix.why})`] : [])].join('\n');
-        }).join('\n\n'));
+              `Preset: ${p.approval.preset ? `${p.approval.preset.name} (version ${p.approval.preset.version}), with ${p.approval.rules.length - p.approval.preset.rule_ids.length} user rule(s)` : 'none (user rules only)'}`] : []),
+            ...(fix ? [`Next: ${fix.argv?.join(' ') ?? ''} (${fix.why})`] : [])];
+        }));
         return;
       }
       case 'status': {
@@ -252,7 +254,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
             fetches === null ? 'The MCP request log could not be read, so the last fetch per client is unknown.'
               : fetches.length ? 'Last fetched by:' : 'No client has fetched the policy over MCP yet.',
             ...(fetches ?? []).map(f => `  ${f.client}: ${f.operation} at ${f.last_fetched}`),
-            'Harness policy hooks on this machine:', ...enforcedBy.map(h => `  ${h.harness}: ${h.state}${h.last_seen ? `, last ran ${h.last_seen}` : ''}`)].join('\n'));
+            'Harness policy hooks on this machine:', ...enforcedBy.map(h => `  ${h.harness}: ${h.state}${h.last_seen ? `, last ran ${h.last_seen}` : ''}`)]);
         return;
       }
       case 'enforce': {
@@ -268,7 +270,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         if (!id) throw opError('invalid_params', 'approve needs the approval id from policy_approval_required.', 'Run gbrain policy approve <approval_id>.');
         const record = await approveAction(engine, id);
         const retry = record.op.startsWith('hook:') ? 'The agent can retry now: the same tool call, once.' : `The agent can retry the same call with approval_id ${record.id} now.`;
-        out({ approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until }, `Approved ${record.op} (${describeEffect(record.effect)}) once, until ${record.valid_until}. ${retry}`);
+        out({ approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until }, [`Approved ${record.op} (${describeEffect(record.effect)}) once, until ${record.valid_until}. ${retry}`]);
         return;
       }
       case 'setup': {
@@ -276,7 +278,7 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const { resolveGbrainBin, absoluteGbrainBin } = await import('../core/gbrain-bin.ts');
         const opts = { harness: m.harnessOf(rest, null), preset: flag(rest, '--preset'), dryRun: rest.includes('--dry-run'),
           gbrainBin: absoluteGbrainBin(flag(rest, '--gbrain-bin') ?? resolveGbrainBin()), gbrainHome: process.env.GBRAIN_HOME?.trim() || undefined };
-        if (!json) process.stderr.write((await m.setupPlan(engine, opts)).join('\n') + '\n');
+        if (!json) process.stderr.write((await m.setupPlan(engine, opts)).map(visibleText).join('\n') + '\n');
         const result = await m.policySetup(engine, opts);
         out(result, m.describeSetup(result));
         if (!opts.dryRun && (result.protection === 'not_active' || result.protection === 'needs_retrust')) setCliExitVerdict(1);

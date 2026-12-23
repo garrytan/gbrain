@@ -14,6 +14,7 @@ import { userInfo } from 'node:os';
 import type { Action } from '../agent-output.ts';
 import { ownerWriteAgentMarker, promptLineStderr } from '../interaction.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { visibleText } from './visible-text.ts';
 import { reservedConfigWriteRefused, withReservedConfigWrite } from '../config-snapshot.ts';
 
 export const POLICY_APPROVAL_PREFIX = 'policy.approved.';
@@ -103,13 +104,13 @@ export function confirmRequiredError(argv: string[], problem: { reason: 'agent_m
 /**
  * Ask the owner to type the first CONFIRM_CODE_LENGTH characters of `digest`. Throws
  * policy_confirm_required (naming the marker or the missing terminal) when this process cannot
- * be the owner, or when the code is not typed.
+ * be the owner, or when the code is not typed. Each summary line prints on one line (visible-text.ts).
  */
 export async function confirmOnTerminal(opts: { argv: string[]; summary: string[]; digest: string; probe?: TerminalProbe; subject?: string; route?: string }): Promise<OwnerProof> {
   const problem = terminalAuthorityProblem(opts.probe);
   if (problem) throw confirmRequiredError(opts.argv, problem, '', opts.route);
   const code = opts.digest.slice(0, CONFIRM_CODE_LENGTH);
-  process.stderr.write(`${opts.summary.map(l => `  ${l}`).join('\n')}\n`);
+  process.stderr.write(`${opts.summary.map(l => `  ${visibleText(l)}`).join('\n')}\n`);
   const prompt = `Type ${code} to approve this ${opts.subject ?? 'agent policy change'} (anything else cancels): `;
   const answer = opts.probe?.readAnswer ? await opts.probe.readAnswer(prompt) : await promptLineStderr(prompt, { timeoutMs: 300_000 });
   if (answer?.trim().toLowerCase() !== code) throw confirmRequiredError(opts.argv, { reason: 'declined' }, '', opts.route);

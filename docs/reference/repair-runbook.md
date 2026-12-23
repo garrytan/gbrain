@@ -2258,41 +2258,71 @@ before running the apply.
 
 ### Atom fence rows
 
-A world atom carries the claim of a fence row its source page shows only to
-the owner when an older extraction read the whole page: a facts row whose
-`visibility` is not `world`, or a takes row whose holder is not `world`.
-Extraction now reads a page as a world reader sees it, so new atoms never
-carry such a row, but atoms already stored keep what they copied and a remote
-read returns it. `gbrain repair atom-fence-rows` finds them and, only when you
-apply it, makes them private. It is explicit-only and preview-bound, and
-nothing runs on upgrade.
+`gbrain repair atom-fence-rows` finds things gbrain wrote that other readers of
+the brain can open although they carry something those readers can't see on its
+source page: atoms, timeline events (`life/events/…`), open loops, saved think
+answers, drift reports and brainstorm pages. Only when you apply it, it hides
+them from other readers. It is explicit-only and preview-bound, and nothing
+runs on upgrade.
 
 ```bash
 gbrain doctor --only atom_fence_rows --json            # count per source; ok when none
-gbrain repair atom-fence-rows --source <id> --json     # preview: each atom, its source page, the row kinds and numbers, and a hash
+gbrain repair atom-fence-rows --source <id> --json     # preview: each item, where it came from, and a hash
 gbrain repair atom-fence-rows --source <id> --apply --expect <hash>
 ```
 
-An atom is listed when it is live, page-bound (`source_slug`), stamped
-`visibility: world`, and its title, body or `source_quote` contains (case and
-whitespace folded) the claim of such a row in any fence of its live source page
-a world reader does not see (a fence quoted in a code block included), unless
-the page's world text holds the same claim too. Claims shorter than 12 characters
-are not matched. The preview names each atom with its source page and the
-rows (`facts row 2`, `takes row 1`), never the row text, and changes nothing.
-A source page stored in segments is not read: its world atoms are counted as
-`origin_unread`.
+What is listed:
 
-The apply sets `visibility: private` on exactly the previewed set through a
-revision-bound put_page, which re-chunks and re-embeds each atom; remote reads
-and search stop returning it, local reads keep it. An atom whose revision,
-source page or matched rows changed since the preview reports
-`changed_since_preview` and is kept. `--apply` without `--expect` refuses
-with the preview and apply commands; a stale hash or another `--source`
-refuses with [`preview_changed`](#preview-changed).
+- **Atoms, timeline events and open loops** whose text contains (case and
+  whitespace folded) the claim of a facts row whose `visibility` is not `world`,
+  or of a takes row whose holder is not `world`, of the page they came from,
+  unless the rest of that page says the same. Claims shorter than 12 characters
+  are not matched. Saved versions count as text of their page, because a reader
+  of the page can read them too.
+- **Saved think answers, drift reports and brainstorm pages** that were made
+  from such a row or from a page other readers can't open.
 
-Cost: doctor and the preview read every world atom whose source page names a
-facts or takes fence, in pages of 500 by id, and each such source page once;
+A think answer, a drift report or a brainstorm page is also listed when one of
+its saved versions repeats such a row. A version that is itself private doesn't
+count.
+
+The preview names each item with its source page and the rows (`facts row 2`,
+`takes row 1`) or the stored rows it was made from (`takes #12`), never their
+text, and changes nothing. Three groups are counted and not changed:
+
+- `events_unmatched`: events and loops whose page holds such rows but that repeat
+  none of them word for word, saved answers and brainstorm pages made from such a
+  page that repeat none, and those whose inputs are gone or were never recorded. A model may have used other words, which no text match finds.
+  The preview names them. Read them if their pages are sensitive, and hide the
+  ones that give something away: set `visibility: private` on a page, or run
+  `gbrain loops hide <id>` for a loop.
+- `events_deleted`: deleted timeline events that carry such a row. Readers can
+  still ask for one with `include_deleted` until its purge, 30 days after
+  deletion by default. To hide it sooner, restore it, run the preview and apply,
+  then delete it again.
+- `origin_unread`: items whose source page is stored in segments and was not
+  read. These are only counted, not named.
+
+A claim that is short, that the page no longer holds, or whose row was forgotten
+or can't be parsed, isn't found at all. An
+event is also listed when its source page is deleted, because the event stays
+readable. Run the check again after `gbrain repair generations` releases or
+restores results.
+
+The apply hides exactly the previewed set. A page gets `visibility: private`
+through a revision-bound put_page, which re-chunks and re-embeds it; remote
+reads and search stop returning it, local reads keep it. An open loop is left out
+of what remote readers get, and `gbrain waiting` and `gbrain loops list` keep it.
+To undo it, set `visibility` back to `world` on a page or run
+`gbrain loops share <id>` for a loop. Run the check again after the apply:
+something written from an event or a page you just hid is listed only then. An
+item whose text, source page or matched
+rows changed since the preview reports `changed_since_preview` and is kept.
+`--apply` without `--expect` refuses with the preview and apply commands; a stale
+hash or another `--source` refuses with [`preview_changed`](#preview-changed).
+
+Cost: doctor and the preview read the items above in pages of 500 by id, with
+their saved versions, and each source page that holds a facts or takes table once;
 no model is called. Doctor bounds each statement at 120 seconds and reports
 the count as unknown when one overruns. Show the user the preview before
 running the apply.
@@ -2337,7 +2367,28 @@ once to an instant the preview and apply carry), `--key <owner>`
   `--mode release-held` supports both `atom` (`source_slug:`) and
   `chronicle_event` (`depth:`) keys (enforcing depth liveness, privacy
   non-widening, and operator-edit protection, and syncing
-  `chronicle_page_state`). Explicit page purge (`gbrain delete --purge`) and
+  `chronicle_page_state`). On a brain without a managed writer it also releases
+  a transcript's held dream synthesis (`--kind synthesis`, `transcript:` keys),
+  whose new pages are already live: it retires the pages they cover and moves
+  their files into `gbrain-released` inside the checkout's Git directory
+  (`files_moved_to`). gbrain never empties that folder; delete it yourself once
+  you don't need the files. It refuses the whole key (`changed_since_preview`) and retires
+  nothing when a page of the held result was edited or deleted since, in the
+  database or in a file that is not synced yet.
+  A release never retires or overwrites an atom or synthesis page that no longer
+  says what gbrain recorded, or that gbrain has no record of. The page stays
+  live and the outcome lists it under `kept_edited`; retire it yourself with
+  `gbrain delete <slug>` if you don't want it. The release is refused when an
+  edited page sits where the only new atom would go, and when the atoms' origin
+  page changed after the hold (the next extraction reads it again).
+  A retired page's file stays (`file_holds`) when it holds an unsynced, staged
+  or uncommitted edit, and the next sync brings that page back; it stays too when
+  the source is not a Git checkout.
+  On a brain older than the generation ledger the first release leaves every
+  earlier atom of that origin live with its old text and lists it under
+  `kept_edited`. Read each one next to the new atoms and delete the ones you
+  don't want. `--mode restore` undoes a release and
+  leaves the kept pages as they are. Explicit page purge (`gbrain delete --purge`) and
   managed expired-tombstone purges drop all page-origin holds owned by that
   page (fence, atom, chronicle_event, extracted_facts, and single-page holds)
   and their attempt counters.
