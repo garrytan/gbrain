@@ -63,6 +63,24 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
       defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
   }, run);
 }
+/**
+ * As `withAIInvocationGuard` with `inherit`, for a guard that needs a scarce slot besides the outer guard's hold. It
+ * answers null when none is free: the outer hold is then released at zero usage, `untilFree` waits with nothing held, and
+ * the attempt is admitted again from the start. So nobody waits for one of the two while holding the other.
+ */
+export function withAIInvocationSlot<T>(take: (call: AIInvocation) => Promise<AIInvocationPermit | null>, untilFree: () => Promise<void>, run: () => Promise<T>): Promise<T> {
+  const busy = new Error('no slot is free');
+  const once: AIInvocationGuard = async call => { const permit = await take(call); if (!permit) throw busy; return permit; };
+  return withAIInvocationGuard(once, () => {
+    const admit = guards.getStore()!;
+    return guards.run(async call => {
+      for (;;) {
+        try { return await admit(call); } catch (error) { if (error !== busy) throw error; }
+        await untilFree();
+      }
+    }, run);
+  }, { inherit: true });
+}
 export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>): Promise<T> {
   const parent = guards.getStore();
   return guards.run(async call => {

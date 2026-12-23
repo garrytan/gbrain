@@ -46,8 +46,8 @@ export function __setGroupPressureRetryMsForTests(ms: number | null): void {
 /**
  * How long a call of these jobs waits, before it is sent, for other jobs' live holds to settle (#13113). A page's
  * synopses are only in memory until it is done, so delaying its job pays for them again. The job's own calls in flight
- * do not count against the wait: they settle by themselves. A waiting call has no hold, so jobs never wait on each
- * other; it keeps its synopsis lease (60 s), so the wait leaves room for the call.
+ * do not count against the wait: they settle by themselves. A waiting call has neither a hold nor a synopsis lease,
+ * so jobs never wait on each other.
  */
 const PRESSURE_WAIT_MS: Record<string, number> = { contextual_reindex_per_chunk: 30_000 };
 let pressureWaitMs: number | null = null;

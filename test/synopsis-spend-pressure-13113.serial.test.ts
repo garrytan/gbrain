@@ -232,6 +232,41 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     expect({ calls, fallbackCalls }).toEqual({ calls: total, fallbackCalls: total });
   }, 60_000);
 
+  test('calls that wait for a provider slot hold no spend, so another job of the run can use the room', async () => {
+    await seed('notes/yankee-example');
+    const total = await chunkCount('notes/yankee-example');
+    const { spend, attempt, drop } = await claimed('notes/yankee-example', 1);
+    const other = await new MinionQueue(engine).add('sync', {}, { delay: 3_600_000 });
+    process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM = '1';
+    const slot = await acquireLease(engine, `contextual-synopsis:${MODEL}`, other.id, 1);
+    const key = `group:${spend.group_id}`;
+    const reservations = async () => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM mcp_spend_reservations WHERE budget_key = $1', [key]))[0]!.n);
+    const until = async (done: () => Promise<boolean>, ms = 3_000) => {
+      for (const end = Date.now() + ms; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 25))) if (await done()) return true;
+      return false;
+    };
+    const run = attempt(20_000);
+    try {
+      expect(await until(async () => await reservations() > 0)).toBe(true);
+      let room: { reservationId: string } | null = null;
+      const got = await until(async () => {
+        room = await reserveGroup(engine, { budgetKey: key, capCents: 100, estimatedCents: 100, estimateKnown: true, model: MODEL, provider: 'anthropic', jobId: other.id }).catch(() => null);
+        return room !== null;
+      });
+      expect({ got, calls }).toEqual({ got: true, calls: 0 });
+      await settle(engine, room!.reservationId, 0);
+    } finally {
+      await releaseLease(engine, slot.leaseId!);
+      const result = await run;
+      delete process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM;
+      expect(result).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+      await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [other.id]);
+      await drop();
+      await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/yankee-example'`);
+    }
+    expect(calls).toBe(total);
+  }, 60_000);
+
   test('once one chunk has settled the page at the title tier, its waiting calls are not sent or charged', async () => {
     await seed('notes/tango-example');
     expect(await chunkCount('notes/tango-example')).toBeGreaterThan(2);

@@ -63,7 +63,7 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
-import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationGuard, withAIInvocationPreflight } from './ai/invocation-guard.ts';
+import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationGuard, withAIInvocationPreflight, withAIInvocationSlot } from './ai/invocation-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -263,6 +263,9 @@ export type ReembedPageResult =
       detail: string;
     };
 
+/** `wait: false`: try once and answer null when no lease is free. `beforeTry` runs ahead of each try; what it throws ends the wait. */
+export interface SynopsisLeaseRequest { wait?: boolean; beforeTry?: () => void }
+
 export interface ReembedPageArgs {
   engine: BrainEngine;
   /** Page slug (within `sourceId`). */
@@ -299,7 +302,7 @@ export interface ReembedPageArgs {
    * src/core/minions/rate-leases.ts here; inline callers (import-file,
    * reindex command) pass undefined and rely on gateway-level retry.
    */
-  acquireSynopsisLease?: () => Promise<unknown>;
+  acquireSynopsisLease?: (opts?: SynopsisLeaseRequest) => Promise<unknown>;
   releaseSynopsisLease?: (lease?: unknown) => Promise<void>;
   /**
    * Intra-page per-chunk synopsis concurrency. 1 preserves the legacy
@@ -923,10 +926,10 @@ async function buildWrappedChunkText(opts: {
       // would race with the synopsis result. Audit-only.
     }
   };
-  const acquireLease = async () => {
-    if (!args.acquireSynopsisLease) return;
+  const acquireLease = async (request?: SynopsisLeaseRequest) => {
+    if (!args.acquireSynopsisLease) return true;
     try {
-      lease = await args.acquireSynopsisLease();
+      lease = await args.acquireSynopsisLease(request);
     } catch (err) {
       if (args.abortSignal?.aborted || isAbortError(err)) {
         throw new ChunkSynopsisPhase1Error({
@@ -937,19 +940,22 @@ async function buildWrappedChunkText(opts: {
       }
       throw err;
     }
-    leaseAcquired = true;
+    return leaseAcquired = !(request?.wait === false && lease === null);
   };
-  // Under a spend guard a call can wait longer than a lease lives, so each call takes its own once the guard lets it go.
-  // A fallback gives back the refused call's lease before it waits: a job that has the room may need that lease to finish.
+  // Under a spend guard a call needs room in the spend cap and a lease, and waits for either with neither held: another
+  // job may need the one it holds to finish. A fallback gives back the refused call's lease first, for the same reason.
   const guarded = hasAIInvocationGuard();
   const generate = args.generateSynopsis ?? generatePerChunkSynopsis;
-  const synopsize: typeof generate = input => !guarded ? generate(input) : withAIInvocationPreflight(releaseLease, () => withAIInvocationGuard(async () => {
+  const synopsize: typeof generate = input => !guarded ? generate(input) : withAIInvocationPreflight(releaseLease, () => withAIInvocationSlot(async () => {
     opts.assertRunning();
-    await acquireLease();
+    if (!await acquireLease({ wait: false })) return null;
     await opts.sending.check();
     opts.assertRunning();
     return { settle: async () => {} };
-  }, () => generate(input), { inherit: true }));
+  }, async () => {
+    await acquireLease({ beforeTry: opts.assertRunning });
+    await releaseLease();
+  }, () => generate(input)));
   try {
     if (!guarded) await acquireLease();
     await assertEmbeddingSendAllowed(args.engine);
