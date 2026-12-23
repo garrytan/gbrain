@@ -663,7 +663,7 @@ export async function runPublish(args: string[]) {
     console.error('');
     console.error('  --password          Auto-generate a password');
     console.error('  --password "secret" Use a specific password');
-    console.error('  --title "Title"     Override the page title');
+    console.error('  --title "Title"     Override the page title (stays readable even with --password)');
     console.error('  --markdown          Write the stripped markdown instead of HTML, for another renderer (brain-pdf)');
     console.error('  --out path          Output file (default: <input-basename>.html, or <input-basename>.shared.md with --markdown)');
     process.exit(1);
@@ -688,7 +688,8 @@ export async function runPublish(args: string[]) {
     console.log(`Stripped markdown: ${outPath}`);
     return;
   }
-  const title = (titleIdx >= 0 ? args[titleIdx + 1] : null) || extractTitle(cleaned);
+  const explicitTitle = titleIdx >= 0 ? args[titleIdx + 1] : null;
+  const title = explicitTitle || (pwIdx >= 0 ? 'Document' : extractTitle(cleaned));
 
   // Handle password
   let encrypted: EncryptedContent | null = null;
