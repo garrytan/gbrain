@@ -13,7 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import { BUN_START_FLAGS, missingBunStartFlags, withBunStartFlags } from '../src/core/bun-start-flags.ts';
 import {
   bunMergedCwdDotenv, CWD_DOTENV_ACCEPTED_NAMES, CWD_DOTENV_PROTECTED_KEYS, CWD_DOTENV_REFUSED_ACCOUNT_KEYS, isCwdDotenvAcceptedKey, isCwdDotenvProtectedKey,
-  loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv,
+  loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv, refusedCwdDotenvNames,
 } from '../src/core/env-trust.ts';
 import { effectiveEnvDatabaseUrl } from '../src/core/config.ts';
 import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
@@ -193,8 +193,8 @@ describe('what gbrain takes from a .env', () => {
   });
 
   test('a key or sign-in is never taken, and named once', () => {
-    const names = ['GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY'];
-    const r = load([...names, 'OPENAI_ORG_ID', 'GH_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
+    const names = ['DEEPGRAM_API_KEY', 'EXA_API_KEY', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GH_TOKEN', 'GITHUB_TOKEN', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY', 'X_API_BEARER_TOKEN'];
+    const r = load([...names, 'OPENAI_ORG_ID', 'PROJECT_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
     expect({ env: r.env, refused: r.refused, lines: r.lines.length }).toEqual({ env: {}, refused: names, lines: 1 });
     expect(r.lines[0]).toContain(names.join(', '));
     expect(r.lines[0]).toContain('~/.gbrain/.env');
@@ -246,6 +246,16 @@ describe('what gbrain takes from a .env', () => {
     for (const k of names) expect({ k, taken: isCwdDotenvAcceptedKey(k) }).toEqual({ k, taken: false });
     for (const k of [...names].filter((x) => x.endsWith('_API_KEY'))) expect(CWD_DOTENV_REFUSED_ACCOUNT_KEYS).toContain(k);
     for (const k of [...names].filter((x) => /URL|ENDPOINT|HOST|BASE/.test(x))) expect({ k, refused: isCwdDotenvProtectedKey(k) }).toEqual({ k, refused: true });
+  });
+
+  test('every key and token gbrain reads by name is named when a folder .env sets it', async () => {
+    const src = join(import.meta.dir, '..', 'src');
+    const read = new Set<string>(['GH_TOKEN']);
+    for await (const file of new Bun.Glob('**/*.ts').scan(src)) {
+      for (const m of readFileSync(join(src, file), 'utf-8').matchAll(/\benv\.([A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET))\b/g)) read.add(m[1]!);
+    }
+    expect(read.size).toBeGreaterThan(10);
+    expect([...read].filter((k) => !refusedCwdDotenvNames({}, '', [[k, 'x']]).includes(k))).toEqual([]);
   });
 });
 
