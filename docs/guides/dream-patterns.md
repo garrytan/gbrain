@@ -34,6 +34,20 @@ revision, so it can merge and resend instead of failing the phase with
 `PATTERNS_CHILD_DEAD`. Only the subagent tool path adds the revision; MCP and
 CLI callers get the refusal and its `get_page` fix as before.
 
+## Pages you edited
+
+On a managed brain the child's pages are prepared first and published when it
+has finished, or by the next run if this one stops. Such a text replaces only
+the version of the page the model read:
+
+- If you edited or deleted the page since, it stays as you left it. The phase
+  result lists it in `kept_edited`, and the phase doesn't fail.
+- The same holds when a later run repeats the work on the same reflections: it
+  may write over its own text, never over yours.
+
+**Say to your agent:** *"Did the last dream patterns run skip pages I had edited?"*
+The agent reads `kept_edited` from the phase result.
+
 ## Timeline appends
 
 A patterns child often updates an existing pattern page by appending a dated
